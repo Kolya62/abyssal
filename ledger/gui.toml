@@ -110,8 +110,9 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIMessageBox.cs"
 status = "studying"
+rust = "crates/abyssal-ui/src/screens/message_box.rs"
 source = "reference"
-notes = "(spec: docs/specs/gui-layout.md)"
+notes = "Default type layout, sizing, button column; other types and Enter todo. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUINumberInput.cs"

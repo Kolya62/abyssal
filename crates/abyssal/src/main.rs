@@ -55,6 +55,9 @@ enum Command {
         /// for several clicks.
         #[arg(long, value_name = "X,Y", value_parser = parse_point)]
         click: Vec<[f32; 2]>,
+        /// Frames to draw before the screenshot.
+        #[arg(long, default_value_t = 20, value_name = "N")]
+        screenshot_frame: u32,
         /// Testing: leave the pointer at X,Y after the clicks.
         #[arg(long, value_name = "X,Y", value_parser = parse_point)]
         hover: Option<[f32; 2]>,
@@ -86,10 +89,15 @@ fn main() -> ExitCode {
         }
         Some(Command::Play {
             screenshot,
+            screenshot_frame,
             click,
             hover,
         }) => {
-            let script = play::TestInput { click, hover };
+            let script = play::TestInput {
+                click,
+                hover,
+                screenshot_frame,
+            };
             match play::run(&config, cli.game_dir.as_deref(), screenshot, script) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {

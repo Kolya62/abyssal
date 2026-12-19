@@ -39,7 +39,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CreditsPlayer.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/main_menu.rs"
+source = "reference"
+notes = "Credits.xml loaded with the XML layout loader, scrolling and looping. (spec: docs/specs/main-menu.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/EditorImage.cs"

@@ -160,6 +160,8 @@ struct TextBlock {
     colors: [Color; 6],
     layout: Option<TextLayout>,
     scale: f32,
+    /// Colour ranges of rich text.
+    rich: Vec<text::RichRange>,
 }
 
 /// How an image scales its sprite (`gui-layout.md` §10.2).
@@ -177,11 +179,18 @@ pub enum ScaleMode {
 #[derive(Debug, Clone)]
 enum Kind {
     Frame,
-    Image,
+    /// An image: the style's sprites, or a given sprite.
+    Image(Option<Box<(crate::style::SpriteDef, ScaleMode)>>),
     Text(Box<TextBlock>),
-    Button { frame: NodeId, label: NodeId },
+    Button {
+        frame: NodeId,
+        label: NodeId,
+    },
     Group(Group),
-    TickBox { boxed: NodeId, label: NodeId },
+    TickBox {
+        boxed: NodeId,
+        label: NodeId,
+    },
     Scroll(Box<ScrollBar>),
     List(Box<ListBox>),
     Drop(Box<DropDown>),
@@ -225,6 +234,8 @@ struct ListBox {
     content_len: i32,
     /// Unclamped bar size (content / total).
     unclamped: f32,
+    /// The scroll bar is never shown.
+    bar_hidden: bool,
 }
 
 /// A dropdown (`gui-layout.md` §10.8).
@@ -720,7 +731,7 @@ impl Ui {
 
     /// An image showing a style's sprites (`gui-layout.md` §10.2).
     pub fn image(&mut self, parent: Option<NodeId>, layout: Layout, style: StyleRef<'_>) -> NodeId {
-        let id = self.add(parent, layout, Kind::Image);
+        let id = self.add(parent, layout, Kind::Image(None));
         if let Some(n) = self.node_mut(id) {
             // Unstyled images are white.
             n.colors = [Color::WHITE; 5];
@@ -729,6 +740,122 @@ impl Ui {
         let style = self.style_for(style, "GUIImage");
         self.apply_style(id, style);
         id
+    }
+
+    /// An image showing a given sprite, scaled by `mode`
+    /// (`gui-layout.md` §10.2).
+    pub fn image_sprite(
+        &mut self,
+        parent: Option<NodeId>,
+        layout: Layout,
+        sprite: crate::style::SpriteDef,
+        mode: ScaleMode,
+    ) -> NodeId {
+        let id = self.add(parent, layout, Kind::Image(Some(Box::new((sprite, mode)))));
+        if let Some(n) = self.node_mut(id) {
+            n.colors = [Color::WHITE; 5];
+            n.blended = Color::WHITE;
+        }
+        id
+    }
+
+    /// Sets the spacing between list items.
+    pub fn set_list_spacing(&mut self, id: NodeId, spacing: i32) {
+        if let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node_mut(id)
+        {
+            l.spacing = spacing;
+        }
+    }
+
+    /// Scrolls a list box to a position 0–1.
+    pub fn set_list_scroll(&mut self, id: NodeId, value: f32) {
+        let bar = match self.node(id).map(|n| &n.kind) {
+            Some(Kind::List(l)) => l.scrollbar,
+            _ => return,
+        };
+        self.set_scroll_value(bar, value);
+    }
+
+    /// Scroll position of a list box and the hidden length in pixels.
+    pub fn list_scroll(&self, id: NodeId) -> (f32, i32) {
+        match self.node(id).map(|n| &n.kind) {
+            Some(Kind::List(l)) => {
+                let total = if l.unclamped > 0.0 {
+                    (l.content_len as f32 / l.unclamped) as i32
+                } else {
+                    0
+                };
+                (
+                    self.scroll_value(l.scrollbar),
+                    (total - l.content_len).max(0),
+                )
+            }
+            _ => (0.0, 0),
+        }
+    }
+
+    /// Hides a list box's scroll bar for good (credits).
+    pub fn hide_list_scroll_bar(&mut self, id: NodeId) {
+        if let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node_mut(id)
+        {
+            l.bar_hidden = true;
+        }
+    }
+
+    /// Replaces the sprite of an image made by [`Ui::image_sprite`]
+    /// (`None`: draws nothing).
+    pub fn set_image_sprite(&mut self, id: NodeId, sprite: Option<crate::style::SpriteDef>) {
+        if let Some(n) = self.node_mut(id)
+            && let Kind::Image(given) = &mut n.kind
+        {
+            let mode = given.as_ref().map_or(ScaleMode::SmallestExtent, |g| g.1);
+            *given = sprite.map(|s| Box::new((s, mode)));
+        }
+    }
+
+    /// Sets a text block's padding (left, top, right, bottom).
+    pub fn set_text_padding(&mut self, id: NodeId, padding: [f32; 4]) {
+        if let Some(Node {
+            kind: Kind::Text(block),
+            ..
+        }) = self.node_mut(id)
+        {
+            block.params.padding = padding;
+        }
+        self.relayout_text(id);
+    }
+
+    /// Selects a list box entry by index (no event).
+    pub fn select_list_item(&mut self, id: NodeId, index: usize) {
+        let content = self.list_content(id);
+        let item = self
+            .node(content)
+            .and_then(|n| n.t.children.get(index).copied());
+        if let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node_mut(id)
+        {
+            l.selected = item;
+        }
+    }
+
+    /// Sets a text block's text scale.
+    pub fn set_text_scale(&mut self, id: NodeId, scale: f32) {
+        if let Some(Node {
+            kind: Kind::Text(block),
+            ..
+        }) = self.node_mut(id)
+        {
+            block.scale = scale;
+        }
+        self.relayout_text(id);
     }
 
     /// A layout group (`gui-layout.md` §3).
@@ -797,6 +924,7 @@ impl Ui {
             colors: [Color::BLACK; 6],
             layout: None,
             scale: 1.0,
+            rich: Vec::new(),
         };
         let id = self.add(parent, layout, Kind::Text(Box::new(block)));
         let style = self.style_for(style, "GUITextBlock");
@@ -843,6 +971,50 @@ impl Ui {
         let Some(layout) = &block.layout else { return };
         let h = (layout.size[1] * layout.scale) as i32;
         self.set_absolute_height(id, h);
+    }
+
+    /// Sets a text block's height to its measured (wrapped) text height
+    /// and returns it.
+    pub fn fit_text_height(&mut self, id: NodeId) -> i32 {
+        self.relayout_text(id);
+        let h = match self.node(id).map(|n| &n.kind) {
+            Some(Kind::Text(block)) if !block.raw.is_empty() => block
+                .layout
+                .as_ref()
+                .map_or(0, |l| (l.size[1] * l.scale) as i32),
+            _ => 0,
+        };
+        self.set_absolute_height(id, h);
+        h
+    }
+
+    /// Resizes a component to an absolute size (kept as a fraction of its
+    /// parent afterwards, like the original's explicit resize).
+    pub fn set_abs_size(&mut self, id: NodeId, size: [i32; 2]) {
+        let parent = self.node(id).and_then(|n| n.t.parent);
+        let (_, parent_size) = self.parent_frame(parent);
+        if let Some(n) = self.node_mut(id) {
+            let size = clamp_size(size, n.t.min, n.t.max);
+            for axis in 0..2 {
+                n.t.relative[axis] = if parent_size[axis] != 0 {
+                    size[axis] as f32 / parent_size[axis] as f32
+                } else {
+                    0.0
+                };
+            }
+        }
+        self.compute(id);
+        self.relayout_text(id);
+    }
+
+    /// Height of the style a component has (its `Size` table at this
+    /// screen), if any.
+    pub fn style_height(&self, name: &str) -> Option<i32> {
+        self.res
+            .styles
+            .style(name)
+            .and_then(|s| s.size_at(self.screen.0, self.screen.1).1)
+            .map(|h| h as i32)
     }
 
     fn set_absolute_height(&mut self, id: NodeId, h: i32) {
@@ -945,11 +1117,13 @@ impl Ui {
         let upper = block.force_uppercase == Some(true);
         let mut params = block.params.clone();
         // Upper-casing is culture-invariant (`ui-style.md` §4.2).
-        params.text = if upper {
+        let source = if upper {
             block.raw.to_uppercase()
         } else {
             block.raw.clone()
         };
+        let (plain, rich) = text::parse_rich(&source);
+        params.text = plain;
         let start_scale = if params.auto_scale_horizontal || params.auto_scale_vertical {
             1.0
         } else {
@@ -971,6 +1145,7 @@ impl Ui {
         }) = self.node_mut(id)
         {
             block.params.text = params.text;
+            block.rich = rich;
             block.scale = laid.scale;
             block.layout = Some(laid);
         }
@@ -1036,6 +1211,7 @@ impl Ui {
                 colors: [Color::BLACK; 6],
                 layout: None,
                 scale: 1.0,
+                rich: Vec::new(),
             })),
         );
         self.apply_text_style(label, label_style.as_deref());
@@ -1358,6 +1534,18 @@ impl Ui {
         std::mem::take(&mut self.events)
     }
 
+    /// Queues a UI sound.
+    pub fn push_sound(&mut self, sound: UiSound) {
+        self.sounds.push(sound);
+    }
+
+    /// The children of a component, in order.
+    pub fn children(&self, id: NodeId) -> Vec<NodeId> {
+        self.node(id)
+            .map(|n| n.t.children.clone())
+            .unwrap_or_default()
+    }
+
     /// Sounds requested since the last call.
     pub fn take_sounds(&mut self) -> Vec<UiSound> {
         std::mem::take(&mut self.sounds)
@@ -1483,7 +1671,7 @@ impl Ui {
             | Kind::Scroll(_)
             | Kind::List(_)
             | Kind::Drop(_) => {}
-            Kind::Image => {
+            Kind::Image(given) => {
                 // Images copy their parent's state and draw only that
                 // state's sprites (`gui-layout.md` §10.2).
                 let state = parent_state.unwrap_or(state);
@@ -1494,7 +1682,37 @@ impl Ui {
                     .node(id)
                     .map_or(blended, Self::target_color)
                     .with_own_alpha();
-                if let Some(style) = style {
+                if let Some(given) = given {
+                    let (sprite, mode) = *given;
+                    if let Some(r) = paint::resolve(&sprite, &language, &mut self.textures) {
+                        let (sw, sh) = (r.source.w as f32, r.source.h as f32);
+                        let scale = if sw <= 0.0 || sh <= 0.0 {
+                            1.0
+                        } else {
+                            match mode {
+                                ScaleMode::None => 1.0,
+                                ScaleMode::SmallestExtent => {
+                                    (rect.w as f32 / sw).min(rect.h as f32 / sh)
+                                }
+                                ScaleMode::LargestExtent => {
+                                    (rect.w as f32 / sw).max(rect.h as f32 / sh)
+                                }
+                            }
+                        };
+                        let clip = mode == ScaleMode::LargestExtent;
+                        let outer = self.node(id).and_then(|n| n.clip);
+                        if clip {
+                            let area = outer.map_or(rect, |o| o.intersect(rect));
+                            list.clip(Some(area.to_f32()));
+                        }
+                        paint::aspect(list, &r, rect, scale, color);
+                        if clip {
+                            list.clip(outer.map(Rect::to_f32));
+                        }
+                    } else {
+                        paint::missing(list, rect);
+                    }
+                } else if let Some(style) = style {
                     for sprite in style.sprites_for(state) {
                         paint::draw_ui_sprite(
                             list,
@@ -1680,10 +1898,64 @@ impl Ui {
             color: color.to_f32(),
             scale: layout.scale,
             align: layout.line_align,
+            colors: self.glyph_colors(block, &layout.wrapped, color),
         });
         if clip.is_some() {
             list.clip(outer.map(Rect::to_f32));
         }
+    }
+
+    /// Per-glyph colours of rich text: ranges refer to the plain text;
+    /// line breaks inserted by wrapping have no glyph (`ui-style.md` §4.3).
+    fn glyph_colors(
+        &self,
+        block: &TextBlock,
+        wrapped: &str,
+        color: Color,
+    ) -> Option<Arc<[[f32; 4]]>> {
+        if block.rich.is_empty() {
+            return None;
+        }
+        let plain: Vec<char> = block.params.text.chars().collect();
+        let mut out = Vec::with_capacity(plain.len());
+        let mut index = 0;
+        for c in wrapped.chars() {
+            let original = plain.get(index).copied();
+            if c == '\n' {
+                if original == Some('\n') {
+                    index += 1;
+                }
+                continue;
+            }
+            let range = block
+                .rich
+                .iter()
+                .find(|r| (r.start..r.end).contains(&index));
+            let mut glyph = color;
+            if let Some(r) = range {
+                // A range takes the block's alpha.
+                if let Some(value) = r
+                    .color
+                    .as_deref()
+                    .filter(|v| !v.eq_ignore_ascii_case("null"))
+                    && let Ok(c) = self.res.styles.parse_color(value)
+                {
+                    glyph = Color { a: color.a, ..c };
+                }
+                if r.metadata {
+                    glyph = glyph.lerp(
+                        Color {
+                            a: glyph.a,
+                            ..Color::WHITE
+                        },
+                        0.5,
+                    );
+                }
+            }
+            out.push(glyph.to_f32());
+            index += 1;
+        }
+        Some(out.into())
     }
 
     fn draw_tooltip(&mut self, list: &mut UiDrawList) {
@@ -1746,6 +2018,7 @@ impl Ui {
             color: style.text_color.with_own_alpha().to_f32(),
             scale: 1.0,
             align: abyssal_font::LineAlign::Left,
+            colors: None,
         });
     }
 
@@ -1826,6 +2099,7 @@ impl Ui {
                 colors: [Color::BLACK; 6],
                 layout: None,
                 scale: 1.0,
+                rich: Vec::new(),
             })),
         );
         self.apply_text_style(text, label_style.as_deref());
@@ -2146,6 +2420,7 @@ impl Ui {
                 selectable: true,
                 content_len: 0,
                 unclamped: 1.0,
+                bar_hidden: false,
             })),
         );
         let style = self.style_for(style, "GUIListBox");
@@ -2209,8 +2484,13 @@ impl Ui {
         else {
             return;
         };
-        let (background, content, scrollbar, spacing) =
-            (l.background, l.content, l.scrollbar, l.spacing);
+        let (background, content, scrollbar, spacing, bar_hidden) = (
+            l.background,
+            l.content,
+            l.scrollbar,
+            l.spacing,
+            l.bar_hidden,
+        );
         let [w, h] = t.non_scaled;
         let [pl, pt, pr, pb] = style
             .as_ref()
@@ -2238,7 +2518,7 @@ impl Ui {
             .iter()
             .map(|i| item_size(self, *i, full)[1] + spacing)
             .sum();
-        let bar_visible = total > full[1];
+        let bar_visible = total > full[1] && !bar_hidden;
         let area = [
             if bar_visible {
                 full[0] - thickness
@@ -2271,11 +2551,11 @@ impl Ui {
         };
         for item in items {
             let size = item_size(self, item, area);
+            // Only the offset along the list's axis is managed; anchors
+            // and the other axis stay as the item set them (§10.7).
             if let Some(n) = self.node_mut(item) {
-                n.t.anchor = Anchor::TopLeft;
-                n.t.pivot = Anchor::TopLeft;
-                n.t.offsets.absolute = [0, pos];
-                n.t.offsets.relative = [0.0, 0.0];
+                n.t.offsets.absolute[1] = pos;
+                n.t.offsets.relative[1] = 0.0;
             }
             pos += size[1] + spacing;
         }
@@ -2389,7 +2669,7 @@ impl Ui {
                 Layout::abs(side, side)
                     .anchor(Anchor::CenterRight)
                     .offset(5, 0),
-                Kind::Image,
+                Kind::Image(None),
             );
             self.apply_style(icon, Some(icon_style));
             if let Some(n) = self.node_mut(icon) {

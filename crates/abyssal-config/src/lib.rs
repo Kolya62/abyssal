@@ -156,6 +156,8 @@ pub struct GameplaySettings {
     pub disable_in_game_hints: bool,
     /// `tutorialskipwarning`.
     pub tutorial_skip_warning: bool,
+    /// Completed tutorials (`<tutorials>`; names like `tutorial.basic`).
+    pub completed_tutorials: Vec<String>,
     /// abyssal: load the main menu news and the server spam list from the
     /// game's website (off by default, `docs/adr/0006-remote-content-opt-in.md`).
     pub remote_content: bool,
@@ -172,6 +174,7 @@ impl Default for GameplaySettings {
             interaction_labels: InteractionLabels::Everything,
             disable_in_game_hints: false,
             tutorial_skip_warning: true,
+            completed_tutorials: Vec::new(),
             remote_content: false,
         }
     }

@@ -91,6 +91,17 @@ pub enum SettingsAction {
     Apply(Box<Settings>),
     /// Close the menu.
     Close,
+    /// Ask for confirmation of an immediate action (§7).
+    Confirm(Confirm),
+}
+
+/// Immediate actions behind a confirmation box (`settings-menu.md` §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    /// `ResetInGameHints`.
+    ResetHints,
+    /// `clearserverlistfilters`.
+    ClearServerFilters,
 }
 
 /// A slider row: value range, positions and label format.
@@ -296,6 +307,8 @@ pub struct SettingsMenu {
     waiting: Option<NodeId>,
     /// A binding was changed or reset since the last apply.
     bindings_touched: bool,
+    /// Buttons that ask for confirmation.
+    confirms: Vec<(NodeId, Confirm)>,
     /// Controls tab: Reset button and the aim-assist slider.
     reset: Option<NodeId>,
     /// Labels of the close button: `Close` and `Cancel`.
@@ -379,6 +392,7 @@ impl SettingsMenu {
             apply,
             controls: Vec::new(),
             bindings: Vec::new(),
+            confirms: Vec::new(),
             waiting: None,
             bindings_touched: false,
             reset: None,
@@ -745,7 +759,7 @@ impl SettingsMenu {
         Self::label(ui, left, texts, "AudioOutputDevice", None);
         let (entries, selected) = device_list(&self.context.outputs, &a.output_device);
         self.choice(ui, left, &entries, selected, Field::Output);
-        self.small_button(
+        let _ = self.small_button(
             ui,
             left,
             texts,
@@ -808,7 +822,7 @@ impl SettingsMenu {
         Self::label(ui, right, texts, "AudioInputDevice", None);
         let (entries, selected) = device_list(&self.context.inputs, &a.capture_device);
         self.choice(ui, right, &entries, selected, Field::Input);
-        self.small_button(
+        let _ = self.small_button(
             ui,
             right,
             texts,
@@ -859,7 +873,7 @@ impl SettingsMenu {
         texts: &dyn MenuTexts,
         key: &str,
         tooltip: &str,
-    ) {
+    ) -> NodeId {
         let b = ui.button(
             Some(col),
             Layout::rel(1.0, 1.0),
@@ -868,6 +882,7 @@ impl SettingsMenu {
             StyleRef::Named("GUIButtonSmall"),
         );
         ui.set_tooltip(b, Some(texts.game(tooltip)));
+        b
     }
 
     /// Controls tab (`settings-menu.md` §6). The binding list follows once
@@ -1103,13 +1118,14 @@ impl SettingsMenu {
             Some(texts.game("DisableInGameHintsTooltip")),
             Field::DisableHints,
         );
-        self.small_button(
+        let hints = self.small_button(
             ui,
             left,
             texts,
             "ResetInGameHints",
             "ResetInGameHintsTooltip",
         );
+        self.confirms.push((hints, Confirm::ResetHints));
         Self::spacer(ui, left);
         self.tick(
             ui,
@@ -1153,13 +1169,14 @@ impl SettingsMenu {
             );
         }
         Self::spacer(ui, right);
-        self.small_button(
+        let filters = self.small_button(
             ui,
             right,
             texts,
             "clearserverlistfilters",
             "clearserverlistfilters",
         );
+        self.confirms.push((filters, Confirm::ClearServerFilters));
         Self::spacer(ui, right);
         Self::spacer(ui, right);
         // abyssal: the remote-content opt-in replaces the analytics row
@@ -1192,6 +1209,11 @@ impl SettingsMenu {
                     self.bindings_touched = false;
                 }
                 UiEvent::Clicked(id) if Some(id) == self.reset => self.reset_bindings(ui, texts),
+                UiEvent::Clicked(id) if self.confirms.iter().any(|(b, _)| *b == id) => {
+                    if let Some((_, c)) = self.confirms.iter().find(|(b, _)| *b == id) {
+                        actions.push(SettingsAction::Confirm(*c));
+                    }
+                }
                 UiEvent::Clicked(id) => {
                     if let Some((tab, _, _)) = self.tabs.iter().find(|(_, b, _)| *b == id) {
                         let tab = *tab;

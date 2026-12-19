@@ -214,3 +214,99 @@ mod tests {
         assert_eq!(Alignment::NONE.line_align(), LineAlign::Left);
     }
 }
+
+/// A coloured range of a rich text, in characters of the plain text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RichRange {
+    /// First character.
+    pub start: usize,
+    /// One past the last character.
+    pub end: usize,
+    /// The colour value as written (`None` or `null` = the block's colour).
+    pub color: Option<String>,
+    /// A `metadata` range (drawn halfway to white).
+    pub metadata: bool,
+}
+
+/// Splits rich text into plain text and its ranges (`docs/specs/texts.md`
+/// §4): `‖color:X‖…‖end‖`, `‖metadata:X‖`, `‖icon:X‖` (drawn as `?`
+/// until the icon font exists). `\r` is dropped.
+pub fn parse_rich(text: &str) -> (String, Vec<RichRange>) {
+    const DELIM: char = '\u{2016}';
+    if !text.contains(DELIM) {
+        return (text.replace('\r', ""), Vec::new());
+    }
+    let mut plain = String::with_capacity(text.len());
+    let mut count = 0_usize;
+    let mut ranges = Vec::new();
+    let mut open: Option<RichRange> = None;
+    let mut parts = text.split(DELIM);
+    if let Some(first) = parts.next() {
+        for c in first.chars().filter(|c| *c != '\r') {
+            plain.push(c);
+            count += 1;
+        }
+    }
+    // Odd parts are tags, even parts are text.
+    for (i, part) in parts.enumerate() {
+        if i % 2 == 0 {
+            let mut color = None;
+            let mut metadata = false;
+            let mut end = false;
+            for setting in part.split(';') {
+                let (key, value) = setting.split_once(':').unwrap_or((setting, ""));
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "end" => end = true,
+                    "color" if value.trim().eq_ignore_ascii_case("end") => end = true,
+                    "color" => color = Some(value.trim().to_owned()),
+                    "metadata" => metadata = true,
+                    "icon" => {
+                        plain.push('?');
+                        count += 1;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(mut r) = open.take() {
+                r.end = count;
+                ranges.push(r);
+            }
+            if !end && (color.is_some() || metadata) {
+                open = Some(RichRange {
+                    start: count,
+                    end: count,
+                    color,
+                    metadata,
+                });
+            }
+        } else {
+            for c in part.chars().filter(|c| *c != '\r') {
+                plain.push(c);
+                count += 1;
+            }
+        }
+    }
+    if let Some(mut r) = open {
+        r.end = count;
+        ranges.push(r);
+    }
+    (plain, ranges)
+}
+
+#[cfg(test)]
+mod rich_tests {
+    use super::*;
+
+    #[test]
+    fn parses_colour_ranges() {
+        let (plain, ranges) = parse_rich("‖color:gui.white‖Lead:‖end‖ Name");
+        assert_eq!(plain, "Lead: Name");
+        assert_eq!(ranges.len(), 1);
+        assert_eq!((ranges[0].start, ranges[0].end), (0, 5));
+        assert_eq!(ranges[0].color.as_deref(), Some("gui.white"));
+        let (plain, ranges) = parse_rich("a‖icon:x‖b‖metadata:1‖c");
+        assert_eq!(plain, "a?bc");
+        assert!(ranges[0].metadata && ranges[0].start == 3 && ranges[0].end == 4);
+        assert_eq!(parse_rich("plain\r\n").0, "plain\n");
+    }
+}

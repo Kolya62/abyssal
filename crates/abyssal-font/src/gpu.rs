@@ -27,6 +27,9 @@ pub struct TextItem<'a> {
     pub scale: f32,
     /// Alignment of each line around the origin's x.
     pub align: LineAlign,
+    /// Colour per glyph (characters other than `\n`, in order); `None` =
+    /// `color` for all.
+    pub glyph_colors: Option<&'a [[f32; 4]]>,
 }
 
 /// Rasterised faces and their atlas textures.
@@ -117,6 +120,7 @@ impl TextRenderer {
             color,
             scale,
             align,
+            glyph_colors,
         } = *item;
         let text = Self::prepare(font, text);
         let Some(spec) = font.face_for(&text).cloned() else {
@@ -127,18 +131,21 @@ impl TextRenderer {
         let baseline = face.baseline() as f32;
         let line_height = face.line_height();
         let mut quads = Vec::with_capacity(placed.len());
-        for glyph in placed {
+        for (index, glyph) in placed.into_iter().enumerate() {
             if let Some(info) = face.glyph(glyph.c)?
                 && info.rect[2] > 0
                 && info.rect[3] > 0
             {
-                quads.push((glyph, info));
+                let c = glyph_colors
+                    .and_then(|g| g.get(index).copied())
+                    .unwrap_or(color);
+                quads.push((glyph, info, c));
             }
         }
         self.upload_pages(gpu, sprites, &spec);
         let origin = [origin[0].trunc(), origin[1].trunc()];
         let size = ATLAS_SIZE as f32;
-        for (glyph, info) in quads {
+        for (glyph, info, color) in quads {
             let Some(texture) = self.pages.get(&(spec.clone(), info.page)) else {
                 continue;
             };

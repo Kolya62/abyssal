@@ -462,8 +462,8 @@ notification column where they overlap.
     it on the right;
   - right: a vertical layout group 0.6 × 1.0, stretch, relative spacing 0.05:
     - banner holder: `InnerFrame` 1.0 × 0.5 with an image filling it, scaled to fit
-      its smaller extent; the selected tutorial's banner sprite, or black when it has
-      none;
+      its smaller extent; the selected tutorial's banner sprite; without a banner
+      nothing is drawn and the `InnerFrame` shows through (`tutorials.md` §5.3);
     - info holder: frame 1.0 × 0.5, style `GUIFrameListBox`, holding a vertical layout
       group 0.95 × 0.9, centred, absolute spacing 10 × GUI scale: header text
       (`SubHeadingFont`, height from text), description (wrapping, height from text),

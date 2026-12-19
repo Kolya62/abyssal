@@ -37,6 +37,7 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "image",
+ "open",
  "rayon",
  "serde",
  "serde_json",

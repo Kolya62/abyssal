@@ -10,9 +10,41 @@ use crate::draw::UiDrawList;
 use crate::paint;
 use crate::perlin::noise01;
 use crate::rect::Anchor;
+use crate::screens::tutorials::TutorialInfo;
+use crate::screens::xml_layout::{XmlContext, load_children};
 use crate::style::{State, UiSprite};
 use crate::text::Alignment;
-use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent};
+use crate::ui::{Layout, NodeId, ScaleMode, StyleRef, Ui, UiEvent};
+
+/// Content the panels show.
+pub struct MenuData<'a> {
+    /// Tutorials in list order.
+    pub tutorials: &'a [TutorialInfo],
+    /// Completed tutorial names (`tutorial.<id>`).
+    pub completed: &'a [String],
+    /// Root of `Content/Texts/Credits.xml`.
+    pub credits: Option<&'a abyssal_xml::Element>,
+    /// Conditions and paths for XML layouts.
+    pub xml: XmlContext<'a>,
+}
+
+/// The Tutorials panel's parts (`main-menu.md` §5.5).
+#[derive(Debug)]
+struct TutorialsPanel {
+    list: NodeId,
+    banner: NodeId,
+    header: NodeId,
+    description: NodeId,
+    start: NodeId,
+    entries: Vec<TutorialInfo>,
+}
+
+/// The Credits panel's scrolling list.
+#[derive(Debug)]
+struct Credits {
+    list: NodeId,
+    speed: f32,
+}
 
 /// Texts the menu shows.
 pub trait MenuTexts {
@@ -36,6 +68,9 @@ pub enum MenuAction {
     CloseSettings,
     /// Ask before opening a URL.
     OpenLink(String),
+    /// Show the tutorial warning before opening this panel
+    /// (`main-menu.md` §5.4); `None` = the server browser.
+    TutorialWarning(Option<Panel>),
 }
 
 /// The panel shown on the right (`main-menu.md` §5.1).
@@ -75,8 +110,12 @@ pub struct MainMenu {
     panel: Panel,
     background: Option<UiSprite>,
     vignette: Option<UiSprite>,
+    credits: Option<Credits>,
+    tutorials: Option<TutorialsPanel>,
     /// Game time in seconds (drives the background drift).
     time: f64,
+    /// `tutorialskipwarning`: warn before the first game is started.
+    pub tutorial_warning: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +147,13 @@ fn random_index(len: usize) -> usize {
 
 impl MainMenu {
     /// Builds the menu into `ui` (which should be empty).
-    pub fn build(ui: &mut Ui, texts: &dyn MenuTexts, version: &str, game_version: &str) -> Self {
+    pub fn build(
+        ui: &mut Ui,
+        texts: &dyn MenuTexts,
+        version: &str,
+        game_version: &str,
+        data: &MenuData<'_>,
+    ) -> Self {
         let canvas = ui.canvas();
         let ui_rect = ui.ui_rect();
         let full_w = ui.screen().0 as f32 / ui_rect.w.max(1) as f32;
@@ -325,6 +370,8 @@ impl MainMenu {
         let mut panels = Vec::new();
         let mut settings_frame = root;
         let mut credits_close = root;
+        let mut credits = None;
+        let mut tutorials = None;
         for (panel, w, h, (min, max), style) in specs {
             let mut layout = Layout::rel(w, h).limits(min, max);
             layout = if ultrawide {
@@ -340,6 +387,8 @@ impl MainMenu {
             match panel {
                 Panel::Settings => settings_frame = frame,
                 Panel::Credits => {
+                    let (list, speed) = Self::build_credits(ui, frame, ultrawide, data);
+                    credits = Some(Credits { list, speed });
                     credits_close = ui.button(
                         Some(frame),
                         Layout::rel(0.1, 0.05)
@@ -349,6 +398,9 @@ impl MainMenu {
                         Alignment::CENTER,
                         StyleRef::Default,
                     );
+                }
+                Panel::Tutorials => {
+                    tutorials = Some(Self::build_tutorials(ui, frame, texts, data));
                 }
                 _ => {
                     // abyssal: panels whose contents are not ported yet say so.
@@ -391,13 +443,181 @@ impl MainMenu {
             panel: Panel::None,
             background,
             vignette,
+            credits,
+            tutorials,
             time: 0.0,
+            tutorial_warning: false,
         }
     }
 
     /// The frame the settings menu is built into.
     pub fn settings_frame(&self) -> NodeId {
         self.settings_frame
+    }
+
+    /// Credits (`main-menu.md` §5.7): a darkening blocker, a glow and a
+    /// style-less list filled from `Credits.xml` that scrolls by itself.
+    fn build_credits(
+        ui: &mut Ui,
+        frame: NodeId,
+        ultrawide: bool,
+        data: &MenuData<'_>,
+    ) -> (NodeId, f32) {
+        let full_w = ui.screen().0 as f32 / ui.ui_rect().w.max(1) as f32;
+        let mut blocker = Layout::rel(full_w, 1.0).anchor(Anchor::Center);
+        if !ultrawide {
+            blocker = blocker.rel_offset(0.05, 0.0);
+        }
+        let blocker = ui.frame(
+            Some(frame),
+            blocker,
+            StyleRef::Named("GUIBackgroundBlocker"),
+        );
+        ui.set_focusable(blocker, false);
+        let glow = ui.frame(
+            Some(frame),
+            Layout::rel(0.75, 1.5).anchor(Anchor::CenterRight),
+            StyleRef::Named("OuterGlow"),
+        );
+        ui.set_color(glow, Color::rgba(0, 0, 0, 204));
+        ui.set_focusable(glow, false);
+        let list = ui.list_box(Some(glow), Layout::rel(1.0, 1.0), StyleRef::None);
+        ui.hide_list_scroll_bar(list);
+        ui.set_list_selectable(list, false);
+        let mut speed = 100.0;
+        if let Some(root) = data.credits {
+            speed = root
+                .attr("scrollspeed")
+                .and_then(|v| abyssal_xml::values::parse_f32(v).ok())
+                .unwrap_or(100.0);
+            let spacing = root
+                .attr("spacing")
+                .and_then(|v| abyssal_xml::values::parse_i32(v).ok())
+                .unwrap_or(0);
+            ui.set_list_spacing(list, spacing);
+            let content = ui.list_content(list);
+            load_children(ui, content, root, &data.xml);
+            for item in ui.children(content) {
+                ui.set_focusable(item, false);
+            }
+        }
+        (list, speed)
+    }
+
+    /// Tutorials (`main-menu.md` §5.5, `tutorials.md`).
+    fn build_tutorials(
+        ui: &mut Ui,
+        frame: NodeId,
+        texts: &dyn MenuTexts,
+        data: &MenuData<'_>,
+    ) -> TutorialsPanel {
+        let inner = ui.frame(
+            Some(frame),
+            Layout::rel(0.9, 0.9).anchor(Anchor::Center),
+            StyleRef::Named("InnerFrame"),
+        );
+        let row = ui.group(
+            Some(inner),
+            Layout::rel(0.95, 0.95).anchor(Anchor::Center),
+            true,
+            Anchor::TopLeft,
+        );
+        ui.set_group(row, 0, 0.02, true);
+        let list = ui.list_box(Some(row), Layout::rel(0.4, 1.0), StyleRef::Default);
+        let right = ui.group(Some(row), Layout::rel(0.6, 1.0), false, Anchor::TopLeft);
+        ui.set_group(right, 0, 0.05, true);
+        let holder = ui.frame(
+            Some(right),
+            Layout::rel(1.0, 0.5),
+            StyleRef::Named("InnerFrame"),
+        );
+        let banner = ui.image_sprite(
+            Some(holder),
+            Layout::rel(1.0, 1.0),
+            crate::style::SpriteDef {
+                texture: None,
+                source: None,
+                size: [1.0, 1.0],
+                overrides: Vec::new(),
+            },
+            ScaleMode::SmallestExtent,
+        );
+        ui.set_image_sprite(banner, None);
+        let info = ui.frame(
+            Some(right),
+            Layout::rel(1.0, 0.5),
+            StyleRef::Named("GUIFrameListBox"),
+        );
+        let column = ui.group(
+            Some(info),
+            Layout::rel(0.95, 0.9).anchor(Anchor::Center),
+            false,
+            Anchor::TopLeft,
+        );
+        ui.set_group(column, (10.0 * ui.scale().scale) as i32, 0.0, false);
+        let header = ui.text(
+            Some(column),
+            Layout::rel(1.0, 0.0),
+            "",
+            Alignment::TOP_LEFT,
+            StyleRef::Default,
+        );
+        ui.set_text_options(header, Some("SubHeadingFont"), true, None);
+        let description = ui.text(
+            Some(column),
+            Layout::rel(1.0, 0.0),
+            "",
+            Alignment::TOP_LEFT,
+            StyleRef::Default,
+        );
+        ui.set_text_options(description, None, true, None);
+        let start = ui.button(
+            Some(column),
+            Layout::rel(0.5, 0.15).anchor(Anchor::BottomRight),
+            &texts.game("startgamebutton"),
+            Alignment::CENTER,
+            StyleRef::Default,
+        );
+        ui.set_ignore_layout(start, true);
+        let content = ui.list_content(list);
+        let pad = 30.0 * ui.scale().scale;
+        for t in data.tutorials {
+            let entry = ui.text(
+                Some(content),
+                Layout::rel(1.0, 0.0),
+                &texts.game(&t.name_key()),
+                Alignment::CENTER_LEFT,
+                StyleRef::Named("ListBoxElement"),
+            );
+            ui.set_text_padding(entry, [pad, 0.0, 0.0, 0.0]);
+            let h = ui.fit_text_height(entry);
+            // At least twice the text height (§5.5).
+            ui.set_abs_size(entry, [ui.rect(content).w, h * 2]);
+            ui.set_fixed_size(entry, true);
+            if data
+                .completed
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&t.name_key()))
+            {
+                let side = (pad * 0.8) as i32;
+                let mark = ui.image(
+                    Some(entry),
+                    Layout::abs(side, side).anchor(Anchor::CenterLeft),
+                    StyleRef::Named("ObjectiveIndicatorCompleted"),
+                );
+                ui.set_focusable(mark, false);
+            }
+        }
+        let mut panel = TutorialsPanel {
+            list,
+            banner,
+            header,
+            description,
+            start,
+            entries: data.tutorials.to_vec(),
+        };
+        panel.show(ui, texts, 0);
+        panel
     }
 
     /// The navigation column.
@@ -431,9 +651,42 @@ impl MainMenu {
     }
 
     /// Advances time and handles this update's events.
-    pub fn update(&mut self, ui: &mut Ui, events: &[UiEvent], dt: f32) -> Vec<MenuAction> {
+    pub fn update(
+        &mut self,
+        ui: &mut Ui,
+        events: &[UiEvent],
+        dt: f32,
+        texts: &dyn MenuTexts,
+    ) -> Vec<MenuAction> {
         self.time += f64::from(dt);
         let mut actions = Vec::new();
+        if self.panel == Panel::Credits
+            && let Some(c) = &self.credits
+        {
+            // Scroll at `scrollspeed` px/s and start over at the end (§5.7).
+            let (pos, hidden) = ui.list_scroll(c.list);
+            if hidden > 0 {
+                let mut next = pos + c.speed * dt / hidden as f32;
+                if next >= 1.0 {
+                    next = 0.0;
+                }
+                ui.set_list_scroll(c.list, next);
+            }
+        }
+        if let Some(t) = &mut self.tutorials {
+            for event in events {
+                match *event {
+                    UiEvent::Chosen(list, index) if list == t.list => {
+                        ui.push_sound(crate::ui::UiSound::Select);
+                        t.show(ui, texts, index);
+                    }
+                    UiEvent::Clicked(b) if b == t.start => {
+                        tracing::info!("starting tutorials is not implemented yet");
+                    }
+                    _ => {}
+                }
+            }
+        }
         for event in events {
             let UiEvent::Clicked(id) = event else {
                 continue;
@@ -448,9 +701,25 @@ impl MainMenu {
             match button {
                 Button::Tutorials => self.select(ui, Panel::Tutorials, &mut actions),
                 Button::LoadGame => self.select(ui, Panel::LoadGame, &mut actions),
+                Button::NewGame | Button::HostServer | Button::JoinServer
+                    if self.tutorial_warning =>
+                {
+                    // The warning replaces the panel; the current panel
+                    // becomes none (§5.1–5.2).
+                    self.panel = Panel::None;
+                    let target = match button {
+                        Button::NewGame => Some(Panel::NewGame),
+                        Button::HostServer => Some(Panel::HostServer),
+                        _ => None,
+                    };
+                    actions.push(MenuAction::TutorialWarning(target));
+                }
                 Button::NewGame => self.select(ui, Panel::NewGame, &mut actions),
                 Button::HostServer => self.select(ui, Panel::HostServer, &mut actions),
-                Button::Credits => self.select(ui, Panel::Credits, &mut actions),
+                Button::Credits => {
+                    self.restart_credits(ui);
+                    self.select(ui, Panel::Credits, &mut actions);
+                }
                 Button::Settings => {
                     self.select(ui, Panel::Settings, &mut actions);
                     actions.push(MenuAction::OpenSettings(None));
@@ -472,6 +741,13 @@ impl MainMenu {
             }
         }
         actions
+    }
+
+    /// Restarts the credits from the top (`main-menu.md` §5.2).
+    fn restart_credits(&self, ui: &mut Ui) {
+        if let Some(c) = &self.credits {
+            ui.set_list_scroll(c.list, 0.0);
+        }
     }
 
     /// Draws the background and the vignette (`main-menu.md` §2), before
@@ -530,5 +806,21 @@ impl MainMenu {
                 Color::WHITE.to_f32(),
             );
         }
+    }
+}
+
+impl TutorialsPanel {
+    /// Shows a tutorial's banner, name and description and selects it.
+    fn show(&mut self, ui: &mut Ui, texts: &dyn MenuTexts, index: usize) {
+        let Some(t) = self.entries.get(index) else {
+            ui.set_enabled(self.start, false);
+            return;
+        };
+        ui.select_list_item(self.list, index);
+        ui.set_image_sprite(self.banner, t.banner.clone());
+        ui.set_text(self.header, &texts.game(&t.name_key()));
+        ui.fit_text_height(self.header);
+        ui.set_text(self.description, &texts.game(&t.description_key()));
+        ui.fit_text_height(self.description);
     }
 }

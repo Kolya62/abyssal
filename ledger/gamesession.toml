@@ -191,7 +191,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/Tutorials/TutorialPrefab.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-ui/src/screens/tutorials.rs"
+source = "reference"
+notes = "Menu list: identifiers, order, banners, overrides; running tutorials todo. (spec: docs/specs/tutorials.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameSession.cs"

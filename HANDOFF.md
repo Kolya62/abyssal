@@ -9,8 +9,8 @@ _Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done; 
 
 ## State
 
-**Phases 0 and 1 are done; phase 2 is in progress** (main menu and settings menu
-done; panels, message boxes, rich text next). What works:
+**Phases 0 and 1 are done; phase 2 is in progress** (main menu, settings menu,
+message boxes, credits and tutorials panels done). What works:
 
 ```bash
 cargo test --workspace
@@ -103,6 +103,16 @@ Phase 2 so far:
   dropdown (overlay, drawn last). `abyssal-config` gained `gameplay` and
   `controls` (key bindings, `keys.rs`), both imported from `config_player.xml`.
 - Spec `key-bindings.md` (input types, defaults, file format, key table).
+- **Message boxes** (`screens/message_box.rs`): open-link prompt (wiki; Yes
+  opens the system browser, Escape closes), tutorial warning (once, saved),
+  settings confirmations (nothing stored yet; never written into the install).
+- **Rich text** (`‖color:…‖`, `metadata`, `icon` → `?`) with per-glyph colours.
+- **XML layout loader** (`screens/xml_layout.rs`, `gui-layout.md` §11):
+  conditionals, element set, exact attribute names; remote images skipped.
+- **Credits panel** from `Content/Texts/Credits.xml` (scrolls, loops) and
+  **Tutorials panel** (`tutorials.md`: list from `Tutorials` files, banner,
+  description, completed check marks from `config_player.xml`). Starting a
+  tutorial is not implemented. `play --screenshot-frame N` waits N frames.
 - Specs: `gui-layout.md`, `main-menu.md`, `settings-menu.md` (new);
   `ui-style.md` §2.5 blending settled (non-premultiplied).
 
@@ -187,12 +197,12 @@ Phase 2 so far:
 
 ## Next steps
 
-1. Settings menu gaps (`settings-menu.md` §13): Mods page (needs a
-   `workshop-menu.md` spec), confirmation boxes (needs message boxes), apply
-   flash, layout conversion of default letter keys (`key-bindings.md` §4).
-2. Rest of phase 2: rich text in text blocks (`texts.md` §4), the XML
-   component loader (`gui-layout.md` §11) for credits, message boxes (tutorial
-   warning, open-link prompt), cursor sprites, tutorials panel.
+1. Rest of phase 2: New Game / Load Game / Host Server panels need specs of
+   the campaign setup, the save list and server settings (pointers in
+   `main-menu.md` §5.8–5.9); Mods tab (`workshop-menu.md` spec); cursor
+   sprites; icon font; UI sounds once audio exists.
+2. Settings menu gaps (`settings-menu.md` §13) and layout conversion of default
+   letter keys (`key-bindings.md` §4).
 3. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
    original server under Wine, CoreCLR hosting, Farseer-style physics step.
 

@@ -15,8 +15,13 @@ use abyssal_config::Settings;
 use abyssal_font::FontDef;
 use abyssal_l10n::fluent::Localizer;
 use abyssal_l10n::{TextFile, TextStore};
-use abyssal_ui::screens::main_menu::{MainMenu, MenuAction, MenuTexts, Panel};
-use abyssal_ui::screens::settings_menu::{SettingsAction, SettingsContext, SettingsMenu, Tab};
+use abyssal_ui::screens::main_menu::{MainMenu, MenuAction, MenuData, MenuTexts, Panel};
+use abyssal_ui::screens::message_box::MessageBox;
+use abyssal_ui::screens::settings_menu::{
+    Confirm, SettingsAction, SettingsContext, SettingsMenu, Tab,
+};
+use abyssal_ui::screens::tutorials::TutorialInfo;
+use abyssal_ui::screens::xml_layout::XmlContext;
 use abyssal_ui::{InputEvent, StyleRegistry, Ui, UiDrawList, UiResources};
 use crossbeam_channel::{Receiver, TryRecvError};
 use winit::event_loop::EventLoopProxy;
@@ -59,6 +64,17 @@ impl MenuTexts for Texts {
     }
 }
 
+/// Why a message box is open.
+#[derive(Debug, Clone, PartialEq)]
+enum Purpose {
+    /// Yes / No: open this URL in the system browser (`main-menu.md` §5.11).
+    OpenLink(String),
+    /// Skip tutorials / play tutorials (`main-menu.md` §5.4).
+    TutorialWarning(Option<Panel>),
+    /// Yes / No or Ok / Cancel of a settings action.
+    Confirm(Confirm),
+}
+
 /// The client's screens and the data to rebuild them.
 struct Client {
     settings: Settings,
@@ -68,10 +84,14 @@ struct Client {
     fonts: Arc<HashMap<&'static str, FontDef>>,
     install_root: Arc<Path>,
     text_files: Vec<TextFile>,
+    tutorials: Vec<TutorialInfo>,
+    credits: Option<abyssal_xml::Element>,
     texts: Texts,
     ui: Ui,
     menu: MainMenu,
     settings_menu: Option<SettingsMenu>,
+    /// Open message boxes, oldest first; only the first is shown.
+    boxes: Vec<(MessageBox, Purpose)>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -101,14 +121,39 @@ impl Client {
         }
     }
 
-    fn build_menu(ui: &mut Ui, texts: &Texts) -> MainMenu {
+    fn build_menu(
+        ui: &mut Ui,
+        texts: &Texts,
+        settings: &Settings,
+        tutorials: &[TutorialInfo],
+        credits: Option<&abyssal_xml::Element>,
+        install_root: &Path,
+    ) -> MainMenu {
         ui.clear();
-        MainMenu::build(
+        let resolver = abyssal_platform::CaseInsensitiveResolver::new();
+        let resolve = |p: &str| resolver.resolve(&install_root.join(p)).map(|r| r.path);
+        let v = &abyssal_core::version::SUPPORTED_GAME_VERSIONS[0];
+        let language = ui.resources().language.clone();
+        let data = MenuData {
+            tutorials,
+            completed: &settings.gameplay.completed_tutorials,
+            credits,
+            xml: XmlContext {
+                language: &language,
+                game_version: [v.major, v.minor, v.build, v.revision],
+                dismissed: &[],
+                resolve: &resolve,
+            },
+        };
+        let mut menu = MainMenu::build(
             ui,
             texts,
             abyssal_core::ENGINE_VERSION,
-            &abyssal_core::version::SUPPORTED_GAME_VERSIONS[0].to_string(),
-        )
+            &v.to_string(),
+            &data,
+        );
+        menu.tutorial_warning = settings.gameplay.tutorial_skip_warning;
+        menu
     }
 
     /// Rebuilds every screen, keeping the open panel and settings tab
@@ -118,12 +163,23 @@ impl Client {
         self.texts = texts;
         self.ui = Ui::new(self.resources(language), size)?;
         let panel = self.menu.panel();
-        self.menu = Self::build_menu(&mut self.ui, &self.texts);
+        self.menu = Self::build_menu(
+            &mut self.ui,
+            &self.texts,
+            &self.settings,
+            &self.tutorials,
+            self.credits.as_ref(),
+            &self.install_root,
+        );
+        let purposes: Vec<Purpose> = self.boxes.drain(..).map(|(_, p)| p).collect();
         self.settings_menu = None;
         let mut ignored = Vec::new();
         self.menu.select(&mut self.ui, panel, &mut ignored);
         if panel == Panel::Settings {
             self.open_settings(tab.unwrap_or(Tab::Graphics));
+        }
+        for purpose in purposes {
+            self.show_box(purpose);
         }
         Ok(())
     }
@@ -151,6 +207,103 @@ impl Client {
             true,
             tab,
         ));
+    }
+
+    /// Opens a message box for `purpose` (`gui-layout.md` §10.10).
+    fn show_box(&mut self, purpose: Purpose) {
+        let t = &self.texts;
+        let (header, body, buttons, min) = match &purpose {
+            Purpose::OpenLink(url) => {
+                let mut body = t.game("openlinkinbrowserprompt").replace("[link]", url);
+                if url.contains("wiki") {
+                    body.push_str("\n\n");
+                    body.push_str(&t.game("wikinotice"));
+                }
+                (String::new(), body, vec![t.game("Yes"), t.game("No")], None)
+            }
+            Purpose::TutorialWarning(_) => (
+                String::new(),
+                t.game("tutorialskipwarning"),
+                vec![
+                    t.game("tutorialwarningskiptutorials"),
+                    t.game("tutorialwarningplaytutorials"),
+                ],
+                None,
+            ),
+            Purpose::Confirm(Confirm::ResetHints) => (
+                t.game("ResetInGameHints"),
+                t.game("ResetInGameHintsTooltip"),
+                vec![t.game("Yes"), t.game("No")],
+                None,
+            ),
+            Purpose::Confirm(Confirm::ClearServerFilters) => (
+                t.game("clearserverlistfilters"),
+                t.game("clearserverlistfiltersconfirmation"),
+                vec![t.game("Ok"), t.game("Cancel")],
+                Some([300, 175]),
+            ),
+        };
+        let mb = MessageBox::build(&mut self.ui, &header, &body, &buttons, min);
+        mb.set_visible(&mut self.ui, self.boxes.is_empty());
+        self.boxes.push((mb, purpose));
+    }
+
+    /// Handles a click on the shown message box.
+    fn update_boxes(&mut self, events: &[abyssal_ui::UiEvent]) {
+        let Some((mb, purpose)) = self.boxes.first() else {
+            return;
+        };
+        let Some(button) = mb.clicked(events) else {
+            return;
+        };
+        let purpose = purpose.clone();
+        let (mb, _) = self.boxes.remove(0);
+        mb.close(&mut self.ui);
+        if let Some((next, _)) = self.boxes.first() {
+            next.set_visible(&mut self.ui, true);
+        }
+        match purpose {
+            Purpose::OpenLink(url) if button == 0 => {
+                if let Err(e) = open::that_detached(&url) {
+                    tracing::warn!("cannot open {url}: {e}");
+                }
+            }
+            Purpose::OpenLink(_) => {}
+            Purpose::TutorialWarning(target) => {
+                // Either answer turns the warning off for good (§5.4).
+                self.settings.gameplay.tutorial_skip_warning = false;
+                self.menu.tutorial_warning = false;
+                if let Err(e) = self.settings.save(&self.settings_path) {
+                    tracing::error!("{e}");
+                }
+                let panel = if button == 0 {
+                    target
+                } else {
+                    Some(Panel::Tutorials)
+                };
+                if let Some(panel) = panel {
+                    let mut ignored = Vec::new();
+                    self.menu.select(&mut self.ui, panel, &mut ignored);
+                }
+            }
+            Purpose::Confirm(c) if button == 0 => {
+                // abyssal keeps neither ignored hints nor a server filter
+                // yet; never written into the install (AGENTS.md §5).
+                tracing::info!("{c:?}: nothing stored yet");
+            }
+            Purpose::Confirm(_) => {}
+        }
+    }
+
+    /// Escape closes an open-link prompt (`main-menu.md` §9).
+    fn escape(&mut self) {
+        if matches!(self.boxes.first(), Some((_, Purpose::OpenLink(_)))) {
+            let (mb, _) = self.boxes.remove(0);
+            mb.close(&mut self.ui);
+            if let Some((next, _)) = self.boxes.first() {
+                next.set_visible(&mut self.ui, true);
+            }
+        }
     }
 
     fn close_settings(&mut self) {
@@ -215,7 +368,14 @@ pub fn run(
             text_scale: g.text_scale,
         };
         let mut ui = Ui::new(resources, setup.size)?;
-        let menu = Client::build_menu(&mut ui, &texts);
+        let menu = Client::build_menu(
+            &mut ui,
+            &texts,
+            &setup.settings,
+            &content.tutorials,
+            content.credits.as_ref(),
+            &install_root,
+        );
         let mut client = Client {
             settings: setup.settings,
             settings_path: setup.settings_path,
@@ -224,10 +384,13 @@ pub fn run(
             fonts,
             install_root,
             text_files: content.text_files,
+            tutorials: content.tutorials,
+            credits: content.credits,
             texts,
             ui,
             menu,
             settings_menu: None,
+            boxes: Vec::new(),
             proxy: proxy.clone(),
         };
         let mut next = Instant::now();
@@ -244,6 +407,14 @@ pub fn run(
                     }
                     Ok(InputEvent::Barrier) => break,
                     Ok(event) => {
+                        if let InputEvent::Key {
+                            key: abyssal_ui::Key::Escape,
+                            pressed: true,
+                            ..
+                        } = &event
+                        {
+                            client.escape();
+                        }
                         if let Some(m) = client.settings_menu.as_mut() {
                             m.input(&mut client.ui, &event, &client.texts);
                         }
@@ -257,11 +428,16 @@ pub fn run(
             let dt = now.duration_since(last).as_secs_f32();
             last = now;
             let events = client.ui.update(dt);
-            for action in client.menu.update(&mut client.ui, &events, dt) {
+            client.update_boxes(&events);
+            for action in client
+                .menu
+                .update(&mut client.ui, &events, dt, &client.texts)
+            {
                 match action {
                     MenuAction::Quit => return Ok(()),
-                    MenuAction::OpenLink(url) => {
-                        tracing::info!("open link {url}: not implemented yet");
+                    MenuAction::OpenLink(url) => client.show_box(Purpose::OpenLink(url)),
+                    MenuAction::TutorialWarning(target) => {
+                        client.show_box(Purpose::TutorialWarning(target));
                     }
                     MenuAction::OpenSettings(tab) => {
                         client.open_settings(tab.and_then(Tab::from_id).unwrap_or(Tab::Graphics));
@@ -283,6 +459,7 @@ pub fn run(
                             .select(&mut client.ui, Panel::None, &mut ignored);
                     }
                     SettingsAction::Apply(settings) => client.apply(*settings)?,
+                    SettingsAction::Confirm(c) => client.show_box(Purpose::Confirm(c)),
                 }
             }
             // Sounds are played once the audio engine exists.

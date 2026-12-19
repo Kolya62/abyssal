@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_font::{StyleFile, collect_fonts};
-use abyssal_ui::screens::main_menu::{MainMenu, MenuTexts, Panel};
+use abyssal_ui::screens::main_menu::{MainMenu, MenuData, MenuTexts, Panel};
 use abyssal_ui::screens::settings_menu::{SettingsContext, SettingsMenu, Tab};
+use abyssal_ui::screens::xml_layout::XmlContext;
 use abyssal_ui::{StyleRegistry, StyleSource, Ui, UiResources};
 use abyssal_xml::Document;
 
@@ -58,9 +59,21 @@ fn geometry_matches_the_spec_tables() {
         inventory_scale: 1.0,
         text_scale: 1.0,
     };
+    let none = |_: &str| None;
+    let data = MenuData {
+        tutorials: &[],
+        completed: &[],
+        credits: None,
+        xml: XmlContext {
+            language: "English",
+            game_version: [1, 15, 40, 0],
+            dismissed: &[],
+            resolve: &none,
+        },
+    };
     for (screen, settings_w, right) in [((1920, 1080), 1152, 1824), ((1280, 720), 768, 1216)] {
         let mut ui = Ui::new(resources.clone(), screen).expect("ui");
-        let mut menu = MainMenu::build(&mut ui, &Keys, "0", "0");
+        let mut menu = MainMenu::build(&mut ui, &Keys, "0", "0", &data);
         let mut actions = Vec::new();
         menu.select(&mut ui, Panel::Settings, &mut actions);
         ui.update(0.0);
@@ -70,7 +83,7 @@ fn geometry_matches_the_spec_tables() {
         assert_eq!(frame.center()[1], screen.1 as i32 / 2, "{screen:?} centred");
     }
     let mut ui = Ui::new(resources, (1920, 1080)).expect("ui");
-    let menu = MainMenu::build(&mut ui, &Keys, "0", "0");
+    let menu = MainMenu::build(&mut ui, &Keys, "0", "0", &data);
     ui.update(0.0);
     let column = ui.rect(menu.column());
     assert_eq!(column, abyssal_ui::Rect::new(50, 81, 576, 918));

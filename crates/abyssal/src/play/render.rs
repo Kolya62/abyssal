@@ -39,6 +39,8 @@ pub struct RenderSetup {
     pub frame_limit: u32,
     /// Save the first complete frames to this PNG and quit.
     pub screenshot: Option<PathBuf>,
+    /// Frames drawn before the screenshot.
+    pub screenshot_frame: u32,
 }
 
 /// Runs until the main thread drops its sender. Reports errors and the
@@ -136,7 +138,11 @@ fn render_loop(
             drawn += 1;
         }
         // Some frames first, so textures are uploaded and scripted input ran.
-        if let Some(path) = setup.screenshot.as_ref().filter(|_| drawn == 20) {
+        if let Some(path) = setup
+            .screenshot
+            .as_ref()
+            .filter(|_| drawn == setup.screenshot_frame)
+        {
             let rgba = abyssal_render::read_rgba(&gpu, &frame.texture)?;
             image::save_buffer(path, &rgba, width, height, image::ExtendedColorType::Rgba8)?;
             tracing::info!("screenshot saved to {}", path.display());

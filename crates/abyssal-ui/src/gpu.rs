@@ -147,6 +147,7 @@ impl UiRenderer {
                     color,
                     scale,
                     align,
+                    colors,
                 } => {
                     let item = TextItem {
                         font: Arc::as_ref(font),
@@ -155,6 +156,7 @@ impl UiRenderer {
                         color: *color,
                         scale: *scale,
                         align: *align,
+                        glyph_colors: colors.as_deref(),
                     };
                     if let Err(e) = self.text.draw(gpu, &mut self.sprites, &mut batch, &item) {
                         tracing::warn!("text: {e}");

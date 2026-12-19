@@ -4,4 +4,7 @@
 //! The game's screens.
 
 pub mod main_menu;
+pub mod message_box;
 pub mod settings_menu;
+pub mod tutorials;
+pub mod xml_layout;

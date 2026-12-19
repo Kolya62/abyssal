@@ -48,6 +48,8 @@ pub enum DrawCmd {
         scale: f32,
         /// Per-line alignment around `origin`.
         align: LineAlign,
+        /// Colour per glyph (rich text), else `color` for all.
+        colors: Option<Arc<[[f32; 4]]>>,
     },
     /// Clip everything after this to a rectangle in pixels (`None`: no clip).
     Clip(Option<[f32; 4]>),
@@ -115,6 +117,7 @@ impl UiDrawList {
             color,
             scale: 1.0,
             align: LineAlign::Left,
+            colors: None,
         });
     }
 

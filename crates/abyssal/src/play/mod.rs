@@ -40,6 +40,10 @@ pub struct Content {
     /// Text files of all enabled packages (rebuilt into a store per
     /// language).
     pub text_files: Vec<TextFile>,
+    /// Tutorials in list order.
+    pub tutorials: Vec<abyssal_ui::screens::tutorials::TutorialInfo>,
+    /// Root element of `Content/Texts/Credits.xml`.
+    pub credits: Option<abyssal_xml::Element>,
 }
 
 /// Scripted input for screenshot tests.
@@ -49,6 +53,8 @@ pub struct TestInput {
     pub click: Vec<[f32; 2]>,
     /// Final pointer position.
     pub hover: Option<[f32; 2]>,
+    /// Frames drawn before the screenshot.
+    pub screenshot_frame: u32,
 }
 
 /// Runs the game window until it is closed.
@@ -99,6 +105,7 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
 
     let mut style_docs: Vec<(usize, &ContentPackage, &Document)> = Vec::new();
     let mut text_files = Vec::new();
+    let mut tutorial_docs: Vec<(&ContentPackage, &Document)> = Vec::new();
     for report in &loaded {
         let owner = &selected[report.package];
         for (entry, result) in &report.files {
@@ -108,6 +115,8 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
                 style_docs.push((report.package, owner, doc));
             } else if entry.kind.eq_ignore_ascii_case("text") {
                 text_files.push(TextFile::from_element(&doc.root));
+            } else if entry.kind.eq_ignore_ascii_case("tutorials") {
+                tutorial_docs.push((owner, doc));
             }
         }
     }
@@ -151,11 +160,31 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
     let styles = StyleRegistry::build(&sources);
     tracing::info!("{} UI styles", styles.len());
 
+    // Highest priority first, as the packages are ordered.
+    let tutorial_files = tutorial_docs
+        .iter()
+        .filter_map(|(owner, doc)| {
+            let resolve = resolve_for(owner);
+            abyssal_ui::screens::tutorials::parse_file(&doc.root, &resolve)
+                .map_err(|e| tracing::error!("{}: {e}", owner.name))
+                .ok()
+        })
+        .collect();
+    let tutorials = abyssal_ui::screens::tutorials::combine(tutorial_files);
+    // The credits file has a fixed path in the install (main-menu.md §5.7).
+    let credits = resolver
+        .resolve(&install.root.join("Content/Texts/Credits.xml"))
+        .and_then(|r| std::fs::read(r.path).ok())
+        .and_then(|bytes| Document::parse_bytes(&bytes).ok())
+        .map(|doc| doc.root);
+
     Ok(Content {
         install_root: install.root.clone(),
         fonts,
         styles,
         text_files,
+        tutorials,
+        credits,
     })
 }
 
@@ -271,6 +300,7 @@ impl App {
             vsync: g.vsync,
             frame_limit,
             screenshot: self.screenshot.clone(),
+            screenshot_frame: self.script.screenshot_frame.max(1),
         };
         let proxy = self.proxy.clone();
         let render = std::thread::Builder::new()
