@@ -40,15 +40,17 @@ pub struct ContentFileEntry {
     pub line: u32,
 }
 
-/// Load order constraint of a dependency (`order` attribute).
+/// Load order constraint of a dependency (`order` attribute), describing
+/// where the **declaring** package goes relative to the package its
+/// dependency resolves to (`docs/specs/content-packages.md` §1.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DependencyOrder {
     /// No constraint.
     #[default]
     None,
-    /// The dependency goes below the declaring package.
+    /// The declaring package goes below the dependency.
     Below,
-    /// The dependency goes above the declaring package.
+    /// The declaring package goes above the dependency (it overrides it).
     Above,
 }
 
@@ -213,7 +215,7 @@ impl ContentPackage {
         for child in &root.children {
             // Exact, case-sensitive names, as in the original.
             match child.name.as_str() {
-                "Dependency" => dependencies.push(parse_dependency(child)),
+                "Dependency" => dependencies.push(parse_dependency(child, &mut fatal_errors)),
                 "FileGroup" => {
                     let group = file_groups.len();
                     let mut conditionals = Vec::new();
@@ -357,17 +359,32 @@ fn bool_attr(element: &Element, name: &str, default: bool, errors: &mut Vec<Stri
     }
 }
 
-fn parse_dependency(element: &Element) -> Dependency {
+fn parse_dependency(element: &Element, errors: &mut Vec<String>) -> Dependency {
     let list = |name: &str| -> Vec<String> {
         element
             .attr(name)
             .map(|v| values::identifier_list(v).map(str::to_owned).collect())
             .unwrap_or_default()
     };
+    // Enum name in any case, or 0/1/2; any other text is an error (fatal for
+    // the package) and means no constraint.
     let order = match element.attr("order").map(str::trim) {
+        None | Some("") => DependencyOrder::None,
+        Some(o) if o.eq_ignore_ascii_case("none") => DependencyOrder::None,
         Some(o) if o.eq_ignore_ascii_case("below") => DependencyOrder::Below,
         Some(o) if o.eq_ignore_ascii_case("above") => DependencyOrder::Above,
-        _ => DependencyOrder::None,
+        Some(o) => match o.parse::<i64>() {
+            Ok(1) => DependencyOrder::Below,
+            Ok(2) => DependencyOrder::Above,
+            Ok(_) => DependencyOrder::None,
+            Err(_) => {
+                errors.push(format!(
+                    "line {}: invalid dependency order {o:?}",
+                    element.line
+                ));
+                DependencyOrder::None
+            }
+        },
     };
     Dependency {
         identifier: element.attr("identifier").unwrap_or("").trim().to_owned(),

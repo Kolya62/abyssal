@@ -1,58 +1,76 @@
+# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
 # Languages abyssal's own strings must be translated into: the UI languages of
 # the original (1.15.40.0), i.e. the text languages its Vanilla package loads.
-# (A Finnish text file ships but is not referenced by Vanilla.xml.) `original` is the identifier used
-# in the original's text files (`<infotexts language="…">`).
+# (A Finnish text file ships but is not referenced by Vanilla.xml.)
+# `original` is the identifier used in the original's text files
+# (`<infotexts language="…">`).
+# `native` is the language's name in itself (shown in pickers).
 # English (`en`) is the source language.
 
 [[language]]
 code = "en"
 original = "English"
+native = "English"
 
 [[language]]
 code = "ru"
 original = "Russian"
+native = "Русский"
 
 [[language]]
 code = "de"
 original = "German"
+native = "Deutsch"
 
 [[language]]
 code = "fr"
 original = "French"
+native = "Français"
 
 [[language]]
 code = "pl"
 original = "Polish"
+native = "Polski"
 
 [[language]]
 code = "tr"
 original = "Turkish"
+native = "Türkçe"
 
 [[language]]
 code = "ja"
 original = "Japanese"
+native = "日本語"
 
 [[language]]
 code = "ko"
 original = "Korean"
+native = "한국어"
 
 [[language]]
 code = "zh-Hans"
 original = "Simplified Chinese"
+native = "中文(简体)"
 
 [[language]]
 code = "zh-Hant"
 original = "Traditional Chinese"
+native = "中文(繁體)"
 
 [[language]]
 code = "pt-BR"
 original = "Brazilian Portuguese"
+native = "Português brasileiro"
 
 [[language]]
 code = "es-ES"
 original = "Castilian Spanish"
+native = "Castellano"
 
 [[language]]
 code = "es-419"
 original = "Latinamerican Spanish"
+native = "Español latinoamericano"
 

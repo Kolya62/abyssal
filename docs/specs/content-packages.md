@@ -19,19 +19,24 @@ Path abbreviations used below:
 - `S/ContentManagement/ContentPath.cs`
 - `S/ContentManagement/ContentFile/*.cs` (every file type, incl. `ContentFile.cs`, `GenericPrefabFile.cs`, `HashlessFile.cs`, `DynamicallyLoadedFile.cs`, `ServerExecutableFile.cs`, `SubmarineFile.cs`, `TextFile.cs`)
 - `S/Prefabs/PrefabCollection.cs`, `S/Prefabs/PrefabSelector.cs`, `S/Prefabs/IImplementsVariants.cs`
-- `S/Serialization/XMLExtensions.cs` (`VariantOf`, `IsOverride`, `TryLoadXml`)
-- `S/Utils/ToolBox.cs` (`CorrectFilenameCase`, `CleanUpPath`, `CleanUpPathCrossPlatform`)
+- `S/Serialization/XMLExtensions.cs` (`VariantOf`, `IsOverride`, `TryLoadXml`, `GetAttributeEnum`, `ParseEnumValue`)
+- `S/Utils/ToolBox.cs` (`CorrectFilenameCase`, `CleanUpPath`, `CleanUpPathCrossPlatform`, `TryTopologicalSort`)
+- `S/Serialization/StructSerialization.cs` (how `config` attributes such as `autoordermodlist` are read and written)
+- `C/Steam/WorkshopMenu/Mutable/MutableWorkshopMenu.cs` (`ApplyButtonPressed`, `Apply`)
+- `C/Steam/WorkshopMenu/Mutable/InstalledTab.cs` ("Auto Order" tick box)
+- `C/Steam/WorkshopMenu/UiUtil.cs` (`CreateModErrorInfo`: order warnings)
+- `C/Settings/SettingsMenu.cs` (apply button → mod menu apply)
 - `S/Utils/SaveUtil.cs` (`DefaultSaveFolder`)
 - `S/Utils/SafeIO.cs` (thin `File`/`Directory` wrappers)
 - `S/Utils/SerializableDateTime.cs`
-- `S/Settings/GameSettings.cs` (`SaveCurrentConfig`, `PlayerConfigPath`)
+- `S/Settings/GameSettings.cs` (`SaveCurrentConfig`, `PlayerConfigPath`, `AutoOrderModList` and its default)
 - `S/StatusEffects/PropertyConditional.cs` (operator words used by file-group conditionals)
 - `S/Steam/Workshop.cs` (workshop install rewrites `filelist.xml`)
 - `S/DebugConsole.cs` (`ErrorCatcher`)
 - `C/Sprite/Sprite.cs` (texture path case check)
 - `C/ContentManagement/ContentPackage/ModProject.cs` (how the game writes `filelist.xml`)
 - `L/Utils/Identifier.cs`
-- Install data: `Content/ContentPackages/Vanilla.xml`, `DLC/Home & Harbor/filelist.xml`, `config_player.xml`
+- Install data: `Content/ContentPackages/Vanilla.xml`, `DLC/Home & Harbor/filelist.xml`, `config_player.xml`, `Content/Texts/English/EnglishDLCCompanionUpdateFinal.xml` (`workshop.autoorder*`, `workshop.orderabove.tip`, `workshop.orderbelow.tip`)
 
 ## 1. Package file
 
@@ -115,10 +120,184 @@ A dependency is satisfied by a package if its DLC app id is listed, or any liste
 matches the package's name/alt names, or its UGC id string equals one of `ids`.
 Dependencies are resolved against the list of packages being enabled.
 
-`order` is used only when the "auto order mod list" setting is on (default on): the
-enabled regular list is topologically re-sorted so that `Above` puts the *dependency*
-above the declaring package (dependency has higher priority) and `Below` puts it below.
-A cycle → console error, the list is left as it was.
+`order` only matters for automatic mod ordering (§1.4.1).
+
+#### 1.4.1 Automatic mod ordering
+
+Terms: the *list* is the ordered list of enabled regular packages; position 0 is the
+**top** (highest priority, written first in `config_player.xml`, index 1 in §5.1). "X
+above Y" means X has a smaller position than Y.
+
+**Meaning of `order`** (read from the declaring package P, about the package Q its
+dependency resolves to):
+
+| `order` | Wanted result | Edge added (see below) |
+|---|---|---|
+| `Above` | **P above Q** (P overrides Q) | Q must come after P |
+| `Below` | **P below Q** | P must come after Q |
+| `None` | no constraint | none |
+
+So `order` describes where the *declaring* package goes. This is what the code does and
+what the mod-list tooltips say ("needs to be placed above/below [PackageName]"). The
+original's own doc comment on the enum describes it the other way round; the comment is
+wrong, follow the behaviour above.
+
+The value is parsed case-insensitively as an enum name; a plain integer is also
+accepted (`0` None, `1` Below, `2` Above; any other integer gives no constraint). Any
+other text is a console error while reading the package file (so a fatal load error,
+§6.1) and the value becomes `None`.
+
+**Setting.** `autoordermodlist` attribute on the root `config` element of
+`config_player.xml` (attribute name = field name lower-cased; read case-insensitively;
+parsed as a .NET bool, i.e. `true`/`false` in any case; anything unparsable or missing →
+default). Default **`true`** (also when the file does not exist). The original writes it
+on every config save. It is shared code, so it exists on dedicated servers too.
+
+**When sorting happens.** Only in these two places, and only if the setting is `true`
+at that moment:
+
+1. **Startup**, while the enabled packages are being loaded from `config_player.xml`
+   (§3.3), client and dedicated server. Order of steps: build the regular list from the
+   config entries (dropping unknown ones and, on Steam release builds, uninstalled DLC);
+   enable the core package; **sort the regular list**; then the usual enabling (warning
+   prompts on the client, refusing packages with fatal errors or missing non-optional
+   dependencies, loading). So the sort sees packages that are refused right after it;
+   removing them afterwards keeps the relative order of the rest.
+2. **Applying the mod list in the client's mod menu** ("Installed mods" tab). The
+   settings menu's apply button calls the mod menu's apply only when that tab is the
+   one open. After the plugin-unload prompt and the "files that need a warning" prompt
+   (if any) are accepted, the list as shown in the UI's "enabled" column is sorted and
+   passed to the normal enabling step; the UI is then rebuilt from the result, so the
+   user sees the new order. The sort runs even if the user changed nothing (enabling
+   an unchanged list is a no-op). If a prompt is cancelled, nothing is sorted or applied.
+
+Nothing else sorts: ticking the "Auto Order" box in the mod menu only stores the setting
+(and saves the config); it does **not** reorder anything until the next apply or
+startup. Enabling a single package programmatically (sub editor, character editor:
+appended at the bottom), reloading or updating a package (keeps its slot), disabling
+packages, joining a server (the server's list and order are used as-is), going back to
+the backed-up list after leaving a server, and loading a save never sort.
+
+The sorted order is not written to `config_player.xml` by the sort itself; it gets there
+the next time the config is saved (the mod menu saves it after apply). At startup the
+file may therefore keep the old order; it is simply re-sorted on the next start.
+UNVERIFIED whether some startup path saves the config anyway (check by starting the game
+with an unsorted list and comparing the file before and after).
+
+**Who takes part.** Exactly the packages in the list being sorted: enabled (or
+about-to-be-enabled) regular packages, including DLC packages, local and workshop mods,
+including ones with load errors or missing dependencies. Disabled/installed-only
+packages and the core package are never in the list, so they are not moved and never
+produce constraints.
+
+**Step 1: constraints (edges).** An edge "X before Y" means X must end up above Y.
+Edges form a set: adding the same pair twice has no effect.
+
+1. Go through the list top to bottom. For each package P, go through its `Dependency`
+   entries in file order.
+2. Resolve the dependency against **the list being sorted, in its current order**: the
+   first package in the list that the dependency matches (§1.4 matching: DLC app id in
+   `steamappids`, or any of `names` equals the package name or an alt name, or a UGC id
+   in `ids`). Only that first match is used, even if more than one package matches.
+3. No match (missing, disabled, not installed, or the core package) → the dependency is
+   ignored for ordering. No message. Whether it is optional makes no difference here;
+   a missing non-optional dependency is reported later by the enabling step (§6.2).
+4. Match Q found: `Above` → edge "P before Q"; `Below` → edge "Q before P"; `None` →
+   nothing. Optional dependencies that are present give edges like any other.
+5. The match may be P itself (e.g. a dependency lists one of P's own names). That gives
+   the edge "P before P", which counts as a cycle (Step 3).
+
+Two packages that agree (A says `Above` B, B says `Below` A) give the same single edge.
+
+**Step 2: stable topological sort.** Let *pos(X)* be X's position in the input list.
+
+1. A package is *ready* when every package that has an edge to it ("X before it") is
+   already placed. Packages with no incoming edges are ready from the start.
+2. Repeat: among all ready, not yet placed packages, take the one with the **smallest
+   pos** and append it to the output. Placing it may make other packages ready.
+3. Stop when no package is ready.
+
+Ties are therefore always broken by input position, nothing else (no names, no ids).
+The result is the unique "earliest-input-first" topological order. Properties that
+follow:
+
+- If the input already satisfies every edge, the output is identical to the input.
+- Constraints are satisfied by **holding packages back**, never by pulling the other
+  package up: a package that must come after something waits until that is placed and
+  is then placed as soon as it is the smallest-pos ready package. If X was above Y in the
+  input but ends up below it, X was still waiting for some predecessor (not necessarily
+  Y) when Y was placed. So unrelated packages that were below a held-back package can
+  move up past it (E2, E3), and packages can move up when the ones above them are held
+  back (A in E5).
+- When several packages become ready at once (e.g. they all wait for the same package),
+  they come out in their input order.
+
+**Step 3: cycles.** If at the end not every package has been placed, the edges contain
+a cycle (including a self-edge). Then:
+
+- One console error is reported, saying the mod list could not be rearranged because
+  of a cyclic dependency, typically two packages each demanding to be above the other.
+  The message does not name the packages involved (abyssal may name them).
+- The list is left **exactly as it was** — also the parts that are not in the cycle.
+- Enabling carries on with the unsorted list (the callers ignore the failure).
+
+Otherwise the input list is replaced by the output, and that is the order that gets
+enabled.
+
+**Duplicates.** The sort assumes each package appears once. If the same package object
+appears twice (possible from a config with a repeated entry), a copy with no incoming
+edges is output twice, while one with incoming edges is output once; the enabling step
+then rejects any list with duplicates as an invalid operation. abyssal should drop
+repeated entries (keep the first) when reading the config, before sorting. UNVERIFIED
+what the original does at startup with a repeated config entry (likely an unhandled
+error); check with a config listing one mod twice.
+
+**UI warning (client, independent of the setting).** In the mod menu, a package's name is
+drawn yellow with a tooltip line for each dependency that is present and resolves (first
+match, against the currently enabled regular list) to a package that breaks the
+constraint: `Above` and the dependency is above the package → "needs to be placed above
+[name]"; `Below` and the dependency is below the package → "needs to be placed below
+[name]" (text ids `workshop.orderabove.tip`, `workshop.orderbelow.tip`). This is how
+the user sees leftover violations after a cycle or with auto order off.
+
+**Worked examples.** Notation: input list top → bottom; `A: Above B` means package A
+declares a dependency matching B with `order="Above"`. Every package name is also its
+`name`; all named packages are enabled regular packages unless said otherwise.
+
+| # | Input | Declarations | Output |
+|---|---|---|---|
+| E1 | A, B, C | none | A, B, C (unchanged) |
+| E2 | A, B, C | C: Above A | B, C, A |
+| E3 | A, B, C | A: Below C | B, C, A |
+| E4 | A, B, C | A: Above C; C: Below A (same edge) | A, B, C (already satisfied) |
+| E5 (chain) | C, B, A, D | B: Below A; C: Below B | A, B, C, D |
+| E6 (tie) | D, C, B, A | A: Above B, Above C, Above D | A, D, C, B |
+| E7 (tie) | X, P, Y, Q, B | P: Below B; Q: Below B | X, Y, B, P, Q |
+| E8 (mix) | Base, Patch, Lib, Other | Patch: Above Base, Below Lib | Lib, Patch, Base, Other |
+| E9 (missing) | A, B | A: Above Z (non-optional, Z not enabled); A: Below B | B, A — then A is refused at enabling (missing Z), final enabled list: B |
+| E10 (optional) | Addon, Other, Lib | Addon: Below Lib (`isoptional="true"`); Other: Below Absent (`isoptional="true"`, not enabled) | Other, Lib, Addon |
+| E11 (cycle) | A, B, C, D | A: Above B; B: Above C; C: Above A; D: Above E (E not enabled) | A, B, C, D (unchanged) + one console error |
+| E12 (2-cycle) | X, A, B | A: Below B; B: Below A | X, A, B (unchanged) + console error |
+| E13 (self) | A, B | A: Below A (dependency names A itself) | A, B (unchanged) + console error |
+| E14 (first match) | M, F2, F1 | M: Below, `names="F1,F2"` (both enabled) | F2, M, F1 (only F2, the first match in the list, constrains M) |
+| E15 (independent groups) | A, B, C, D, E | E: Below A; B: Below D | A, C, D, B, E |
+| E16 (DLC by app id) | DLC, M | M: Above, `steamappids="X"`; DLC package has `steamappid="X"` | M, DLC |
+| E17 (`None`) | A, B | A: `order="None"` (or no `order`) on B | A, B |
+| E18 (setting off) | any of the above | — | input unchanged, no error even for cycles |
+
+Step-by-step for E8: edges "Patch before Base" and "Lib before Patch". Ready at start:
+Lib (pos 2), Other (pos 3). Place Lib → Patch ready; ready = Patch (1), Other (3).
+Place Patch → Base ready; ready = Base (0), Other (3). Place Base, then Other.
+
+**Test plan.** Unit-test the pure function (list of packages with resolved
+declarations → new list or "cycle") with E1–E17; one test that the edge resolution uses
+the first match in the current list order (E14); one config test that
+`autoordermodlist` missing/`True`/`false`/garbage gives true/true/false/true; one
+integration test that startup with the setting on enables the sorted order and that a
+cycle leaves the config order. Parity check (UNVERIFIED until done): put E8 and E11 as
+real `filelist.xml` mods in `LocalMods`, list them in `config_player.xml`, start the
+original with the mod menu open and press apply, and compare the resulting order and
+console output.
 
 ### 1.5 `FileGroup` and `Conditional`
 

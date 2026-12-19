@@ -7,6 +7,7 @@
 //! developer tools are subcommands. Only `check-install` exists so far.
 
 mod check_install;
+mod play;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -20,9 +21,14 @@ use clap::{Parser, Subcommand};
     about = "Barotrauma engine reimplementation (requires the original game)"
 )]
 struct Cli {
-    /// Game install folder (otherwise ABYSSAL_GAME_DIR, then Steam libraries).
+    /// Game install folder (otherwise the launcher setting, ABYSSAL_GAME_DIR,
+    /// then Steam libraries).
     #[arg(long, global = true, value_name = "DIR")]
     game_dir: Option<PathBuf>,
+
+    /// Settings file (default: the platform config folder).
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -30,6 +36,22 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Open the launcher (the default).
+    Launcher {
+        /// Save a frame of a tab to this PNG file and quit.
+        #[arg(long, value_name = "FILE")]
+        screenshot: Option<PathBuf>,
+        /// Tab for --screenshot: play, install, mods, graphics, performance,
+        /// audio, language, diagnostics, about.
+        #[arg(long, default_value = "play")]
+        tab: String,
+    },
+    /// Start the game window.
+    Play {
+        /// Save the first frames to this PNG file and quit.
+        #[arg(long, value_name = "FILE")]
+        screenshot: Option<PathBuf>,
+    },
     /// Validate the game install and all content packages, then print a report.
     CheckInstall {
         /// Print the report as JSON.
@@ -45,12 +67,42 @@ enum Command {
 fn main() -> ExitCode {
     abyssal_core::logging::init("warn");
     let cli = Cli::parse();
+    let config = cli
+        .config
+        .clone()
+        .or_else(abyssal_config::Settings::default_path)
+        .unwrap_or_else(|| PathBuf::from(abyssal_config::FILE_NAME));
     match cli.command {
         Some(Command::CheckInstall { json, mods_dirs }) => {
             check_install::run(cli.game_dir.as_deref(), &mods_dirs, json)
         }
-        None => {
-            tracing::error!("the launcher is not implemented yet; try `abyssal check-install`");
+        Some(Command::Play { screenshot }) => {
+            match play::run(&config, cli.game_dir.as_deref(), screenshot) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    tracing::error!("{e:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        None => launcher(&config, None, "play"),
+        Some(Command::Launcher { screenshot, tab }) => launcher(&config, screenshot, &tab),
+    }
+}
+
+fn launcher(config: &std::path::Path, screenshot: Option<PathBuf>, tab: &str) -> ExitCode {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("abyssal"));
+    let tab = abyssal_launcher::Tab::ALL
+        .into_iter()
+        .find(|t| t.message_id().trim_start_matches("tab-") == tab)
+        .unwrap_or(abyssal_launcher::Tab::Play);
+    let options = abyssal_launcher::LaunchOptions {
+        screenshot: screenshot.map(|path| (path, tab)),
+    };
+    match abyssal_launcher::run(config, exe, options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
             ExitCode::FAILURE
         }
     }

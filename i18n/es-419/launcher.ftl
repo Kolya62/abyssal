@@ -8,3 +8,145 @@ app-name = abyssal
 app-tagline = Reimplementación del motor de Barotrauma
 # review
 install-not-found = No se encontró la instalación del juego
+# review
+tab-play = Jugar
+# review
+tab-install = Instalación del juego
+# review
+tab-mods = Mods
+# review
+tab-graphics = Gráficos
+# review
+tab-performance = Rendimiento
+# review
+tab-audio = Audio
+# review
+tab-language = Idioma
+# review
+tab-diagnostics = Diagnóstico
+# review
+tab-about = Acerca de
+# review
+play-start = Jugar
+# review
+play-server = Iniciar servidor dedicado
+# review
+play-not-ready = Aún no disponible
+# review
+play-needs-install = Selecciona primero la instalación del juego.
+# review
+play-starting = Iniciando el juego…
+# review
+install-path = Carpeta de instalación
+# review
+install-browse = Buscar…
+# review
+install-auto = Detectar automáticamente
+# review
+install-found = Juego { $version } encontrado ({ $source })
+# review
+install-version-unsupported = La versión { $version } del juego no es la que usa abyssal ({ $target }).
+# review
+install-invalid = No es una instalación del juego: { $reason }
+# review
+install-dlc = DLC: { $names }
+# review
+mods-loading = Comprobando paquetes de contenido…
+# review
+mods-summary = { $packages } paquetes, { $files } archivos, { $refused } se rechazarían
+# review
+mods-enabled = Activado
+# review
+mods-accepted = OK
+# review
+mods-refused = El juego original rechazaría este paquete
+# review
+mods-warnings = Avisos
+# review
+mods-hash = Hash
+# review
+mods-extra-dirs = Carpetas de mods adicionales
+# review
+mods-add-dir = Agregar carpeta…
+# review
+mods-remove = Quitar
+# review
+gfx-gpu = Tarjeta gráfica
+# review
+gfx-gpu-auto = Automático
+# review
+gfx-no-vulkan = No se encontró ninguna tarjeta gráfica con Vulkan. Instala un controlador Vulkan.
+# review
+gfx-frames-in-flight = Fotogramas en cola
+# review
+perf-threads = Hilos de trabajo
+# review
+perf-threads-auto = Automático ({ $count })
+# review
+perf-async = Cargar recursos en segundo plano
+# review
+audio-devices-later = La selección de dispositivos llegará con el motor de audio.
+# review
+lang-pick = Idioma del lanzador y del juego
+# review
+diag-validation = Capas de validación de Vulkan (lento, para depuración)
+# review
+diag-log-level = Nivel de registro
+# review
+diag-open-logs = Abrir carpeta de registros
+# review
+diag-copy-report = Copiar informe del sistema
+# review
+diag-copied = Copiado al portapapeles
+# review
+diag-settings-file = Archivo de configuración
+# review
+about-version = Versión { $version }
+# review
+about-licence = Licencia: GNU GPL 3.0 o posterior, con un permiso adicional para el SDK de Steamworks.
+# review
+about-disclaimer = abyssal es un proyecto de fans no oficial. No está hecho, aprobado ni respaldado por FakeFish, Undertow Games ni Daedalic Entertainment. No contiene archivos del juego original y necesita tu propia copia del juego.
+# review
+about-source = Código fuente
+# review
+settings-broken = Tu archivo de configuración estaba dañado y se restableció: { $error }
+# review
+install-source-explicit = elegida manualmente
+# review
+install-source-environment = desde ABYSSAL_GAME_DIR
+# review
+install-source-steam = biblioteca de Steam
+# review
+origin-vanilla = Juego base
+# review
+origin-dlc = DLC
+# review
+origin-local = Mod local
+# review
+origin-workshop = Workshop
+# review
+card-game = Juego
+# review
+card-content = Contenido
+# review
+card-gpu = Tarjeta gráfica
+# review
+card-language = Idioma
+# review
+game-supported = Versión compatible
+# review
+content-summary = { $packages } paquetes, { $refused } rechazados
+# review
+status-checking = Comprobando…
+# review
+about-title = Acerca de abyssal
+# review
+gfx-resolution-auto = Automático (monitor: { $size })
+# review
+lang-auto = Idioma del sistema ({ $name })
+# review
+gfx-frame-limit = Límite de fotogramas con la sincronización vertical desactivada (0 = sin límite)
+# review
+gfx-abyssal-extras = Extras de abyssal
+# review
+settings-need-install = Son los ajustes del propio juego y usan sus textos. Selecciona primero la instalación del juego.

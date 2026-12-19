@@ -107,7 +107,7 @@ behaviour. These rules keep it that way.
 - Logging: `tracing`. No `println!` outside CLI output.
 - **Avoid `unsafe`.** The workspace denies `unsafe_code`. Use it only where no
   safe alternative exists at all (FFI to .NET in `abyssal-dotnet`, Steamworks,
-  a Vulkan extension that `vulkano` does not wrap). Prefer a safe crate, even a
+  a Vulkan feature that wgpu does not expose, via `wgpu-hal`). Prefer a safe crate, even a
   slightly slower one, over writing `unsafe` ourselves. Each exception is a
   small, isolated module with `#[allow(unsafe_code)]`, a `// SAFETY:` comment on
   every block, and tests; mention it in `HANDOFF.md`.

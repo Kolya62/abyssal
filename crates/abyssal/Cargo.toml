@@ -9,16 +9,23 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+abyssal-config = { version = "0.1.0", path = "../abyssal-config" }
 abyssal-content = { version = "0.1.0", path = "../abyssal-content" }
 abyssal-core = { version = "0.1.0", path = "../abyssal-core" }
+abyssal-font = { version = "0.1.0", path = "../abyssal-font" }
 abyssal-formats = { version = "0.1.0", path = "../abyssal-formats" }
 abyssal-l10n = { version = "0.1.0", path = "../abyssal-l10n" }
+abyssal-launcher = { version = "0.1.0", path = "../abyssal-launcher" }
 abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
+abyssal-render = { version = "0.1.0", path = "../abyssal-render" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
+anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tracing = "0.1.45"
+winit = "0.30"
 
 [lints]
 workspace = true

@@ -24,6 +24,9 @@ pub struct EnabledSet {
     pub regular: Vec<usize>,
     /// UI language from the config root (`language`), if set.
     pub language: Option<String>,
+    /// `autoordermodlist` (default true): whether [`Self::regular`] was
+    /// sorted by the packages' order constraints.
+    pub auto_order: bool,
     /// Things the original reports while reading the list.
     pub notes: Vec<String>,
 }
@@ -64,6 +67,10 @@ impl EnabledSet {
                 .and_then(|c| c.attr("language"))
                 .filter(|l| !l.trim().is_empty())
                 .map(str::to_owned),
+            auto_order: config
+                .and_then(|c| c.attr("autoordermodlist"))
+                .and_then(|v| abyssal_xml::values::parse_bool(v).ok())
+                .unwrap_or(true),
             notes: Vec::new(),
         };
         let Some(list) = config.and_then(|c| c.child("contentpackages")) else {
@@ -94,6 +101,12 @@ impl EnabledSet {
                         describe(&reference)
                     )),
                 }
+            }
+        }
+        if set.auto_order {
+            match crate::auto_order(&set.regular, packages) {
+                Ok(sorted) => set.regular = sorted,
+                Err(cycle) => set.notes.push(cycle.to_string()),
             }
         }
         Some(set)
@@ -221,6 +234,29 @@ mod tests {
         assert_eq!(set.language.as_deref(), Some("Russian"));
         assert_eq!(set.notes.len(), 1);
         assert_eq!(set.in_priority_order().collect::<Vec<_>>(), [0, 2, 1]);
+    }
+
+    #[test]
+    fn sorts_unless_disabled() {
+        let mut pkgs = packages();
+        // Mod A must go above Mod B.
+        let doc = Document::parse(r#"<contentpackage name="Mod A"><Dependency names="Mod B" order="Above"/></contentpackage>"#).unwrap();
+        pkgs[1] = ContentPackage::from_element(
+            &doc.root,
+            Path::new("/game/LocalMods/A/filelist.xml"),
+            PackageOrigin::Local,
+        );
+        let xml = |auto: &str| {
+            format!(
+                r#"<config autoordermodlist="{auto}"><contentpackages><corepackage/><regularpackages><package name="Mod B"/><package name="Mod A"/></regularpackages></contentpackages></config>"#
+            )
+        };
+        let on = Document::parse(&xml("True")).unwrap();
+        let set = EnabledSet::from_config(Some(&on.root), Path::new("/game"), &pkgs).unwrap();
+        assert_eq!(set.regular, [1, 2]);
+        let off = Document::parse(&xml("false")).unwrap();
+        let set = EnabledSet::from_config(Some(&off.root), Path::new("/game"), &pkgs).unwrap();
+        assert_eq!(set.regular, [2, 1]);
     }
 
     #[test]

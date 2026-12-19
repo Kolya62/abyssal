@@ -3,4 +3,7 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Fonts/ScalableFont.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-font/src/raster.rs"
+source = "reference"
+notes = "FreeType raster, atlases, metrics, wrapping (layout.rs); rich text and icon font not yet; blending note in spec §2.5 (spec: docs/specs/ui-style.md)"

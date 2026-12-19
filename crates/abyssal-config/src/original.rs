@@ -1,0 +1,252 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Reading the original's `config_player.xml` settings.
+//! Rules: `docs/specs/settings.md` §2–4.
+
+use abyssal_xml::Element;
+
+use crate::{AudioSettings, DisplayMode, GraphicsSettings, LosMode, VoiceMode};
+
+/// .NET boolean parsing: `true`/`false` in any case, whitespace allowed.
+fn parse_bool(v: &str) -> Option<bool> {
+    let v = v.trim();
+    if v.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if v.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// .NET permissive integer parsing (no float fallback): `"1920.0"` is
+/// accepted, `"1.7"` is not.
+fn parse_int(v: &str) -> Option<i32> {
+    let n = abyssal_xml::values::parse_i32(v).ok()?;
+    let as_float = v.trim().replace(',', "").parse::<f64>().ok();
+    match as_float {
+        Some(f) if f.fract() != 0.0 => None,
+        _ => Some(n),
+    }
+}
+
+/// Invariant float parsing: `.` decimal separator, no group separators.
+fn parse_float(v: &str) -> Option<f32> {
+    let v = v.trim();
+    if v.contains(',') {
+        return None;
+    }
+    v.parse().ok()
+}
+
+/// Decodes .NET `XmlConvert.EncodeName` escapes (`_x0020_` → space).
+pub fn decode_name(encoded: &str) -> String {
+    let mut out = String::with_capacity(encoded.len());
+    let mut rest = encoded;
+    while let Some(i) = rest.find("_x") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let hex_len = after.find('_').filter(|n| *n == 4 || *n == 8);
+        match hex_len.and_then(|n| u32::from_str_radix(&after[..n], 16).ok().zip(Some(n))) {
+            Some((code, n)) if char::from_u32(code).is_some() => {
+                out.extend(char::from_u32(code));
+                rest = &after[n + 1..];
+            }
+            _ => {
+                out.push_str("_x");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Parses an enum value case-sensitively by member name or number.
+fn parse_enum<T: Copy>(v: &str, members: &[(T, &str)]) -> Option<T> {
+    let v = v.trim();
+    if let Some((value, _)) = members.iter().find(|(_, name)| *name == v) {
+        return Some(*value);
+    }
+    let index: usize = v.parse().ok()?;
+    members.get(index).map(|(value, _)| *value)
+}
+
+/// Applies `attr` if present and valid; otherwise keeps the current value.
+fn set<T>(e: &Element, attr: &str, parse: impl Fn(&str) -> Option<T>, target: &mut T) {
+    if let Some(v) = e.attr(attr).filter(|v| !v.is_empty())
+        && let Some(parsed) = parse(v)
+    {
+        *target = parsed;
+    }
+}
+
+/// Reads `<graphicssettings>` (or `<graphicsmode>`) into `g`.
+pub fn read_graphics(e: &Element, g: &mut GraphicsSettings) {
+    let modes = DisplayMode::ALL.map(|m| (m, m.name()));
+    let los = LosMode::ALL.map(|m| (m, m.name()));
+    set(e, "display", parse_int, &mut g.display);
+    set(e, "width", parse_int, &mut g.width);
+    set(e, "height", parse_int, &mut g.height);
+    set(
+        e,
+        "displaymode",
+        |v| parse_enum(v, &modes),
+        &mut g.display_mode,
+    );
+    set(e, "vsync", parse_bool, &mut g.vsync);
+    set(e, "compresstextures", parse_bool, &mut g.compress_textures);
+    set(e, "framelimit", parse_int, &mut g.frame_limit);
+    set(e, "particlelimit", parse_int, &mut g.particle_limit);
+    set(e, "specularity", parse_bool, &mut g.specularity);
+    set(
+        e,
+        "chromaticaberration",
+        parse_bool,
+        &mut g.chromatic_aberration,
+    );
+    set(e, "losmode", |v| parse_enum(v, &los), &mut g.los_mode);
+    set(e, "hudscale", parse_float, &mut g.hud_scale);
+    set(e, "inventoryscale", parse_float, &mut g.inventory_scale);
+    set(e, "lightmapscale", parse_float, &mut g.lightmap_scale);
+    set(
+        e,
+        "visiblelightlimit",
+        parse_int,
+        &mut g.visible_light_limit,
+    );
+    set(e, "textscale", parse_float, &mut g.text_scale);
+    set(e, "radialdistortion", parse_bool, &mut g.radial_distortion);
+}
+
+/// Reads `<audio>` into `a`.
+pub fn read_audio(e: &Element, a: &mut AudioSettings) {
+    let voice = VoiceMode::ALL.map(|m| (m, m.name()));
+    set(e, "musicvolume", parse_float, &mut a.music_volume);
+    set(e, "soundvolume", parse_float, &mut a.sound_volume);
+    set(e, "uivolume", parse_float, &mut a.ui_volume);
+    set(e, "voicechatvolume", parse_float, &mut a.voice_chat_volume);
+    set(
+        e,
+        "voicechatcutoffprevention",
+        parse_int,
+        &mut a.voice_chat_cutoff_prevention,
+    );
+    set(e, "microphonevolume", parse_float, &mut a.microphone_volume);
+    set(e, "muteonfocuslost", parse_bool, &mut a.mute_on_focus_lost);
+    set(
+        e,
+        "dynamicrangecompressionenabled",
+        parse_bool,
+        &mut a.dynamic_range_compression,
+    );
+    set(
+        e,
+        "usedirectionalvoicechat",
+        parse_bool,
+        &mut a.directional_voice_chat,
+    );
+    set(
+        e,
+        "voipattenuationenabled",
+        parse_bool,
+        &mut a.voip_attenuation,
+    );
+    set(
+        e,
+        "voicesetting",
+        |v| parse_enum(v, &voice),
+        &mut a.voice_setting,
+    );
+    set(
+        e,
+        "audiooutputdevice",
+        |v| Some(decode_name(v)),
+        &mut a.output_device,
+    );
+    set(
+        e,
+        "voicecapturedevice",
+        |v| Some(decode_name(v)),
+        &mut a.capture_device,
+    );
+    set(
+        e,
+        "noisegatethreshold",
+        parse_float,
+        &mut a.noise_gate_threshold,
+    );
+    set(
+        e,
+        "disablevoicechatfilters",
+        parse_bool,
+        &mut a.disable_voice_chat_filters,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abyssal_xml::Document;
+
+    #[test]
+    fn reads_graphics_like_the_original() {
+        let doc = Document::parse(
+            r#"<graphicssettings display="1" width="2560" height="1440.0" displaymode="Fullscreen"
+                 vsync=" FALSE " framelimit="144" particlelimit="99999" losmode="Opaque"
+                 hudscale="1.1" lightmapscale="0.5" visiblelightlimit="2147483647" textscale="1,2"/>"#,
+        )
+        .unwrap();
+        let mut g = GraphicsSettings::default();
+        read_graphics(&doc.root, &mut g);
+        assert_eq!((g.display, g.width, g.height), (1, 2560, 1440));
+        assert_eq!(g.display_mode, DisplayMode::Fullscreen);
+        assert!(!g.vsync);
+        assert_eq!(g.frame_limit, 144);
+        assert_eq!(g.particle_limit, 99999, "not clamped on load");
+        assert_eq!(g.los_mode, LosMode::Opaque);
+        assert_eq!(g.visible_light_limit, i32::MAX);
+        assert!((g.hud_scale - 1.1).abs() < 1e-6);
+        assert_eq!(
+            g.text_scale, 1.0,
+            "group separators are rejected for floats"
+        );
+    }
+
+    #[test]
+    fn enums_are_case_sensitive_and_accept_numbers() {
+        let doc = Document::parse(r#"<g displaymode="borderlesswindowed" losmode="2"/>"#).unwrap();
+        let mut g = GraphicsSettings {
+            display_mode: DisplayMode::Windowed,
+            ..GraphicsSettings::default()
+        };
+        read_graphics(&doc.root, &mut g);
+        assert_eq!(
+            g.display_mode,
+            DisplayMode::Windowed,
+            "wrong case keeps the current value"
+        );
+        assert_eq!(g.los_mode, LosMode::Opaque);
+    }
+
+    #[test]
+    fn reads_audio_and_decodes_device_names() {
+        let doc = Document::parse(
+            r#"<audio musicvolume="0.7" voicesetting="Activity" audiooutputdevice="Built-in_x0020_Audio" noisegatethreshold="-40"/>"#,
+        )
+        .unwrap();
+        let mut a = AudioSettings::default();
+        read_audio(&doc.root, &mut a);
+        assert!((a.music_volume - 0.7).abs() < 1e-6);
+        assert_eq!(a.voice_setting, VoiceMode::Activity);
+        assert_eq!(a.output_device, "Built-in Audio");
+        assert_eq!(a.noise_gate_threshold, -40.0);
+        assert_eq!(a.sound_volume, 0.5, "missing attributes keep defaults");
+        assert_eq!(
+            decode_name("a_x5F_b_xZZ_"),
+            "a_x5F_b_xZZ_",
+            "only 4 or 8 hex digits decode"
+        );
+    }
+}

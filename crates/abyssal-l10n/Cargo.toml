@@ -11,7 +11,15 @@ publish.workspace = true
 [dependencies]
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
 fastrand = "2.5.0"
+fluent-bundle = "0.16.0"
+sys-locale = "0.3.2"
 thiserror = "2.0.21"
+tracing = "0.1.45"
+unic-langid = "0.9.6"
 
 [lints]
 workspace = true
+
+[build-dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"

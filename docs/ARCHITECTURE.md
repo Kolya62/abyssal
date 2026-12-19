@@ -152,6 +152,7 @@ abyssal/
 │   ├── abyssal-xml/           # XML DOM, lenient attribute parsing, %ModDir%, overrides
 │   ├── abyssal-formats/       # .sub, .save, config_player.xml, other binary/compressed formats
 │   ├── abyssal-content/       # content packages, load order, prefab registries, variants
+│   ├── abyssal-config/        # abyssal's own settings (config.toml)
 │   ├── abyssal-l10n/          # game infotexts + Fluent bundles for our own strings
 │   ├── abyssal-assets/        # textures, sprites, sounds, fonts; async loading + caches
 │   ├── abyssal-physics/       # physics wrapper, ragdolls, collision categories
@@ -160,7 +161,8 @@ abyssal/
 │   ├── abyssal-ai/            # character AI, objectives, pathfinding, enemy/monster AI
 │   ├── abyssal-world/         # level gen, caves/ruins/wrecks, campaign map, outposts,
 │   │                          #   missions, events, economy
-│   ├── abyssal-render/        # Vulkan renderer (vulkano), frame graph, passes, shaders
+│   ├── abyssal-render/        # Vulkan renderer (wgpu, Vulkan backend), frame graph, passes, shaders
+│   ├── abyssal-font/          # font slots, per-language font choice, FreeType atlases, wrapping
 │   ├── abyssal-ui/            # GUI framework reproducing the original GUI + game screens
 │   ├── abyssal-audio/         # mixer, spatial audio, muffling, music, voice (Opus)
 │   ├── abyssal-net/           # protocol, replication, server/client sessions
@@ -216,8 +218,8 @@ links them without a GPU. Presentation data (sprites, sounds) is referenced by
 | Language | newest stable Rust, newest stable edition (2024 today) | `rust-toolchain.toml`: `channel = "stable"`; `rust-version` follows the current stable |
 | ECS / scheduling | `bevy_ecs` standalone + `rayon` | parallel system scheduling; not the Bevy engine |
 | Windowing / input | `winit`, `gilrs` (gamepads) | |
-| Graphics API | Vulkan 1.3 via `vulkano` (safe API, its own allocators); `ash` only for an extension vulkano lacks, isolated | no `unsafe` in our renderer code (`AGENTS.md` §3); dynamic rendering, synchronization2, descriptor indexing *(ADR)* |
-| Shaders | GLSL → SPIR-V via `shaderc` at build time | alternative: Slang *(ADR)* |
+| Graphics API | Vulkan via `wgpu` 30 restricted to `Backends::VULKAN` (safe API) | no `unsafe` in renderer code; parallel recording with encoders/render bundles; `docs/adr/0001-vulkan-via-wgpu.md` |
+| Shaders | WGSL, compiled by naga (pure Rust) | validated in unit tests; `docs/adr/0002-shaders-wgsl.md` |
 | Physics | own `abyssal-physics`: Box2D-2.x-style sequential-impulse solver matching Farseer 3.5 | islands solved in parallel; see §8.5 |
 | XML | `roxmltree` for parsing → own owned tree | needs case-insensitive names, overrides |
 | Images | `image` / `png`, decoded on workers | BC7 compression at load *(later, optional)* |
@@ -227,7 +229,7 @@ links them without a GPU. Presentation data (sprites, sounds) is referenced by
 | Networking | own Rust implementation of the Lidgren 2012 wire protocol (UDP) + Steam P2P | must interoperate with original clients/servers; see §12 |
 | Code mods | .NET 8 hosted via `netcorehost`; HarmonyX (MIT); MoonSharp (BSD-3) for Lua | loaded only when a code mod is enabled; see §7.4 |
 | Localization | game: original `Content/Texts`; ours: `fluent-bundle` | |
-| Launcher UI | `egui` drawn with our Vulkan backend (`egui_winit_vulkano`) | the launcher is our own UI, not the original's |
+| Launcher UI | `egui` 0.38 with `egui-winit` + `egui-wgpu` on our surface code | the launcher is our own UI, not the original's |
 | Steam | `steamworks` crate in `abyssal-steam`; allowed by the Steamworks exception (`LICENSE-EXCEPTIONS.md`) | auth tickets and P2P are required for multiplayer with original clients; Workshop; DLC ownership |
 | Errors / logs | `thiserror` (libs), `anyhow` (bin), `tracing` | |
 | Serialization | `serde`, `toml` (our configs), `serde_json` (parity dumps) | |
@@ -491,11 +493,11 @@ abyssal has its **own** solver of the same family, not `rapier` or Box2D v3:
 
 ### 9.1 Vulkan setup
 
-- Safe wrapper `vulkano`; no `unsafe` in renderer code.
+- `wgpu` with the Vulkan backend only; no `unsafe` in renderer code.
 
-- Vulkan 1.3 core features: dynamic rendering, synchronization2, timeline
-  semaphores, descriptor indexing (bindless textures). *(ADR: minimum GPU support)*
-- `vulkano`'s memory allocators. A dedicated transfer queue is used for uploads when
+- Requirements are wgpu's Vulkan requirements; features we rely on (texture
+  arrays, push constants, timestamps) are checked per adapter and shown in the launcher.
+- wgpu's memory allocator. A dedicated transfer queue is used for uploads when
   the GPU has one.
 - Validation layers on in debug builds.
 - Frames in flight: 2 (configurable).
@@ -657,7 +659,11 @@ provided by mods work automatically for game texts.
 ## 14. Launcher (`abyssal-launcher`)
 
 The default window when `abyssal` starts. It is our own UI (`egui` on our Vulkan
-backend) and is fully translated.
+backend, Phosphor icons, Noto Sans + Noto Sans CJK from the install) and is fully
+translated. The UI language follows the system language unless the user picks
+one (English if the system language is not supported). The launcher window is
+sized relative to the monitor; the game window defaults to the monitor's size
+(`width`/`height` = 0, like the original's "desktop size").
 
 Tabs:
 

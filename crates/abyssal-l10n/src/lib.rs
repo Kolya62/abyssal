@@ -8,6 +8,8 @@
 //! entries), never copied into this repository. abyssal's own strings live in
 //! Fluent files in `i18n/` (used by the launcher).
 
+pub mod fluent;
+
 use std::collections::{BTreeMap, HashMap};
 
 use abyssal_xml::{Element, values};

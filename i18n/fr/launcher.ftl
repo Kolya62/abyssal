@@ -8,3 +8,145 @@ app-name = abyssal
 app-tagline = Réimplémentation du moteur de Barotrauma
 # review
 install-not-found = Installation du jeu introuvable
+# review
+tab-play = Jouer
+# review
+tab-install = Installation du jeu
+# review
+tab-mods = Mods
+# review
+tab-graphics = Graphismes
+# review
+tab-performance = Performances
+# review
+tab-audio = Audio
+# review
+tab-language = Langue
+# review
+tab-diagnostics = Diagnostic
+# review
+tab-about = À propos
+# review
+play-start = Jouer
+# review
+play-server = Lancer un serveur dédié
+# review
+play-not-ready = Pas encore disponible
+# review
+play-needs-install = Sélectionnez d'abord l'installation du jeu.
+# review
+play-starting = Lancement du jeu…
+# review
+install-path = Dossier d'installation
+# review
+install-browse = Parcourir…
+# review
+install-auto = Détecter automatiquement
+# review
+install-found = Jeu { $version } trouvé ({ $source })
+# review
+install-version-unsupported = La version { $version } du jeu n'est pas celle visée par abyssal ({ $target }).
+# review
+install-invalid = Ce n'est pas une installation du jeu : { $reason }
+# review
+install-dlc = DLC : { $names }
+# review
+mods-loading = Vérification des paquets de contenu…
+# review
+mods-summary = { $packages } paquets, { $files } fichiers, { $refused } seraient refusés
+# review
+mods-enabled = Activé
+# review
+mods-accepted = OK
+# review
+mods-refused = Le jeu original refuserait ce paquet
+# review
+mods-warnings = Avertissements
+# review
+mods-hash = Hachage
+# review
+mods-extra-dirs = Dossiers de mods supplémentaires
+# review
+mods-add-dir = Ajouter un dossier…
+# review
+mods-remove = Retirer
+# review
+gfx-gpu = Carte graphique
+# review
+gfx-gpu-auto = Automatique
+# review
+gfx-no-vulkan = Aucune carte graphique Vulkan trouvée. Installez un pilote Vulkan.
+# review
+gfx-frames-in-flight = Images en file d'attente
+# review
+perf-threads = Threads de travail
+# review
+perf-threads-auto = Automatique ({ $count })
+# review
+perf-async = Charger les ressources en arrière-plan
+# review
+audio-devices-later = Le choix des périphériques arrivera avec le moteur audio.
+# review
+lang-pick = Langue du lanceur et du jeu
+# review
+diag-validation = Couches de validation Vulkan (lent, pour le débogage)
+# review
+diag-log-level = Niveau de journalisation
+# review
+diag-open-logs = Ouvrir le dossier des journaux
+# review
+diag-copy-report = Copier le rapport système
+# review
+diag-copied = Copié dans le presse-papiers
+# review
+diag-settings-file = Fichier de paramètres
+# review
+about-version = Version { $version }
+# review
+about-licence = Licence : GNU GPL 3.0 ou ultérieure, avec une permission supplémentaire pour le SDK Steamworks.
+# review
+about-disclaimer = abyssal est un projet de fans non officiel. Il n'est ni créé, ni approuvé, ni soutenu par FakeFish, Undertow Games ou Daedalic Entertainment. Il ne contient aucun fichier du jeu original et nécessite votre propre copie du jeu.
+# review
+about-source = Code source
+# review
+settings-broken = Votre fichier de paramètres était corrompu et a été réinitialisé : { $error }
+# review
+install-source-explicit = choisi manuellement
+# review
+install-source-environment = depuis ABYSSAL_GAME_DIR
+# review
+install-source-steam = bibliothèque Steam
+# review
+origin-vanilla = Jeu de base
+# review
+origin-dlc = DLC
+# review
+origin-local = Mod local
+# review
+origin-workshop = Workshop
+# review
+card-game = Jeu
+# review
+card-content = Contenu
+# review
+card-gpu = Carte graphique
+# review
+card-language = Langue
+# review
+game-supported = Version prise en charge
+# review
+content-summary = { $packages } paquets, { $refused } refusés
+# review
+status-checking = Vérification…
+# review
+about-title = À propos d'abyssal
+# review
+gfx-resolution-auto = Automatique (écran : { $size })
+# review
+lang-auto = Langue du système ({ $name })
+# review
+gfx-frame-limit = Limite d'images par seconde sans synchronisation verticale (0 = illimitée)
+# review
+gfx-abyssal-extras = Options d'abyssal
+# review
+settings-need-install = Ce sont les paramètres du jeu lui-même, avec ses textes. Sélectionnez d'abord l'installation du jeu.

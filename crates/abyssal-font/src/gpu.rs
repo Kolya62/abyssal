@@ -1,0 +1,181 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Drawing text with the sprite renderer.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
+use abyssal_render::{GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texture, TextureId};
+
+use crate::layout::{layout, measure, wrap};
+use crate::raster::{ATLAS_SIZE, FontError, RasterFont};
+use crate::select::{FaceSpec, ResolvedFont};
+
+/// One text to draw.
+#[derive(Debug, Clone, Copy)]
+pub struct TextItem<'a> {
+    /// The resolved font slot.
+    pub font: &'a ResolvedFont,
+    /// The text (may contain `\n`).
+    pub text: &'a str,
+    /// Top-left corner; truncated to whole pixels like the original.
+    pub origin: [f32; 2],
+    /// Straight RGBA colour.
+    pub color: [f32; 4],
+}
+
+/// Rasterised faces and their atlas textures.
+pub struct TextRenderer {
+    library: freetype::Library,
+    faces: HashMap<FaceSpec, RasterFont>,
+    pages: HashMap<(FaceSpec, usize), TextureId>,
+}
+
+impl std::fmt::Debug for TextRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextRenderer")
+            .field("faces", &self.faces.len())
+            .field("pages", &self.pages.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TextRenderer {
+    /// Starts FreeType.
+    pub fn new() -> Result<Self, FontError> {
+        Ok(Self {
+            library: freetype::Library::init()?,
+            faces: HashMap::new(),
+            pages: HashMap::new(),
+        })
+    }
+
+    /// The rasterised face for `spec`, opening it on first use.
+    pub fn face(&mut self, spec: &FaceSpec) -> Result<&mut RasterFont, FontError> {
+        match self.faces.entry(spec.clone()) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => Ok(entry.insert(RasterFont::open(&self.library, spec)?)),
+        }
+    }
+
+    /// The text as it will be drawn: upper-cased (culture-invariant) if the
+    /// font forces it.
+    pub fn prepare(font: &ResolvedFont, text: &str) -> String {
+        if font.force_uppercase {
+            text.to_uppercase()
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// Wraps `text` to `width` pixels with the face the original would pick.
+    pub fn wrap(
+        &mut self,
+        font: &ResolvedFont,
+        text: &str,
+        width: f32,
+    ) -> Result<String, FontError> {
+        let text = Self::prepare(font, text);
+        match font.face_for(&text) {
+            Some(spec) => {
+                let spec = spec.clone();
+                Ok(wrap(&text, width, self.face(&spec)?))
+            }
+            None => Ok(text),
+        }
+    }
+
+    /// Size of `text` in pixels.
+    pub fn measure(&mut self, font: &ResolvedFont, text: &str) -> Result<(f32, f32), FontError> {
+        let text = Self::prepare(font, text);
+        match font.face_for(&text) {
+            Some(spec) => {
+                let spec = spec.clone();
+                Ok(measure(&text, self.face(&spec)?))
+            }
+            None => Ok((0.0, 0.0)),
+        }
+    }
+
+    /// Adds a text to `batch`. New glyph pages are uploaded to `sprites`.
+    pub fn draw(
+        &mut self,
+        gpu: &GpuContext,
+        sprites: &mut SpriteRenderer,
+        batch: &mut SpriteBatch,
+        item: &TextItem<'_>,
+    ) -> Result<(), FontError> {
+        let TextItem {
+            font,
+            text,
+            origin,
+            color,
+        } = *item;
+        let text = Self::prepare(font, text);
+        let Some(spec) = font.face_for(&text).cloned() else {
+            return Ok(());
+        };
+        let face = self.face(&spec)?;
+        let placed = layout(&text, face);
+        let baseline = face.baseline() as f32;
+        let mut quads = Vec::with_capacity(placed.len());
+        for glyph in placed {
+            if let Some(info) = face.glyph(glyph.c)?
+                && info.rect[2] > 0
+                && info.rect[3] > 0
+            {
+                quads.push((glyph, info));
+            }
+        }
+        self.upload_pages(gpu, sprites, &spec);
+        let origin = [origin[0].trunc(), origin[1].trunc()];
+        let size = ATLAS_SIZE as f32;
+        for (glyph, info) in quads {
+            let Some(texture) = self.pages.get(&(spec.clone(), info.page)) else {
+                continue;
+            };
+            let [x, y, w, h] = info.rect.map(|v| v as f32);
+            batch.push(
+                *texture,
+                Sprite {
+                    dst: [
+                        origin[0] + glyph.x + info.left as f32,
+                        origin[1] + glyph.line_top + baseline - info.top as f32,
+                        w,
+                        h,
+                    ],
+                    uv: [x / size, y / size, w / size, h / size],
+                    color,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Uploads atlas pages of `spec` that changed since the last upload.
+    fn upload_pages(&mut self, gpu: &GpuContext, sprites: &mut SpriteRenderer, spec: &FaceSpec) {
+        let Some(face) = self.faces.get_mut(spec) else {
+            return;
+        };
+        for (index, page) in face.pages.iter_mut().enumerate() {
+            if !page.dirty {
+                continue;
+            }
+            page.dirty = false;
+            match self.pages.get(&(spec.clone(), index)) {
+                Some(id) => {
+                    if let Some(texture) = sprites.texture(*id) {
+                        texture.write_rgba(gpu, &page.rgba);
+                    }
+                }
+                None => {
+                    let texture =
+                        Texture::from_rgba(gpu, ATLAS_SIZE, ATLAS_SIZE, &page.rgba, "glyph atlas");
+                    let id = sprites.add_texture(gpu, texture);
+                    self.pages.insert((spec.clone(), index), id);
+                }
+            }
+        }
+    }
+}

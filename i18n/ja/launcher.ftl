@@ -8,3 +8,145 @@ app-name = abyssal
 app-tagline = Barotrauma エンジンの再実装
 # review
 install-not-found = ゲームのインストールが見つかりません
+# review
+tab-play = プレイ
+# review
+tab-install = ゲームのインストール
+# review
+tab-mods = MOD
+# review
+tab-graphics = グラフィック
+# review
+tab-performance = パフォーマンス
+# review
+tab-audio = オーディオ
+# review
+tab-language = 言語
+# review
+tab-diagnostics = 診断
+# review
+tab-about = 情報
+# review
+play-start = プレイ
+# review
+play-server = 専用サーバーを起動
+# review
+play-not-ready = まだ利用できません
+# review
+play-needs-install = 先にゲームのインストール先を選択してください。
+# review
+play-starting = ゲームを起動しています…
+# review
+install-path = インストールフォルダー
+# review
+install-browse = 参照…
+# review
+install-auto = 自動検出
+# review
+install-found = ゲーム { $version } を検出しました（{ $source }）
+# review
+install-version-unsupported = ゲームのバージョン { $version } は abyssal の対象バージョン（{ $target }）ではありません。
+# review
+install-invalid = ゲームのインストールではありません: { $reason }
+# review
+install-dlc = DLC: { $names }
+# review
+mods-loading = コンテンツパッケージを確認しています…
+# review
+mods-summary = パッケージ { $packages } 個、ファイル { $files } 個、拒否されるもの { $refused } 個
+# review
+mods-enabled = 有効
+# review
+mods-accepted = OK
+# review
+mods-refused = オリジナル版はこのパッケージを拒否します
+# review
+mods-warnings = 警告
+# review
+mods-hash = ハッシュ
+# review
+mods-extra-dirs = 追加の MOD フォルダー
+# review
+mods-add-dir = フォルダーを追加…
+# review
+mods-remove = 削除
+# review
+gfx-gpu = グラフィックカード
+# review
+gfx-gpu-auto = 自動
+# review
+gfx-no-vulkan = Vulkan 対応のグラフィックカードが見つかりません。Vulkan ドライバーをインストールしてください。
+# review
+gfx-frames-in-flight = 先行フレーム数
+# review
+perf-threads = ワーカースレッド
+# review
+perf-threads-auto = 自動（{ $count }）
+# review
+perf-async = リソースをバックグラウンドで読み込む
+# review
+audio-devices-later = デバイスの選択はオーディオエンジンと一緒に追加されます。
+# review
+lang-pick = ランチャーとゲームの言語
+# review
+diag-validation = Vulkan 検証レイヤー（低速、デバッグ用）
+# review
+diag-log-level = ログレベル
+# review
+diag-open-logs = ログフォルダーを開く
+# review
+diag-copy-report = システムレポートをコピー
+# review
+diag-copied = クリップボードにコピーしました
+# review
+diag-settings-file = 設定ファイル
+# review
+about-version = バージョン { $version }
+# review
+about-licence = ライセンス: GNU GPL 3.0 以降（Steamworks SDK に関する追加許可付き）。
+# review
+about-disclaimer = abyssal は非公式のファンプロジェクトです。FakeFish、Undertow Games、Daedalic Entertainment が制作、承認、サポートしているものではありません。オリジナル版のゲームファイルは含まれておらず、ゲーム本体が必要です。
+# review
+about-source = ソースコード
+# review
+settings-broken = 設定ファイルが破損していたためリセットしました: { $error }
+# review
+install-source-explicit = 手動で選択
+# review
+install-source-environment = ABYSSAL_GAME_DIR から
+# review
+install-source-steam = Steam ライブラリ
+# review
+origin-vanilla = 基本ゲーム
+# review
+origin-dlc = DLC
+# review
+origin-local = ローカル MOD
+# review
+origin-workshop = ワークショップ
+# review
+card-game = ゲーム
+# review
+card-content = コンテンツ
+# review
+card-gpu = グラフィックカード
+# review
+card-language = 言語
+# review
+game-supported = 対応バージョン
+# review
+content-summary = パッケージ { $packages } 個、拒否 { $refused } 個
+# review
+status-checking = 確認中…
+# review
+about-title = abyssal について
+# review
+gfx-resolution-auto = 自動（モニター: { $size }）
+# review
+lang-auto = システムの言語（{ $name }）
+# review
+gfx-frame-limit = 垂直同期オフ時のフレームレート上限（0 = 無制限）
+# review
+gfx-abyssal-extras = abyssal の追加設定
+# review
+settings-need-install = これはゲーム本体の設定で、表示にはゲームのテキストを使います。先にゲームのインストール先を選択してください。

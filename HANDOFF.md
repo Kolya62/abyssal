@@ -3,53 +3,78 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (session 1: setup, architecture, phase 0 done)._
+_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done)._
 
 ---
 
 ## State
 
-**Phase 0 is done.** What works:
+**Phases 0 and 1 are done.** What works:
 
 ```bash
-cargo test --workspace                     # unit tests
+cargo test --workspace
 cargo xtask i18n-check && cargo xtask license-check
 ABYSSAL_GAME_DIR="/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game" \
-ABYSSAL_TEST_MODS_DIR=~/src/abyssal-test-mods \
-  cargo test -p abyssal-content --test real_install -- --ignored   # 3 install/mod tests
-cargo run --release -p abyssal -- check-install \
-  --game-dir "/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game" --mods-dir ~/src/abyssal-test-mods
-ABYSSAL_REFERENCE_SRC=~/src/barotrauma-reference cargo xtask ledger sync
+ABYSSAL_TEST_MODS_DIR=~/src/abyssal-test-mods cargo test --workspace -- --ignored
+cargo run --release -p abyssal                       # launcher (default)
+cargo run --release -p abyssal -- play               # game window (phase 1 demo)
+cargo run --release -p abyssal -- launcher --screenshot out.png --tab mods --config <file>
+cargo run --release -p abyssal -- play --screenshot out.png --config <file>
+cargo run --release -p abyssal -- check-install --mods-dir ~/src/abyssal-test-mods
 ```
 
-- `check-install`: finds Vanilla, the Home & Harbor DLC, local/Workshop mods
-  and `--mods-dir` folders; loads 1129 files (XML and gzip `.sub`) with 0 errors
-  in ~0.45 s on 12 threads; prints each package's hash, `expectedhash` check and
-  a verdict ("the original would accept/refuse", with reasons: fatal manifest
-  errors, failed files, XML errors, hash mismatch, missing dependencies); reads
-  the enabled set and order from `config_player.xml` and prints the merged hash.
-- **Package hash verified against a real value**: Workshop mod DynamicEuropa
-  (2532991202) → `4134FBBB0423CD3E40BCCA4A8FDFE831` = its `expectedhash`.
-- Crates: `abyssal-core`, `abyssal-platform`, `abyssal-xml`, `abyssal-formats`,
-  `abyssal-content` (manifests, discovery, `%ModDir%`, parallel loading, hash,
-  enabled set, assessment), `abyssal-l10n`, `abyssal` (CLI), `xtask`
-  (`i18n-check`, `ledger sync`, `license-check`).
-- Specs (spec-first rule, `AGENTS.md` §8.1): `docs/specs/content-packages.md`,
-  `content-hash.md`, `xml-reading.md`, `texts.md`.
-- Ledger: 1295 file-level entries; hash entries at `parity`.
-- Every source file carries the GPL-3.0-or-later header (checked by
-  `cargo xtask license-check`, also in CI).
-- CI workflow (Linux + Windows) exists but has not run yet (no remote).
-- No `unsafe` anywhere.
+Phase 1 result:
+- **Renderer** (`abyssal-render`): wgpu 30 on the **Vulkan backend only**,
+  GPU choice (discrete first, or by name), window surface (8-bit BGRA/RGBA),
+  textures, instanced sprite batches (WGSL, validated by naga in tests),
+  frame read-back for screenshots. No `unsafe`.
+- **Text** (`abyssal-font`): font slots from UIStyle files, per-language font
+  choice and fallbacks, `<Size>` tables, GUI scale, FreeType (bundled 2.13.2)
+  rasterisation into 1024² atlases with the original's metrics, line wrapping
+  incl. CJK rules. Verified on screen: all 13 languages render with the
+  original fonts (screenshot via `play --screenshot`).
+- **Game window** (`abyssal play`): title art from `style.xml` (with language
+  override) + main menu labels of all 13 languages, each in the font the
+  original picks; window size follows the monitor by default.
+- **Launcher** (`abyssal-launcher`): egui 0.38 + egui-wgpu on our surface,
+  Phosphor icons, Noto Sans/Noto CJK from the install, tabs Play / Install /
+  Mods / Graphics / Performance / Audio / Language / Diagnostics / About;
+  background package scan with "the original would refuse" verdicts; GPU list;
+  system report; launcher window sized relative to the monitor.
+- **Settings** (`abyssal-config`): `~/.config/abyssal/config.toml`. Graphics
+  and audio settings are the original's (`docs/specs/settings.md`: same names,
+  defaults, enums; not clamped on load) plus abyssal's `gpu` and
+  `frames_in_flight`; imported once from `config_player.xml` (enums
+  case-sensitive, device names decoded). The language follows the system
+  locale unless chosen (English fallback). Size 0 = monitor size.
+- **Launcher Graphics/Audio tabs** use the **game's own labels and tooltips**
+  (game text keys from the original's settings menu, e.g. `ParticleLimit`,
+  `LOSEffect`, `VCInputMode`) in the current language, with the original's
+  slider ranges and steps; without an install these sections ask for it.
+- **Game window** honours `display`, all three display modes (exclusive
+  fullscreen via a matching video mode), HUD/inventory/text scale and the frame
+  limit when vsync is off.
+- **Mod auto-ordering** (`abyssal-content::auto_order`,
+  `docs/specs/content-packages.md` §1.4.1): `Above` = the declaring package goes
+  above its dependency; stable topological order (highest input first among
+  ready packages), cycles keep the list; `autoordermodlist` (default true).
+  Applied in `EnabledSet`; the launcher's Mods tab shows the load order.
+- **Strings**: 74 Fluent messages × 13 languages (`en`, `ru` reviewed; others
+  marked `# review`). The generator used this session lived in the session
+  scratchpad; edit `.ftl` files directly from now on.
+- Specs added: `docs/specs/ui-style.md` (fonts, scale, wrapping, colours),
+  `docs/specs/settings.md` (player settings), `content-packages.md` §1.4.1
+  (auto-ordering). ADRs: `docs/adr/0001`–`0004`.
 - Git: local repository (branch `main`), no remote yet. Author identity in the
   repo config: Nikolai / GitHub noreply address of `Kolya62`. Claude is a
   co-author (`AUTHORS.md`, commit trailers).
 
-### Not done in phase 0 (moved to later phases)
+### Known gaps after phase 1
 
-- Dependency-based auto-ordering of the mod list (spec §1.4 `order`), file
-  group conditionals evaluation, prefab-level overrides/variants (§5).
-- Colours, enums, rectangles in `abyssal-xml` (needed by the UI in phase 1).
+- Audio device lists (needs the audio engine, `cpal`).
+- Writing the original's `config_player.xml` (we only read it).
+- Dependencies are checked against all installed packages; the original
+  checks against the packages being enabled.
 
 ## Decisions made with the user
 
@@ -60,7 +85,11 @@ ABYSSAL_REFERENCE_SRC=~/src/barotrauma-reference cargo xtask ledger sync
 | Porting model | like the Horizon project (Minecraft in Rust): read the original as a reference, write our own implementation, port ledger, parity tests against the original |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
 | Copying original code / line-by-line translation | forbidden (`AGENTS.md` §2.2) |
-| Renderer | Vulkan via `vulkano` (safe wrapper) |
+| Renderer | Vulkan via `wgpu` 30, Vulkan backend only (vulkano rejected: its draw calls are `unsafe`) |
+| Launcher look | icons (Phosphor), cards, dark theme; language from the system; sizes from the monitor |
+| Settings | match the original's settings (names, defaults, ranges, labels from game texts) |
+| Language | follows the system language unless chosen; English if unsupported |
+| Commits | only when the user asks; after a commit, HANDOFF.md must allow a context compaction |
 | Main technical goals | multithreading and GPU usage |
 | Platforms | Linux (AppImage only) and Windows |
 | Mods | content packages, **C# mods** (vanilla `PluginInfo.xml` plugins, Harmony patches) and **Lua mods** (LuaCs API) — via a .NET compat facade (`docs/ARCHITECTURE.md` §7.4) |
@@ -121,25 +150,32 @@ ABYSSAL_REFERENCE_SRC=~/src/barotrauma-reference cargo xtask ledger sync
 
 ## Next steps
 
-1. Write ADRs for the open choices marked *(ADR)* in `docs/ARCHITECTURE.md`
-   (Vulkan baseline with vulkano, shader language, .NET runtime bundling).
-2. Early spikes to de-risk the hard requirements (each: spec first, then a
-   small prototype): `.save` archive read/write round trip (the user's save is
-   in the original user data folder); Lidgren handshake with an original
-   dedicated server under Wine; hosting CoreCLR from Rust; Farseer-style
-   physics step parity.
-3. Phase 1 (`docs/ARCHITECTURE.md` §18): launcher window (egui on vulkano),
-   install detection UI, settings, Fluent strings; Vulkan bootstrap; text
-   rendering for all 13 languages. Needs specs first: colours
-   (`xml-reading.md` §4.5; XNA colour names), UI styles (`Content/UI/style.xml`).
-4. More test mods with `expectedhash` (especially ones with UTF-16 files or
-   Lua/C# code) in `~/src/abyssal-test-mods`.
+1. Phase 2 (`docs/ARCHITECTURE.md` §18): the original's GUI framework
+   (`abyssal-ui`): component styles from UIStyle (spec `ui-style.md` §1.3),
+   colours (§5), sprites/sliced sprites, layout (RectTransform-like anchors),
+   rich text; then the main menu and settings screen from `MenuContent.xml`.
+   Needs a spec of the GUI component model and of the main menu layout first.
+2. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
+   original server under Wine, CoreCLR hosting, Farseer-style physics step.
 
 ## Open questions for the user
 
 - Git hosting later: GitHub? Public from the start?
 
 ## Gotchas
+
+- The original's own doc comment on `DependencyOrder` is backwards; follow the
+  behaviour in `content-packages.md` §1.4.1.
+- Wayland: winit's `primary_monitor()` may be `None`; the original labels
+  display index 0 as primary anyway.
+
+- vulkano 0.35 marks draw calls `unsafe`; that is why the renderer is wgpu.
+- NVIDIA offers `Rgb10a2Unorm` first; the surface explicitly prefers 8-bit
+  BGRA/RGBA (needed for screenshots too).
+- Text blending: the spec's "premultiplied, heavier edges" reading produced
+  solid boxes; text uses straight alpha (`ui-style.md` §2.5, UNVERIFIED mechanism).
+- In egui, labels inside `ui.columns` are justified; wrap card contents in a
+  plain top-down layout or wrapped lines get stretched letter by letter.
 
 - The original refuses a whole package on any console error while it loads
   (`content-packages.md` §6.3), and duplicate text keys are random variants,

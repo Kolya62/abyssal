@@ -226,7 +226,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/UIStyleFile.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-font/src/style.rs"
+source = "reference"
+notes = "font elements only (spec: docs/specs/ui-style.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/UpgradeModulesFile.cs"
@@ -271,10 +274,10 @@ notes = " (spec: docs/specs/content-packages.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentPackageManager.cs"
-status = "studying"
-rust = "crates/abyssal-content/src/discovery.rs"
+status = "implemented"
+rust = "crates/abyssal-content/src/enabled.rs"
 source = "reference"
-notes = "discovery, enabled set from config_player.xml, merged hash done; dependency auto-ordering and load order not yet (spec: docs/specs/content-packages.md)"
+notes = "discovery, enabled set, automatic ordering (order.rs; spec examples E1-E17 are tests), merged hash; file load order and the enabling/refusal flow not yet (spec: docs/specs/content-packages.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentPath.cs"
