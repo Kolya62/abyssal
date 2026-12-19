@@ -127,8 +127,12 @@ Rules:
   other. The renderer interpolates between the last two snapshots.
 - Cross-thread communication uses channels (`crossbeam-channel`) or the triple
   buffer. No shared `Mutex` on hot paths.
-- The thread pool size is configurable in the launcher (default: logical cores - 2,
-  minimum 2).
+- The worker pool (`rayon`) uses **every logical core** by default (minimum 2);
+  the count is configurable in the launcher. The main, client and render
+  threads mostly wait (events, next update, vsync), so they do not need cores
+  reserved for them. Everything heavy — content loading, texture and sound
+  decoding, data-parallel systems, later parallel command recording — runs on
+  this pool.
 
 ### Server
 

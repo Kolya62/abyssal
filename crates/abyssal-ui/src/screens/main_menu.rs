@@ -1,0 +1,532 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The main menu screen.
+//! Rules: `docs/specs/main-menu.md` (abyssal deviations: §11,
+//! `docs/adr/0006-remote-content-opt-in.md`).
+
+use crate::color::Color;
+use crate::draw::UiDrawList;
+use crate::paint;
+use crate::perlin::noise01;
+use crate::rect::Anchor;
+use crate::style::{State, UiSprite};
+use crate::text::Alignment;
+use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent};
+
+/// Texts the menu shows.
+pub trait MenuTexts {
+    /// A game text by key, in the active language (with the original's
+    /// fallbacks).
+    fn game(&self, key: &str) -> String;
+    /// One of abyssal's own strings (`i18n/<lang>/game.ftl`).
+    fn own(&self, key: &str, args: &[(&str, &str)]) -> String;
+}
+
+/// What the menu asks the client to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Quit the game.
+    Quit,
+    /// Open the settings panel (the client builds the settings menu into
+    /// [`MainMenu::settings_frame`]); with a tab name for the Mods and
+    /// Extra Content shortcuts.
+    OpenSettings(Option<&'static str>),
+    /// Close the settings menu (another panel was selected).
+    CloseSettings,
+    /// Ask before opening a URL.
+    OpenLink(String),
+}
+
+/// The panel shown on the right (`main-menu.md` §5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    /// None.
+    None,
+    /// Settings menu.
+    Settings,
+    /// Single-player campaign setup.
+    NewGame,
+    /// Saved games.
+    LoadGame,
+    /// Host a server.
+    HostServer,
+    /// Tutorials.
+    Tutorials,
+    /// Credits.
+    Credits,
+}
+
+/// Wiki root, used because no language defines `EditorDisclaimerWikiUrl`
+/// (`main-menu.md` §4.3).
+const WIKI_URL: &str = "https://barotraumagame.com/wiki";
+
+/// The main menu: built once per screen size and language.
+#[derive(Debug)]
+pub struct MainMenu {
+    root: NodeId,
+    column: NodeId,
+    footers: [NodeId; 2],
+    titles: [NodeId; 2],
+    buttons: Vec<(NodeId, Button)>,
+    panels: Vec<(Panel, NodeId)>,
+    settings_frame: NodeId,
+    credits_close: NodeId,
+    panel: Panel,
+    background: Option<UiSprite>,
+    vignette: Option<UiSprite>,
+    /// Game time in seconds (drives the background drift).
+    time: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Button {
+    Tutorials,
+    LoadGame,
+    NewGame,
+    JoinServer,
+    HostServer,
+    Mods,
+    ExtraContent,
+    SubEditor,
+    CharacterEditor,
+    Settings,
+    Wiki,
+    Credits,
+    Quit,
+}
+
+/// Picks a pseudo-random index from the clock (not synchronised, like the
+/// original's choice of the background).
+fn random_index(len: usize) -> usize {
+    use std::hash::{BuildHasher, RandomState};
+    if len == 0 {
+        return 0;
+    }
+    (RandomState::new().hash_one(std::time::SystemTime::now()) % len as u64) as usize
+}
+
+impl MainMenu {
+    /// Builds the menu into `ui` (which should be empty).
+    pub fn build(ui: &mut Ui, texts: &dyn MenuTexts, version: &str, game_version: &str) -> Self {
+        let canvas = ui.canvas();
+        let ui_rect = ui.ui_rect();
+        let full_w = ui.screen().0 as f32 / ui_rect.w.max(1) as f32;
+        let root = ui.frame(Some(canvas), Layout::rel(full_w, 1.0), StyleRef::None);
+        ui.set_focusable(root, false);
+
+        // §3.1 Footers: lines stack upward; the line created last is lowest.
+        let footer_color = Color::WHITE.mul_alpha(0.7);
+        let footer = |ui: &mut Ui, lines: &[String], align: Alignment| {
+            let group = ui.group(
+                Some(root),
+                Layout::rel(1.0, 0.06).anchor(Anchor::BottomCenter),
+                false,
+                Anchor::BottomLeft,
+            );
+            for line in lines {
+                let text = ui.text(
+                    Some(group),
+                    Layout::rel(1.0, 0.3),
+                    line,
+                    align,
+                    StyleRef::Default,
+                );
+                ui.set_text_options(text, Some("SmallFont"), false, None);
+                ui.set_text_color(text, footer_color);
+                ui.move_to_first(text);
+            }
+            group
+        };
+        let left = footer(
+            ui,
+            &[texts.own(
+                "menu-version",
+                &[("version", version), ("game", game_version)],
+            )],
+            Alignment::BOTTOM_LEFT,
+        );
+        let right = footer(
+            ui,
+            &[texts.own("menu-disclaimer", &[])],
+            Alignment::BOTTOM_RIGHT,
+        );
+
+        // §3.3 Title and its shadow.
+        let title_layout = Layout::rel(0.4, 0.25)
+            .anchor(Anchor::BottomRight)
+            .rel_offset(0.08, 0.05);
+        let shadow = ui.image(
+            Some(root),
+            // Offsets point away from a bottom-right anchor, so −8 moves the
+            // shadow right and down.
+            title_layout.offset(-8, -8),
+            StyleRef::Named("TitleText"),
+        );
+        ui.set_color(shadow, Color::BLACK.mul_alpha(0.5));
+        ui.set_focusable(shadow, false);
+        let title = ui.image(Some(root), title_layout, StyleRef::Named("TitleText"));
+
+        // §4 Navigation column.
+        let column = ui.group(
+            Some(root),
+            Layout::rel(0.3, 0.85)
+                .anchor(Anchor::CenterLeft)
+                .offset(50, 0),
+            false,
+            Anchor::TopLeft,
+        );
+        ui.set_group(column, 0, 0.02, true);
+        let mut buttons = Vec::new();
+        #[allow(clippy::type_complexity)]
+        let groups: [(&str, Option<&str>, f32, f32, &[(&str, Button)]); 4] = [
+            (
+                "MainMenuCampaignIcon",
+                Some("CampaignLabel"),
+                1.0,
+                0.10,
+                &[
+                    ("TutorialButton", Button::Tutorials),
+                    ("LoadGameButton", Button::LoadGame),
+                    ("NewGameButton", Button::NewGame),
+                ],
+            ),
+            (
+                "MainMenuMultiplayerIcon",
+                Some("MultiplayerLabel"),
+                1.0,
+                0.05,
+                &[
+                    ("JoinServerButton", Button::JoinServer),
+                    ("HostServerButton", Button::HostServer),
+                ],
+            ),
+            (
+                "MainMenuCustomizeIcon",
+                Some("CustomizeLabel"),
+                1.0,
+                0.15,
+                &[
+                    ("settingstab.mods", Button::Mods),
+                    ("settingstab.dlc", Button::ExtraContent),
+                    ("SubEditorButton", Button::SubEditor),
+                    ("CharacterEditorButton", Button::CharacterEditor),
+                ],
+            ),
+            (
+                "MainMenuOptionIcon",
+                None,
+                0.8,
+                0.0,
+                &[
+                    ("SettingsButton", Button::Settings),
+                    ("EditorDisclaimerWikiLink", Button::Wiki),
+                    ("CreditsButton", Button::Credits),
+                    ("QuitButton", Button::Quit),
+                ],
+            ),
+        ];
+        for (icon, header, height, indent, items) in groups {
+            let row = ui.group(
+                Some(column),
+                Layout::rel(0.9, height).rel_offset(indent, 0.0),
+                true,
+                Anchor::TopLeft,
+            );
+            let list = if let Some(header) = header {
+                let icon = ui.image(Some(row), Layout::rel(0.2, 0.7), StyleRef::Named(icon));
+                ui.set_focusable(icon, false);
+                ui.frame(Some(row), Layout::rel(0.02, 0.0), StyleRef::None);
+                let block = ui.group(
+                    Some(row),
+                    Layout::rel(0.75, 0.75).rel_offset(0.0, 0.25),
+                    false,
+                    Anchor::TopLeft,
+                );
+                let head = ui.text(
+                    Some(block),
+                    Layout::rel(1.0, 0.18),
+                    &texts.game(header),
+                    Alignment::LEFT,
+                    StyleRef::Named("MainMenuGUITextBlock"),
+                );
+                ui.set_text_options(head, Some("LargeFont"), false, Some(true));
+                ui.set_text_color(head, Color::BLACK);
+                let plate = ui.frame(
+                    Some(block),
+                    Layout::rel(1.0, 1.0),
+                    StyleRef::Named("MainMenuGUIFrame"),
+                );
+                let list = ui.group(Some(plate), Layout::rel(0.8, 0.2), false, Anchor::TopLeft);
+                ui.set_group(list, 0, 0.035, false);
+                list
+            } else {
+                let icon = ui.image(Some(row), Layout::rel(0.15, 0.6), StyleRef::Named(icon));
+                ui.set_focusable(icon, false);
+                ui.frame(Some(row), Layout::rel(0.01, 0.0), StyleRef::None);
+                let block = ui.group(Some(row), Layout::rel(0.8, 1.0), false, Anchor::TopLeft);
+                let list = ui.group(Some(block), Layout::rel(0.8, 0.25), false, Anchor::TopLeft);
+                ui.set_group(list, 0, 0.035, false);
+                list
+            };
+            for (key, action) in items {
+                // Mods, Extra Content and Settings sit in a container that
+                // would also hold their badge (§4.3–4.4).
+                let parent = if matches!(
+                    action,
+                    Button::Mods | Button::ExtraContent | Button::Settings
+                ) {
+                    let holder = ui.frame(Some(list), Layout::rel(1.0, 1.0), StyleRef::None);
+                    ui.set_focusable(holder, false);
+                    holder
+                } else {
+                    list
+                };
+                let button = ui.button(
+                    Some(parent),
+                    Layout::rel(1.0, 1.0),
+                    &texts.game(key),
+                    Alignment::LEFT,
+                    StyleRef::Named("MainMenuGUIButton"),
+                );
+                ui.set_text_options(button, None, false, Some(true));
+                // Hosting needs Steam (§4.5), which abyssal cannot use yet.
+                if *action == Button::HostServer {
+                    ui.set_enabled(button, false);
+                }
+                buttons.push((button, *action));
+            }
+        }
+
+        // §5.3 Panel frames.
+        let ultrawide = ui.screen().0 as f32 / ui.screen().1.max(1) as f32 > 2.3;
+        let limits = ([600, 400], [2000, 1500]);
+        #[allow(clippy::type_complexity)]
+        let specs: [(Panel, f32, f32, ([i32; 2], [i32; 2]), StyleRef<'_>); 6] = [
+            (Panel::Settings, 0.6, 0.8, limits, StyleRef::None),
+            (Panel::NewGame, 0.6, 0.65 * 1.15, limits, StyleRef::Default),
+            (Panel::LoadGame, 0.6, 0.65, limits, StyleRef::Default),
+            (
+                Panel::HostServer,
+                0.6 * 0.7,
+                0.65 * 1.2,
+                ([420, 480], [1400, 1800]),
+                StyleRef::Default,
+            ),
+            (Panel::Tutorials, 0.6, 0.65, limits, StyleRef::Default),
+            (
+                Panel::Credits,
+                1.0,
+                1.0,
+                ([0, 0], [i32::MAX, i32::MAX]),
+                StyleRef::None,
+            ),
+        ];
+        let mut panels = Vec::new();
+        let mut settings_frame = root;
+        let mut credits_close = root;
+        for (panel, w, h, (min, max), style) in specs {
+            let mut layout = Layout::rel(w, h).limits(min, max);
+            layout = if ultrawide {
+                layout.anchor(Anchor::Center)
+            } else {
+                layout.anchor(Anchor::CenterRight).rel_offset(0.05, 0.0)
+            };
+            let frame = ui.frame(Some(root), layout, style);
+            if matches!(style, StyleRef::None) {
+                ui.set_focusable(frame, false);
+            }
+            ui.set_visible(frame, false);
+            match panel {
+                Panel::Settings => settings_frame = frame,
+                Panel::Credits => {
+                    credits_close = ui.button(
+                        Some(frame),
+                        Layout::rel(0.1, 0.05)
+                            .anchor(Anchor::BottomRight)
+                            .rel_offset(0.02, 0.02),
+                        &texts.game("close"),
+                        Alignment::CENTER,
+                        StyleRef::Default,
+                    );
+                }
+                _ => {
+                    // abyssal: panels whose contents are not ported yet say so.
+                    let note = ui.text(
+                        Some(frame),
+                        Layout::rel(0.9, 0.2).anchor(Anchor::Center),
+                        &texts.own("menu-not-implemented", &[]),
+                        Alignment::CENTER,
+                        StyleRef::Default,
+                    );
+                    ui.set_text_options(note, Some("SubHeadingFont"), true, None);
+                }
+            }
+            panels.push((panel, frame));
+        }
+
+        let styles = std::sync::Arc::clone(&ui.resources().styles);
+        let background = styles.style("MainMenuBackground").and_then(|style| {
+            let candidates: Vec<&UiSprite> = style.sprites_for(State::None).collect();
+            candidates
+                .get(random_index(candidates.len()))
+                .map(|s| (*s).clone())
+        });
+        let vignette = styles
+            .style("mainmenuvignette")
+            .and_then(|s| s.sprites_for(State::None).next().cloned());
+        if vignette.is_none() {
+            tracing::error!("UI style MainMenuVignette is missing");
+        }
+
+        Self {
+            root,
+            column,
+            footers: [left, right],
+            titles: [shadow, title],
+            buttons,
+            panels,
+            settings_frame,
+            credits_close,
+            panel: Panel::None,
+            background,
+            vignette,
+            time: 0.0,
+        }
+    }
+
+    /// The frame the settings menu is built into.
+    pub fn settings_frame(&self) -> NodeId {
+        self.settings_frame
+    }
+
+    /// The navigation column.
+    pub fn column(&self) -> NodeId {
+        self.column
+    }
+
+    /// The root component.
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// The open panel.
+    pub fn panel(&self) -> Panel {
+        self.panel
+    }
+
+    /// Selects a panel (`main-menu.md` §5.1).
+    pub fn select(&mut self, ui: &mut Ui, panel: Panel, actions: &mut Vec<MenuAction>) {
+        if self.panel == Panel::Settings && panel != Panel::Settings {
+            actions.push(MenuAction::CloseSettings);
+        }
+        self.panel = panel;
+        let credits = panel == Panel::Credits;
+        for id in self.titles.into_iter().chain(self.footers) {
+            ui.set_visible(id, !credits);
+        }
+        for (p, frame) in &self.panels {
+            ui.set_visible(*frame, *p == panel);
+        }
+    }
+
+    /// Advances time and handles this update's events.
+    pub fn update(&mut self, ui: &mut Ui, events: &[UiEvent], dt: f32) -> Vec<MenuAction> {
+        self.time += f64::from(dt);
+        let mut actions = Vec::new();
+        for event in events {
+            let UiEvent::Clicked(id) = event;
+            if *id == self.credits_close {
+                self.select(ui, Panel::None, &mut actions);
+                continue;
+            }
+            let Some((_, button)) = self.buttons.iter().find(|(b, _)| b == id) else {
+                continue;
+            };
+            match button {
+                Button::Tutorials => self.select(ui, Panel::Tutorials, &mut actions),
+                Button::LoadGame => self.select(ui, Panel::LoadGame, &mut actions),
+                Button::NewGame => self.select(ui, Panel::NewGame, &mut actions),
+                Button::HostServer => self.select(ui, Panel::HostServer, &mut actions),
+                Button::Credits => self.select(ui, Panel::Credits, &mut actions),
+                Button::Settings => {
+                    self.select(ui, Panel::Settings, &mut actions);
+                    actions.push(MenuAction::OpenSettings(None));
+                }
+                Button::Mods => {
+                    self.select(ui, Panel::Settings, &mut actions);
+                    actions.push(MenuAction::OpenSettings(Some("Mods")));
+                }
+                Button::ExtraContent => {
+                    self.select(ui, Panel::Settings, &mut actions);
+                    actions.push(MenuAction::OpenSettings(Some("DLC")));
+                }
+                Button::Wiki => actions.push(MenuAction::OpenLink(WIKI_URL.to_owned())),
+                Button::Quit => actions.push(MenuAction::Quit),
+                // Screens not ported yet.
+                Button::JoinServer | Button::SubEditor | Button::CharacterEditor => {
+                    tracing::info!("{button:?}: not implemented yet");
+                }
+            }
+        }
+        actions
+    }
+
+    /// Draws the background and the vignette (`main-menu.md` §2), before
+    /// the GUI.
+    pub fn draw_background(&self, ui: &mut Ui, list: &mut UiDrawList) {
+        let (sw, sh) = ui.screen();
+        let (sw, sh) = (sw as f32, sh as f32);
+        let language = ui.resources().language.clone();
+        let mut vignette_width = 0.0;
+        let vignette = self
+            .vignette
+            .as_ref()
+            .and_then(|v| paint::resolve(&v.sprite, &language, ui.textures()));
+        if let Some(v) = &vignette {
+            let scale = (sw / v.source.w as f32).min(sh / v.source.h as f32);
+            vignette_width = v.source.w as f32 * scale;
+        }
+        if let Some(bg) = self
+            .background
+            .as_ref()
+            .and_then(|b| paint::resolve(&b.sprite, &language, ui.textures()))
+        {
+            let area_x = (vignette_width / 2.0).trunc();
+            let area = [area_x, 0.0, sw - area_x, sh];
+            let (src_w, src_h) = (bg.source.w as f32, bg.source.h as f32);
+            // Matches original behaviour: cover the area, then 10 % more.
+            let scale = (area[2] / src_w).max(area[3] / src_h) * 1.1;
+            let pad = [src_w * scale - area[2], src_h * scale - area[3]];
+            let t = 0.02 * self.time;
+            let nx = noise01(t, t, 0.0) as f32;
+            let ny = noise01(t, t, 0.5) as f32;
+            let center = [
+                area[0] + area[2] / 2.0 + (nx - 0.5) * pad[0],
+                area[1] + area[3] / 2.0 + (ny - 0.5) * pad[1],
+            ];
+            let w = src_w * scale;
+            let h = src_h * scale;
+            list.quad(
+                crate::draw::TextureKey::File(bg.texture.clone()),
+                [center[0] - w / 2.0, center[1] - h / 2.0, w, h],
+                Some(bg.source.to_f32()),
+                Color::WHITE.to_f32(),
+            );
+        }
+        if let Some(v) = vignette {
+            let scale = (sw / v.source.w as f32).min(sh / v.source.h as f32);
+            list.quad(
+                crate::draw::TextureKey::File(v.texture.clone()),
+                [
+                    0.0,
+                    0.0,
+                    v.source.w as f32 * scale,
+                    v.source.h as f32 * scale,
+                ],
+                Some(v.source.to_f32()),
+                Color::WHITE.to_f32(),
+            );
+        }
+    }
+}

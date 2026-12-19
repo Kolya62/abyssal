@@ -7,7 +7,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ComponentStyle.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/style.rs"
+source = "reference"
+notes = "(spec: docs/specs/ui-style.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/DeathPrompt.cs"
@@ -26,11 +29,17 @@ notes = "UI scale factors done; the rest of GUI.cs not yet (spec: docs/specs/ui-
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIButton.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui.rs"
+source = "reference"
+notes = "Hold-to-confirm and pulse not ported (not used by menus). (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUICanvas.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui.rs"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIColorPicker.cs"
@@ -38,7 +47,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIComponent.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-ui/src/ui.rs"
+source = "reference"
+notes = "States, colour/sprite fades, draw order, mouse-on, tooltips done; XML loader, flash, glow, animations todo. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIContextMenu.cs"
@@ -54,7 +66,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIDropDown.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIDualScrollArea.cs"
@@ -62,19 +76,30 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIFrame.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui.rs"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIImage.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-ui/src/ui.rs"
+source = "reference"
+notes = "Style sprites done; given sprites, scale modes and crop todo. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUILayoutGroup.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui.rs"
+source = "reference"
+notes = "Stretch min-size adjustment for non-Normal scale bases not ported yet. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIListBox.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIMessage.cs"
@@ -82,7 +107,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIMessageBox.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUINumberInput.cs"
@@ -106,7 +133,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIScrollBar.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUISelectionCarousel.cs"
@@ -115,21 +144,28 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIStyle.cs"
 status = "studying"
-rust = "crates/abyssal-font/src/style.rs"
+rust = "crates/abyssal-ui/src/style.rs"
 source = "reference"
-notes = "font slots and language overrides done; colours, sprites, component styles not yet (spec: docs/specs/ui-style.md)"
+notes = "Component styles, colours and sprite slots done; sprite sheets and cursors todo. (spec: docs/specs/ui-style.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITextBlock.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-ui/src/text.rs"
+source = "reference"
+notes = "Layout, wrap, auto-scale, alignment done; rich text, shadow, outline, truncation todo. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITextBox.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITickBox.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/Graph.cs"
@@ -165,7 +201,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/RectTransform.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/rect.rs"
+source = "reference"
+notes = "Anchors, pivots, sizes, offsets, canvas; layout recomputed top-down every update. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ShapeExtensions.cs"
@@ -193,7 +232,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/UISprite.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/paint.rs"
+source = "reference"
+notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/UpgradeStore.cs"

@@ -75,7 +75,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/MainMenuScreen/MainMenuScreen.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/main_menu.rs"
+source = "reference"
+notes = "Layout, background drift, vignette, title, footers (abyssal deviations), navigation, panel frames. Panel contents, badges, remote content, version warning todo. (spec: docs/specs/main-menu.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ModDownloadScreen.cs"

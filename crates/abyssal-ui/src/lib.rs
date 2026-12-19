@@ -1,0 +1,34 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The original's GUI framework, reimplemented: anchored rectangles, component
+//! styles from UI style files, sprites, text blocks, buttons and the game's
+//! screens.
+//!
+//! The GUI runs on the client thread and produces a [`UiDrawList`] each
+//! update; the render thread draws it with [`UiRenderer`]
+//! (`docs/adr/0005-client-threads-and-ui-draw-lists.md`).
+
+mod color;
+mod color_names;
+mod draw;
+mod gpu;
+mod input;
+pub mod paint;
+mod perlin;
+mod rect;
+pub mod screens;
+mod style;
+mod text;
+mod ui;
+
+pub use color::{Color, parse_color, xna_color};
+pub use draw::{DrawCmd, TextureKey, UiDrawList};
+pub use gpu::UiRenderer;
+pub use input::{InputEvent, Key, MouseButton};
+pub use rect::{Anchor, Offsets, Rect, ScaleBasis};
+pub use style::{
+    ComponentStyle, Fallback, SpriteDef, State, StyleRegistry, StyleSource, Transition, UiSprite,
+};
+pub use text::Alignment;
+pub use ui::{Layout, NodeId, ScaleMode, StyleRef, Ui, UiEvent, UiResources, UiSound};

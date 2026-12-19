@@ -38,28 +38,59 @@ impl Sprite {
     }
 }
 
+/// A clip rectangle in target pixels: x, y, width, height.
+pub type ClipRect = [u32; 4];
+
+/// Consecutive sprites that share a texture and a clip rectangle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Run {
+    texture: TextureId,
+    clip: Option<ClipRect>,
+    range: std::ops::Range<u32>,
+}
+
 /// Sprites to draw this frame, in order.
 #[derive(Debug, Default, Clone)]
 pub struct SpriteBatch {
-    runs: Vec<(TextureId, std::ops::Range<u32>)>,
+    runs: Vec<Run>,
     instances: Vec<Sprite>,
+    clip: Option<ClipRect>,
 }
 
 impl SpriteBatch {
-    /// Adds a sprite drawn with `texture`.
+    /// Adds a sprite drawn with `texture`, clipped to the current clip
+    /// rectangle.
     pub fn push(&mut self, texture: TextureId, sprite: Sprite) {
         let index = u32::try_from(self.instances.len()).unwrap_or(u32::MAX);
         match self.runs.last_mut() {
-            Some((last, range)) if *last == texture => range.end = index + 1,
-            _ => self.runs.push((texture, index..index + 1)),
+            Some(run) if run.texture == texture && run.clip == self.clip => {
+                run.range.end = index + 1;
+            }
+            _ => self.runs.push(Run {
+                texture,
+                clip: self.clip,
+                range: index..index + 1,
+            }),
         }
         self.instances.push(sprite);
     }
 
-    /// Removes all sprites.
+    /// Clips the sprites pushed from now on to `clip` (`None`: no clipping).
+    /// Returns the previous clip so nested clips can restore it.
+    pub fn set_clip(&mut self, clip: Option<ClipRect>) -> Option<ClipRect> {
+        std::mem::replace(&mut self.clip, clip)
+    }
+
+    /// The current clip rectangle.
+    pub fn clip(&self) -> Option<ClipRect> {
+        self.clip
+    }
+
+    /// Removes all sprites and the clip rectangle.
     pub fn clear(&mut self) {
         self.runs.clear();
         self.instances.clear();
+        self.clip = None;
     }
 
     /// Number of sprites.
@@ -288,15 +319,38 @@ impl SpriteRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.screen_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
-        for (texture, range) in &batch.runs {
-            let Some((_, group)) = self.textures.get(texture.0) else {
-                tracing::warn!("sprite batch uses unknown texture {texture:?}");
+        let full = [0, 0, target_size.0, target_size.1];
+        let mut scissor = full;
+        pass.set_scissor_rect(0, 0, target_size.0, target_size.1);
+        for run in &batch.runs {
+            let Some((_, group)) = self.textures.get(run.texture.0) else {
+                tracing::warn!("sprite batch uses unknown texture {:?}", run.texture);
                 continue;
             };
+            let wanted = run.clip.map_or(full, |clip| intersect(clip, full));
+            if wanted[2] == 0 || wanted[3] == 0 {
+                continue;
+            }
+            if wanted != scissor {
+                scissor = wanted;
+                pass.set_scissor_rect(wanted[0], wanted[1], wanted[2], wanted[3]);
+            }
             pass.set_bind_group(1, group, &[]);
-            pass.draw(0..4, range.clone());
+            pass.draw(0..4, run.range.clone());
+        }
+        if scissor != full {
+            pass.set_scissor_rect(0, 0, target_size.0, target_size.1);
         }
     }
+}
+
+/// The overlap of two rectangles (zero-sized if they do not overlap).
+fn intersect(a: ClipRect, b: ClipRect) -> ClipRect {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0].saturating_add(a[2])).min(b[0].saturating_add(b[2]));
+    let y1 = (a[1].saturating_add(a[3])).min(b[1].saturating_add(b[3]));
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
 }
 
 #[cfg(test)]
@@ -310,8 +364,44 @@ mod tests {
         for t in [a, a, b, a] {
             batch.push(t, Sprite::whole([0.0; 4]));
         }
-        assert_eq!(batch.runs, vec![(a, 0..2), (b, 2..3), (a, 3..4)]);
+        let runs: Vec<_> = batch
+            .runs
+            .iter()
+            .map(|r| (r.texture, r.range.clone()))
+            .collect();
+        assert_eq!(runs, vec![(a, 0..2), (b, 2..3), (a, 3..4)]);
         assert_eq!(batch.len(), 4);
+    }
+
+    #[test]
+    fn clip_changes_start_new_runs() {
+        let a = TextureId(0);
+        let mut batch = SpriteBatch::default();
+        batch.push(a, Sprite::whole([0.0; 4]));
+        let previous = batch.set_clip(Some([1, 2, 3, 4]));
+        assert_eq!(previous, None);
+        batch.push(a, Sprite::whole([0.0; 4]));
+        batch.push(a, Sprite::whole([0.0; 4]));
+        batch.set_clip(previous);
+        batch.push(a, Sprite::whole([0.0; 4]));
+        let clips: Vec<_> = batch
+            .runs
+            .iter()
+            .map(|r| (r.clip, r.range.clone()))
+            .collect();
+        assert_eq!(
+            clips,
+            vec![(None, 0..1), (Some([1, 2, 3, 4]), 1..3), (None, 3..4)]
+        );
+    }
+
+    #[test]
+    fn intersect_clamps_to_target() {
+        assert_eq!(
+            intersect([10, 10, 100, 100], [0, 0, 50, 60]),
+            [10, 10, 40, 50]
+        );
+        assert_eq!(intersect([100, 0, 10, 10], [0, 0, 50, 50])[2], 0);
     }
 
     #[test]

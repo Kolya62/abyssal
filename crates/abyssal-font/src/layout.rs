@@ -23,6 +23,8 @@ pub struct PositionedGlyph {
     pub x: f32,
     /// Top of its line relative to the text origin.
     pub line_top: f32,
+    /// Index of its line.
+    pub line: u32,
 }
 
 fn is_break_opportunity(c: char) -> bool {
@@ -93,10 +95,52 @@ pub fn layout(text: &str, font: &mut dyn GlyphSource) -> Vec<PositionedGlyph> {
             c,
             x,
             line_top: (line as f32 * line_height).ceil(),
+            line,
         });
         x += font.advance(c);
     }
     out
+}
+
+/// Horizontal alignment of each line inside a multi-line string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineAlign {
+    /// Lines start at the origin.
+    #[default]
+    Left,
+    /// Each line is shifted left by half its advance sum, rounded.
+    Center,
+    /// Each line is shifted left by its advance sum.
+    Right,
+}
+
+/// Like [`layout`], with every line shifted for `align` (the shift is the
+/// line's advance sum including trailing spaces, halved for centring and
+/// rounded to whole pixels; `docs/specs/ui-style.md` §2.5).
+pub fn layout_aligned(
+    text: &str,
+    font: &mut dyn GlyphSource,
+    align: LineAlign,
+) -> Vec<PositionedGlyph> {
+    let mut glyphs = layout(text, font);
+    if align == LineAlign::Left {
+        return glyphs;
+    }
+    let mut start = 0;
+    for line in text.split('\n') {
+        let count = line.chars().count();
+        let width: f32 = line.chars().map(|c| font.advance(c)).sum();
+        let shift = match align {
+            LineAlign::Left => 0.0,
+            LineAlign::Center => (width / 2.0).round_ties_even(),
+            LineAlign::Right => width.round_ties_even(),
+        };
+        for glyph in glyphs.iter_mut().skip(start).take(count) {
+            glyph.x -= shift;
+        }
+        start += count;
+    }
+    glyphs
 }
 
 /// Size of `text`: the widest line's advance sum, and line height × lines.
@@ -159,5 +203,14 @@ mod tests {
         assert_eq!(glyphs[1].x, 10.0);
         assert_eq!((glyphs[2].x, glyphs[2].line_top), (0.0, 18.0));
         assert_eq!(measure("ab\nc", &mut Mono), (20.0, 36.0));
+    }
+
+    #[test]
+    fn aligns_each_line() {
+        let glyphs = layout_aligned("abc\nd", &mut Mono, LineAlign::Center);
+        assert_eq!(glyphs[0].x, -15.0);
+        assert_eq!(glyphs[3].x, -5.0);
+        let glyphs = layout_aligned("ab\nd", &mut Mono, LineAlign::Right);
+        assert_eq!((glyphs[0].x, glyphs[2].x), (-20.0, -10.0));
     }
 }

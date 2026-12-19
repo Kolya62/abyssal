@@ -3,13 +3,14 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done)._
+_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done; phase 2 in progress)._
 
 ---
 
 ## State
 
-**Phases 0 and 1 are done.** What works:
+**Phases 0 and 1 are done; phase 2 is in progress** (main menu done, settings
+menu next). What works:
 
 ```bash
 cargo test --workspace
@@ -20,6 +21,8 @@ cargo run --release -p abyssal                       # launcher (default)
 cargo run --release -p abyssal -- play               # game window (phase 1 demo)
 cargo run --release -p abyssal -- launcher --screenshot out.png --tab mods --config <file>
 cargo run --release -p abyssal -- play --screenshot out.png --config <file>
+cargo run --release -p abyssal -- play --screenshot out.png --click 262,224 --hover 271,260
+ABYSSAL_GAME_DIR=… cargo test -p abyssal-ui --test main_menu_install -- --ignored
 cargo run --release -p abyssal -- check-install --mods-dir ~/src/abyssal-test-mods
 ```
 
@@ -68,6 +71,29 @@ Phase 1 result:
 - Git: local repository (branch `main`), no remote yet. Author identity in the
   repo config: Nikolai / GitHub noreply address of `Kolya62`. Claude is a
   co-author (`AUTHORS.md`, commit trailers).
+
+Phase 2 so far:
+- **Threads** (ADR 0005): main thread = winit only; client thread owns the GUI
+  and updates it at the **display's refresh rate** (sim will keep 60 Hz);
+  render thread owns wgpu and draws the newest `UiDrawList` (triple buffer).
+  Worker pool (rayon) = **all logical cores** by default (setting now applied).
+- **`abyssal-ui`**: colours (XNA names, `gui.` slots, alpha-only multiply),
+  style registry (component styles, overrides by package priority, child
+  styles, `Size` tables, sprite slots), rect transforms (anchors, pivots,
+  mirrored offsets, scale bases, canvas/ultrawide), layout groups (stretch),
+  frames, images (style sprites), text blocks (wrap, auto-scale, per-line
+  alignment), buttons (state machine, click events, sounds queued), mouse-on
+  rule, colour/sprite fades, tooltips, UI sprites (tile, aspect, stretch,
+  nine-slice incl. the original's quirks), scissor clipping.
+- **Main menu** (`abyssal-ui/src/screens/main_menu.rs`): background with Perlin
+  drift, vignette, title + shadow (per-language override), footers (abyssal
+  version + disclaimer, ADR 0006), the four navigation groups, panel frames,
+  credits close; geometry equals the spec tables (ignored install test).
+  Quit works; other panels show "not implemented yet".
+- `--click X,Y` / `--hover X,Y` on `play` script input for screenshot tests
+  (the real mouse is ignored then).
+- Specs: `gui-layout.md`, `main-menu.md`, `settings-menu.md` (new);
+  `ui-style.md` §2.5 blending settled (non-premultiplied).
 
 ### Known gaps after phase 1
 
@@ -150,19 +176,32 @@ Phase 1 result:
 
 ## Next steps
 
-1. Phase 2 (`docs/ARCHITECTURE.md` §18): the original's GUI framework
-   (`abyssal-ui`): component styles from UIStyle (spec `ui-style.md` §1.3),
-   colours (§5), sprites/sliced sprites, layout (RectTransform-like anchors),
-   rich text; then the main menu and settings screen from `MenuContent.xml`.
-   Needs a spec of the GUI component model and of the main menu layout first.
-2. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
+1. Phase 2, settings menu (`docs/specs/settings-menu.md`): implement the
+   missing components first (`gui-layout.md` §10.5–10.10: tick box / radio,
+   scroll bar + slider, list box, dropdown, text box, message box), then the
+   menu (tabs, rows, pending copy + Apply), opened from the main menu
+   (`MenuAction::OpenSettings` → build into `MainMenu::settings_frame`).
+   Settings must be written back to `config.toml` (and later
+   `config_player.xml`). Language switch → rebuild the menu (main-menu.md §8).
+2. Rest of phase 2: rich text in text blocks (`texts.md` §4), the XML
+   component loader (`gui-layout.md` §11) for credits, message boxes (tutorial
+   warning, open-link prompt), cursor sprites, tutorials panel.
+3. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
    original server under Wine, CoreCLR hosting, Farseer-style physics step.
 
 ## Open questions for the user
 
 - Git hosting later: GitHub? Public from the start?
+- Decided 2026-12-20: remote news/spam list off by default (opt-in), own main
+  menu footer, analytics row hidden (ADR 0006).
 
 ## Gotchas
+
+- The release game does **not** read `Content/UI/MenuContent.xml`; the main
+  menu is built in code and the notification column is downloaded
+  (`main-menu.md` §6). The local file is only a loader test fixture.
+- Layout-group stretching: a child's advance uses its size *before* that
+  child is stretched (`gui-layout.md` §3; checked against the reference).
 
 - The original's own doc comment on `DependencyOrder` is backwards; follow the
   behaviour in `content-packages.md` §1.4.1.

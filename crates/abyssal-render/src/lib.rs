@@ -12,7 +12,7 @@ mod texture;
 
 pub use capture::{CaptureError, read_rgba};
 pub use gpu::{GpuContext, GpuInfo, GpuOptions, RenderError, list_gpus};
-pub use sprite::{BlendMode, Sprite, SpriteBatch, SpriteRenderer, TextureId};
+pub use sprite::{BlendMode, ClipRect, Sprite, SpriteBatch, SpriteRenderer, TextureId};
 pub use surface::WindowSurface;
 pub use texture::Texture;
 

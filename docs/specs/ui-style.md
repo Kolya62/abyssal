@@ -285,16 +285,13 @@ Fallbacks in any language (e.g. CJK player names in an English UI):
   - centre/right alignment inside a multi-line string: each line shifted left by its
     full (right) or half (centre) advance sum, rounded to whole px; the sum includes
     trailing spaces;
-  - blending: the GUI sprite batch is begun with the default blend state, which in
-    MonoGame is premultiplied alpha, and glyph texels inside a glyph's box are
-    `0x00FFFFFF` (white, alpha 0) where coverage is 0. Taken literally, that would
-    add the full text colour over every glyph box. **Observed (2026-12-20)**: abyssal
-    drew exactly such solid boxes when it used premultiplied blending, while the
-    original's text has no boxes. So the effective result in the original is
-    straight-alpha blending of white glyphs (colour × coverage + destination ×
-    (1 − coverage × alpha)); abyssal uses that. Which mechanism produces it
-    (MonoGame fork default, texture conversion, …) is **UNVERIFIED**; settle it with a
-    screenshot parity test of light text on a dark background.
+  - blending: the GUI sprite batch is begun without an explicit blend state, and the
+    bundled MonoGame fork's default is **non-premultiplied** alpha blending; textures
+    (glyph atlases included) are uploaded without premultiplication. So white glyph
+    texels with alpha = coverage give colour × coverage + destination × (1 − coverage ×
+    alpha). Settled from `M/Graphics/SpriteBatch.cs` and `M/Graphics/States/BlendState.cs`
+    (see `gui-layout.md` §1); matches what abyssal observed (premultiplied blending drew
+    solid boxes).
 - Text-block extras: shadow = black copy offset by max(trunc(2 × GUI scale), 1) px on
   both axes; outline = four copies at the diagonal (±1, ±1) offsets. The draw position
   is truncated to whole pixels (default on).

@@ -51,6 +51,13 @@ enum Command {
         /// Save the first frames to this PNG file and quit.
         #[arg(long, value_name = "FILE")]
         screenshot: Option<PathBuf>,
+        /// Testing: click at X,Y (window pixels) once the GUI is up; repeat
+        /// for several clicks.
+        #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+        click: Vec<[f32; 2]>,
+        /// Testing: leave the pointer at X,Y after the clicks.
+        #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+        hover: Option<[f32; 2]>,
     },
     /// Validate the game install and all content packages, then print a report.
     CheckInstall {
@@ -72,12 +79,18 @@ fn main() -> ExitCode {
         .clone()
         .or_else(abyssal_config::Settings::default_path)
         .unwrap_or_else(|| PathBuf::from(abyssal_config::FILE_NAME));
+    start_worker_pool(&config);
     match cli.command {
         Some(Command::CheckInstall { json, mods_dirs }) => {
             check_install::run(cli.game_dir.as_deref(), &mods_dirs, json)
         }
-        Some(Command::Play { screenshot }) => {
-            match play::run(&config, cli.game_dir.as_deref(), screenshot) {
+        Some(Command::Play {
+            screenshot,
+            click,
+            hover,
+        }) => {
+            let script = play::TestInput { click, hover };
+            match play::run(&config, cli.game_dir.as_deref(), screenshot, script) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     tracing::error!("{e:#}");
@@ -87,6 +100,32 @@ fn main() -> ExitCode {
         }
         None => launcher(&config, None, "play"),
         Some(Command::Launcher { screenshot, tab }) => launcher(&config, screenshot, &tab),
+    }
+}
+
+fn parse_point(s: &str) -> Result<[f32; 2], String> {
+    let (x, y) = s.split_once(',').ok_or("expected X,Y")?;
+    Ok([
+        x.trim().parse().map_err(|_| "bad X")?,
+        y.trim().parse().map_err(|_| "bad Y")?,
+    ])
+}
+
+/// Sizes the shared worker pool (content loading, decoding, data-parallel
+/// systems) from the settings: every logical core unless the user chose a
+/// number (docs/ARCHITECTURE.md §3).
+fn start_worker_pool(config: &std::path::Path) {
+    let threads = abyssal_config::Settings::load(config)
+        .settings
+        .performance
+        .effective_worker_threads();
+    let built = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("worker-{i}"))
+        .build_global();
+    match built {
+        Ok(()) => tracing::info!("worker pool: {threads} threads"),
+        Err(e) => tracing::warn!("worker pool: {e}"),
     }
 }
 

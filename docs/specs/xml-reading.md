@@ -143,6 +143,8 @@ Checked in this order:
    if fewer than 4 were given. So `255,0,0` is red, `1,0,0` is red, `0.5,0.5,0.5` is
    grey, but `1,0,0,128` is almost-black with half alpha (because 128 > 1 forces /255
    on all). Unparseable components are 0.
+- Float components become bytes as trunc(v × 255) in single precision, clamped to
+  0–255 (bundled XNA `Color` constructors, `L/XNATypes/Color.cs`, MIT).
 - Colour lists are separated by `;`.
 
 ### 4.6 Enums

@@ -49,7 +49,8 @@ pub enum SizeValue {
 }
 
 impl SizeValue {
-    fn parse(text: &str) -> Option<Self> {
+    /// Parses `12`, `1.2vh` or `5vw`.
+    pub fn parse(text: &str) -> Option<Self> {
         let t = text.trim().to_ascii_lowercase();
         if let Some(n) = t.strip_suffix("vw") {
             values::parse_f32(n).ok().map(Self::Vw)
@@ -92,10 +93,16 @@ pub fn pick_size(entries: &[SizeEntry], width: u32, height: u32) -> Option<f32> 
 }
 
 fn parse_sizes(element: &Element) -> Vec<SizeEntry> {
+    parse_size_entries(element, "size")
+}
+
+/// Reads the `<Size maxresolution="w,h" {attribute}="…"/>` children of an
+/// element (`docs/specs/ui-style.md` §1.4).
+pub fn parse_size_entries(element: &Element, attribute: &str) -> Vec<SizeEntry> {
     element
         .children_named("size")
         .filter_map(|s| {
-            let value = SizeValue::parse(s.attr("size")?)?;
+            let value = SizeValue::parse(s.attr(attribute)?)?;
             let max_resolution = s.attr("maxresolution").and_then(|r| {
                 let mut parts = r.split(',').map(|p| values::parse_i32(p).ok());
                 match (parts.next().flatten(), parts.next().flatten()) {

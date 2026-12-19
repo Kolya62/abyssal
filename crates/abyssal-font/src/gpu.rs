@@ -8,7 +8,7 @@ use std::collections::hash_map::Entry;
 
 use abyssal_render::{GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texture, TextureId};
 
-use crate::layout::{layout, measure, wrap};
+use crate::layout::{GlyphSource, LineAlign, layout_aligned, measure, wrap};
 use crate::raster::{ATLAS_SIZE, FontError, RasterFont};
 use crate::select::{FaceSpec, ResolvedFont};
 
@@ -23,6 +23,10 @@ pub struct TextItem<'a> {
     pub origin: [f32; 2],
     /// Straight RGBA colour.
     pub color: [f32; 4],
+    /// Text scale: glyph quads and advances are stretched, not re-rasterised.
+    pub scale: f32,
+    /// Alignment of each line around the origin's x.
+    pub align: LineAlign,
 }
 
 /// Rasterised faces and their atlas textures.
@@ -111,14 +115,17 @@ impl TextRenderer {
             text,
             origin,
             color,
+            scale,
+            align,
         } = *item;
         let text = Self::prepare(font, text);
         let Some(spec) = font.face_for(&text).cloned() else {
             return Ok(());
         };
         let face = self.face(&spec)?;
-        let placed = layout(&text, face);
+        let placed = layout_aligned(&text, face, align);
         let baseline = face.baseline() as f32;
+        let line_height = face.line_height();
         let mut quads = Vec::with_capacity(placed.len());
         for glyph in placed {
             if let Some(info) = face.glyph(glyph.c)?
@@ -140,10 +147,13 @@ impl TextRenderer {
                 *texture,
                 Sprite {
                     dst: [
-                        origin[0] + glyph.x + info.left as f32,
-                        origin[1] + glyph.line_top + baseline - info.top as f32,
-                        w,
-                        h,
+                        origin[0] + (glyph.x + info.left as f32) * scale,
+                        // Line n starts at ceil(n × line height × scale).
+                        origin[1]
+                            + (glyph.line as f32 * line_height * scale).ceil()
+                            + (baseline - info.top as f32) * scale,
+                        w * scale,
+                        h * scale,
                     ],
                     uv: [x / size, y / size, w / size, h / size],
                     color,

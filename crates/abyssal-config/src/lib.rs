@@ -311,11 +311,13 @@ impl PerformanceSettings {
     }
 }
 
-/// Default worker threads: logical cores minus two (main and render
-/// threads), at least two.
+/// Default worker threads: every logical core (hardware thread). The main,
+/// client and render threads mostly wait (for events, the next update or
+/// vsync), so the worker pool may use all cores; at least two.
 pub fn default_worker_threads() -> usize {
-    let cores = std::thread::available_parallelism().map_or(2, usize::from);
-    cores.saturating_sub(2).max(2)
+    std::thread::available_parallelism()
+        .map_or(2, usize::from)
+        .max(2)
 }
 
 /// Diagnostics settings.
