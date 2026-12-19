@@ -1,0 +1,58 @@
+# Languages abyssal's own strings must be translated into: the UI languages of
+# the original (1.15.40.0), i.e. the text languages its Vanilla package loads.
+# (A Finnish text file ships but is not referenced by Vanilla.xml.) `original` is the identifier used
+# in the original's text files (`<infotexts language="…">`).
+# English (`en`) is the source language.
+
+[[language]]
+code = "en"
+original = "English"
+
+[[language]]
+code = "ru"
+original = "Russian"
+
+[[language]]
+code = "de"
+original = "German"
+
+[[language]]
+code = "fr"
+original = "French"
+
+[[language]]
+code = "pl"
+original = "Polish"
+
+[[language]]
+code = "tr"
+original = "Turkish"
+
+[[language]]
+code = "ja"
+original = "Japanese"
+
+[[language]]
+code = "ko"
+original = "Korean"
+
+[[language]]
+code = "zh-Hans"
+original = "Simplified Chinese"
+
+[[language]]
+code = "zh-Hant"
+original = "Traditional Chinese"
+
+[[language]]
+code = "pt-BR"
+original = "Brazilian Portuguese"
+
+[[language]]
+code = "es-ES"
+original = "Castilian Spanish"
+
+[[language]]
+code = "es-419"
+original = "Latinamerican Spanish"
+

@@ -61,9 +61,8 @@ behaviour. These rules keep it that way.
 - Constants and formulas that the behaviour depends on may be reproduced; note
   where they come from in a short comment (`// Matches original behaviour: <what>`)
   and in the ledger.
-- For non-trivial subsystems, first write a behaviour note in
-  `docs/specs/<subsystem>.md` in your own words (inputs, outputs, rules, edge
-  cases; no code), then implement from the note.
+- **Spec first, then code** (see §8.1). Every ported behaviour is written down
+  in `docs/specs/<subsystem>.md` before any Rust code for it exists.
 
 ### 2.3 Files and branding
 
@@ -102,11 +101,15 @@ behaviour. These rules keep it that way.
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Errors: `thiserror` in library crates, `anyhow` only in the binary and xtask.
   No `unwrap()`/`expect()` on data that comes from the install or mods; such
-  data is untrusted. Broken content produces a reported error and is skipped,
-  as the original does, never a panic.
+  data is untrusted. Broken content produces a reported error (handled as in
+  §5), never a panic.
 - Logging: `tracing`. No `println!` outside CLI output.
-- `unsafe` only in `abyssal-render` (Vulkan) and explicit FFI modules. Every
-  `unsafe` block has a `// SAFETY:` comment.
+- **Avoid `unsafe`.** The workspace denies `unsafe_code`. Use it only where no
+  safe alternative exists at all (FFI to .NET in `abyssal-dotnet`, Steamworks,
+  a Vulkan extension that `vulkano` does not wrap). Prefer a safe crate, even a
+  slightly slower one, over writing `unsafe` ourselves. Each exception is a
+  small, isolated module with `#[allow(unsafe_code)]`, a `// SAFETY:` comment on
+  every block, and tests; mention it in `HANDOFF.md`.
 - No global mutable state. No `static mut`. Configuration is passed explicitly
   or through ECS resources.
 - Public items have doc comments. Comments explain *why*, not *what*.
@@ -141,7 +144,11 @@ behaviour. These rules keep it that way.
 - Target game version: **1.15.40.0** (see `HANDOFF.md` if it changes).
 - Content loading must accept everything vanilla and common mods use: lenient
   case-insensitive XML names, `%ModDir%`, `<Override>`, `variantof`/`inherit`, load
-  order, and broken files (reported, not fatal).
+  order. On errors the original refuses the **whole** package
+  (`docs/specs/content-packages.md` §6). abyssal reports every error and, by
+  default, refuses the package the same way, so behaviour (and multiplayer
+  content) matches; a lenient mode may skip only the broken element, and the
+  launcher must say that the original would refuse the mod.
 - File lookups go through the case-insensitive resolver (`abyssal-platform`).
   Never build paths to content with plain `std::fs` calls.
 - Never write into the game install. Original saves are written only through the
@@ -226,6 +233,29 @@ behaviour. These rules keep it that way.
   context, decision, consequences).
 - Do not leave the repository in a broken state between sessions. If you must
   stop mid-task, describe exactly where in `HANDOFF.md`.
+
+### 8.1 Spec first, then code (mandatory)
+
+No code that reproduces original behaviour is written before its spec.
+
+1. **Spec**: write or extend `docs/specs/<subsystem>.md` from the reference
+   source, the install's data and observation of the game:
+   - in our own words: rules, inputs, outputs, order, edge cases, error
+     handling; no code, no line-by-line pseudocode, no copied comments;
+   - a **Sources** list at the top (original file paths, relative to the
+     reference repo root) for the ledger;
+   - anything not confirmed is marked **UNVERIFIED**, with how to verify it;
+   - a short test plan (fixtures, parity checks).
+2. **Code**: implement from the spec only. Module docs name the spec
+   (`//! Rules: docs/specs/<subsystem>.md §N`). Tests cover the spec's rules and
+   edge cases.
+3. **Changes**: when behaviour turns out different (parity test, new finding),
+   fix the spec first, then the code, in the same change.
+4. **Split work when possible**: one agent writes the spec from the reference,
+   another implements it without reading the reference. Mandatory for
+   behaviour learned from decompiled binaries.
+5. Behaviour that is purely abyssal's own (launcher, renderer internals,
+   threading) needs an ADR or a section in `docs/ARCHITECTURE.md` instead of a spec.
 
 ### End of every session: update `HANDOFF.md`
 

@@ -160,7 +160,7 @@ abyssal/
 │   ├── abyssal-ai/            # character AI, objectives, pathfinding, enemy/monster AI
 │   ├── abyssal-world/         # level gen, caves/ruins/wrecks, campaign map, outposts,
 │   │                          #   missions, events, economy
-│   ├── abyssal-render/        # Vulkan renderer (ash), frame graph, passes, shaders
+│   ├── abyssal-render/        # Vulkan renderer (vulkano), frame graph, passes, shaders
 │   ├── abyssal-ui/            # GUI framework reproducing the original GUI + game screens
 │   ├── abyssal-audio/         # mixer, spatial audio, muffling, music, voice (Opus)
 │   ├── abyssal-net/           # protocol, replication, server/client sessions
@@ -216,7 +216,7 @@ links them without a GPU. Presentation data (sprites, sounds) is referenced by
 | Language | newest stable Rust, newest stable edition (2024 today) | `rust-toolchain.toml`: `channel = "stable"`; `rust-version` follows the current stable |
 | ECS / scheduling | `bevy_ecs` standalone + `rayon` | parallel system scheduling; not the Bevy engine |
 | Windowing / input | `winit`, `gilrs` (gamepads) | |
-| Graphics API | Vulkan 1.3 via `ash`, `gpu-allocator` | dynamic rendering, synchronization2, descriptor indexing *(ADR)* |
+| Graphics API | Vulkan 1.3 via `vulkano` (safe API, its own allocators); `ash` only for an extension vulkano lacks, isolated | no `unsafe` in our renderer code (`AGENTS.md` §3); dynamic rendering, synchronization2, descriptor indexing *(ADR)* |
 | Shaders | GLSL → SPIR-V via `shaderc` at build time | alternative: Slang *(ADR)* |
 | Physics | own `abyssal-physics`: Box2D-2.x-style sequential-impulse solver matching Farseer 3.5 | islands solved in parallel; see §8.5 |
 | XML | `roxmltree` for parsing → own owned tree | needs case-insensitive names, overrides |
@@ -227,7 +227,7 @@ links them without a GPU. Presentation data (sprites, sounds) is referenced by
 | Networking | own Rust implementation of the Lidgren 2012 wire protocol (UDP) + Steam P2P | must interoperate with original clients/servers; see §12 |
 | Code mods | .NET 8 hosted via `netcorehost`; HarmonyX (MIT); MoonSharp (BSD-3) for Lua | loaded only when a code mod is enabled; see §7.4 |
 | Localization | game: original `Content/Texts`; ours: `fluent-bundle` | |
-| Launcher UI | `egui` drawn with our Vulkan backend (`egui-ash-renderer`) | the launcher is our own UI, not the original's |
+| Launcher UI | `egui` drawn with our Vulkan backend (`egui_winit_vulkano`) | the launcher is our own UI, not the original's |
 | Steam | `steamworks` crate in `abyssal-steam`; allowed by the Steamworks exception (`LICENSE-EXCEPTIONS.md`) | auth tickets and P2P are required for multiplayer with original clients; Workshop; DLC ownership |
 | Errors / logs | `thiserror` (libs), `anyhow` (bin), `tracing` | |
 | Serialization | `serde`, `toml` (our configs), `serde_json` (parity dumps) | |
@@ -491,9 +491,11 @@ abyssal has its **own** solver of the same family, not `rapier` or Box2D v3:
 
 ### 9.1 Vulkan setup
 
+- Safe wrapper `vulkano`; no `unsafe` in renderer code.
+
 - Vulkan 1.3 core features: dynamic rendering, synchronization2, timeline
   semaphores, descriptor indexing (bindless textures). *(ADR: minimum GPU support)*
-- `gpu-allocator` for memory. A dedicated transfer queue is used for uploads when
+- `vulkano`'s memory allocators. A dedicated transfer queue is used for uploads when
   the GPU has one.
 - Validation layers on in debug builds.
 - Frames in flight: 2 (configurable).
@@ -641,10 +643,11 @@ Two sources:
 2. **Our own strings** — launcher, new settings, errors, diagnostics — in
    `i18n/<lang>/*.ftl` (Fluent). English is the source language.
 
-Supported languages = the languages the original ships texts for (1.15.40.0):
-English, Russian, German, French, Polish, Turkish, Japanese, Korean,
-Simplified Chinese, Traditional Chinese, Brazilian Portuguese, Castilian
-Spanish, Latin American Spanish, Finnish. `cargo xtask i18n-check` fails CI if a
+Supported languages = the UI languages of the original (1.15.40.0), i.e. the
+text languages its Vanilla package loads: English, Russian, German, French,
+Polish, Turkish, Japanese, Korean, Simplified Chinese, Traditional Chinese,
+Brazilian Portuguese, Castilian Spanish, Latin American Spanish (13). The list
+lives in `i18n/languages.toml`. `cargo xtask i18n-check` fails CI if a
 key is missing in any of them. Machine-drafted translations are allowed only if
 marked with a `# review` comment until a human checks them. Extra languages
 provided by mods work automatically for game texts.

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "LGPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception"
+authors = ["Nikolai (@Kolya62)", "Claude (Anthropic)"]
+repository = "https://github.com/Kolya62/abyssal"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[profile.dev.package."*"]
+# Dependencies (XML, decompression) are much faster optimized; our code stays debuggable.
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

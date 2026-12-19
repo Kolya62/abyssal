@@ -3,20 +3,52 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (session 1: project setup and architecture plan)._
+_Last updated: 2026-12-20 (session 1: setup, architecture, phase 0 mostly done)._
 
 ---
 
 ## State
 
-- **Documents only. No code yet.** Files: `AGENTS.md`, `CLAUDE.md`, `HANDOFF.md`,
-  `README.md`, `docs/ARCHITECTURE.md`, `COPYING` (GPL-3.0 text),
-  `COPYING.LESSER` (LGPL-3.0 text), `LICENSE-EXCEPTIONS.md` (Steamworks
-  exception), `.gitignore`.
-- Local git repository (branch `main`), no remote yet. Author identity is set in
-  the repo config: Nikolai / GitHub noreply address of `Kolya62`. Claude is a
+Phase 0 is mostly done. What works:
+
+```bash
+cargo test --workspace                     # 31 unit tests
+ABYSSAL_GAME_DIR="/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game" \
+  cargo test -p abyssal-content --test real_install -- --ignored   # 2 install tests
+cargo run --release -p abyssal -- check-install --game-dir "/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game"
+cargo xtask i18n-check
+ABYSSAL_REFERENCE_SRC=~/src/barotrauma-reference cargo xtask ledger sync
+```
+
+- `check-install` finds Vanilla + Home & Harbor DLC, loads all 779 files
+  (XML and gzip `.sub`) with **0 errors in ~0.3 s** on 12 threads (release),
+  prints package hashes (Vanilla `3E84E4C8…`, DLC `B7889DF6…`) and 13 languages.
+- Crates: `abyssal-core` (versions, logging), `abyssal-platform` (install
+  discovery incl. Steam `libraryfolders.vdf`, original user-data folder,
+  case-insensitive resolver), `abyssal-xml` (owned tree, text+tail model,
+  lenient value parsers), `abyssal-formats` (`.sub`), `abyssal-content`
+  (manifests, discovery, `%ModDir%` resolution, parallel loading, MD5 package
+  hash), `abyssal-l10n` (text packs, variants, overrides, English fallback),
+  `abyssal` (CLI), `xtask` (`i18n-check`, `ledger sync`).
+- Specs written (spec-first rule, `AGENTS.md` §8.1): `docs/specs/content-packages.md`,
+  `content-hash.md`, `xml-reading.md`, `texts.md`.
+- Ledger: `ledger/*.toml`, 1295 file-level entries; 13 marked implemented/studying.
+- CI workflow `.github/workflows/ci.yml` (Linux + Windows: fmt, clippy, test,
+  i18n-check) — not run yet (no remote).
+- No `unsafe` anywhere; workspace lint denies it.
+- Git: local repository (branch `main`), no remote yet. Author identity in the
+  repo config: Nikolai / GitHub noreply address of `Kolya62`. Claude is a
   co-author (`AUTHORS.md`, commit trailers).
-- Nothing builds yet; there is no `Cargo.toml`.
+
+### Phase 0 left to do
+
+1. **Verify the content hash against a real value** (UNVERIFIED end to end):
+   install any Workshop mod that has `expectedhash` in its `filelist.xml` (or read
+   a hash from the original's server lobby) and compare with `check-install`.
+2. Read the enabled set and order from `config_player.xml` (spec §3.3) and
+   compute the merged hash.
+3. `check-install` should mark packages the original would refuse (fatal errors,
+   XML errors, missing dependencies).
 
 ## Decisions made with the user
 
@@ -27,7 +59,7 @@ _Last updated: 2026-12-20 (session 1: project setup and architecture plan)._
 | Porting model | like the Horizon project (Minecraft in Rust): read the original as a reference, write our own implementation, port ledger, parity tests against the original |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
 | Copying original code / line-by-line translation | forbidden (`AGENTS.md` §2.2) |
-| Renderer | Vulkan |
+| Renderer | Vulkan via `vulkano` (safe wrapper) |
 | Main technical goals | multithreading and GPU usage |
 | Platforms | Linux (AppImage only) and Windows |
 | Mods | content packages, **C# mods** (vanilla `PluginInfo.xml` plugins, Harmony patches) and **Lua mods** (LuaCs API) — via a .NET compat facade (`docs/ARCHITECTURE.md` §7.4) |
@@ -36,12 +68,15 @@ _Last updated: 2026-12-20 (session 1: project setup and architecture plan)._
 | Physics | as close to the original as possible: own Farseer/Box2D-2.x-style solver, parallel by island |
 | Repository | local git for now; will be pushed to a git host later |
 | Wine / Proton | available on the user's machine (for running the original in parity tests) |
-| Languages | all languages of the original |
+| Languages | all UI languages of the original (13, `i18n/languages.toml`) |
 | UI | same as the original |
 | Launcher | yes, with settings (`docs/ARCHITECTURE.md` §14) |
 | Repo language | English for code, comments and docs; talk to the user in Russian |
 | Rust | always the newest stable toolchain and edition (`channel = "stable"`, edition 2024 today, `rust-version` = current stable) |
 | Steamworks | the licence grants an additional permission to combine with the Steamworks SDK (`LICENSE-EXCEPTIONS.md`) |
+| `unsafe` | avoid; only where no safe alternative exists, isolated (`AGENTS.md` §3) |
+| Spec first | every ported behaviour gets a spec in `docs/specs/` before code (`AGENTS.md` §8.1) |
+| Broken mods | refused as a whole like the original by default; a lenient mode may exist |
 
 ## Environment
 
@@ -54,8 +89,9 @@ _Last updated: 2026-12-20 (session 1: project setup and architecture plan)._
 - Original user data folder (saves, Workshop mods):
   `~/.local/share/Daedalic Entertainment GmbH/Barotrauma/` — contains one save
   and an empty `WorkshopMods/Installed`.
-- Reference source: **not cloned yet**. Planned location outside the repo, e.g.
-  `~/src/barotrauma-reference`, at the tag matching 1.15.40.0 → `ABYSSAL_REFERENCE_SRC`.
+- Reference source: `~/src/barotrauma-reference` (shallow clone of `master`,
+  commit `0ff1b79`, 2026-12-16; its `.csproj` say **1.15.40.0**). The repo has no
+  tag for 1.15.40.0 (latest tag v1.12.7.0), so pin by commit. → `ABYSSAL_REFERENCE_SRC`.
 
 ## Facts found in the install (1.15.40.0)
 
@@ -68,38 +104,41 @@ _Last updated: 2026-12-20 (session 1: project setup and architecture plan)._
   (15 files), `<Override>` (21 files).
 - Shaders are compiled MonoGame `.xnb` (`Content/Effects`): not usable, we write
   our own.
-- Text languages (`Content/Texts`): English, Russian, German, French, Polish,
+- UI languages (loaded by Vanilla.xml): English, Russian, German, French, Polish,
   Turkish, Japanese, Korean, Simplified Chinese, Traditional Chinese, Brazilian
-  Portuguese, Castilian Spanish, Latin American Spanish, Finnish.
+  Portuguese, Castilian Spanish, Latin American Spanish. `FinnishVanilla.xml`
+  ships but is not referenced. `Data/languageoptions.xml` is the *server*
+  language list, not the UI list.
 - DLC `DLC/Home & Harbor/filelist.xml` has `checksteamappownership="true"`
   (app id 3714450) and C# plugin assemblies per OS (`PluginInfo.xml`).
 - Game Steam app id: 602960.
 
 ## Next steps
 
-1. Clone the reference source at the tag matching 1.15.40.0, outside the repo.
+1. Finish phase 0 (list above).
 2. Write ADRs for the open choices marked *(ADR)* in `docs/ARCHITECTURE.md`
-   (Vulkan baseline, shader language, .NET runtime bundling).
-3. Phase 0 (see `docs/ARCHITECTURE.md` §18):
-   - workspace `Cargo.toml`, `rust-toolchain.toml`, shared lints, CI (GitHub Actions,
-     Linux + Windows);
-   - crates `abyssal-core`, `abyssal-platform` (install discovery,
-     case-insensitive resolver), `abyssal-xml`, `abyssal-content` (package
-     loading, no typed prefabs yet), `abyssal-l10n` (infotexts);
-   - binary `abyssal check-install`: report of packages, mods, languages, counts
-     of entries per content type, load errors;
-   - `xtask` with `i18n-check` and `ledger sync` stubs.
-4. Start `ledger/` from the reference source.
-5. Early spikes to de-risk the hard requirements (each a small prototype + spec):
-   content hash algorithm, `.save` archive read/write round trip, Lidgren
-   handshake with an original dedicated server under Wine, hosting CoreCLR from
-   Rust and calling a facade method.
+   (Vulkan baseline with vulkano, shader language, .NET runtime bundling).
+3. Early spikes to de-risk the hard requirements (each: spec first, then a
+   small prototype): `.save` archive read/write round trip; Lidgren handshake
+   with an original dedicated server under Wine; hosting CoreCLR from Rust and
+   calling a facade method; Farseer-style physics step parity.
+4. Phase 1 (`docs/ARCHITECTURE.md` §18): launcher window (egui on vulkano),
+   install detection UI, settings, Fluent strings; Vulkan bootstrap; text
+   rendering for all 13 languages. Needs specs first: colours
+   (`xml-reading.md` §4.5 has the rules; XNA colour names list), UI styles.
 
 ## Open questions for the user
 
 - Git hosting later: GitHub? Public from the start?
 
 ## Gotchas
+
+- The original refuses a whole package on any console error while it loads
+  (`content-packages.md` §6.3), and duplicate text keys are random variants,
+  not overrides (`texts.md` §3).
+- `roxmltree::Document::text_pos_at` is O(n) per call; `abyssal-xml` uses its
+  own line index instead (was 7.4 s → 0.3 s for loading all content).
+- Numbers: `,` is a group separator, `"1,5"` parses as 15 (`xml-reading.md` §4.3).
 
 - The game in `~/Загрузки` is a Windows build; `Barotrauma.exe` and the DLLs will
   not run natively on Linux. The parity probe (`tools/parity-probe`) will need

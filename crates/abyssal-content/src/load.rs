@@ -1,0 +1,143 @@
+//! Loading the files a package lists, in parallel, and hashing them.
+
+use std::path::{Path, PathBuf};
+
+use abyssal_platform::CaseInsensitiveResolver;
+use abyssal_xml::Document;
+use rayon::prelude::*;
+
+use crate::hash::{self, FileHashRule, Md5Hash};
+use crate::{ContentFileEntry, ContentPackage};
+
+/// A successfully loaded content file.
+#[derive(Debug)]
+pub struct LoadedFile {
+    /// Real path on disk.
+    pub path: PathBuf,
+    /// True if the manifest used different letter case than the file on disk.
+    pub case_mismatch: bool,
+    /// Parsed document, for XML-based files (`.xml`, `.sub`); `None` for
+    /// other files.
+    pub document: Option<Document>,
+    /// XML parse error: the file exists and hashes, but its XML is broken.
+    /// The original then fails the package when it loads the content.
+    pub xml_error: Option<String>,
+    /// The file's contribution to the package hash.
+    pub digest: Md5Hash,
+}
+
+/// Outcome for one manifest entry. An `Err` entry is dropped from the
+/// package and from its hash, as in the original.
+pub type FileLoadResult = Result<LoadedFile, String>;
+
+/// Per-package result of [`load_package_files`].
+#[derive(Debug)]
+pub struct PackageLoadReport {
+    /// Index of the package in the slice that was loaded.
+    pub package: usize,
+    /// One result per file entry, in manifest order.
+    pub files: Vec<(ContentFileEntry, FileLoadResult)>,
+    /// The package hash computed from the files that loaded.
+    pub hash: Md5Hash,
+}
+
+impl PackageLoadReport {
+    /// Whether the computed hash matches `expectedhash`: `None` if the
+    /// original would not check it.
+    pub fn expected_hash_ok(&self, package: &ContentPackage) -> Option<bool> {
+        let expected = package.expected_hash.as_deref()?;
+        hash::expected_hash_applies(package).then(|| self.hash.matches_str(expected))
+    }
+}
+
+/// Loads and hashes every file of `packages` on the rayon pool.
+///
+/// `installed` is every known package (for `%ModDir:<package>%`). Results
+/// come back in package order and manifest order regardless of which thread
+/// finished first, so everything built from them is deterministic.
+pub fn load_package_files(
+    packages: &[ContentPackage],
+    installed: &[ContentPackage],
+    install_root: &Path,
+    resolver: &CaseInsensitiveResolver,
+) -> Vec<PackageLoadReport> {
+    packages
+        .par_iter()
+        .enumerate()
+        .map(|(index, pkg)| {
+            let files: Vec<(ContentFileEntry, FileLoadResult)> = pkg
+                .files
+                .par_iter()
+                .map(|entry| {
+                    (
+                        entry.clone(),
+                        load_entry(pkg, entry, installed, install_root, resolver),
+                    )
+                })
+                .collect();
+            let hash = hash::package_hash(
+                pkg,
+                files
+                    .iter()
+                    .filter_map(|(entry, result)| result.as_ref().ok().map(|f| (entry, f.digest))),
+            );
+            PackageLoadReport {
+                package: index,
+                files,
+                hash,
+            }
+        })
+        .collect()
+}
+
+fn load_entry(
+    pkg: &ContentPackage,
+    entry: &ContentFileEntry,
+    installed: &[ContentPackage],
+    install_root: &Path,
+    resolver: &CaseInsensitiveResolver,
+) -> FileLoadResult {
+    let wanted = entry
+        .path
+        .resolve(pkg, install_root, installed)
+        .map_err(|e| format!("{}: {e}", entry.path.raw()))?;
+    let found = resolver
+        .resolve(&wanted)
+        .ok_or_else(|| format!("file not found: {}", wanted.display()))?;
+    let rule = hash::rule_for(&entry.kind);
+    let extension = found
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let is_xml = matches!(extension.as_deref(), Some("xml" | "sub"));
+    if rule == FileHashRule::Blank && !is_xml {
+        return Ok(LoadedFile {
+            path: found.path,
+            case_mismatch: found.case_mismatch,
+            document: None,
+            xml_error: None,
+            digest: Md5Hash::BLANK,
+        });
+    }
+    let bytes = std::fs::read(&found.path)
+        .map_err(|e| format!("cannot read {}: {e}", found.path.display()))?;
+    let digest = hash::file_digest(rule, &bytes);
+    let parsed = match extension.as_deref() {
+        Some("xml") => Some(Document::parse_bytes(&bytes).map_err(|e| e.to_string())),
+        Some("sub") => Some(abyssal_formats::parse_sub(&bytes).map_err(|e| e.to_string())),
+        _ => None,
+    };
+    let (document, xml_error) = match parsed {
+        Some(Ok(doc)) => (Some(doc), None),
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
+    };
+    Ok(LoadedFile {
+        path: found.path,
+        case_mismatch: found.case_mismatch,
+        document,
+        xml_error,
+        digest,
+    })
+}

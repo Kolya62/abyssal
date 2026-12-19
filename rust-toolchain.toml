@@ -1,0 +1,4 @@
+# Always the newest stable toolchain (AGENTS.md §3).
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

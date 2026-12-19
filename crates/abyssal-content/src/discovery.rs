@@ -1,0 +1,116 @@
+//! Finding every content package available to the user.
+//! Rules: `docs/specs/content-packages.md` §3.
+
+use std::path::{Path, PathBuf};
+
+use abyssal_platform::{GameInstall, OriginalUserData};
+use rayon::prelude::*;
+
+use crate::{ContentPackage, ManifestError, PackageOrigin};
+
+/// File name of a mod or DLC manifest.
+const FILELIST: &str = "filelist.xml";
+
+/// Marker file of a Workshop item that is still being copied.
+const COPYING_MARKER: &str = ".copying";
+
+/// Every package found, in a stable order: vanilla, DLC, local mods,
+/// Workshop mods; folders sorted by name within each group.
+#[derive(Debug, Default)]
+pub struct Discovery {
+    /// Packages whose manifest could be read.
+    pub packages: Vec<ContentPackage>,
+    /// Folders that looked like packages but could not be read.
+    pub problems: Vec<DiscoveryProblem>,
+}
+
+/// A package folder that could not be used.
+#[derive(Debug)]
+pub struct DiscoveryProblem {
+    /// Which group it belonged to.
+    pub origin: PackageOrigin,
+    /// The manifest.
+    pub path: PathBuf,
+    /// What went wrong.
+    pub error: ManifestError,
+}
+
+impl Discovery {
+    /// The core packages found (vanilla plus any core mods).
+    pub fn core_packages(&self) -> impl Iterator<Item = &ContentPackage> {
+        self.packages.iter().filter(|p| p.is_core)
+    }
+}
+
+/// Discovers vanilla, DLC, local and Workshop packages. Manifests are parsed
+/// in parallel; the result order does not depend on thread timing. Nothing is
+/// created or deleted on disk (unlike the original).
+pub fn discover(install: &GameInstall, user_data: Option<&OriginalUserData>) -> Discovery {
+    let mut candidates = vec![(PackageOrigin::Vanilla, install.vanilla_package())];
+    candidates.extend(manifests_in(&install.dlc_dir(), PackageOrigin::Dlc));
+    candidates.extend(manifests_in(
+        &install.local_mods_dir(),
+        PackageOrigin::Local,
+    ));
+    if let Some(user) = user_data {
+        candidates.extend(manifests_in(
+            &user.workshop_mods_dir(),
+            PackageOrigin::Workshop,
+        ));
+    }
+
+    let results: Vec<_> = candidates
+        .into_par_iter()
+        .map(|(origin, manifest)| (origin, ContentPackage::read(&manifest, origin), manifest))
+        .collect();
+
+    let mut discovery = Discovery::default();
+    for (origin, result, manifest) in results {
+        match result {
+            // The original only offers regular packages from the DLC folder.
+            Ok(pkg) if origin == PackageOrigin::Dlc && pkg.is_core => {}
+            Ok(pkg) => discovery.packages.push(pkg),
+            Err(error) => discovery.problems.push(DiscoveryProblem {
+                origin,
+                path: manifest,
+                error,
+            }),
+        }
+    }
+    discovery
+}
+
+/// Manifests of the package folders directly inside `dir`, sorted by folder
+/// name. The manifest name is matched ignoring case (`FileList.xml` happens).
+fn manifests_in(dir: &Path, origin: PackageOrigin) -> Vec<(PackageOrigin, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    folders.sort();
+    folders
+        .into_iter()
+        .filter_map(|folder| {
+            let files: Vec<PathBuf> = std::fs::read_dir(&folder)
+                .ok()?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect();
+            let named = |name: &str| {
+                files.iter().find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+            };
+            if origin == PackageOrigin::Workshop && named(COPYING_MARKER).is_some() {
+                return None;
+            }
+            Some((origin, named(FILELIST)?.clone()))
+        })
+        .collect()
+}

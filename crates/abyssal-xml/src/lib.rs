@@ -1,0 +1,10 @@
+//! XML reading for original game content.
+//!
+//! Content files are parsed into an owned [`Element`] tree. Element and
+//! attribute names are matched case-insensitively, because the original's
+//! content (and mods written for it) does not use consistent case.
+
+mod tree;
+pub mod values;
+
+pub use tree::{Document, Element, XmlError};
