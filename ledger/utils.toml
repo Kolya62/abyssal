@@ -123,10 +123,11 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/Md5Hash.cs"
-status = "implemented"
+status = "parity"
 rust = "crates/abyssal-content/src/hash.rs"
+parity = ["mods_hash_to_their_expected_hash"]
 source = "reference"
-notes = "UNVERIFIED against a real expectedhash (spec: docs/specs/content-hash.md)"
+notes = "verified with a real Workshop expectedhash (spec: docs/specs/content-hash.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/NetStructs/NetCollection.cs"

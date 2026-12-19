@@ -1,7 +1,7 @@
 # AGENTS.md — rules for AI agents working on abyssal
 
 abyssal is a Rust reimplementation of the Barotrauma engine. It loads all game
-content from the user's own install. Licence: **LGPL-3.0-or-later**.
+content from the user's own install. Licence: **GPL-3.0-or-later** (with a Steamworks exception).
 
 Read these before doing anything:
 
@@ -77,11 +77,12 @@ behaviour. These rules keep it that way.
 - Never bypass DRM, ownership checks or authentication (Steam DLC ownership,
   `checksteamappownership`, Steam auth tickets in multiplayer). Never add support
   for Steam emulators or cracked installs.
-- The licence is `LGPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception`
+- The licence is `GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception`
   (`LICENSE-EXCEPTIONS.md`). The exception covers only the Steamworks SDK; do not
   extend it to other proprietary libraries without the user's decision.
-- New dependencies must have a licence compatible with LGPL-3.0-or-later
-  (MIT, Apache-2.0, BSD, Zlib, MPL-2.0, LGPL…). Ask the user before adding
+- New dependencies must have a licence compatible with GPL-3.0-or-later
+  (MIT, Apache-2.0, BSD, Zlib, MPL-2.0, LGPL, GPL-3.0…; not GPL-2.0-only).
+  Run `cargo deny check licenses` once it is set up. Ask the user before adding
   anything else.
 
 ---
@@ -112,6 +113,13 @@ behaviour. These rules keep it that way.
   every block, and tests; mention it in `HANDOFF.md`.
 - No global mutable state. No `static mut`. Configuration is passed explicitly
   or through ECS resources.
+- **Every source file starts with the licence header** (Rust, C#, shaders,
+  Fluent, scripts), in the file's comment syntax:
+  ```
+  // Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+  // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+  ```
+  `cargo xtask license-check` (also in CI) fails without it.
 - Public items have doc comments. Comments explain *why*, not *what*.
 - Respect the crate dependency direction in `docs/ARCHITECTURE.md` §4. In
   particular, `abyssal-sim`, `abyssal-ai` and `abyssal-world` never depend on
@@ -183,7 +191,7 @@ behaviour. These rules keep it that way.
 
 ### 5.4 Code mods (C# and Lua)
 
-- The compat layer lives in `compat/` (C#, LGPL-3.0-or-later, same comment and
+- The compat layer lives in `compat/` (C#, GPL-3.0-or-later, same comment and
   language rules as Rust). It reproduces the public API shape mods compile
   against; member bodies forward to Rust. It must not contain original code.
 - Mod code runs only in the scripting stage on the simulation thread.

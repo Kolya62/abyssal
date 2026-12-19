@@ -22,9 +22,9 @@ is used only from the user's own installation.
 ## Licence
 
 abyssal is free software: you can redistribute it and/or modify it under the
-terms of the GNU Lesser General Public License as published by the Free
-Software Foundation, either version 3 of the License, or (at your option) any
-later version. See `COPYING.LESSER` and `COPYING`.
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See `COPYING` (text from https://www.gnu.org/licenses/gpl-3.0.txt).
 
 As an additional permission, abyssal may be combined with the Steamworks SDK
 (see `LICENSE-EXCEPTIONS.md`).

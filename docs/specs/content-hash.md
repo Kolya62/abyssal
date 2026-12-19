@@ -3,6 +3,7 @@
 Target: game version 1.15.40.0, reference commit 0ff1b79. This must be bit-exact:
 servers and clients compare these values, and `expectedhash` in a `filelist.xml` is
 checked against it. Written in our own words from the reference; no code copied.
+Verified against a real Workshop `expectedhash` (see §7).
 
 Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 `C/` = `Barotrauma/BarotraumaClient/ClientSource/`,
@@ -183,11 +184,13 @@ It is **not cached on disk**. The only stored copy is `expectedhash`.
 
 ## 7. Test plan notes
 
-- No reference hash value from a running game was available on this machine (no
-  `expectedhash` in Vanilla or DLC file lists, no workshop mods installed), so this
-  algorithm has **not been checked against a real value**. UNVERIFIED end to end.
-  First check: publish-style `expectedhash` values from real Workshop mods, or a hash
-  shown by the original in a server lobby, compared with our output for the same files.
+- **VERIFIED** (2026-12-20) against a real value: Workshop mod *DynamicEuropa*
+  (id 2532991202, mod version 2.0.286, 350 files incl. `FileGroup`s, `.sub` files,
+  blank-hash types and 19 paths with wrong letter case) has
+  `expectedhash="4134FBBB0423CD3E40BCCA4A8FDFE831"`, and abyssal computes exactly
+  that. Regression test: `crates/abyssal-content/tests/real_install.rs`
+  `mods_hash_to_their_expected_hash` (run with `ABYSSAL_TEST_MODS_DIR`).
+  Still unverified: UTF-16/32 files and invalid UTF-8 (no real sample yet).
 - Fixture cases to cover: BOM vs no BOM, CRLF vs LF, NBSP and U+3000 inside text,
   invalid UTF-8, a file group listed before top-level files, a missing file entry,
   blank-hash types, empty `modversion`, name taken from `altnames`.

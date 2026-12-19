@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
 //! Attribute value parsing with the original's leniency.
 //! Rules: `docs/specs/xml-reading.md` §3–4.
 //!

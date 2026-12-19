@@ -1,16 +1,23 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
 //! Content packages: discovery, manifests, loading of the files they list and
 //! package hashes.
 //!
 //! The behaviour follows `docs/specs/content-packages.md` and
 //! `docs/specs/content-hash.md`.
 
+mod assess;
 mod discovery;
+mod enabled;
 pub mod hash;
 mod load;
 mod package;
 mod path;
 
+pub use assess::{Assessment, KNOWN_CONTENT_TYPES, assess, is_known_type};
 pub use discovery::{Discovery, DiscoveryProblem, discover};
+pub use enabled::{EnabledSet, PLAYER_CONFIG};
 pub use hash::Md5Hash;
 pub use load::{FileLoadResult, LoadedFile, PackageLoadReport, load_package_files};
 pub use package::{

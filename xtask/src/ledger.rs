@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
 //! `cargo xtask ledger sync`: one ledger entry per original source file.
 //!
 //! Entries start at file granularity; they are split into types/members when

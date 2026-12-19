@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
 //! Case-insensitive file lookup.
 //!
 //! Content and mods were written on Windows, where file names ignore case, so

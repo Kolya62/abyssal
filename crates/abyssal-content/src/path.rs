@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
 //! Paths inside content packages (`%ModDir%/Items/items.xml`).
 //! Rules: `docs/specs/content-packages.md` §4.
 

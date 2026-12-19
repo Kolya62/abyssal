@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
 //! Finding every content package available to the user.
 //! Rules: `docs/specs/content-packages.md` §3.
 
@@ -42,10 +45,16 @@ impl Discovery {
     }
 }
 
-/// Discovers vanilla, DLC, local and Workshop packages. Manifests are parsed
-/// in parallel; the result order does not depend on thread timing. Nothing is
-/// created or deleted on disk (unlike the original).
-pub fn discover(install: &GameInstall, user_data: Option<&OriginalUserData>) -> Discovery {
+/// Discovers vanilla, DLC, local and Workshop packages, plus packages in
+/// `extra_mod_dirs` (folders laid out like the Workshop folder: one package
+/// per subfolder, e.g. a steamcmd download). Manifests are parsed in parallel;
+/// the result order does not depend on thread timing. Nothing is created or
+/// deleted on disk (unlike the original).
+pub fn discover(
+    install: &GameInstall,
+    user_data: Option<&OriginalUserData>,
+    extra_mod_dirs: &[PathBuf],
+) -> Discovery {
     let mut candidates = vec![(PackageOrigin::Vanilla, install.vanilla_package())];
     candidates.extend(manifests_in(&install.dlc_dir(), PackageOrigin::Dlc));
     candidates.extend(manifests_in(
@@ -57,6 +66,9 @@ pub fn discover(install: &GameInstall, user_data: Option<&OriginalUserData>) -> 
             &user.workshop_mods_dir(),
             PackageOrigin::Workshop,
         ));
+    }
+    for dir in extra_mod_dirs {
+        candidates.extend(manifests_in(dir, PackageOrigin::Workshop));
     }
 
     let results: Vec<_> = candidates

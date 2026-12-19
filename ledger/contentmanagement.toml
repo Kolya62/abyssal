@@ -47,8 +47,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/ContentFile.cs"
-status = "implemented"
+status = "parity"
 rust = "crates/abyssal-content/src/hash.rs"
+parity = ["mods_hash_to_their_expected_hash"]
 source = "reference"
 notes = "per-file digest rules (spec: docs/specs/content-packages.md)"
 
@@ -198,8 +199,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/SubmarineFile.cs"
-status = "implemented"
+status = "parity"
 rust = "crates/abyssal-content/src/hash.rs"
+parity = ["mods_hash_to_their_expected_hash"]
 source = "reference"
 notes = "raw-byte digest (spec: docs/specs/content-packages.md)"
 
@@ -272,7 +274,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentPa
 status = "studying"
 rust = "crates/abyssal-content/src/discovery.rs"
 source = "reference"
-notes = "discovery done; enabled set (config_player.xml), merged hash use, load order not yet (spec: docs/specs/content-packages.md)"
+notes = "discovery, enabled set from config_player.xml, merged hash done; dependency auto-ordering and load order not yet (spec: docs/specs/content-packages.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentPath.cs"

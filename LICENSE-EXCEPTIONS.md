@@ -1,9 +1,9 @@
 # Additional permissions
 
-abyssal is licensed under the GNU Lesser General Public License, version 3 or
-(at your option) any later version (`COPYING.LESSER`, which incorporates
-`COPYING`). The copyright holders of abyssal grant the following additional
-permission under section 7 of the GNU General Public License, version 3.
+abyssal is licensed under the GNU General Public License, version 3 or (at
+your option) any later version (`COPYING`). The copyright holders of abyssal
+grant the following additional permission under section 7 of the GNU General
+Public License, version 3.
 
 ## Steamworks SDK exception
 
@@ -22,4 +22,4 @@ You may remove this additional permission from your copy, or from any part of
 it, when you convey a modified version (GPL-3.0 section 7).
 
 SPDX identifier used in source headers and `Cargo.toml`:
-`LGPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception`
+`GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception`

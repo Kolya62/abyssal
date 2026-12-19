@@ -3,59 +3,60 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (session 1: setup, architecture, phase 0 mostly done)._
+_Last updated: 2026-12-20 (session 1: setup, architecture, phase 0 done)._
 
 ---
 
 ## State
 
-Phase 0 is mostly done. What works:
+**Phase 0 is done.** What works:
 
 ```bash
-cargo test --workspace                     # 31 unit tests
+cargo test --workspace                     # unit tests
+cargo xtask i18n-check && cargo xtask license-check
 ABYSSAL_GAME_DIR="/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game" \
-  cargo test -p abyssal-content --test real_install -- --ignored   # 2 install tests
-cargo run --release -p abyssal -- check-install --game-dir "/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game"
-cargo xtask i18n-check
+ABYSSAL_TEST_MODS_DIR=~/src/abyssal-test-mods \
+  cargo test -p abyssal-content --test real_install -- --ignored   # 3 install/mod tests
+cargo run --release -p abyssal -- check-install \
+  --game-dir "/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game" --mods-dir ~/src/abyssal-test-mods
 ABYSSAL_REFERENCE_SRC=~/src/barotrauma-reference cargo xtask ledger sync
 ```
 
-- `check-install` finds Vanilla + Home & Harbor DLC, loads all 779 files
-  (XML and gzip `.sub`) with **0 errors in ~0.3 s** on 12 threads (release),
-  prints package hashes (Vanilla `3E84E4C8…`, DLC `B7889DF6…`) and 13 languages.
-- Crates: `abyssal-core` (versions, logging), `abyssal-platform` (install
-  discovery incl. Steam `libraryfolders.vdf`, original user-data folder,
-  case-insensitive resolver), `abyssal-xml` (owned tree, text+tail model,
-  lenient value parsers), `abyssal-formats` (`.sub`), `abyssal-content`
-  (manifests, discovery, `%ModDir%` resolution, parallel loading, MD5 package
-  hash), `abyssal-l10n` (text packs, variants, overrides, English fallback),
-  `abyssal` (CLI), `xtask` (`i18n-check`, `ledger sync`).
-- Specs written (spec-first rule, `AGENTS.md` §8.1): `docs/specs/content-packages.md`,
+- `check-install`: finds Vanilla, the Home & Harbor DLC, local/Workshop mods
+  and `--mods-dir` folders; loads 1129 files (XML and gzip `.sub`) with 0 errors
+  in ~0.45 s on 12 threads; prints each package's hash, `expectedhash` check and
+  a verdict ("the original would accept/refuse", with reasons: fatal manifest
+  errors, failed files, XML errors, hash mismatch, missing dependencies); reads
+  the enabled set and order from `config_player.xml` and prints the merged hash.
+- **Package hash verified against a real value**: Workshop mod DynamicEuropa
+  (2532991202) → `4134FBBB0423CD3E40BCCA4A8FDFE831` = its `expectedhash`.
+- Crates: `abyssal-core`, `abyssal-platform`, `abyssal-xml`, `abyssal-formats`,
+  `abyssal-content` (manifests, discovery, `%ModDir%`, parallel loading, hash,
+  enabled set, assessment), `abyssal-l10n`, `abyssal` (CLI), `xtask`
+  (`i18n-check`, `ledger sync`, `license-check`).
+- Specs (spec-first rule, `AGENTS.md` §8.1): `docs/specs/content-packages.md`,
   `content-hash.md`, `xml-reading.md`, `texts.md`.
-- Ledger: `ledger/*.toml`, 1295 file-level entries; 13 marked implemented/studying.
-- CI workflow `.github/workflows/ci.yml` (Linux + Windows: fmt, clippy, test,
-  i18n-check) — not run yet (no remote).
-- No `unsafe` anywhere; workspace lint denies it.
+- Ledger: 1295 file-level entries; hash entries at `parity`.
+- Every source file carries the GPL-3.0-or-later header (checked by
+  `cargo xtask license-check`, also in CI).
+- CI workflow (Linux + Windows) exists but has not run yet (no remote).
+- No `unsafe` anywhere.
 - Git: local repository (branch `main`), no remote yet. Author identity in the
   repo config: Nikolai / GitHub noreply address of `Kolya62`. Claude is a
   co-author (`AUTHORS.md`, commit trailers).
 
-### Phase 0 left to do
+### Not done in phase 0 (moved to later phases)
 
-1. **Verify the content hash against a real value** (UNVERIFIED end to end):
-   install any Workshop mod that has `expectedhash` in its `filelist.xml` (or read
-   a hash from the original's server lobby) and compare with `check-install`.
-2. Read the enabled set and order from `config_player.xml` (spec §3.3) and
-   compute the merged hash.
-3. `check-install` should mark packages the original would refuse (fatal errors,
-   XML errors, missing dependencies).
+- Dependency-based auto-ordering of the mod list (spec §1.4 `order`), file
+  group conditionals evaluation, prefab-level overrides/variants (§5).
+- Colours, enums, rectangles in `abyssal-xml` (needed by the UI in phase 1).
 
 ## Decisions made with the user
 
 | Decision | Value |
 |---|---|
 | Project name | `abyssal` |
-| Licence | LGPL-3.0-or-later + Steamworks exception |
+| Licence | GPL-3.0-or-later + Steamworks exception (`COPYING` downloaded from gnu.org); header in every source file |
 | Porting model | like the Horizon project (Minecraft in Rust): read the original as a reference, write our own implementation, port ledger, parity tests against the original |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
 | Copying original code / line-by-line translation | forbidden (`AGENTS.md` §2.2) |
@@ -89,6 +90,11 @@ ABYSSAL_REFERENCE_SRC=~/src/barotrauma-reference cargo xtask ledger sync
 - Original user data folder (saves, Workshop mods):
   `~/.local/share/Daedalic Entertainment GmbH/Barotrauma/` — contains one save
   and an empty `WorkshopMods/Installed`.
+- Test mods (outside the repo, never commit them): `~/src/abyssal-test-mods/`
+  — DynamicEuropa (Workshop 2532991202), downloaded with
+  `steamcmd +login anonymous +workshop_download_item 602960 <id>` (anonymous
+  Workshop downloads work for this game). steamcmd itself is not installed
+  system-wide; get it from Valve's CDN when needed.
 - Reference source: `~/src/barotrauma-reference` (shallow clone of `master`,
   commit `0ff1b79`, 2026-12-16; its `.csproj` say **1.15.40.0**). The repo has no
   tag for 1.15.40.0 (latest tag v1.12.7.0), so pin by commit. → `ABYSSAL_REFERENCE_SRC`.
@@ -115,17 +121,19 @@ ABYSSAL_REFERENCE_SRC=~/src/barotrauma-reference cargo xtask ledger sync
 
 ## Next steps
 
-1. Finish phase 0 (list above).
-2. Write ADRs for the open choices marked *(ADR)* in `docs/ARCHITECTURE.md`
+1. Write ADRs for the open choices marked *(ADR)* in `docs/ARCHITECTURE.md`
    (Vulkan baseline with vulkano, shader language, .NET runtime bundling).
-3. Early spikes to de-risk the hard requirements (each: spec first, then a
-   small prototype): `.save` archive read/write round trip; Lidgren handshake
-   with an original dedicated server under Wine; hosting CoreCLR from Rust and
-   calling a facade method; Farseer-style physics step parity.
-4. Phase 1 (`docs/ARCHITECTURE.md` §18): launcher window (egui on vulkano),
+2. Early spikes to de-risk the hard requirements (each: spec first, then a
+   small prototype): `.save` archive read/write round trip (the user's save is
+   in the original user data folder); Lidgren handshake with an original
+   dedicated server under Wine; hosting CoreCLR from Rust; Farseer-style
+   physics step parity.
+3. Phase 1 (`docs/ARCHITECTURE.md` §18): launcher window (egui on vulkano),
    install detection UI, settings, Fluent strings; Vulkan bootstrap; text
    rendering for all 13 languages. Needs specs first: colours
-   (`xml-reading.md` §4.5 has the rules; XNA colour names list), UI styles.
+   (`xml-reading.md` §4.5; XNA colour names), UI styles (`Content/UI/style.xml`).
+4. More test mods with `expectedhash` (especially ones with UTF-16 files or
+   Lua/C# code) in `~/src/abyssal-test-mods`.
 
 ## Open questions for the user
 

@@ -1,12 +1,17 @@
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
 //! Project automation: `cargo xtask <command>`.
 //!
 //! - `i18n-check`: every language in `i18n/languages.toml` has exactly the
 //!   message ids of English.
 //! - `ledger sync`: refreshes `ledger/*.toml` from the reference source
 //!   (`ABYSSAL_REFERENCE_SRC`), keeping existing statuses and notes.
+//! - `license-check`: every source file carries the GPL-3.0-or-later header.
 
 mod i18n;
 mod ledger;
+mod license;
 
 use std::path::PathBuf;
 
@@ -23,7 +28,8 @@ fn main() -> Result<()> {
     {
         ["i18n-check"] => i18n::check(&root),
         ["ledger", "sync"] => ledger::sync(&root),
-        _ => bail!("usage: cargo xtask <i18n-check | ledger sync>"),
+        ["license-check"] => license::check(&root),
+        _ => bail!("usage: cargo xtask <i18n-check | ledger sync | license-check>"),
     }
 }
 

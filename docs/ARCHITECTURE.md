@@ -142,7 +142,7 @@ on rendering.
 
 ```
 abyssal/
-├── AGENTS.md  CLAUDE.md  HANDOFF.md  README.md  COPYING  COPYING.LESSER
+├── AGENTS.md  CLAUDE.md  HANDOFF.md  README.md  COPYING  LICENSE-EXCEPTIONS.md
 ├── Cargo.toml                 # workspace, shared lints and profiles
 ├── rust-toolchain.toml
 ├── crates/
@@ -169,7 +169,7 @@ abyssal/
 │   ├── abyssal-modding/       # mod hook registry, scripting stage, mod API (Rust side)
 │   ├── abyssal-dotnet/        # hosts the .NET runtime (CoreCLR) for C# and Lua mods
 │   └── abyssal-parity/        # parity comparisons against original dumps
-├── compat/                    # C# projects (LGPL-3.0-or-later, built by xtask)
+├── compat/                    # C# projects (GPL-3.0-or-later, built by xtask)
 │   ├── Barotrauma.Compat/     # API-compatible facade assembly for mods (§7.4)
 │   └── Abyssal.Lua/           # LuaCs-compatible Lua API on MoonSharp (§7.4)
 ├── shaders/                   # GLSL sources → SPIR-V at build time
@@ -376,7 +376,7 @@ abyssal therefore provides one compatibility surface for both.
  abyssal-modding (hook registry, scripting stage) ─► ECS World
 ```
 
-- **Facade**: `Barotrauma.Compat` is our own C# code (LGPL). It reproduces the
+- **Facade**: `Barotrauma.Compat` is our own C# code (GPL-3.0-or-later). It reproduces the
   public API shape that mods use (type and member names and signatures are
   interface facts needed for binary compatibility). Its member bodies forward to
   Rust. Coverage grows by demand: `cargo xtask mod-api-usage <mods dir>` scans
@@ -671,7 +671,7 @@ Tabs:
 | **Audio** | Output device, volumes, voice chat device, VAD |
 | **Language** | UI language (all supported), affects both the launcher and the game |
 | **Diagnostics** | Open logs folder, copy system report, `check-install` output, enable Vulkan validation, crash reports |
-| **About** | Version, licence (LGPL-3.0-or-later), source link, disclaimer |
+| **About** | Version, licence (GPL-3.0-or-later), source link, disclaimer |
 
 Settings are stored in `abyssal/config.toml`. Settings that also exist in the
 original (language, key bindings, audio volumes) are imported once from

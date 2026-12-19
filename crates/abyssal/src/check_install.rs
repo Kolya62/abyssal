@@ -1,11 +1,15 @@
-//! `abyssal check-install`: validates the install and every package.
+// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! `abyssal check-install`: validates the install and every package, and
+//! tells which packages the original would refuse.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use abyssal_content::{ContentPackage, LoadedFile, PackageOrigin};
+use abyssal_content::{ContentPackage, EnabledSet, LoadedFile, Md5Hash, PackageOrigin, hash};
 use abyssal_l10n::TextFile;
 use abyssal_platform::{CaseInsensitiveResolver, GameInstall, OriginalUserData};
 use serde::Serialize;
@@ -18,13 +22,24 @@ struct Report {
     game_version: Option<String>,
     game_version_supported: bool,
     user_data: Option<String>,
+    enabled: EnabledReport,
     packages: Vec<PackageReport>,
     unreadable_packages: Vec<Problem>,
     languages: BTreeMap<String, LanguageReport>,
     load_time_ms: u128,
     threads: usize,
     total_files: usize,
-    total_errors: usize,
+    refused_packages: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct EnabledReport {
+    /// Names in priority order: core first, then the mod list from the top.
+    packages: Vec<String>,
+    /// MD5 over the enabled packages' hashes, in that order.
+    merged_hash: String,
+    language: Option<String>,
+    notes: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -32,19 +47,21 @@ struct PackageReport {
     name: String,
     origin: String,
     core: bool,
+    enabled: bool,
     game_version: Option<String>,
     mod_version: String,
+    workshop_id: Option<u64>,
     /// Package hash (uppercase hex), as the original computes it.
     hash: String,
-    /// `expectedhash` check: `None` if the package has none (or the original
-    /// would skip the check).
+    /// `expectedhash` check: `None` if there is none or the original skips it.
     expected_hash_ok: Option<bool>,
     manifest: String,
     /// Content type → number of files and of entries (prefabs) in them.
     kinds: BTreeMap<String, KindReport>,
     case_mismatches: usize,
+    /// Why the original would refuse the package (empty: accepted).
+    refused: Vec<String>,
     warnings: Vec<String>,
-    errors: Vec<Problem>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -66,9 +83,9 @@ struct LanguageReport {
     keys: usize,
 }
 
-/// Runs the command and returns the process exit code: 0 if everything
-/// loaded, 1 if any file failed, 2 if no install was found.
-pub fn run(game_dir: Option<&Path>, json: bool) -> ExitCode {
+/// Runs the command. Exit code: 0 if every package would be accepted, 1 if
+/// any would be refused or could not be read, 2 if no install was found.
+pub fn run(game_dir: Option<&Path>, mods_dirs: &[PathBuf], json: bool) -> ExitCode {
     let install = match GameInstall::discover(game_dir) {
         Ok(install) => install,
         Err(e) => {
@@ -76,7 +93,7 @@ pub fn run(game_dir: Option<&Path>, json: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let report = build_report(&install);
+    let report = build_report(&install, mods_dirs);
     if json {
         match serde_json::to_string_pretty(&report) {
             Ok(text) => print_line(&text),
@@ -85,85 +102,79 @@ pub fn run(game_dir: Option<&Path>, json: bool) -> ExitCode {
     } else {
         print_report(&report);
     }
-    if report.total_errors == 0 {
+    if report.refused_packages == 0 && report.unreadable_packages.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
 }
 
-fn build_report(install: &GameInstall) -> Report {
+fn build_report(install: &GameInstall, mods_dirs: &[PathBuf]) -> Report {
     let user_data = OriginalUserData::locate().filter(OriginalUserData::exists);
     let started = Instant::now();
-    let discovery = abyssal_content::discover(install, user_data.as_ref());
+    let discovery = abyssal_content::discover(install, user_data.as_ref(), mods_dirs);
+    let packages = &discovery.packages;
     let resolver = CaseInsensitiveResolver::new();
-    let loaded = abyssal_content::load_package_files(
-        &discovery.packages,
-        &discovery.packages,
-        &install.root,
-        &resolver,
-    );
+    let loaded = abyssal_content::load_package_files(packages, packages, &install.root, &resolver);
     let load_time_ms = started.elapsed().as_millis();
 
+    let enabled = EnabledSet::read(&install.root, packages);
+    let enabled_indices: Vec<usize> = enabled
+        .as_ref()
+        .map(|e| e.in_priority_order().collect())
+        .unwrap_or_default();
+    let all: Vec<&ContentPackage> = packages.iter().collect();
+
     let mut text_files = Vec::new();
-    let mut packages = Vec::new();
+    let mut package_reports = Vec::new();
     let mut total_files = 0;
-    let mut total_errors = 0;
     for report in &loaded {
-        let pkg = &discovery.packages[report.package];
-        let mut pkg_report = package_header(pkg);
-        pkg_report.hash = report.hash.to_hex();
-        pkg_report.expected_hash_ok = report.expected_hash_ok(pkg);
-        for message in &pkg.fatal_errors {
-            total_errors += 1;
-            pkg_report.errors.push(Problem {
-                path: pkg.manifest.display().to_string(),
-                message: message.clone(),
-            });
-        }
-        if pkg_report.expected_hash_ok == Some(false) {
-            total_errors += 1;
-            pkg_report.errors.push(Problem {
-                path: pkg.manifest.display().to_string(),
-                message: format!(
-                    "hash calculation returned {}, expected {}",
-                    report.hash,
-                    pkg.expected_hash.as_deref().unwrap_or("")
-                ),
-            });
-        }
+        let pkg = &packages[report.package];
+        let verdict = abyssal_content::assess(pkg, report, &all);
+        let mut kinds: BTreeMap<String, KindReport> = BTreeMap::new();
+        let mut case_mismatches = 0;
         for (entry, result) in &report.files {
             total_files += 1;
-            let kind = pkg_report.kinds.entry(entry.kind.clone()).or_default();
+            let kind = kinds.entry(entry.kind.clone()).or_default();
             kind.files += 1;
-            match result {
-                Ok(file) => {
-                    if let Some(message) = &file.xml_error {
-                        total_errors += 1;
-                        pkg_report.errors.push(Problem {
-                            path: entry.path.raw().to_owned(),
-                            message: message.clone(),
-                        });
-                    }
-                    kind.entries += entry_count(&entry.kind, file);
-                    pkg_report.case_mismatches += usize::from(file.case_mismatch);
-                    if entry.kind.eq_ignore_ascii_case("text")
-                        && let Some(doc) = &file.document
-                    {
-                        text_files.push(TextFile::from_element(&doc.root));
-                    }
-                }
-                Err(message) => {
-                    total_errors += 1;
-                    pkg_report.errors.push(Problem {
-                        path: entry.path.raw().to_owned(),
-                        message: message.clone(),
-                    });
+            if let Ok(file) = result {
+                kind.entries += entry_count(&entry.kind, file);
+                case_mismatches += usize::from(file.case_mismatch);
+                if entry.kind.eq_ignore_ascii_case("text")
+                    && let Some(doc) = &file.document
+                {
+                    text_files.push(TextFile::from_element(&doc.root));
                 }
             }
         }
-        packages.push(pkg_report);
+        package_reports.push(PackageReport {
+            name: pkg.name.clone(),
+            origin: format!("{:?}", pkg.origin),
+            core: pkg.is_core,
+            enabled: enabled_indices.contains(&report.package),
+            game_version: pkg.game_version.map(|v| v.to_string()),
+            mod_version: pkg.mod_version.clone(),
+            workshop_id: pkg.workshop_id,
+            hash: report.hash.to_hex(),
+            expected_hash_ok: report.expected_hash_ok(pkg),
+            manifest: pkg.manifest.display().to_string(),
+            kinds,
+            case_mismatches,
+            refused: verdict.refused,
+            warnings: verdict.warnings,
+        });
     }
+
+    let enabled_hashes: Vec<Md5Hash> = enabled_indices.iter().map(|&i| loaded[i].hash).collect();
+    let enabled_report = EnabledReport {
+        packages: enabled_indices
+            .iter()
+            .map(|&i| packages[i].name.clone())
+            .collect(),
+        merged_hash: hash::merged_hash(&enabled_hashes).to_hex(),
+        language: enabled.as_ref().and_then(|e| e.language.clone()),
+        notes: enabled.map(|e| e.notes).unwrap_or_default(),
+    };
 
     let languages = abyssal_l10n::languages(&text_files)
         .into_iter()
@@ -179,12 +190,10 @@ fn build_report(install: &GameInstall) -> Report {
         })
         .collect();
 
-    let game_version = discovery
-        .packages
+    let game_version = packages
         .iter()
         .find(|p| p.origin == PackageOrigin::Vanilla)
         .and_then(|p| p.game_version);
-    total_errors += discovery.problems.len();
 
     Report {
         abyssal_version: abyssal_core::ENGINE_VERSION,
@@ -193,7 +202,12 @@ fn build_report(install: &GameInstall) -> Report {
         game_version: game_version.map(|v| v.to_string()),
         game_version_supported: game_version.is_some_and(|v| v.is_supported()),
         user_data: user_data.map(|u| u.root.display().to_string()),
-        packages,
+        enabled: enabled_report,
+        refused_packages: package_reports
+            .iter()
+            .filter(|p| !p.refused.is_empty())
+            .count(),
+        packages: package_reports,
         unreadable_packages: discovery
             .problems
             .iter()
@@ -206,24 +220,6 @@ fn build_report(install: &GameInstall) -> Report {
         load_time_ms,
         threads: rayon_threads(),
         total_files,
-        total_errors,
-    }
-}
-
-fn package_header(pkg: &ContentPackage) -> PackageReport {
-    PackageReport {
-        name: pkg.name.clone(),
-        origin: format!("{:?}", pkg.origin),
-        core: pkg.is_core,
-        game_version: pkg.game_version.map(|v| v.to_string()),
-        mod_version: pkg.mod_version.clone(),
-        hash: String::new(),
-        expected_hash_ok: None,
-        manifest: pkg.manifest.display().to_string(),
-        kinds: BTreeMap::new(),
-        case_mismatches: 0,
-        warnings: pkg.warnings.clone(),
-        errors: Vec::new(),
     }
 }
 
@@ -273,28 +269,47 @@ fn print_report(r: &Report) {
         "User data: {}",
         r.user_data.as_deref().unwrap_or("not found")
     ));
+    print_line(&format!(
+        "Enabled:   {} (merged hash {})",
+        r.enabled.packages.join(" > "),
+        r.enabled.merged_hash
+    ));
+    if let Some(language) = &r.enabled.language {
+        print_line(&format!("Language:  {language}"));
+    }
+    for note in &r.enabled.notes {
+        print_line(&format!("  note: {note}"));
+    }
     print_line("");
     for p in &r.packages {
-        let core = if p.core { ", core" } else { "" };
+        let mut tags = vec![p.origin.clone()];
+        if p.core {
+            tags.push("core".into());
+        }
+        if p.enabled {
+            tags.push("enabled".into());
+        }
+        if let Some(id) = p.workshop_id {
+            tags.push(format!("workshop {id}"));
+        }
         print_line(&format!(
-            "Package \"{}\" [{}{core}] game {}",
+            "Package \"{}\" [{}] game {}",
             p.name,
-            p.origin,
+            tags.join(", "),
             p.game_version.as_deref().unwrap_or("?")
         ));
         let files: usize = p.kinds.values().map(|k| k.files).sum();
+        let expected = match p.expected_hash_ok {
+            Some(true) => ", expectedhash OK",
+            Some(false) => ", expectedhash MISMATCH",
+            None => "",
+        };
         print_line(&format!(
-            "  hash {} (mod version {}{}), {} files in {} content types, {} errors, {} case mismatches",
+            "  hash {} (mod version {}{expected}), {} files in {} content types, {} case mismatches",
             p.hash,
             p.mod_version,
-            match p.expected_hash_ok {
-                Some(true) => ", expectedhash OK",
-                Some(false) => ", expectedhash MISMATCH",
-                None => "",
-            },
             files,
             p.kinds.len(),
-            p.errors.len(),
             p.case_mismatches
         ));
         for (kind, k) in &p.kinds {
@@ -306,8 +321,16 @@ fn print_report(r: &Report) {
         for w in &p.warnings {
             print_line(&format!("  warning: {w}"));
         }
-        for e in &p.errors {
-            print_line(&format!("  ERROR {}: {}", e.path, e.message));
+        if p.refused.is_empty() {
+            print_line("  verdict: the original would accept this package");
+        } else {
+            print_line(&format!(
+                "  verdict: the original would REFUSE this package ({} reasons)",
+                p.refused.len()
+            ));
+            for reason in &p.refused {
+                print_line(&format!("    - {reason}"));
+            }
         }
     }
     for p in &r.unreadable_packages {
@@ -323,7 +346,11 @@ fn print_report(r: &Report) {
     }
     print_line("");
     print_line(&format!(
-        "{} files loaded in {} ms on {} threads, {} errors",
-        r.total_files, r.load_time_ms, r.threads, r.total_errors
+        "{} packages, {} files loaded in {} ms on {} threads; {} packages would be refused",
+        r.packages.len(),
+        r.total_files,
+        r.load_time_ms,
+        r.threads,
+        r.refused_packages
     ));
 }
