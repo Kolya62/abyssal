@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+abyssal-config = { version = "0.1.0", path = "../abyssal-config" }
 abyssal-font = { version = "0.1.0", path = "../abyssal-font" }
 abyssal-render = { version = "0.1.0", path = "../abyssal-render" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }

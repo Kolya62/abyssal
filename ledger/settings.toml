@@ -31,10 +31,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Settings/SettingsMenu.cs"
-status = "studying"
-rust = "crates/abyssal-launcher/src/ui.rs"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/settings_menu.rs"
 source = "reference"
-notes = "the launcher shows the graphics/audio settings with the original's labels, ranges and steps; the in-game settings screen comes with phase 2 (spec: docs/specs/settings.md)"
+notes = "Frame, tabs, Graphics/Audio/Controls/Gameplay rows, pending copy, Apply/Close, rebinding, Reset. Mods/ModSettings/DLC pages, audio devices + level meter, confirmation boxes, apply flash todo. (spec: docs/specs/settings-menu.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Settings/CreatureMetrics.cs"

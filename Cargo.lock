@@ -165,6 +165,7 @@ dependencies = [
 name = "abyssal-ui"
 version = "0.1.0"
 dependencies = [
+ "abyssal-config",
  "abyssal-font",
  "abyssal-render",
  "abyssal-xml",

@@ -435,7 +435,9 @@ impl MainMenu {
         self.time += f64::from(dt);
         let mut actions = Vec::new();
         for event in events {
-            let UiEvent::Clicked(id) = event;
+            let UiEvent::Clicked(id) = event else {
+                continue;
+            };
             if *id == self.credits_close {
                 self.select(ui, Panel::None, &mut actions);
                 continue;

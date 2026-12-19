@@ -72,6 +72,9 @@ pub enum InputEvent {
         pressed: bool,
         /// Auto-repeat of a held key.
         repeat: bool,
+        /// The key's name in the original's key table
+        /// (`docs/specs/key-bindings.md` §8), if it has one.
+        code: Option<String>,
     },
     /// Text typed (after keyboard layout and IME).
     Text(String),

@@ -181,6 +181,60 @@ enum Kind {
     Text(Box<TextBlock>),
     Button { frame: NodeId, label: NodeId },
     Group(Group),
+    TickBox { boxed: NodeId, label: NodeId },
+    Scroll(Box<ScrollBar>),
+    List(Box<ListBox>),
+    Drop(Box<DropDown>),
+}
+
+/// A scroll bar or slider (`gui-layout.md` §10.6).
+#[derive(Debug, Clone)]
+struct ScrollBar {
+    track: NodeId,
+    bar: NodeId,
+    /// Stored position 0–1 (unrounded).
+    value: f32,
+    /// Bar length as a fraction of the track.
+    bar_size: f32,
+    /// Step of the reported value (0 = none).
+    step: f32,
+    horizontal: bool,
+    dragging: bool,
+}
+
+impl ScrollBar {
+    fn reported(&self) -> f32 {
+        if self.step > 0.0 {
+            (self.value / self.step).round_ties_even() * self.step
+        } else {
+            self.value
+        }
+    }
+}
+
+/// A list box (`gui-layout.md` §10.7).
+#[derive(Debug, Clone)]
+struct ListBox {
+    background: NodeId,
+    content: NodeId,
+    scrollbar: NodeId,
+    spacing: i32,
+    selected: Option<NodeId>,
+    selectable: bool,
+    /// Length of the visible content area along the axis.
+    content_len: i32,
+    /// Unclamped bar size (content / total).
+    unclamped: f32,
+}
+
+/// A dropdown (`gui-layout.md` §10.8).
+#[derive(Debug, Clone)]
+struct DropDown {
+    button: NodeId,
+    list: NodeId,
+    items: Vec<NodeId>,
+    selected: Option<usize>,
+    dropped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -204,13 +258,23 @@ struct Node {
     /// The canvas: its rectangle is the whole screen, but its children's
     /// relative sizes refer to the UI rectangle (`gui-layout.md` §2.1).
     canvas: bool,
+    /// Drawn and hit-tested after everything else (open dropdown lists).
+    overlay: bool,
+    /// Clip rectangle from enclosing list boxes, set each update.
+    clip: Option<Rect>,
 }
 
 /// Something that happened in an update.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiEvent {
     /// A button was clicked (released over it).
     Clicked(NodeId),
+    /// A tick box was toggled to the given state.
+    Toggled(NodeId, bool),
+    /// A slider or scroll bar moved to the given (stepped) value.
+    Moved(NodeId, f32),
+    /// A dropdown or list box entry was chosen (index).
+    Chosen(NodeId, usize),
 }
 
 /// UI sound types triggered by components (`gui-layout.md` §12).
@@ -231,6 +295,10 @@ struct Mouse {
     /// Released since the last update.
     clicked: bool,
     right_held: bool,
+    /// Wheel movement since the last update, in notches.
+    wheel: f32,
+    /// Pointer position at the previous update.
+    last_pos: [f32; 2],
 }
 
 /// Shared inputs of the GUI: styles, fonts and the language.
@@ -437,6 +505,13 @@ impl Ui {
             group.dirty = false;
             self.layout_group(id);
         }
+        match self.node(id).map(|n| &n.kind) {
+            Some(Kind::TickBox { .. }) => self.layout_tick_box(id),
+            Some(Kind::Scroll(_)) => self.layout_scroll(id),
+            Some(Kind::List(_)) => self.layout_list(id),
+            Some(Kind::Drop(_)) => self.layout_drop_down(id),
+            _ => {}
+        }
         if resized {
             self.relayout_text(id);
         }
@@ -575,6 +650,8 @@ impl Ui {
             style: None,
             tooltip: None,
             canvas: false,
+            overlay: false,
+            clip: None,
         }));
         match parent {
             Some(p) => {
@@ -1128,6 +1205,7 @@ impl Ui {
                 pressed,
             } => self.mouse.right_held = *pressed,
             InputEvent::Focused(false) => self.mouse.held = false,
+            InputEvent::Wheel(lines) => self.mouse.wheel += *lines,
             _ => {}
         }
     }
@@ -1135,26 +1213,80 @@ impl Ui {
     fn build_update_list(&mut self) {
         self.update_list.clear();
         let roots = self.roots.clone();
+        let mut overlays = Vec::new();
         for root in roots {
-            self.push_visible(root);
+            self.push_visible(root, None, &mut overlays, false);
+        }
+        // Open dropdown lists come last: drawn on top, first for the mouse.
+        for overlay in overlays {
+            self.push_visible(overlay, None, &mut Vec::new(), true);
         }
     }
 
-    fn push_visible(&mut self, id: NodeId) {
+    fn push_visible(
+        &mut self,
+        id: NodeId,
+        clip: Option<Rect>,
+        overlays: &mut Vec<NodeId>,
+        as_overlay: bool,
+    ) {
         let Some(node) = self.node(id) else { return };
         if !node.visible {
             return;
         }
+        if node.overlay && !as_overlay {
+            overlays.push(id);
+            return;
+        }
         let children = node.t.children.clone();
+        let content = match &node.kind {
+            Kind::List(l) => Some(l.content),
+            _ => None,
+        };
+        if let Some(n) = self.node_mut(id) {
+            n.clip = clip;
+        }
         self.update_list.push(id);
         for child in children {
-            self.push_visible(child);
+            if Some(child) == content {
+                // Items are clipped to the content area and skipped when
+                // outside it (`gui-layout.md` §8, §10.7).
+                let area = self.rect(child);
+                let inner = clip.map_or(area, |c| c.intersect(area));
+                if let Some(n) = self.node_mut(child) {
+                    n.clip = Some(inner);
+                }
+                self.update_list.push(child);
+                let items = self
+                    .node(child)
+                    .map(|n| n.t.children.clone())
+                    .unwrap_or_default();
+                for item in items {
+                    let r = self.rect(item);
+                    if r.bottom() >= area.y
+                        && r.y <= area.bottom()
+                        && r.right() >= area.x
+                        && r.x <= area.right()
+                    {
+                        self.push_visible(item, Some(inner), overlays, false);
+                    }
+                }
+            } else {
+                self.push_visible(child, clip, overlays, false);
+            }
         }
     }
 
+    /// The hit area: the rectangle, clamped to enclosing list boxes.
+    fn hit_rect(&self, id: NodeId) -> Rect {
+        self.node(id).map_or_else(Rect::default, |n| match n.clip {
+            Some(c) => n.t.rect.intersect(c),
+            None => n.t.rect,
+        })
+    }
+
     fn hit(&self, id: NodeId) -> bool {
-        self.node(id)
-            .is_some_and(|n| n.focusable && n.t.rect.contains(self.mouse.pos))
+        self.node(id).is_some_and(|n| n.focusable) && self.hit_rect(id).contains(self.mouse.pos)
     }
 
     /// The mouse-on rule (`gui-layout.md` §6).
@@ -1211,11 +1343,18 @@ impl Ui {
         self.build_update_list();
         self.find_mouse_on();
         let list = self.update_list.clone();
+        for id in &list {
+            self.update_node(*id, dt);
+        }
         for id in list {
-            self.update_node(id, dt);
+            if matches!(self.node(id).map(|n| &n.kind), Some(Kind::Drop(_))) {
+                self.update_drop_down(id);
+            }
         }
         self.mouse.down = false;
         self.mouse.clicked = false;
+        self.mouse.wheel = 0.0;
+        self.mouse.last_pos = self.mouse.pos;
         std::mem::take(&mut self.events)
     }
 
@@ -1230,6 +1369,15 @@ impl Ui {
             n.color_timer = (n.color_timer - dt).max(0.0);
         }
         let Some(node) = self.node(id) else { return };
+        match &node.kind {
+            Kind::TickBox { .. } => return self.update_tick_box(id),
+            Kind::Scroll(_) => return self.update_scroll(id),
+            Kind::List(_) => return self.update_list_box(id),
+            // Dropdowns react to their parts' events after every other
+            // update (below).
+            Kind::Drop(_) => return,
+            _ => {}
+        }
         if let Kind::Button { frame, label } = node.kind {
             let inside = node.t.rect.contains(self.mouse.pos);
             let (enabled, focusable, selected) = (node.enabled, node.focusable, node.selected);
@@ -1268,8 +1416,17 @@ impl Ui {
     /// tooltip of the mouse-on component.
     pub fn draw(&mut self, list: &mut UiDrawList) {
         let ids = self.update_list.clone();
+        let mut current: Option<Rect> = None;
         for id in ids {
+            let clip = self.node(id).and_then(|n| n.clip);
+            if clip != current {
+                list.clip(clip.map(Rect::to_f32));
+                current = clip;
+            }
             self.draw_node(id, list);
+        }
+        if current.is_some() {
+            list.clip(None);
         }
         self.draw_tooltip(list);
     }
@@ -1320,7 +1477,12 @@ impl Ui {
         let selected = node.selected;
         let outline = node.outline;
         match kind {
-            Kind::Group(_) | Kind::Button { .. } => {}
+            Kind::Group(_)
+            | Kind::Button { .. }
+            | Kind::TickBox { .. }
+            | Kind::Scroll(_)
+            | Kind::List(_)
+            | Kind::Drop(_) => {}
             Kind::Image => {
                 // Images copy their parent's state and draw only that
                 // state's sprites (`gui-layout.md` §10.2).
@@ -1491,17 +1653,19 @@ impl Ui {
         if color.a == 0 {
             return;
         }
+        let outer = node.clip;
         let Some(font) = self.font(block.font) else {
             return;
         };
         let [pl, _, pr, _] = block.params.padding;
         let clip = layout.overflow.then(|| {
-            [
-                rect.x as f32 + pl,
-                rect.y as f32,
-                (rect.w as f32 - pl - pr).max(0.0),
-                rect.h as f32,
-            ]
+            let inner = Rect::new(
+                rect.x + pl as i32,
+                rect.y,
+                (rect.w - (pl + pr) as i32).max(0),
+                rect.h,
+            );
+            outer.map_or(inner, |o| o.intersect(inner)).to_f32()
         });
         if clip.is_some() {
             list.clip(clip);
@@ -1518,7 +1682,7 @@ impl Ui {
             align: layout.line_align,
         });
         if clip.is_some() {
-            list.clip(None);
+            list.clip(outer.map(Rect::to_f32));
         }
     }
 
@@ -1583,5 +1747,829 @@ impl Ui {
             scale: 1.0,
             align: abyssal_font::LineAlign::Left,
         });
+    }
+
+    // ---- compound components ---------------------------------------------
+
+    /// Sets a component's size directly (fixed) and its top-left offset in
+    /// the parent.
+    fn place_fixed(&mut self, id: NodeId, offset: [i32; 2], size: [i32; 2]) {
+        if let Some(n) = self.node_mut(id) {
+            n.t.fixed = true;
+            n.t.non_scaled = clamp_size(size, n.t.min, n.t.max);
+            n.t.anchor = Anchor::TopLeft;
+            n.t.pivot = Anchor::TopLeft;
+            n.t.offsets = Offsets {
+                absolute: offset,
+                ..Offsets::default()
+            };
+        }
+    }
+
+    fn child_style(
+        &self,
+        style: Option<&Arc<ComponentStyle>>,
+        name: &str,
+    ) -> Option<Arc<ComponentStyle>> {
+        style.and_then(|s| s.child(name)).cloned().map(Arc::new)
+    }
+
+    /// A tick box with a label (`gui-layout.md` §10.5).
+    pub fn tick_box(
+        &mut self,
+        parent: Option<NodeId>,
+        layout: Layout,
+        label: &str,
+        style: StyleRef<'_>,
+    ) -> NodeId {
+        let placeholder = NodeId(u32::MAX);
+        let id = self.add(
+            parent,
+            layout,
+            Kind::TickBox {
+                boxed: placeholder,
+                label: placeholder,
+            },
+        );
+        let style = self.style_for(style, "GUITickBox");
+        let boxed = self.add(Some(id), Layout::rel(1.0, 1.0), Kind::Frame);
+        if let Some(n) = self.node_mut(boxed) {
+            // Fallback colours before the style (dark grey).
+            n.colors = [Color::rgba(64, 64, 64, 255); 5];
+        }
+        self.apply_style(boxed, style.clone());
+        // A style height fixes the whole tick box's height.
+        if let Some(h) = style
+            .as_ref()
+            .and_then(|s| s.size_at(self.screen.0, self.screen.1).1)
+            && let Some(n) = self.node_mut(id)
+        {
+            n.t.min[1] = h as i32;
+            n.t.max[1] = h as i32;
+        }
+        let label_style = self.child_style(style.as_ref(), "GUITextBlock");
+        let text = self.add(
+            Some(id),
+            Layout::rel(1.0, 1.0),
+            Kind::Text(Box::new(TextBlock {
+                raw: label.to_owned(),
+                params: TextParams {
+                    text: label.to_owned(),
+                    align: Alignment::CENTER_LEFT,
+                    wrap: false,
+                    padding: [0.0; 4],
+                    auto_scale_horizontal: false,
+                    auto_scale_vertical: false,
+                },
+                font: "Font",
+                force_uppercase: None,
+                colors: [Color::BLACK; 6],
+                layout: None,
+                scale: 1.0,
+            })),
+        );
+        self.apply_text_style(text, label_style.as_deref());
+        self.apply_style(text, label_style);
+        for part in [boxed, text] {
+            if let Some(n) = self.node_mut(part) {
+                n.focusable = false;
+            }
+        }
+        if let Some(n) = self.node_mut(id) {
+            n.kind = Kind::TickBox { boxed, label: text };
+            n.style = style;
+        }
+        self.compute(id);
+        self.layout_tick_box(id);
+        self.compute(boxed);
+        self.compute(text);
+        self.relayout_text(text);
+        id
+    }
+
+    fn layout_tick_box(&mut self, id: NodeId) {
+        let Some(Node {
+            kind: Kind::TickBox { boxed, label },
+            t,
+            ..
+        }) = self.node(id)
+        else {
+            return;
+        };
+        let (boxed, label, [w, h]) = (*boxed, *label, t.non_scaled);
+        self.place_fixed(boxed, [0, 0], [h, h]);
+        self.place_fixed(label, [h, 0], [(w - h).max(0), h]);
+    }
+
+    fn update_tick_box(&mut self, id: NodeId) {
+        let Some(node) = self.node(id) else { return };
+        let Kind::TickBox { boxed, label } = node.kind else {
+            return;
+        };
+        let rect = node.t.rect;
+        let (enabled, selected) = (node.enabled, node.selected);
+        // Only the box and the label's text react to the mouse.
+        let pad = self.node(label).and_then(|n| match &n.kind {
+            Kind::Text(b) => Some(b.params.padding),
+            _ => None,
+        });
+        let [pl, _, pr, _] = pad.unwrap_or([0.0; 4]);
+        let content = self.rect(boxed).w as f32 + pl + self.text_width(label) + pr;
+        let inside =
+            self.mouse_on == Some(id) && enabled && self.mouse.pos[0] < rect.x as f32 + content;
+        let mut checked = selected;
+        let state = if inside {
+            if self.mouse.clicked {
+                checked = !selected;
+                self.sounds.push(UiSound::TickBox);
+                self.events.push(UiEvent::Toggled(id, checked));
+            }
+            if self.mouse.held {
+                State::Selected
+            } else if checked {
+                State::HoverSelected
+            } else {
+                State::Hover
+            }
+        } else if checked {
+            State::Selected
+        } else {
+            State::None
+        };
+        if let Some(n) = self.node_mut(id) {
+            n.selected = checked;
+        }
+        for part in [id, boxed, label] {
+            self.set_state(part, state);
+        }
+    }
+
+    /// True if a tick box is ticked.
+    pub fn ticked(&self, id: NodeId) -> bool {
+        self.node(id).is_some_and(|n| n.selected)
+    }
+
+    /// Ticks or unticks a tick box (no event).
+    pub fn set_ticked(&mut self, id: NodeId, ticked: bool) {
+        if let Some(n) = self.node_mut(id) {
+            n.selected = ticked;
+        }
+    }
+
+    /// A scroll bar or slider (`gui-layout.md` §10.6). `step` 0 = no
+    /// stepping; `bar_size` is the bar's length as a fraction of the track.
+    pub fn scroll_bar(
+        &mut self,
+        parent: Option<NodeId>,
+        layout: Layout,
+        style: StyleRef<'_>,
+        horizontal: bool,
+        bar_size: f32,
+        step: f32,
+    ) -> NodeId {
+        let placeholder = NodeId(u32::MAX);
+        let id = self.add(
+            parent,
+            layout,
+            Kind::Scroll(Box::new(ScrollBar {
+                track: placeholder,
+                bar: placeholder,
+                value: 0.0,
+                bar_size,
+                step,
+                horizontal,
+                dragging: false,
+            })),
+        );
+        let style = self.style_for(style, "GUIScrollBar");
+        let (track_name, bar_name) = if horizontal {
+            ("GUIFrameHorizontal", "GUIButtonHorizontal")
+        } else {
+            ("GUIFrameVertical", "GUIButtonVertical")
+        };
+        let track = self.add(Some(id), Layout::rel(1.0, 1.0), Kind::Frame);
+        let track_style = self.child_style(style.as_ref(), track_name);
+        self.apply_style(track, track_style);
+        let bar = self.add(Some(id), Layout::rel(1.0, 1.0), Kind::Frame);
+        let bar_style = self.child_style(style.as_ref(), bar_name);
+        self.apply_style(bar, bar_style);
+        if let Some(n) = self.node_mut(id) {
+            if let Kind::Scroll(s) = &mut n.kind {
+                s.track = track;
+                s.bar = bar;
+            }
+            n.style = style;
+        }
+        self.layout_scroll(id);
+        id
+    }
+
+    fn layout_scroll(&mut self, id: NodeId) {
+        let Some(Node {
+            kind: Kind::Scroll(s),
+            t,
+            ..
+        }) = self.node(id)
+        else {
+            return;
+        };
+        let (track, bar, value, bar_size, horizontal) =
+            (s.track, s.bar, s.reported(), s.bar_size, s.horizontal);
+        let [w, h] = t.non_scaled;
+        let pad = self
+            .node(track)
+            .and_then(|n| n.style.as_ref())
+            .map_or([0.0; 4], |s| s.padding)
+            .map(|p| p as i32);
+        let [pl, pt, pr, pb] = pad;
+        self.place_fixed(track, [0, 0], [w, h]);
+        let (min, max) = self
+            .node(bar)
+            .map_or(([0, 0], [i32::MAX; 2]), |n| (n.t.min, n.t.max));
+        if horizontal {
+            let inner = w - pl - pr;
+            let len = scale_i(inner, bar_size).clamp(min[0], max[0].max(min[0]));
+            let across = (h - pt - pb).clamp(min[1], max[1].max(min[1]));
+            let travel = (w - len - pl - pr).max(0);
+            let pos = (pl + scale_i(travel, value)).clamp(pl, (w - len - pr).max(pl));
+            self.place_fixed(bar, [pos, (h - across) / 2], [len, across]);
+        } else {
+            let inner = h - pt - pb;
+            let len = scale_i(inner, bar_size).clamp(min[1], max[1].max(min[1]));
+            let across = (w - pl - pr).clamp(min[0], max[0].max(min[0]));
+            let travel = (h - len - pt - pb).max(0);
+            let pos = (pt + scale_i(travel, value)).clamp(pt, (h - len - pb).max(pt));
+            self.place_fixed(bar, [(w - across) / 2, pos], [across, len]);
+        }
+    }
+
+    fn update_scroll(&mut self, id: NodeId) {
+        let Some(Node {
+            kind: Kind::Scroll(s),
+            t,
+            enabled,
+            ..
+        }) = self.node(id)
+        else {
+            return;
+        };
+        if !enabled {
+            return;
+        }
+        let (track, bar, horizontal, bar_size, mut dragging) =
+            (s.track, s.bar, s.horizontal, s.bar_size, s.dragging);
+        let before = s.reported();
+        let mut value = s.value;
+        let rect = t.rect;
+        let axis = usize::from(!horizontal);
+        let pad = self
+            .node(track)
+            .and_then(|n| n.style.as_ref())
+            .map_or([0.0; 4], |s| s.padding);
+        let bar_rect = self.rect(bar);
+        let (len, bar_len, pads) = if horizontal {
+            (rect.w as f32, bar_rect.w as f32, pad[0] + pad[2])
+        } else {
+            (rect.h as f32, bar_rect.h as f32, pad[1] + pad[3])
+        };
+        let travel = (len - bar_len - pads).max(1.0);
+        if self.mouse.down && self.mouse_on == Some(bar) && bar_size < 1.0 {
+            dragging = true;
+            self.sounds.push(UiSound::Select);
+        }
+        if dragging {
+            // A dragged scroll bar keeps the mouse (`gui-layout.md` §6).
+            self.mouse_on = Some(bar);
+            let (lo, hi) = if horizontal {
+                (rect.x as f32, rect.right() as f32)
+            } else {
+                (rect.y as f32, rect.bottom() as f32)
+            };
+            let p = self.mouse.pos[axis];
+            if p > lo && p < hi {
+                value += (p - self.mouse.last_pos[axis]) / travel;
+            }
+            if !self.mouse.held {
+                dragging = false;
+            }
+        } else if self.mouse.clicked && self.mouse_on == Some(track) {
+            // Clicking the track moves one bar length toward the mouse.
+            let bar_centre = if horizontal {
+                bar_rect.x as f32 + bar_len / 2.0
+            } else {
+                bar_rect.y as f32 + bar_len / 2.0
+            };
+            let step = bar_size.max(0.01);
+            value += if self.mouse.pos[axis] < bar_centre {
+                -step
+            } else {
+                step
+            };
+        }
+        value = value.clamp(0.0, 1.0);
+        let bar_state = if dragging {
+            State::Pressed
+        } else if self.mouse_on == Some(bar) {
+            State::Hover
+        } else {
+            State::None
+        };
+        let track_state = if self.mouse_on == Some(track) {
+            if self.mouse.held {
+                State::Pressed
+            } else {
+                State::Hover
+            }
+        } else {
+            State::None
+        };
+        self.set_state(bar, bar_state);
+        self.set_state(track, track_state);
+        let mut after = before;
+        if let Some(Node {
+            kind: Kind::Scroll(s),
+            ..
+        }) = self.node_mut(id)
+        {
+            s.value = value;
+            s.dragging = dragging;
+            after = s.reported();
+        }
+        if after != before {
+            self.events.push(UiEvent::Moved(id, after));
+            self.layout_scroll(id);
+            self.compute(bar);
+        }
+    }
+
+    /// The stepped value of a scroll bar or slider.
+    pub fn scroll_value(&self, id: NodeId) -> f32 {
+        match self.node(id).map(|n| &n.kind) {
+            Some(Kind::Scroll(s)) => s.reported(),
+            _ => 0.0,
+        }
+    }
+
+    /// Sets a scroll bar's position (0–1, clamped; no event).
+    pub fn set_scroll_value(&mut self, id: NodeId, value: f32) {
+        if let Some(Node {
+            kind: Kind::Scroll(s),
+            ..
+        }) = self.node_mut(id)
+        {
+            s.value = value.clamp(0.0, 1.0);
+            if s.step > 0.0 {
+                s.value = s.reported();
+            }
+        }
+        self.layout_scroll(id);
+    }
+
+    /// A list box (`gui-layout.md` §10.7). Add items with
+    /// [`Ui::list_content`] as their parent.
+    pub fn list_box(
+        &mut self,
+        parent: Option<NodeId>,
+        layout: Layout,
+        style: StyleRef<'_>,
+    ) -> NodeId {
+        let placeholder = NodeId(u32::MAX);
+        let id = self.add(
+            parent,
+            layout,
+            Kind::List(Box::new(ListBox {
+                background: placeholder,
+                content: placeholder,
+                scrollbar: placeholder,
+                spacing: 0,
+                selected: None,
+                selectable: true,
+                content_len: 0,
+                unclamped: 1.0,
+            })),
+        );
+        let style = self.style_for(style, "GUIListBox");
+        let background = self.add(Some(id), Layout::rel(1.0, 1.0), Kind::Frame);
+        let bg_style = self
+            .child_style(style.as_ref(), "GUIFrame")
+            .or_else(|| style.clone());
+        self.apply_style(background, bg_style);
+        let content = self.add(Some(id), Layout::rel(1.0, 1.0), Kind::Frame);
+        let scrollbar = self.scroll_bar(
+            Some(id),
+            Layout::rel(0.05, 1.0),
+            StyleRef::Default,
+            false,
+            1.0,
+            0.0,
+        );
+        for part in [background, content] {
+            if let Some(n) = self.node_mut(part) {
+                n.focusable = false;
+            }
+        }
+        if let Some(n) = self.node_mut(id) {
+            if let Kind::List(l) = &mut n.kind {
+                l.background = background;
+                l.content = content;
+                l.scrollbar = scrollbar;
+            }
+            n.style = style;
+        }
+        self.layout_list(id);
+        id
+    }
+
+    /// The node list items are added to.
+    pub fn list_content(&self, id: NodeId) -> NodeId {
+        match self.node(id).map(|n| &n.kind) {
+            Some(Kind::List(l)) => l.content,
+            _ => id,
+        }
+    }
+
+    /// Makes list items (not) selectable by clicking.
+    pub fn set_list_selectable(&mut self, id: NodeId, selectable: bool) {
+        if let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node_mut(id)
+        {
+            l.selectable = selectable;
+        }
+    }
+
+    fn layout_list(&mut self, id: NodeId) {
+        let Some(Node {
+            kind: Kind::List(l),
+            t,
+            style,
+            ..
+        }) = self.node(id)
+        else {
+            return;
+        };
+        let (background, content, scrollbar, spacing) =
+            (l.background, l.content, l.scrollbar, l.spacing);
+        let [w, h] = t.non_scaled;
+        let [pl, pt, pr, pb] = style
+            .as_ref()
+            .map_or([0.0; 4], |s| s.padding)
+            .map(|p| p as i32);
+        let thickness = ((25.0 + 25.0 * self.scale.scale) / 2.0).min((h / 3) as f32) as i32;
+        let full = [w - pl - pr, h - pt - pb];
+        let items: Vec<NodeId> = self
+            .node(content)
+            .map(|n| n.t.children.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| self.node(*i).is_some_and(|n| n.visible))
+            .collect();
+        let item_size = |ui: &Self, item: NodeId, area: [i32; 2]| {
+            ui.node(item).map_or([0, 0], |n| {
+                if n.t.fixed {
+                    n.t.non_scaled
+                } else {
+                    size_from_relative(area, n.t.relative, n.t.basis, n.t.min, n.t.max)
+                }
+            })
+        };
+        let total: i32 = items
+            .iter()
+            .map(|i| item_size(self, *i, full)[1] + spacing)
+            .sum();
+        let bar_visible = total > full[1];
+        let area = [
+            if bar_visible {
+                full[0] - thickness
+            } else {
+                full[0]
+            },
+            full[1],
+        ];
+        self.place_fixed(background, [0, 0], [w, h]);
+        self.place_fixed(content, [pl, pt], area);
+        let unclamped = if total > 0 {
+            (area[1] as f32 / total as f32).min(1.0)
+        } else {
+            1.0
+        };
+        let bar_size = unclamped.max(20.0 / area[1].max(1) as f32);
+        self.place_fixed(scrollbar, [w - pr - thickness, pt], [thickness, full[1]]);
+        let scroll = self.scroll_value(scrollbar);
+        if let Some(n) = self.node_mut(scrollbar) {
+            n.visible = bar_visible;
+            n.enabled = bar_visible;
+            if let Kind::Scroll(s) = &mut n.kind {
+                s.bar_size = bar_size;
+            }
+        }
+        let mut pos = if total > area[1] {
+            -scale_i(total - area[1], scroll)
+        } else {
+            0
+        };
+        for item in items {
+            let size = item_size(self, item, area);
+            if let Some(n) = self.node_mut(item) {
+                n.t.anchor = Anchor::TopLeft;
+                n.t.pivot = Anchor::TopLeft;
+                n.t.offsets.absolute = [0, pos];
+                n.t.offsets.relative = [0.0, 0.0];
+            }
+            pos += size[1] + spacing;
+        }
+        if let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node_mut(id)
+        {
+            l.content_len = area[1];
+            l.unclamped = unclamped;
+        }
+        self.layout_scroll(scrollbar);
+    }
+
+    fn update_list_box(&mut self, id: NodeId) {
+        let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node(id)
+        else {
+            return;
+        };
+        let (content, scrollbar, selectable, mut selected, unclamped) = (
+            l.content,
+            l.scrollbar,
+            l.selectable,
+            l.selected,
+            l.unclamped,
+        );
+        // Mouse wheel: 120 per notch, scaled by the visible fraction.
+        if self.mouse.wheel != 0.0 && self.mouse_is_on(id) && unclamped < 1.0 {
+            let value = self.scroll_value(scrollbar) - self.mouse.wheel * 120.0 / 500.0 * unclamped;
+            self.set_scroll_value(scrollbar, value);
+            self.layout_list(id);
+        }
+        let items = self
+            .node(content)
+            .map(|n| n.t.children.clone())
+            .unwrap_or_default();
+        for (index, item) in items.into_iter().enumerate() {
+            let Some(n) = self.node(item) else { continue };
+            let hovered = n.focusable && n.visible && self.mouse_is_on(item);
+            if hovered && self.mouse.clicked && selectable {
+                selected = Some(item);
+                self.events.push(UiEvent::Chosen(id, index));
+            }
+            let state = if hovered {
+                if self.mouse.held {
+                    State::Pressed
+                } else {
+                    State::Hover
+                }
+            } else if selected == Some(item) {
+                State::Selected
+            } else {
+                State::None
+            };
+            self.set_state(item, state);
+        }
+        if let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node_mut(id)
+        {
+            l.selected = selected;
+        }
+    }
+
+    /// A dropdown (`gui-layout.md` §10.8).
+    pub fn drop_down(
+        &mut self,
+        parent: Option<NodeId>,
+        layout: Layout,
+        entries: &[String],
+        selected: Option<usize>,
+        style: StyleRef<'_>,
+    ) -> NodeId {
+        let placeholder = NodeId(u32::MAX);
+        let id = self.add(
+            parent,
+            layout,
+            Kind::Drop(Box::new(DropDown {
+                button: placeholder,
+                list: placeholder,
+                items: Vec::new(),
+                selected,
+                dropped: false,
+            })),
+        );
+        let style = self.style_for(style, "GUIDropDown");
+        self.apply_style(id, style.clone());
+        let caption = selected
+            .and_then(|i| entries.get(i))
+            .cloned()
+            .unwrap_or_default();
+        let name = style
+            .as_ref()
+            .map_or("GUIDropDown".to_owned(), |s| s.name.clone());
+        let button = self.button(
+            Some(id),
+            Layout::rel(1.0, 1.0),
+            &caption,
+            Alignment::CENTER_LEFT,
+            StyleRef::Named(&name),
+        );
+        if let Some(icon_style) = self.child_style(style.as_ref(), "DropDownIcon") {
+            let h = self.rect(button).h;
+            let side = scale_i(h, 0.6);
+            let icon = self.add(
+                Some(button),
+                Layout::abs(side, side)
+                    .anchor(Anchor::CenterRight)
+                    .offset(5, 0),
+                Kind::Image,
+            );
+            self.apply_style(icon, Some(icon_style));
+            if let Some(n) = self.node_mut(icon) {
+                n.focusable = false;
+            }
+            let label = self.label_of(button);
+            if let Some(Node {
+                kind: Kind::Text(b),
+                ..
+            }) = self.node_mut(label)
+            {
+                b.params.padding[2] += side as f32;
+            }
+        }
+        let list_style = self.child_style(style.as_ref(), "GUIListBox");
+        let list = self.list_box(
+            Some(id),
+            Layout::rel(1.0, 1.0)
+                .anchor(Anchor::BottomCenter)
+                .pivot(Anchor::TopCenter),
+            StyleRef::None,
+        );
+        if let Some(ls) = list_style {
+            self.apply_style(list, Some(Arc::clone(&ls)));
+            if let Some(Node {
+                kind: Kind::List(l),
+                ..
+            }) = self.node(list)
+            {
+                let bg = l.background;
+                self.apply_style(bg, Some(ls));
+            }
+        }
+        if let Some(n) = self.node_mut(list) {
+            n.overlay = true;
+            n.visible = false;
+        }
+        let content = self.list_content(list);
+        let button_h = self.rect(button).h;
+        let mut items = Vec::new();
+        for entry in entries {
+            let item = self.text(
+                Some(content),
+                Layout::rel(1.0, 1.0),
+                entry,
+                Alignment::CENTER_LEFT,
+                StyleRef::Named("ListBoxElement"),
+            );
+            self.set_fixed_height(item, button_h);
+            items.push(item);
+        }
+        if let Some(n) = self.node_mut(id) {
+            if let Kind::Drop(d) = &mut n.kind {
+                d.button = button;
+                d.list = list;
+                d.items = items;
+            }
+            n.style = style;
+        }
+        self.layout_drop_down(id);
+        id
+    }
+
+    fn set_fixed_height(&mut self, id: NodeId, h: i32) {
+        if let Some(n) = self.node_mut(id) {
+            n.t.min[1] = h;
+            n.t.max[1] = h;
+        }
+        self.compute(id);
+        self.relayout_text(id);
+    }
+
+    fn layout_drop_down(&mut self, id: NodeId) {
+        let Some(Node {
+            kind: Kind::Drop(d),
+            t,
+            ..
+        }) = self.node(id)
+        else {
+            return;
+        };
+        let (list, count, [w, h]) = (d.list, d.items.len(), t.non_scaled);
+        let rows = count.clamp(2, 10) as i32;
+        if let Some(n) = self.node_mut(list) {
+            n.t.fixed = true;
+            n.t.non_scaled = [w, h * rows];
+        }
+    }
+
+    fn update_drop_down(&mut self, id: NodeId) {
+        let Some(Node {
+            kind: Kind::Drop(d),
+            ..
+        }) = self.node(id)
+        else {
+            return;
+        };
+        let (button, list, mut dropped) = (d.button, d.list, d.dropped);
+        let items = d.items.clone();
+        let events: Vec<UiEvent> = self.events.clone();
+        let mut selected = None;
+        for event in &events {
+            match event {
+                UiEvent::Clicked(b) if *b == button => dropped = !dropped,
+                UiEvent::Chosen(l, index) if *l == list => selected = Some(*index),
+                _ => {}
+            }
+        }
+        if let Some(index) = selected {
+            dropped = false;
+            if let Some(text) = items.get(index).and_then(|i| self.raw_text(*i)) {
+                self.set_text(button, &text);
+            }
+            self.sounds.push(UiSound::Select);
+            self.events.push(UiEvent::Chosen(id, index));
+            if let Some(Node {
+                kind: Kind::Drop(d),
+                ..
+            }) = self.node_mut(id)
+            {
+                d.selected = Some(index);
+            }
+        } else if dropped
+            && self.mouse.clicked
+            && !self.mouse_is_on(list)
+            && !self.mouse_is_on(button)
+        {
+            dropped = false;
+        }
+        if let Some(n) = self.node_mut(list) {
+            n.visible = dropped;
+        }
+        if let Some(Node {
+            kind: Kind::Drop(d),
+            ..
+        }) = self.node_mut(id)
+        {
+            d.dropped = dropped;
+        }
+    }
+
+    fn raw_text(&self, id: NodeId) -> Option<String> {
+        match self.node(self.label_of(id)).map(|n| &n.kind) {
+            Some(Kind::Text(b)) => Some(b.raw.clone()),
+            _ => None,
+        }
+    }
+
+    /// The selected entry of a dropdown.
+    pub fn drop_down_selected(&self, id: NodeId) -> Option<usize> {
+        match self.node(id).map(|n| &n.kind) {
+            Some(Kind::Drop(d)) => d.selected,
+            _ => None,
+        }
+    }
+
+    /// Detaches a component and its subtree from the tree (it is no longer
+    /// updated or drawn).
+    pub fn remove(&mut self, id: NodeId) {
+        let parent = self.node(id).and_then(|n| n.t.parent);
+        match parent {
+            Some(p) => {
+                if let Some(pn) = self.node_mut(p) {
+                    pn.t.children.retain(|c| *c != id);
+                    if let Kind::Group(g) = &mut pn.kind {
+                        g.dirty = true;
+                    }
+                }
+            }
+            None => self.roots.retain(|r| *r != id),
+        }
+        if let Some(n) = self.node_mut(id) {
+            n.visible = false;
+        }
+    }
+
+    /// Selects a component (buttons show `Selected`; tab buttons use it).
+    pub fn set_selected(&mut self, id: NodeId, selected: bool) {
+        if let Some(n) = self.node_mut(id) {
+            n.selected = selected;
+        }
     }
 }

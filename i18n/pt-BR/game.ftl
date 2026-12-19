@@ -9,3 +9,7 @@ menu-version = abyssal { $version } (jogo { $game })
 menu-disclaimer = abyssal é uma reimplementação não oficial do motor do jogo. É necessária a sua própria cópia do jogo original.
 # review
 menu-not-implemented = Ainda não implementado
+# review
+settings-remote-content = Carregar notícias do site do jogo
+# review
+settings-remote-content-tooltip = Mostra a coluna de notícias no menu principal e usa a lista de servidores de spam do site do jogo. Desativado por padrão: o abyssal não acessa nenhum servidor sem sua permissão.

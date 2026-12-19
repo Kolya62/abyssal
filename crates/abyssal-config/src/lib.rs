@@ -8,6 +8,7 @@
 //! keys are ignored. The original's `config_player.xml` is only read (once,
 //! on first run), never written.
 
+pub mod keys;
 mod original;
 
 use std::path::{Path, PathBuf};
@@ -33,6 +34,10 @@ pub struct Settings {
     pub performance: PerformanceSettings,
     /// Audio.
     pub audio: AudioSettings,
+    /// Gameplay, UI and controls.
+    pub gameplay: GameplaySettings,
+    /// Key bindings.
+    pub controls: ControlSettings,
     /// Logging and validation.
     pub diagnostics: DiagnosticsSettings,
     /// True once values were imported from the original's config.
@@ -72,6 +77,141 @@ impl DisplayMode {
             Self::Fullscreen => "Fullscreen",
             Self::BorderlessWindowed => "BorderlessWindowed",
         }
+    }
+}
+
+/// Enemy health bars, as the original's `EnemyHealthBarMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum EnemyHealthBars {
+    /// All enemies.
+    #[default]
+    ShowAll,
+    /// Bosses only.
+    BossHealthBarsOnly,
+    /// None.
+    HideAll,
+}
+
+impl EnemyHealthBars {
+    /// All values in the original's order.
+    pub const ALL: [Self; 3] = [Self::ShowAll, Self::BossHealthBarsOnly, Self::HideAll];
+
+    /// The member name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ShowAll => "ShowAll",
+            Self::BossHealthBarsOnly => "BossHealthBarsOnly",
+            Self::HideAll => "HideAll",
+        }
+    }
+}
+
+/// Interaction labels, as the original's `InteractionLabelDisplayMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InteractionLabels {
+    /// Every label.
+    #[default]
+    Everything,
+    /// Only where an interaction is available.
+    InteractionAvailable,
+    /// Only loose items.
+    LooseItems,
+}
+
+impl InteractionLabels {
+    /// All values in the original's order.
+    pub const ALL: [Self; 3] = [
+        Self::Everything,
+        Self::InteractionAvailable,
+        Self::LooseItems,
+    ];
+
+    /// The member name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Everything => "Everything",
+            Self::InteractionAvailable => "InteractionAvailable",
+            Self::LooseItems => "LooseItems",
+        }
+    }
+}
+
+/// Gameplay, UI and control settings (`docs/specs/settings.md` §5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameplaySettings {
+    /// `pauseonfocuslost`.
+    pub pause_on_focus_lost: bool,
+    /// `aimassistamount`.
+    pub aim_assist: f32,
+    /// `enablemouselook`.
+    pub enable_mouse_look: bool,
+    /// `showenemyhealthbars`.
+    pub show_enemy_health_bars: EnemyHealthBars,
+    /// `chatspeechbubbles`.
+    pub chat_speech_bubbles: bool,
+    /// `interactionlabeldisplaymode`.
+    pub interaction_labels: InteractionLabels,
+    /// `disableingamehints`.
+    pub disable_in_game_hints: bool,
+    /// `tutorialskipwarning`.
+    pub tutorial_skip_warning: bool,
+    /// abyssal: load the main menu news and the server spam list from the
+    /// game's website (off by default, `docs/adr/0006-remote-content-opt-in.md`).
+    pub remote_content: bool,
+}
+
+impl Default for GameplaySettings {
+    fn default() -> Self {
+        Self {
+            pause_on_focus_lost: true,
+            aim_assist: 0.05,
+            enable_mouse_look: true,
+            show_enemy_health_bars: EnemyHealthBars::ShowAll,
+            chat_speech_bubbles: true,
+            interaction_labels: InteractionLabels::Everything,
+            disable_in_game_hints: false,
+            tutorial_skip_warning: true,
+            remote_content: false,
+        }
+    }
+}
+
+/// Key bindings as written in the original's file
+/// (`docs/specs/key-bindings.md` §5): input name → binding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlSettings {
+    /// `<keymapping>`: one entry per input type.
+    pub keymapping: std::collections::BTreeMap<String, String>,
+    /// `<inventorykeymapping>`: slots 0–9.
+    pub inventory: Vec<String>,
+}
+
+impl Default for ControlSettings {
+    fn default() -> Self {
+        Self {
+            keymapping: keys::INPUT_TYPES
+                .iter()
+                .map(|(name, default, _)| ((*name).to_owned(), (*default).to_owned()))
+                .collect(),
+            inventory: keys::INVENTORY_DEFAULTS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        }
+    }
+}
+
+impl ControlSettings {
+    /// The binding of an input type (default when missing).
+    pub fn binding(&self, input: &str) -> String {
+        self.keymapping.get(input).cloned().unwrap_or_else(|| {
+            keys::INPUT_TYPES
+                .iter()
+                .find(|(n, _, _)| *n == input)
+                .map_or_else(|| "None".to_owned(), |(_, d, _)| (*d).to_owned())
+        })
     }
 }
 
@@ -441,6 +581,8 @@ impl Settings {
         if let Some(a) = root.child("audio") {
             original::read_audio(a, &mut self.audio);
         }
+        original::read_gameplay(&root, &mut self.gameplay);
+        original::read_controls(&root, &mut self.controls);
         true
     }
 }

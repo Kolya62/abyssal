@@ -87,7 +87,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/InputType.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-config/src/keys.rs"
+source = "reference"
+notes = "Input types, defaults, key table, value parser; layout conversion of letter defaults todo. (spec: docs/specs/key-bindings.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Memento.cs"

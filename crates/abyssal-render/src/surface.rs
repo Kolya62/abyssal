@@ -49,15 +49,7 @@ impl WindowSurface {
         .find(|f| caps.formats.contains(f))
         .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
         .unwrap_or(caps.formats[0]);
-        let present_mode = if vsync {
-            wgpu::PresentMode::Fifo
-        } else if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-            wgpu::PresentMode::Mailbox
-        } else if caps.present_modes.contains(&wgpu::PresentMode::Immediate) {
-            wgpu::PresentMode::Immediate
-        } else {
-            wgpu::PresentMode::Fifo
-        };
+        let present_mode = present_mode(&caps, vsync);
         let config = wgpu::SurfaceConfiguration {
             usage: if capture && caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
@@ -96,6 +88,13 @@ impl WindowSurface {
         (self.config.width, self.config.height)
     }
 
+    /// Switches vertical sync on or off.
+    pub fn set_vsync(&mut self, gpu: &GpuContext, vsync: bool) {
+        let caps = self.surface.get_capabilities(&gpu.adapter);
+        self.config.present_mode = present_mode(&caps, vsync);
+        self.surface.configure(&gpu.device, &self.config);
+    }
+
     /// Reconfigures after the window was resized.
     pub fn resize(&mut self, gpu: &GpuContext, width: u32, height: u32) {
         if width == 0 || height == 0 {
@@ -124,5 +123,18 @@ impl WindowSurface {
                 None
             }
         }
+    }
+}
+
+/// FIFO with vsync; otherwise mailbox or immediate when offered.
+fn present_mode(caps: &wgpu::SurfaceCapabilities, vsync: bool) -> wgpu::PresentMode {
+    if vsync {
+        wgpu::PresentMode::Fifo
+    } else if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else if caps.present_modes.contains(&wgpu::PresentMode::Immediate) {
+        wgpu::PresentMode::Immediate
+    } else {
+        wgpu::PresentMode::Fifo
     }
 }

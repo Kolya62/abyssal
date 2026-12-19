@@ -71,6 +71,7 @@ pub fn run(
         content: Some(content),
         screenshot,
         script,
+        settings_path: settings_path.to_path_buf(),
         running: None,
         error: None,
     };
@@ -163,6 +164,8 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
 pub enum UserEvent {
     /// Close the window; with an error message if a thread failed.
     Exit(Option<String>),
+    /// Settings were applied: change the window mode and frame pacing.
+    ApplyGraphics(Box<abyssal_config::GraphicsSettings>),
 }
 
 /// The window and the threads working for it.
@@ -201,6 +204,8 @@ struct App {
     screenshot: Option<PathBuf>,
     /// Scripted input sent once the GUI is up.
     script: TestInput,
+    /// Where settings are saved.
+    settings_path: PathBuf,
     running: Option<Running>,
     error: Option<String>,
 }
@@ -223,31 +228,13 @@ impl App {
         let mut attributes = Window::default_attributes()
             .with_title("abyssal")
             .with_inner_size(winit::dpi::PhysicalSize::new(width, height));
-        attributes = match g.display_mode {
-            // An automatic size in windowed mode fills the screen like the
-            // original's desktop-sized window.
-            DisplayMode::Windowed => attributes.with_maximized(g.auto_size()),
-            DisplayMode::BorderlessWindowed => {
-                attributes.with_fullscreen(Some(Fullscreen::Borderless(monitor.clone())))
-            }
-            DisplayMode::Fullscreen => {
-                // Exclusive mode with the closest video mode of that size.
-                let mode = monitor.as_ref().and_then(|m| {
-                    m.video_modes()
-                        .filter(|v| v.size().width == width && v.size().height == height)
-                        .max_by_key(|v| (v.bit_depth(), v.refresh_rate_millihertz()))
-                });
-                match mode {
-                    Some(mode) => attributes.with_fullscreen(Some(Fullscreen::Exclusive(mode))),
-                    None => {
-                        tracing::warn!(
-                            "no {width}×{height} video mode; using borderless fullscreen"
-                        );
-                        attributes.with_fullscreen(Some(Fullscreen::Borderless(monitor.clone())))
-                    }
-                }
-            }
+        // An automatic size in windowed mode fills the screen like the
+        // original's desktop-sized window.
+        attributes = match fullscreen(g.display_mode, monitor.as_ref(), (width, height)) {
+            None => attributes.with_maximized(g.auto_size()),
+            some => attributes.with_fullscreen(some),
         };
+        let system = system_info(&monitors, monitor.as_ref());
         let window = Arc::new(event_loop.create_window(attributes)?);
         let size = window.inner_size();
         let size = (size.width, size.height);
@@ -291,15 +278,21 @@ impl App {
             .spawn(move || render::run(setup, frames_out, render_rx, proxy))?;
         let proxy = self.proxy.clone();
         let settings = self.settings.clone();
+        let setup = client::ClientSetup {
+            settings,
+            settings_path: self.settings_path.clone(),
+            system,
+            size,
+            rate_hz: rate,
+        };
         let client = std::thread::Builder::new()
             .name("client".into())
-            .spawn(move || {
-                client::run(content, settings, size, rate, input_rx, frames_in, proxy)
-            })?;
+            .spawn(move || client::run(content, setup, input_rx, frames_in, proxy))?;
         // Scripted input: each click is a press and a release in separate
         // GUI updates (the client applies one input batch per update).
         for point in &self.script.click {
             let _ = input_tx.send(InputEvent::PointerMoved(*point));
+            let _ = input_tx.send(InputEvent::Barrier);
             let _ = input_tx.send(InputEvent::Button {
                 button: MouseButton::Left,
                 pressed: true,
@@ -321,6 +314,43 @@ impl App {
             threads: vec![client, render],
         });
         Ok(())
+    }
+
+    /// Applies display mode, size, display and pacing without a restart
+    /// (`settings.md` §7.3, `settings-menu.md` §11.5).
+    fn apply_graphics(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        g: &abyssal_config::GraphicsSettings,
+    ) {
+        let Some(running) = &self.running else { return };
+        let monitors: Vec<_> = event_loop.available_monitors().collect();
+        let monitor = usize::try_from(g.display)
+            .ok()
+            .and_then(|i| monitors.get(i).cloned())
+            .or_else(|| monitors.first().cloned());
+        let desktop = monitor
+            .as_ref()
+            .map_or((1920, 1080), |m| (m.size().width, m.size().height));
+        let size = g.window_size(desktop);
+        match fullscreen(g.display_mode, monitor.as_ref(), size) {
+            None => {
+                running.window.set_fullscreen(None);
+                if g.auto_size() {
+                    running.window.set_maximized(true);
+                } else {
+                    let _ = running
+                        .window
+                        .request_inner_size(winit::dpi::PhysicalSize::new(size.0, size.1));
+                }
+            }
+            some => running.window.set_fullscreen(some),
+        }
+        let _ = running.render.send(render::RenderMsg::Pacing {
+            vsync: g.vsync,
+            frame_limit: u32::try_from(g.frame_limit).unwrap_or(0),
+        });
+        self.settings.graphics = g.clone();
     }
 
     /// Forwards a window event to the thread that handles it.
@@ -377,6 +407,7 @@ impl App {
                     key: key(&event.logical_key),
                     pressed: event.state == ElementState::Pressed,
                     repeat: event.repeat,
+                    code: key_table_name(&event.logical_key, event.physical_key),
                 }
             }
             WindowEvent::Focused(focused) => InputEvent::Focused(focused),
@@ -384,6 +415,143 @@ impl App {
         };
         let _ = running.input.send(input);
     }
+}
+
+/// The fullscreen mode for a display mode; `None` = windowed.
+fn fullscreen(
+    mode: DisplayMode,
+    monitor: Option<&winit::monitor::MonitorHandle>,
+    (width, height): (u32, u32),
+) -> Option<Fullscreen> {
+    match mode {
+        DisplayMode::Windowed => None,
+        DisplayMode::BorderlessWindowed => Some(Fullscreen::Borderless(monitor.cloned())),
+        DisplayMode::Fullscreen => {
+            // Exclusive mode with the closest video mode of that size.
+            let video = monitor.and_then(|m| {
+                m.video_modes()
+                    .filter(|v| v.size().width == width && v.size().height == height)
+                    .max_by_key(|v| (v.bit_depth(), v.refresh_rate_millihertz()))
+            });
+            match video {
+                Some(v) => Some(Fullscreen::Exclusive(v)),
+                None => {
+                    tracing::warn!("no {width}×{height} video mode; using borderless fullscreen");
+                    Some(Fullscreen::Borderless(monitor.cloned()))
+                }
+            }
+        }
+    }
+}
+
+/// Resolutions and monitor names for the settings menu
+/// (`settings.md` §7.1–7.2).
+fn system_info(
+    monitors: &[winit::monitor::MonitorHandle],
+    current: Option<&winit::monitor::MonitorHandle>,
+) -> client::System {
+    let mut resolutions: Vec<(u32, u32)> = current
+        .map(|m| {
+            m.video_modes()
+                .filter(|v| v.bit_depth() >= 24)
+                .map(|v| (v.size().width, v.size().height))
+                .filter(|(w, h)| *w >= 1024 && *h >= 540)
+                .collect()
+        })
+        .unwrap_or_default();
+    resolutions.sort_unstable();
+    resolutions.dedup();
+    let displays = monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| m.name().unwrap_or_else(|| format!("Display {i}")))
+        .collect();
+    client::System {
+        resolutions,
+        displays,
+    }
+}
+
+/// The original's name of a key (`key-bindings.md` §8): letters by the
+/// character the layout produces, other keys by their physical position.
+fn key_table_name(logical: &Key, physical: winit::keyboard::PhysicalKey) -> Option<String> {
+    use winit::keyboard::{KeyCode as C, PhysicalKey};
+    if let Key::Character(c) = logical {
+        let mut chars = c.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next())
+            && ch.is_ascii_alphabetic()
+        {
+            return Some(ch.to_ascii_uppercase().to_string());
+        }
+    }
+    let PhysicalKey::Code(code) = physical else {
+        return None;
+    };
+    let name = format!("{code:?}");
+    if let Some(d) = name.strip_prefix("Digit") {
+        return Some(format!("D{d}"));
+    }
+    if let Some(l) = name.strip_prefix("Key") {
+        return Some(l.to_owned());
+    }
+    if let Some(n) = name.strip_prefix("Numpad")
+        && n.len() == 1
+    {
+        return Some(format!("NumPad{n}"));
+    }
+    if name.starts_with('F') && name[1..].parse::<u8>().is_ok() {
+        return Some(name);
+    }
+    let mapped = match code {
+        C::ShiftLeft => "LeftShift",
+        C::ShiftRight => "RightShift",
+        C::ControlLeft => "LeftControl",
+        C::ControlRight => "RightControl",
+        C::AltLeft => "LeftAlt",
+        C::AltRight => "RightAlt",
+        C::SuperLeft => "LeftWindows",
+        C::SuperRight => "RightWindows",
+        C::Space => "Space",
+        C::Tab => "Tab",
+        C::Enter | C::NumpadEnter => "Enter",
+        C::Backspace => "Back",
+        C::Escape => "Escape",
+        C::Delete => "Delete",
+        C::Insert => "Insert",
+        C::Home => "Home",
+        C::End => "End",
+        C::PageUp => "PageUp",
+        C::PageDown => "PageDown",
+        C::ArrowUp => "Up",
+        C::ArrowDown => "Down",
+        C::ArrowLeft => "Left",
+        C::ArrowRight => "Right",
+        C::CapsLock => "CapsLock",
+        C::NumLock => "NumLock",
+        C::ScrollLock => "Scroll",
+        C::PrintScreen => "PrintScreen",
+        C::Pause => "Pause",
+        C::ContextMenu => "Apps",
+        C::Minus => "OemMinus",
+        C::Equal => "OemPlus",
+        C::BracketLeft => "OemOpenBrackets",
+        C::BracketRight => "OemCloseBrackets",
+        C::Backslash => "OemPipe",
+        C::Semicolon => "OemSemicolon",
+        C::Quote => "OemQuotes",
+        C::Comma => "OemComma",
+        C::Period => "OemPeriod",
+        C::Slash => "OemQuestion",
+        C::Backquote => "OemTilde",
+        C::IntlBackslash => "OemBackslash",
+        C::NumpadAdd => "Add",
+        C::NumpadSubtract => "Subtract",
+        C::NumpadMultiply => "Multiply",
+        C::NumpadDivide => "Divide",
+        C::NumpadDecimal => "Decimal",
+        _ => return None,
+    };
+    Some(mapped.to_owned())
 }
 
 /// The GUI's name for a winit key.
@@ -425,6 +593,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 event_loop.exit();
             }
+            UserEvent::ApplyGraphics(g) => self.apply_graphics(event_loop, &g),
         }
     }
 

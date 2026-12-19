@@ -9,3 +9,7 @@ menu-version = abyssal { $version } (oyun { $game })
 menu-disclaimer = abyssal, oyun motorunun resmi olmayan bir yeniden uygulamasıdır. Orijinal oyunun kendi kopyanızı gerektirir.
 # review
 menu-not-implemented = Henüz uygulanmadı
+# review
+settings-remote-content = Oyunun web sitesinden haberleri yükle
+# review
+settings-remote-content-tooltip = Ana menüde haber sütununu gösterir ve oyunun web sitesindeki istenmeyen sunucu listesini kullanır. Varsayılan olarak kapalıdır: abyssal izniniz olmadan hiçbir sunucuya bağlanmaz.

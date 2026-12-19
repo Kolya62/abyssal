@@ -9,8 +9,8 @@ _Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done; 
 
 ## State
 
-**Phases 0 and 1 are done; phase 2 is in progress** (main menu done, settings
-menu next). What works:
+**Phases 0 and 1 are done; phase 2 is in progress** (main menu and settings menu
+done; panels, message boxes, rich text next). What works:
 
 ```bash
 cargo test --workspace
@@ -91,7 +91,18 @@ Phase 2 so far:
   credits close; geometry equals the spec tables (ignored install test).
   Quit works; other panels show "not implemented yet".
 - `--click X,Y` / `--hover X,Y` on `play` script input for screenshot tests
-  (the real mouse is ignored then).
+  (the real mouse is ignored then; each click is move / press / release in
+  separate GUI updates).
+- **Settings menu** (`abyssal-ui/src/screens/settings_menu.rs`): tabs with the
+  original's icons, Graphics / Audio / Controls / Gameplay rows with the game's
+  texts, pending copy, Close↔Cancel, Apply (saves `config.toml`; display mode,
+  resolution, display, vsync and frame limit applied live through the main
+  thread; language/scale changes rebuild the UI), key rebinding and Reset.
+  Gaps listed in `settings-menu.md` §13. Geometry checked by the install test.
+- New components: tick box, scroll bar / slider, list box (clipping, wheel),
+  dropdown (overlay, drawn last). `abyssal-config` gained `gameplay` and
+  `controls` (key bindings, `keys.rs`), both imported from `config_player.xml`.
+- Spec `key-bindings.md` (input types, defaults, file format, key table).
 - Specs: `gui-layout.md`, `main-menu.md`, `settings-menu.md` (new);
   `ui-style.md` §2.5 blending settled (non-premultiplied).
 
@@ -176,13 +187,9 @@ Phase 2 so far:
 
 ## Next steps
 
-1. Phase 2, settings menu (`docs/specs/settings-menu.md`): implement the
-   missing components first (`gui-layout.md` §10.5–10.10: tick box / radio,
-   scroll bar + slider, list box, dropdown, text box, message box), then the
-   menu (tabs, rows, pending copy + Apply), opened from the main menu
-   (`MenuAction::OpenSettings` → build into `MainMenu::settings_frame`).
-   Settings must be written back to `config.toml` (and later
-   `config_player.xml`). Language switch → rebuild the menu (main-menu.md §8).
+1. Settings menu gaps (`settings-menu.md` §13): Mods page (needs a
+   `workshop-menu.md` spec), confirmation boxes (needs message boxes), apply
+   flash, layout conversion of default letter keys (`key-bindings.md` §4).
 2. Rest of phase 2: rich text in text blocks (`texts.md` §4), the XML
    component loader (`gui-layout.md` §11) for credits, message boxes (tutorial
    warning, open-link prompt), cursor sprites, tutorials panel.
@@ -202,6 +209,10 @@ Phase 2 so far:
   (`main-menu.md` §6). The local file is only a loader test fixture.
 - Layout-group stretching: a child's advance uses its size *before* that
   child is stretched (`gui-layout.md` §3; checked against the reference).
+- Components that react to their children's events (dropdowns) are updated in
+  a second pass after all others; their children come later in the update list.
+- The mouse-on rule keeps the previous component while a button is held, so a
+  scripted click must move the pointer in its own update before pressing.
 
 - The original's own doc comment on `DependencyOrder` is backwards; follow the
   behaviour in `content-packages.md` §1.4.1.

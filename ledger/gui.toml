@@ -66,9 +66,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIDropDown.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui.rs"
 source = "reference"
-notes = "(spec: docs/specs/gui-layout.md)"
+notes = "Multi-select and keyboard navigation todo. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIDualScrollArea.cs"
@@ -98,8 +99,9 @@ notes = "Stretch min-size adjustment for non-Normal scale bases not ported yet. 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIListBox.cs"
 status = "studying"
+rust = "crates/abyssal-ui/src/ui.rs"
 source = "reference"
-notes = "(spec: docs/specs/gui-layout.md)"
+notes = "Vertical lists, clipping, wheel, item states done; grid, drag reorder, keyboard focus, smooth scroll todo. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIMessage.cs"
@@ -133,9 +135,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIScrollBar.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui.rs"
 source = "reference"
-notes = "(spec: docs/specs/gui-layout.md)"
+notes = "Boolean switch mode todo. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUISelectionCarousel.cs"
@@ -163,9 +166,10 @@ notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITickBox.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui.rs"
 source = "reference"
-notes = "(spec: docs/specs/gui-layout.md)"
+notes = "Radio groups todo. (spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/Graph.cs"

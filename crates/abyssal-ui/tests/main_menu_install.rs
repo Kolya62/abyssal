@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use abyssal_font::{StyleFile, collect_fonts};
 use abyssal_ui::screens::main_menu::{MainMenu, MenuTexts, Panel};
+use abyssal_ui::screens::settings_menu::{SettingsContext, SettingsMenu, Tab};
 use abyssal_ui::{StyleRegistry, StyleSource, Ui, UiResources};
 use abyssal_xml::Document;
 
@@ -73,4 +74,24 @@ fn geometry_matches_the_spec_tables() {
     ui.update(0.0);
     let column = ui.rect(menu.column());
     assert_eq!(column, abyssal_ui::Rect::new(50, 81, 576, 918));
+
+    // Settings menu frame (`settings-menu.md` §2.2).
+    let mut actions = Vec::new();
+    let mut menu = menu;
+    menu.select(&mut ui, Panel::Settings, &mut actions);
+    let settings = SettingsMenu::build(
+        &mut ui,
+        menu.settings_frame(),
+        &Keys,
+        &abyssal_config::Settings::default(),
+        SettingsContext::default(),
+        true,
+        Tab::Graphics,
+    );
+    ui.update(0.0);
+    ui.update(0.0);
+    assert_eq!(
+        ui.rect(settings.root()),
+        abyssal_ui::Rect::new(672, 108, 1152, 864)
+    );
 }

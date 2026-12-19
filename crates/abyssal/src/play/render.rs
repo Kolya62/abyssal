@@ -21,6 +21,13 @@ use super::UserEvent;
 pub enum RenderMsg {
     /// The window's drawable size changed.
     Resized(u32, u32),
+    /// Vertical sync and the frame limit changed (settings applied).
+    Pacing {
+        /// Vertical sync.
+        vsync: bool,
+        /// Frame limit without vsync (0 = unlimited).
+        frame_limit: u32,
+    },
 }
 
 /// Settings the render thread needs.
@@ -47,7 +54,7 @@ pub fn run(
 }
 
 fn render_loop(
-    setup: RenderSetup,
+    mut setup: RenderSetup,
     mut frames: triple_buffer::Output<UiDrawList>,
     messages: Receiver<RenderMsg>,
     proxy: &EventLoopProxy<UserEvent>,
@@ -67,6 +74,13 @@ fn render_loop(
         loop {
             match messages.try_recv() {
                 Ok(RenderMsg::Resized(w, h)) => surface.resize(&gpu, w, h),
+                Ok(RenderMsg::Pacing { vsync, frame_limit }) => {
+                    if vsync != setup.vsync {
+                        surface.set_vsync(&gpu, vsync);
+                    }
+                    setup.vsync = vsync;
+                    setup.frame_limit = frame_limit;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }

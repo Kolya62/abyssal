@@ -9,3 +9,7 @@ menu-version = abyssal { $version } (Spiel { $game })
 menu-disclaimer = abyssal ist eine inoffizielle Neuimplementierung der Spiel-Engine. Es benötigt deine eigene Kopie des Originalspiels.
 # review
 menu-not-implemented = Noch nicht umgesetzt
+# review
+settings-remote-content = Neuigkeiten von der Spiel-Website laden
+# review
+settings-remote-content-tooltip = Zeigt die Neuigkeiten im Hauptmenü und nutzt die Spam-Serverliste der Spiel-Website. Standardmäßig aus: abyssal kontaktiert ohne deine Erlaubnis keinen Server.

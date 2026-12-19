@@ -716,6 +716,11 @@ usage, not the files.
   row, with an own i18n label and tooltip.
 - Reproduce the quirks marked "derived" only after they are confirmed in the original;
   until then implement the straightforward reading given here.
+- Current abyssal gaps (2026-12-20): rebinding binds the key of the press event rather
+  than the lowest code of all keys down, and a left click on a button outside the list
+  also binds the left mouse button; audio device lists and the level meter wait for the
+  audio engine; Mods, Mod Settings and Extra Content pages, the two confirmation
+  boxes and the green apply flash are not ported yet.
 
 ## 14. Test plan
 

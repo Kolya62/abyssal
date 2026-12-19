@@ -6,7 +6,10 @@
 
 use abyssal_xml::Element;
 
-use crate::{AudioSettings, DisplayMode, GraphicsSettings, LosMode, VoiceMode};
+use crate::{
+    AudioSettings, ControlSettings, DisplayMode, EnemyHealthBars, GameplaySettings,
+    GraphicsSettings, InteractionLabels, LosMode, VoiceMode,
+};
 
 /// .NET boolean parsing: `true`/`false` in any case, whitespace allowed.
 fn parse_bool(v: &str) -> Option<bool> {
@@ -118,6 +121,72 @@ pub fn read_graphics(e: &Element, g: &mut GraphicsSettings) {
     );
     set(e, "textscale", parse_float, &mut g.text_scale);
     set(e, "radialdistortion", parse_bool, &mut g.radial_distortion);
+}
+
+/// Reads the root (general) attributes of `<config>` into `g`.
+pub fn read_gameplay(e: &Element, g: &mut GameplaySettings) {
+    let bars = EnemyHealthBars::ALL.map(|m| (m, m.name()));
+    let labels = InteractionLabels::ALL.map(|m| (m, m.name()));
+    set(
+        e,
+        "pauseonfocuslost",
+        parse_bool,
+        &mut g.pause_on_focus_lost,
+    );
+    set(e, "aimassistamount", parse_float, &mut g.aim_assist);
+    set(e, "enablemouselook", parse_bool, &mut g.enable_mouse_look);
+    set(
+        e,
+        "showenemyhealthbars",
+        |v| parse_enum(v, &bars),
+        &mut g.show_enemy_health_bars,
+    );
+    set(
+        e,
+        "chatspeechbubbles",
+        parse_bool,
+        &mut g.chat_speech_bubbles,
+    );
+    set(
+        e,
+        "interactionlabeldisplaymode",
+        |v| parse_enum(v, &labels),
+        &mut g.interaction_labels,
+    );
+    set(
+        e,
+        "disableingamehints",
+        parse_bool,
+        &mut g.disable_in_game_hints,
+    );
+    set(
+        e,
+        "tutorialskipwarning",
+        parse_bool,
+        &mut g.tutorial_skip_warning,
+    );
+}
+
+/// Reads `<keymapping>` and `<inventorykeymapping>` (key-bindings.md
+/// §5.2–5.4): attribute names exactly as the input types, values parsed with
+/// the current binding as fall-back.
+pub fn read_controls(root: &Element, c: &mut ControlSettings) {
+    for mapping in root.children.iter().filter(|e| e.is("keymapping")) {
+        for (name, value) in &mapping.attributes {
+            if crate::keys::INPUT_TYPES.iter().any(|(n, _, _)| n == name) {
+                let current = c.binding(name);
+                c.keymapping
+                    .insert(name.clone(), crate::keys::normalize(value, &current));
+            }
+        }
+    }
+    for mapping in root.children.iter().filter(|e| e.is("inventorykeymapping")) {
+        for (i, slot) in c.inventory.iter_mut().enumerate() {
+            if let Some(value) = mapping.attr(&format!("slot{i}")) {
+                *slot = crate::keys::normalize(value, slot);
+            }
+        }
+    }
 }
 
 /// Reads `<audio>` into `a`.
