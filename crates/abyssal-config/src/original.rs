@@ -165,6 +165,19 @@ pub fn read_gameplay(e: &Element, g: &mut GameplaySettings) {
         parse_bool,
         &mut g.tutorial_skip_warning,
     );
+    // Every child of the first <tutorials> counts (tutorials.md §4.2).
+    if let Some(t) = e.child("tutorials") {
+        for child in &t.children {
+            let name = child.attr("name").unwrap_or("").trim().to_owned();
+            if !g
+                .completed_tutorials
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&name))
+            {
+                g.completed_tutorials.push(name);
+            }
+        }
+    }
 }
 
 /// Reads `<keymapping>` and `<inventorykeymapping>` (key-bindings.md

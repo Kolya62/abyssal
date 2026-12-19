@@ -591,6 +591,22 @@ impl Settings {
 }
 
 #[cfg(test)]
+mod tutorial_tests {
+    use super::*;
+
+    #[test]
+    fn completed_tutorials_are_imported() {
+        let doc = abyssal_xml::Document::parse(
+            r#"<config><tutorials><Tutorial name="tutorial.basic"/><Other name="TUTORIAL.BASIC"/><x/></tutorials></config>"#,
+        )
+        .unwrap();
+        let mut g = GameplaySettings::default();
+        original::read_gameplay(&doc.root, &mut g);
+        assert_eq!(g.completed_tutorials, ["tutorial.basic", ""]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
