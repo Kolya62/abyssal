@@ -1,0 +1,755 @@
+# abyssal — Architecture
+
+abyssal is a from-scratch engine reimplementation, written in Rust, of the game
+Barotrauma (by FakeFish / Undertow Games, published by Daedalic Entertainment).
+It ships **no** original game code, assets, data or text: everything is loaded
+at runtime from the user's own installed copy of the game.
+
+Status: **plan**. Nothing described here is implemented yet; see `HANDOFF.md`
+for the current state. Items marked *(ADR)* are decisions that still need an
+Architecture Decision Record in `docs/adr/` before code depends on them.
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+
+1. **Behavioural parity** with the original game version we target
+   (pinned: **1.15.40.0**). Same content, same rules, same UI.
+2. **Multithreading everywhere it pays off**: simulation systems run in
+   parallel, asset loading and decoding are parallel, rendering command
+   recording is parallel.
+3. **GPU offload**: lighting, shadows, line-of-sight, water surface, particles,
+   post-processing and sprite batching run on the GPU via **Vulkan**.
+4. **Mod compatibility** with original content packages (XML mods, `filelist.xml`,
+   overrides, variants, Workshop folder layout).
+5. **All languages** of the original: game texts come from the install; our own
+   strings (launcher, new settings, errors) are translated into the same set.
+6. **Original UI**: layouts, styles, fonts and atlases are read from the
+   original data (`Content/UI/*.xml`) and look the same.
+7. A **launcher** with settings (install path, language, graphics, mods,
+   diagnostics) that starts the game or a dedicated server.
+8. Platforms: **Linux** (distributed only as `.AppImage`) and **Windows**.
+9. **Code mods**: C# mods (the original's plugin system, Harmony patches) and
+   Lua mods (LuaCs API) run through a compatibility layer (§7.4).
+10. **Original saves work both ways**: abyssal loads saves made by the original,
+    and the original loads saves made by abyssal (§6.2).
+11. **Multiplayer with original clients**: an original client can join an abyssal
+    server, and an abyssal client can join an original server, when both run the
+    same game version (§12).
+12. **Physics close to the original**: a Farseer/Box2D-2.x-style solver, not a
+    different engine tuned to look similar (§8.5).
+
+### Non-goals (for now)
+
+- Cross-version play: compatibility is only with the exact pinned game version.
+- Epic Online Services crossplay (the install we target uses Steam only).
+- macOS, consoles, mobile.
+- Shipping or redistributing any original file.
+
+---
+
+## 2. Source of truth and porting model
+
+Porting follows a ledger-driven model (inspired by the Horizon project):
+
+```
+ original data (install)  ─┐
+ original source (GitHub,  ├─► spec / understanding ─► own Rust design ─► parity test vs original
+  pinned tag, reference)   │                                  │
+ decompiled binaries       ┘                                  ▼
+  (interop only, §AGENTS)                              port ledger entry updated
+```
+
+- **Reference source**: the public `FakeFishGames/Barotrauma` repository,
+  checked out at the tag matching the target game version, **outside** this
+  repository (path in env `ABYSSAL_REFERENCE_SRC`). It is read as a behaviour
+  reference only; see `AGENTS.md` §Legal for what that means.
+- **Port ledger** (`ledger/*.toml`): one entry per original type/member that
+  carries behaviour, with status, Rust location and parity test. Generated and
+  kept in sync by `cargo xtask ledger sync`. Format in §12.
+- **Parity harness** (`crates/abyssal-parity` + `tools/parity-probe`): runs the
+  original game's logic on the developer machine, dumps results as JSON, and
+  compares them with ours. Format in §11.
+- **Version porting**: when the game updates, `cargo xtask version-diff <old> <new>`
+  diffs both the reference source and the install's `Content/` and produces a
+  task list (new/changed ledger entries, changed XML schemas).
+
+---
+
+## 3. Process and thread model
+
+One executable, `abyssal`, with subcommands:
+
+| Command | What it does |
+|---|---|
+| `abyssal` / `abyssal launcher` | Launcher window (default) |
+| `abyssal play [--sub X] [--save Y]` | Starts the game client directly |
+| `abyssal server [--config F]` | Headless dedicated server (no GPU, no window) |
+| `abyssal check-install` | Validates install + mods, prints a report (CI and support) |
+| `abyssal parity ...` | Dev only: run parity comparisons |
+
+The AppImage entry point runs `abyssal`, so the launcher, the game and the
+dedicated server all ship in one AppImage.
+
+### Threads in the client
+
+```
+┌──────────────┐  input events   ┌──────────────────────┐  RenderSnapshot  ┌────────────────────┐
+│ Main thread  │ ──────────────► │ Simulation thread    │ ───────────────► │ Render thread      │
+│ winit loop,  │                 │ fixed tick (60 Hz),  │  (triple buffer) │ Vulkan: build      │
+│ window, OS   │ ◄────────────── │ ECS schedule runs    │                  │ frame graph, record│
+│ integration  │  window cmds    │ systems in parallel  │                  │ cmd buffers in     │
+└──────────────┘                 │ on the task pool     │                  │ parallel, submit,  │
+                                 └─────────┬────────────┘                  │ present            │
+                                           │ sound events                  └────────────────────┘
+                                           ▼
+ ┌──────────────────┐   ┌───────────────────────────┐   ┌───────────────────────────┐
+ │ Audio thread     │   │ Asset workers (task pool) │   │ Network thread (tokio)    │
+ │ cpal callback +  │   │ XML parse, PNG/OGG decode,│   │ Lidgren UDP + Steam P2P,  │
+ │ mixer, DSP       │   │ GPU uploads via transfer  │   │ talks to sim via channels │
+ └──────────────────┘   │ queue                     │   └───────────────────────────┘
+                        └───────────────────────────┘
+```
+
+Rules:
+
+- The **main thread** only pumps OS events (a winit requirement) and forwards
+  them. It never blocks on simulation or GPU work.
+- The **simulation** owns the ECS `World`. Nothing else mutates it. Systems are
+  scheduled by `bevy_ecs` (used standalone) and run in parallel when their
+  component access does not conflict. Data-parallel loops inside a system use
+  `rayon` (e.g. per hull, per character, per power grid).
+- Rendering never reads the `World`. At the end of each tick an **extract**
+  step copies what is visible into a `RenderSnapshot`. Snapshots are exchanged
+  through a triple buffer, so the sim and the renderer never wait for each
+  other. The renderer interpolates between the last two snapshots.
+- Cross-thread communication uses channels (`crossbeam-channel`) or the triple
+  buffer. No shared `Mutex` on hot paths.
+- The thread pool size is configurable in the launcher (default: logical cores - 2,
+  minimum 2).
+
+### Server
+
+There is no window, renderer or audio. The simulation thread plus the network
+thread are the same code as in the client: the simulation crate does not depend
+on rendering.
+
+---
+
+## 4. Workspace layout
+
+```
+abyssal/
+├── AGENTS.md  CLAUDE.md  HANDOFF.md  README.md  COPYING  COPYING.LESSER
+├── Cargo.toml                 # workspace, shared lints and profiles
+├── rust-toolchain.toml
+├── crates/
+│   ├── abyssal/               # bin: CLI entry, subcommands, thread orchestration
+│   ├── abyssal-core/          # math, ids, time, logging (tracing), errors, task pool
+│   ├── abyssal-platform/      # install discovery, user dirs, case-insensitive FS, Steam (opt)
+│   ├── abyssal-xml/           # XML DOM, lenient attribute parsing, %ModDir%, overrides
+│   ├── abyssal-formats/       # .sub, .save, config_player.xml, other binary/compressed formats
+│   ├── abyssal-content/       # content packages, load order, prefab registries, variants
+│   ├── abyssal-l10n/          # game infotexts + Fluent bundles for our own strings
+│   ├── abyssal-assets/        # textures, sprites, sounds, fonts; async loading + caches
+│   ├── abyssal-physics/       # physics wrapper, ragdolls, collision categories
+│   ├── abyssal-sim/           # ECS world: hulls, gaps, structures, items, components,
+│   │                          #   characters, afflictions, status effects, wiring/signals
+│   ├── abyssal-ai/            # character AI, objectives, pathfinding, enemy/monster AI
+│   ├── abyssal-world/         # level gen, caves/ruins/wrecks, campaign map, outposts,
+│   │                          #   missions, events, economy
+│   ├── abyssal-render/        # Vulkan renderer (ash), frame graph, passes, shaders
+│   ├── abyssal-ui/            # GUI framework reproducing the original GUI + game screens
+│   ├── abyssal-audio/         # mixer, spatial audio, muffling, music, voice (Opus)
+│   ├── abyssal-net/           # protocol, replication, server/client sessions
+│   ├── abyssal-launcher/      # launcher window and settings
+│   ├── abyssal-steam/         # Steamworks: auth tickets, P2P, Workshop, DLC ownership
+│   ├── abyssal-modding/       # mod hook registry, scripting stage, mod API (Rust side)
+│   ├── abyssal-dotnet/        # hosts the .NET runtime (CoreCLR) for C# and Lua mods
+│   └── abyssal-parity/        # parity comparisons against original dumps
+├── compat/                    # C# projects (LGPL-3.0-or-later, built by xtask)
+│   ├── Barotrauma.Compat/     # API-compatible facade assembly for mods (§7.4)
+│   └── Abyssal.Lua/           # LuaCs-compatible Lua API on MoonSharp (§7.4)
+├── shaders/                   # GLSL sources → SPIR-V at build time
+├── i18n/                      # Fluent files for OUR strings, one folder per language
+├── ledger/                    # port ledger (TOML)
+├── tools/parity-probe/        # dev-only helper that runs original logic and dumps JSON
+├── xtask/                     # cargo xtask: ledger, shaders, i18n check, appimage, dist
+├── packaging/                 # AppImage recipe, desktop file, icons, Windows resources
+└── docs/
+    ├── ARCHITECTURE.md        # this file
+    ├── adr/                   # architecture decision records
+    └── specs/                 # behaviour notes written in our own words
+```
+
+### Dependency direction (no cycles, lower never depends on higher)
+
+```
+abyssal (bin)
+ ├─ abyssal-launcher ─┐
+ ├─ abyssal-ui ───────┼─► abyssal-render ─┐
+ ├─ abyssal-audio     │                   │
+ ├─ abyssal-net       │                   ├─► abyssal-assets ─► abyssal-content ─► abyssal-xml
+ ├─ abyssal-world ─► abyssal-ai ─► abyssal-sim ─► abyssal-physics │         │
+ │                                         │                      │         ├─► abyssal-formats
+ │                                         └──────────────────────┘         └─► abyssal-l10n
+ └────────────────────────────── all ─► abyssal-platform ─► abyssal-core
+```
+
+Also: `abyssal-net` → `abyssal-steam`, `abyssal-world`; `abyssal-modding` →
+`abyssal-sim`, `abyssal-world`; `abyssal-dotnet` → `abyssal-modding` (the
+binary wires .NET in only when a code mod needs it).
+
+`abyssal-sim`, `abyssal-ai` and `abyssal-world` must never depend on
+`abyssal-render`, `abyssal-audio` or `abyssal-ui`, because the dedicated server
+links them without a GPU. Presentation data (sprites, sounds) is referenced by
+**handles** that the client resolves.
+
+---
+
+## 5. Technology choices
+
+| Area | Choice | Notes |
+|---|---|---|
+| Language | newest stable Rust, newest stable edition (2024 today) | `rust-toolchain.toml`: `channel = "stable"`; `rust-version` follows the current stable |
+| ECS / scheduling | `bevy_ecs` standalone + `rayon` | parallel system scheduling; not the Bevy engine |
+| Windowing / input | `winit`, `gilrs` (gamepads) | |
+| Graphics API | Vulkan 1.3 via `ash`, `gpu-allocator` | dynamic rendering, synchronization2, descriptor indexing *(ADR)* |
+| Shaders | GLSL → SPIR-V via `shaderc` at build time | alternative: Slang *(ADR)* |
+| Physics | own `abyssal-physics`: Box2D-2.x-style sequential-impulse solver matching Farseer 3.5 | islands solved in parallel; see §8.5 |
+| XML | `roxmltree` for parsing → own owned tree | needs case-insensitive names, overrides |
+| Images | `image` / `png`, decoded on workers | BC7 compression at load *(later, optional)* |
+| Audio | `cpal` + own mixer; `lewton`/`symphonia` for OGG; `audiopus` for voice | low-pass muffling, reverb as in the original |
+| Fonts / text | `swash` + `rustybuzz`, GPU glyph atlas | CJK, line breaking rules for JA/KO/ZH |
+| Video | VP8/VP9 WebM decoding *(later, ADR)* | only a few cutscene/tutorial videos |
+| Networking | own Rust implementation of the Lidgren 2012 wire protocol (UDP) + Steam P2P | must interoperate with original clients/servers; see §12 |
+| Code mods | .NET 8 hosted via `netcorehost`; HarmonyX (MIT); MoonSharp (BSD-3) for Lua | loaded only when a code mod is enabled; see §7.4 |
+| Localization | game: original `Content/Texts`; ours: `fluent-bundle` | |
+| Launcher UI | `egui` drawn with our Vulkan backend (`egui-ash-renderer`) | the launcher is our own UI, not the original's |
+| Steam | `steamworks` crate in `abyssal-steam`; allowed by the Steamworks exception (`LICENSE-EXCEPTIONS.md`) | auth tickets and P2P are required for multiplayer with original clients; Workshop; DLC ownership |
+| Errors / logs | `thiserror` (libs), `anyhow` (bin), `tracing` | |
+| Serialization | `serde`, `toml` (our configs), `serde_json` (parity dumps) | |
+
+---
+
+## 6. Game install, user data, files
+
+### 6.1 Install discovery (`abyssal-platform`)
+
+The install is located in this order:
+1. CLI flag `--game-dir`, then env `ABYSSAL_GAME_DIR`.
+2. Path saved by the launcher in our config.
+3. Steam libraries (`libraryfolders.vdf`; Linux: `~/.local/share/Steam`,
+   `~/.steam/steam`, Flatpak path; Windows: registry `SteamPath`), app id **602960**,
+   folder `steamapps/common/Barotrauma`.
+4. Ask the user in the launcher.
+
+Validation: `Barotrauma.dll` or `Barotrauma.exe` exists, `Content/ContentPackages/Vanilla.xml`
+parses, and its `gameversion` is read and compared with the versions we support
+(a warning, not a hard error, when the version differs).
+
+The install is **read-only** for us. We never write into it.
+
+### 6.2 User data
+
+We read the original user data folder so that saves and Workshop mods carry over:
+
+- Linux: `~/.local/share/Daedalic Entertainment GmbH/Barotrauma/`
+- Windows: `%LocalAppData%\Daedalic Entertainment GmbH\Barotrauma\`
+- Contents: `*.save`, `WorkshopMods/Installed/<id>/`, `temp/`.
+- `LocalMods/` lives inside the install folder.
+
+Our own config, logs and caches live in a separate folder (`directories` crate):
+Linux `~/.config/abyssal`, `~/.local/share/abyssal`, `~/.cache/abyssal`; Windows
+`%AppData%\abyssal`.
+
+**Saves are shared with the original**, in the original's folder and format:
+
+- Reading: the `.save` archive (gzip), the `gamesession.xml`, the campaign map,
+  crew, inventories, the owned submarines (`.sub` inside the archive), and
+  everything else the archive holds.
+- Writing: produces a `.save` that the original loads without errors or
+  differences. Elements and attributes that abyssal does not understand yet are
+  kept and written back unchanged (lossless round trip), so a save never loses
+  data by passing through abyssal.
+- Saves record the `gameversion` and the content packages; loading a save made
+  with a different mod set warns like the original does.
+- Parity tests: (1) load original saves and compare the resulting world state
+  with the probe's dump; (2) write a save with abyssal and load it in the
+  original through the probe without errors; (3) read→write with no changes must
+  produce semantically identical XML.
+- Before overwriting a save, abyssal keeps a backup copy (the original does the
+  same with `.bk` files).
+
+### 6.3 Case-insensitive paths
+
+Content and mods reference files with inconsistent case (they were authored on
+Windows). On Linux every content path goes through a **case-insensitive
+resolver** with a per-directory cache: exact match first, then a case-folded
+lookup. A case mismatch is logged once as a warning, never as an error.
+
+### 6.4 Formats observed in 1.15.40.0
+
+| Format | Where | Notes |
+|---|---|---|
+| XML (UTF-8, often with BOM) | everything under `Content/` | element/attribute names compared case-insensitively |
+| `.sub` | submarines, outposts, wrecks, ruins | gzip-compressed XML |
+| `.save` | user data folder | gzip-compressed archive of files (game session XML + sub files) |
+| `.png` | textures, atlases | |
+| `.ogg` | sounds and music | ~1150 files |
+| `.ttf`/`.otf` | fonts | including Noto for CJK |
+| `.xnb` | `Content/Effects` | compiled MonoGame shaders. **Not used**: we write our own shaders that reproduce the effect |
+| `.webm`/`.mp4` | a few videos | later |
+
+---
+
+## 7. Content system (`abyssal-xml`, `abyssal-content`)
+
+### 7.1 Content packages
+
+- The core package is `Content/ContentPackages/Vanilla.xml` (`corepackage="true"`).
+- Mods are `filelist.xml` packages in `LocalMods/*/` and `WorkshopMods/Installed/*/`.
+  DLC is a package in `DLC/<name>/filelist.xml`.
+- A package is a list of typed file entries (`<Item file=…/>`, `<Character …/>`,
+  `<Text …/>`, `<UIStyle …/>`, `<Submarine …/>`…, about 45 types in vanilla).
+  Each type maps to a `ContentFile` kind with its own loader.
+- `%ModDir%` (and `%ModDir:<name>%` for cross-mod references) is expanded at
+  load time.
+- Exactly one core package is active; regular packages are applied in the user's
+  load order (saved by the launcher/mod manager in the same format the original uses).
+
+### 7.2 Prefab registries
+
+Each content kind loads into a typed registry (`ItemPrefab`, `CharacterPrefab`,
+`AfflictionPrefab`, `TalentPrefab`, `MissionPrefab`, …). Registries support:
+
+- **Overrides**: `<Override>` wrappers replace earlier prefabs with the same identifier.
+- **Variants**: `variantof="<id>"` and `inherit` merge XML with a parent prefab
+  before parsing. Merging happens on the XML tree, so the parser only sees the
+  final element.
+- **Load order**: the last package wins; conflicts are reported in the launcher.
+- **Errors**: broken mod content never panics. Errors are collected per package
+  and shown in the launcher and in the in-game console, as the original does.
+
+Loading is parallel: files are parsed on the task pool, then registries are
+filled in a deterministic order (package order, then file order), so results do
+not depend on thread timing.
+
+### 7.2.1 Content hashes
+
+Multiplayer and saves identify content packages by hash. The hash of every
+package must be computed exactly like the original computes it, or original
+clients will refuse to join. This is covered by a parity test over vanilla, the
+DLC and sample mods.
+
+### 7.3 Typed parsing
+
+Prefabs are parsed from XML into plain Rust structs. The original reads
+attributes leniently (case-insensitive names, defaults, enum names in any case,
+comma-separated vectors and colours). `abyssal-xml` provides one set of helper
+parsers with the same leniency, and every helper has parity tests against the
+original's behaviour.
+
+### 7.4 Code mods: C# and Lua (`abyssal-modding`, `abyssal-dotnet`, `compat/`)
+
+The original runs C# mods natively: since 1.x it ships HarmonyX, MonoMod and
+Roslyn, loads plugin assemblies declared in a package's `PluginInfo.xml`
+(`<MainAssemblyInfo assemblypath=… platforms=… targets=Client|Server/>`), and
+can compile C# sources from mods. Lua mods use the community LuaCs API, which
+exposes the game's C# types to Lua (MoonSharp) and lets scripts hook and patch
+game methods. Both kinds of mod are written against the original's **C# API**.
+abyssal therefore provides one compatibility surface for both.
+
+```
+ mod.dll / mod .cs / mod .lua
+          │  compiled against "Barotrauma" API
+          ▼
+ compat/Barotrauma.Compat  (our assembly, loaded under the name the mods
+          │                 reference; same namespaces, types, signatures)
+          │  thin proxies: objects hold entity ids, members call into Rust
+          ▼
+ abyssal-dotnet  (CoreCLR hosted in-process; function-pointer bridge,
+          │        [UnmanagedCallersOnly] exports both ways)
+          ▼
+ abyssal-modding (hook registry, scripting stage) ─► ECS World
+```
+
+- **Facade**: `Barotrauma.Compat` is our own C# code (LGPL). It reproduces the
+  public API shape that mods use (type and member names and signatures are
+  interface facts needed for binary compatibility). Its member bodies forward to
+  Rust. Coverage grows by demand: `cargo xtask mod-api-usage <mods dir>` scans
+  mod assemblies and Lua scripts and ranks the most used API members, and the
+  ranking drives what to implement first.
+- **Harmony patches**: mods patch methods of the facade. A facade method that a
+  mod patches becomes a **hook point**: on patch, the bridge tells
+  `abyssal-modding`, and the Rust system that implements that behaviour calls
+  into .NET at that point (prefix may skip the original, postfix sees the
+  result). Only methods we mark as hookable can be patched; patching any other
+  method is reported to the user as an unsupported patch, with the mod name.
+- **Lua**: `Abyssal.Lua` runs MoonSharp in the same .NET runtime and reproduces
+  the LuaCs API (`Hook.Add`, `Hook.Patch`, `Game`, networking helpers, …) on top
+  of the facade, so Lua and C# mods see the same objects.
+- **Threading**: mod code is single-threaded, like the original. Hooks run in
+  an exclusive **scripting stage** of the tick (§8.2). A system whose behaviour
+  has an active hook runs in serial mode for that tick; systems without hooks
+  stay parallel. Mods never see the render or audio threads.
+- **Runtime**: the .NET 8 runtime (MIT) is loaded only when an enabled package
+  has code. Linux: bundled in the AppImage or a system `dotnet`; Windows:
+  bundled. HarmonyX and MonoMod (MIT) are bundled for the facade.
+- **Security**: code mods run with full user rights, as in the original. The
+  launcher shows which enabled mods contain code and asks once per mod version.
+- **Limits** (stated honestly in the launcher): mods that reflect over private
+  members of the original, or patch internals that have no hook point yet, will
+  not work until the facade covers them.
+
+---
+
+## 8. Simulation (`abyssal-sim`, `abyssal-physics`, `abyssal-ai`, `abyssal-world`)
+
+### 8.1 ECS model
+
+The original is object-oriented (`Item` with a list of `ItemComponent`s,
+`Character`, `Hull`, `Gap`, `Structure`…). We do **not** mirror its classes. We
+map the behaviour onto ECS:
+
+- Entities: items, characters, limbs, hulls, gaps, structures, wires, projectiles.
+- Item components (`Powered`, `Pump`, `Reactor`, `Door`, `Turret`, `Holdable`,
+  `Wearable`, `ItemContainer`, signal components…) become ECS components, each
+  with its own systems.
+- `StatusEffect` and `PropertyConditional` (the data-driven rules engine used by
+  almost all content) are compiled at load time into an internal representation
+  that systems evaluate. This is the most important piece for mod compatibility.
+
+### 8.2 Tick
+
+- Fixed tick, 60 Hz (verify against the reference), decoupled from rendering.
+- Phases inside a tick (each phase is a set of parallel systems):
+  1. input/network commands → 2. scripting stage (mod hooks, exclusive) →
+  3. AI decisions → 4. item and component updates → 5. power grids and signal
+  propagation → 6. physics step → 7. hull water/gas flow → 8. afflictions and
+  status effects → 9. spawn/despawn → 10. network state write → 11. extract.
+  The exact order must follow the original's update order where it changes
+  results; the ledger records the original order.
+- Parallelism: per-hull water flow, per-grid power, per-character AI and
+  afflictions, and physics islands run independently.
+
+### 8.3 Determinism and identity
+
+The original's multiplayer is server-authoritative with client-side prediction,
+not lockstep. Bit-exact determinism of the whole simulation is not needed, but
+network and save compatibility require these to match the original **exactly**:
+
+- **Entity ids** (16-bit) — the order in which entities get ids when a sub,
+  level, outpost or save is loaded, and how ids are reused.
+- **RNG** — the original's random algorithms and seeding for level, cave,
+  outpost, map, event and loot generation, and any synchronized random values.
+- **Content order** — prefab order and the content hash (§7.2.1).
+- Values that clients predict (character movement, item interactions) must stay
+  close enough that original clients do not desync; checked with recorded
+  multiplayer sessions (§12).
+
+### 8.4 DLC
+
+Home & Harbor ships C# plugin assemblies (`DLC/Home & Harbor/<OS>/net8.0/*.dll`)
+next to its XML content. The XML loads like any package. The plugin behaviour is
+reimplemented natively in Rust (understood from decompilation for
+interoperability, see `AGENTS.md`); running the DLC assemblies through the code
+mod layer (§7.4) is the fallback while the native version is incomplete. The DLC
+is enabled only if it is present in the install. Its ownership check
+(`checksteamappownership`) is respected, never bypassed.
+
+### 8.5 Physics (`abyssal-physics`)
+
+The original uses Farseer Physics 3.5 (a C# port of Box2D 2.x, modified for the
+game; source in the reference repo under `Libraries/`). To behave the same,
+abyssal has its **own** solver of the same family, not `rapier` or Box2D v3:
+
+- Same model: rigid bodies, fixtures with collision categories and masks,
+  polygon/circle/edge/chain shapes, broad phase with a dynamic tree, contact
+  manifolds, sequential-impulse solver with warm starting, the same velocity and
+  position iteration counts, joints used by ragdolls (revolute, weld, prismatic,
+  distance, rope, mouse/fixed), CCD for bullets/projectiles, sleeping.
+- Same units and constants (the original's display-to-sim scale, linear slop,
+  max translation per step, …) taken from the reference and recorded in the ledger.
+- **Parallelism**: Box2D-style islands are independent, so islands are solved
+  on the task pool in parallel. Within an island, contact and joint order follow
+  the original so results match the sequential solver. Broad-phase pair finding
+  and narrow-phase manifolds are computed in parallel, then sorted into the
+  original order.
+- Parity tests: scripted scenes (falling boxes, ragdoll drop, sub hitting a
+  wall, projectiles) stepped in both engines, comparing positions and velocities
+  per step with tolerances.
+- Farseer is licensed separately from the game (check the licence in the
+  reference repo). It is read as a reference like everything else; its code is
+  not copied.
+
+---
+
+## 9. Rendering (`abyssal-render`)
+
+### 9.1 Vulkan setup
+
+- Vulkan 1.3 core features: dynamic rendering, synchronization2, timeline
+  semaphores, descriptor indexing (bindless textures). *(ADR: minimum GPU support)*
+- `gpu-allocator` for memory. A dedicated transfer queue is used for uploads when
+  the GPU has one.
+- Validation layers on in debug builds.
+- Frames in flight: 2 (configurable).
+
+### 9.2 Frame graph
+
+A small frame graph declares passes and their resources, then derives barriers
+and the order automatically. Command buffers for independent passes are
+recorded in parallel on worker threads (one command pool per thread per frame).
+
+### 9.3 Passes (each reproduces an original visual)
+
+| Pass | Where | Replaces in the original |
+|---|---|---|
+| Background, level walls, caves | GPU, instanced | CPU sprite batches |
+| Sprite batching (structures, items, characters) | GPU, bindless, instanced, depth-sorted | SpriteBatch |
+| Deformable sprites (limbs, monsters) | vertex shader | CPU deformation |
+| **Lighting + shadows** | **compute**: shadow geometry from hull/structure edges, light maps | CPU shadow mesh generation (the original's main CPU cost) |
+| **Line of sight** | compute / fragment | CPU LOS polygons + `losshader` |
+| Water surface and distortion | fragment, compute for the height field | `watershader` |
+| Particles | **compute** simulation + instanced draw | CPU particles |
+| Damage, blur, grain, post-process | fragment | `damageshader`, `blurshader`, `grainshader`, `postprocess` |
+| UI | own batch, last pass | SpriteBatch |
+
+The original's `.xnb` effects are used only as visual references, and our
+shaders must look the same in screenshot comparisons.
+
+### 9.4 Resolution independence
+
+The UI uses the same scaling rules as the original (reference resolution and
+UI scale settings). Window modes: windowed, borderless, fullscreen; VSync; FPS
+cap. MSAA is not needed for 2D sprites.
+
+---
+
+## 10. UI (`abyssal-ui`)
+
+- Reproduces the original GUI framework: anchored rectangles with pivots,
+  relative/absolute offsets, min/max sizes, layout groups, list boxes, text
+  blocks, buttons, scroll bars, drag-and-drop for inventories, tooltips.
+- Styles come from `UIStyle` files (`Content/UI/style.xml` and others), and fonts
+  and atlases from the install. Layouts defined in data (e.g. `MenuContent.xml`)
+  are loaded from data. Layouts the original builds in code are reproduced using
+  the reference source, and verified with screenshot comparisons.
+- All game texts go through `abyssal-l10n` lookups with the original's
+  fallback rules (missing key → English → key).
+- Screens: main menu, settings, single-player campaign setup, server browser,
+  lobby, in-game HUD (inventory, health, crew, chat, command), campaign map,
+  stores/upgrades, editors (later).
+
+---
+
+## 11. Audio (`abyssal-audio`)
+
+- `cpal` output stream; a mixer thread fills ring buffers.
+- OGG decoding on workers. Short sounds are cached decoded; music streams.
+- 2D spatialization with distance attenuation, a low-pass "muffle" filter when the
+  listener and the source are in different hulls or underwater, and reverb, as in
+  the original's sound settings.
+- Voice chat: Opus encode/decode, voice activity detection, radio and local modes.
+
+---
+
+## 12. Networking (`abyssal-net`)
+
+**Requirement**: original clients and abyssal clients play together on either
+an original server or an abyssal server, as long as everyone runs the same game
+version (1.15.40.0) and the same content packages. This means abyssal speaks the
+original's protocol bit for bit; there is no protocol of our own.
+
+### 12.1 Layers
+
+```
+ game messages   ── packet headers, entity events, position updates, chat, votes,
+ (abyssal-net)      campaign sync, file transfer, voice ── bit-level read/write
+        │
+ Barotrauma      ── connection initiation, auth, content package list + hashes,
+ connection layer   version check, disconnect reasons
+        │
+ transports      ── (a) Lidgren 2012 wire protocol over UDP (direct IP / dedicated)
+                    (b) Steam P2P (SteamNetworkingSockets / Messages via abyssal-steam)
+```
+
+- **Bit streams**: the original packs fields at bit level (bools as 1 bit,
+  ranged ints/floats with a given bit count, variable-length ints, strings).
+  `abyssal-net` has a `ReadBits`/`WriteBits` stream with the same encodings and a
+  derive macro so each message is declared once and used for both directions.
+- **Lidgren transport**: own Rust implementation of the Lidgren.Network 2012 wire
+  format: message types, reliable/unreliable/sequenced channels, acks, resends,
+  fragmentation, MTU expansion, connect handshake, heartbeats. Lidgren is MIT
+  licensed (verify in the reference repo), so close porting with attribution is
+  allowed; record it in `THIRD_PARTY_NOTICES.md`.
+- **Steam transport**: for Steam-hosted games and friends joining through
+  Steam. Requires the Steam client running and a genuine copy of the game.
+- **Steam authentication**: original servers validate a Steam auth ticket,
+  and original clients send one. abyssal does the same through Steamworks (server:
+  `SteamGameServer` validation; client: ticket creation). Never bypassed.
+- **Server listing**: published the same way the original publishes servers
+  (Steam game server / lobby data with the same keys), so abyssal servers appear
+  in the original's server browser and vice versa.
+
+### 12.2 Replication
+
+- Server-authoritative, same as the original: the server writes per-entity
+  state and event messages exactly in the original's format and order
+  (each item component, character, hull, gap, structure, submarine has its own
+  serializer). Each serializer is a ledger entry with a byte-level parity test.
+- Client-side prediction and reconciliation follow the original's rules so an
+  original server accepts an abyssal client's inputs.
+- Voice: Opus frames in the original's packet format (the original uses
+  Concentus, a C# port of libopus; the bitstream is standard Opus).
+- File transfer: subs, mods and campaign saves are sent the way the original
+  sends them (needed for joining with missing mods/subs).
+- Listen server: when a player hosts from the client, the original starts its
+  dedicated server as a child process. abyssal starts `abyssal server` the same
+  way, so an abyssal host can be joined by original clients.
+
+### 12.3 Verification
+
+- **Byte parity**: every message type has a test that serializes a known
+  state and compares bytes with the original's serializer (via the probe).
+- **Recorded sessions**: `abyssal-net` can record raw traffic (opt-in) from a
+  session between original clients and an original server. Replaying it
+  against abyssal (as client or server) must parse every message without
+  errors and produce the same world state.
+- **Mixed sessions**: manual and scripted test matrix — original server +
+  abyssal client, abyssal server + original client, mixed clients. The original
+  runs under Wine/Proton on Linux.
+
+### 12.4 Configuration
+
+The dedicated server reads the original's server settings XML
+(`serversettings.xml` and friends) so existing server configs work. Extra
+abyssal-only settings live in `abyssal-server.toml`.
+
+---
+
+## 13. Localization (`abyssal-l10n`)
+
+Two sources:
+
+1. **Game texts** — loaded from the install (`<Text>` entries of the active
+   packages, `Content/Texts/<Language>/*.xml`) and from mods. They are never
+   copied into this repository.
+2. **Our own strings** — launcher, new settings, errors, diagnostics — in
+   `i18n/<lang>/*.ftl` (Fluent). English is the source language.
+
+Supported languages = the languages the original ships texts for (1.15.40.0):
+English, Russian, German, French, Polish, Turkish, Japanese, Korean,
+Simplified Chinese, Traditional Chinese, Brazilian Portuguese, Castilian
+Spanish, Latin American Spanish, Finnish. `cargo xtask i18n-check` fails CI if a
+key is missing in any of them. Machine-drafted translations are allowed only if
+marked with a `# review` comment until a human checks them. Extra languages
+provided by mods work automatically for game texts.
+
+---
+
+## 14. Launcher (`abyssal-launcher`)
+
+The default window when `abyssal` starts. It is our own UI (`egui` on our Vulkan
+backend) and is fully translated.
+
+Tabs:
+
+| Tab | Settings / actions |
+|---|---|
+| **Play** | Start game, start dedicated server, continue last save, news/changelog of abyssal |
+| **Game install** | Detected path, browse, validation report, game version vs supported versions, DLC detected |
+| **Mods** | Enable/disable packages, load order (drag and drop), conflicts, load errors per mod, open mod folder |
+| **Graphics** | GPU selection (lists Vulkan devices), resolution, window mode, VSync, FPS cap, frames in flight, UI scale, lighting quality, particle limit, texture compression |
+| **Performance** | Worker thread count, simulation thread priority, asset cache size, async loading on/off |
+| **Audio** | Output device, volumes, voice chat device, VAD |
+| **Language** | UI language (all supported), affects both the launcher and the game |
+| **Diagnostics** | Open logs folder, copy system report, `check-install` output, enable Vulkan validation, crash reports |
+| **About** | Version, licence (LGPL-3.0-or-later), source link, disclaimer |
+
+Settings are stored in `abyssal/config.toml`. Settings that also exist in the
+original (language, key bindings, audio volumes) are imported once from
+`config_player.xml` on first run.
+
+Updates: the AppImage embeds update information (zsync). The launcher can check
+for and apply updates with the user's consent. Windows: the launcher checks for
+updates and links to the download.
+
+---
+
+## 15. Parity harness (`abyssal-parity`, `tools/parity-probe`)
+
+- `tools/parity-probe` is a dev-only program that loads the original game
+  assemblies from the user's install and runs one scenario (e.g. "load all
+  content", "generate level with seed S", "apply affliction A for N ticks",
+  "run power grid of sub X for N ticks"), then writes JSON. It is never shipped
+  and never linked into abyssal.
+- `abyssal-parity` runs the same scenario in our engine and compares, with
+  tolerances per field.
+- Visual parity: screenshots of the same scene from both, compared with a
+  perceptual diff threshold.
+- Parity tests need the install, so they are `#[ignore]` by default and run with
+  `cargo test -- --ignored` when `ABYSSAL_GAME_DIR` is set.
+- The target install is a Windows build. On Linux the probe runs under
+  Wine/Proton, or as a .NET 8 program that loads the managed assemblies directly
+  when the scenario does not touch native Windows libraries (content loading,
+  generation, serializers). `ABYSSAL_PROBE_RUNNER=dotnet|wine|proton` selects it.
+- Multiplayer parity uses the original client and dedicated server under
+  Wine/Proton (§12.3).
+
+---
+
+## 16. Port ledger
+
+`ledger/<subsystem>.toml`, generated by `cargo xtask ledger sync` from the
+reference source:
+
+```toml
+[[entry]]
+original = "BarotraumaShared/SharedSource/Items/Components/Machines/Pump.cs::Pump.Update"
+status   = "parity"        # todo | studying | implemented | parity | wontfix
+rust     = "crates/abyssal-sim/src/items/pump.rs::pump_system"
+parity   = ["pump_flow_basic", "pump_powered_off"]
+notes    = ""
+source   = "reference"     # reference | decompiled (+ reason) | data
+```
+
+The ledger is the single place to see what is done. Every change that ports
+behaviour updates its entries.
+
+---
+
+## 17. Packaging
+
+- **Linux**: only `.AppImage`, built by `cargo xtask appimage` (release build,
+  `linuxdeploy`/`appimagetool`). The Vulkan loader is not bundled: the system
+  loader and drivers are used. Built on an old-glibc base image for
+  compatibility.
+- **Windows**: `cargo xtask dist windows` produces a zip (portable). An
+  installer is optional, later.
+- Both bundle the .NET 8 runtime and the compat assemblies (§7.4) for code mods,
+  plus `THIRD_PARTY_NOTICES.md` for every bundled component.
+- Neither package contains any original file, and neither bundles the Steamworks
+  library: it is loaded from the Steam client or the game install at runtime.
+
+---
+
+## 18. Roadmap (phases)
+
+| Phase | Result you can see |
+|---|---|
+| 0. Foundation | workspace, CI, `abyssal check-install` lists packages, mods, languages, counts of every prefab type; all vanilla XML loads with zero errors; content hashes match the original |
+| 1. Launcher + renderer bootstrap | launcher with install detection and settings; Vulkan window draws a textured sprite; text rendering in all languages |
+| 2. UI + main menu | main menu and settings screen look like the original, language switch works |
+| 3. Submarine view | load any `.sub`, render structures, items, hulls, lighting, LOS, water; free camera; entity ids match the original |
+| 4. Physics + core simulation | Farseer-compatible physics with parity scenes; characters, ragdolls, inventory, items and components, power, signals, water and gas, afflictions — "test sub" mode |
+| 5. Levels, campaign, saves | level generation by seed (parity), missions, events, AI, outposts; original saves load, and saves written by abyssal load in the original |
+| 6. Multiplayer | bit stream + Lidgren transport, Steam auth and P2P, all serializers with byte parity; abyssal client joins an original server, original client joins an abyssal server; voice; server listing |
+| 7. Code mods | .NET hosting, `Barotrauma.Compat` facade, hook points for Harmony patches, LuaCs-compatible Lua; top Workshop mods from the `mod-api-usage` ranking work |
+| 8. Editors and extras | sub editor, character editor, Workshop browser/publishing, native DLC behaviour |
+| 9. Release | AppImage and Windows packages, performance passes, update channel |
+
+Every phase ends with parity tests for what it delivered.

@@ -1,0 +1,28 @@
+# Build output
+/target/
+**/*.rs.bk
+
+# Original game files and reference material must never be committed (AGENTS.md §2.3)
+/reference/
+/decompiled/
+/game/
+*.sub
+*.save
+!crates/*/tests/fixtures/**/*.sub
+!crates/*/tests/fixtures/**/*.save
+*.xnb
+*.dll
+*.pdb
+
+# Parity dumps produced from the user's install
+/parity-out/
+
+# Packaging output
+/dist/
+*.AppImage
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

@@ -1,0 +1,240 @@
+# AGENTS.md — rules for AI agents working on abyssal
+
+abyssal is a Rust reimplementation of the Barotrauma engine. It loads all game
+content from the user's own install. Licence: **LGPL-3.0-or-later**.
+
+Read these before doing anything:
+
+1. `HANDOFF.md` — current state, what the last session did, what is next.
+2. `docs/ARCHITECTURE.md` — the design. Do not contradict it silently: change it
+   (with an ADR in `docs/adr/`) when a decision changes.
+3. The ledger entries (`ledger/*.toml`) for the subsystem you touch.
+
+---
+
+## 1. Communication
+
+- Talk to the user in **Russian**.
+- Everything in the repository is in **English**: code, comments, doc comments,
+  commit messages, docs, ledger notes, log messages.
+- User-facing strings are never hardcoded; see §6.
+- When a decision belongs to the user (scope, priorities, legal questions,
+  dependencies with licence impact), ask before acting.
+
+---
+
+## 2. Legal rules (mandatory)
+
+The original game's source is published under a restrictive EULA, not an open
+licence. abyssal is our own implementation that reproduces the original's
+behaviour. These rules keep it that way.
+
+### 2.1 Reading the original
+
+- **Allowed**: read the public reference source (`FakeFishGames/Barotrauma`,
+  checked out at the pinned tag in `$ABYSSAL_REFERENCE_SRC`, outside this repo)
+  to understand behaviour, formulas, data formats and UI layouts.
+- **Allowed**: read and parse the install's data files (XML, `.sub`, saves,
+  textures, sounds) at runtime and while investigating.
+- **Allowed, with a reason**: decompile shipped binaries **only to obtain
+  information needed for interoperability that is not in the public source**,
+  e.g. the Home & Harbor DLC plugin assemblies or differences between the shipped
+  build and the public source. Record it in the ledger entry with
+  `source = "decompiled"` and the reason. Do not decompile `Barotrauma.dll`
+  for things the public source already shows.
+
+### 2.2 Writing our code
+
+- **Never copy** original code, in any amount, including "small" helpers.
+- **Never translate line by line** from C# to Rust. Understand the behaviour, close
+  the reference, and write an idiomatic Rust design (ECS components and systems,
+  not a mirror of the original class hierarchy).
+- **Never copy comments, doc comments or identifiers** that exist only in the
+  original code. Names that are part of the **data format** (XML element and
+  attribute names, content type names, identifiers used in content files) are
+  interoperability facts and may be used.
+- Third-party libraries inside the reference repo (`Libraries/`: Lidgren,
+  Farseer, Concentus, …) have their own licences. Code under MIT/BSD/Zlib may be
+  ported closely, with attribution in `THIRD_PARTY_NOTICES.md` and the licence
+  noted in the ledger. Code under any other licence (e.g. Ms-PL) is reference only,
+  like the game code. Check the actual licence file before relying on this.
+- Constants and formulas that the behaviour depends on may be reproduced; note
+  where they come from in a short comment (`// Matches original behaviour: <what>`)
+  and in the ledger.
+- For non-trivial subsystems, first write a behaviour note in
+  `docs/specs/<subsystem>.md` in your own words (inputs, outputs, rules, edge
+  cases; no code), then implement from the note.
+
+### 2.3 Files and branding
+
+- **Never commit** any original file or excerpt: XML, `.sub`, textures, sounds,
+  fonts, texts/translations, shaders, decompiled output, or the reference source.
+  Test fixtures must be written by us from scratch (minimal hand-written XML).
+- `.gitignore` excludes `reference/`, `decompiled/`, `game/` and `*.sub`/`*.save`
+  outside `crates/*/tests/fixtures/`.
+- Do not use the Barotrauma name, logo or art as abyssal's branding. Saying it is
+  "a reimplementation of the Barotrauma engine; requires the original game" is fine.
+  Keep the disclaimer in `README.md` and the launcher's About tab.
+- Never bypass DRM, ownership checks or authentication (Steam DLC ownership,
+  `checksteamappownership`, Steam auth tickets in multiplayer). Never add support
+  for Steam emulators or cracked installs.
+- The licence is `LGPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception`
+  (`LICENSE-EXCEPTIONS.md`). The exception covers only the Steamworks SDK; do not
+  extend it to other proprietary libraries without the user's decision.
+- New dependencies must have a licence compatible with LGPL-3.0-or-later
+  (MIT, Apache-2.0, BSD, Zlib, MPL-2.0, LGPL…). Ask the user before adding
+  anything else.
+
+---
+
+## 3. Rust rules
+
+- **Always the newest stable Rust.** `rust-toolchain.toml` uses
+  `channel = "stable"` (rustup keeps it current). The workspace `rust-version`
+  is raised to the current stable when a newer language or library feature is
+  useful; do not keep compatibility with older compilers.
+- **Newest stable edition**: currently 2024 (rustc 1.100.1 knows nothing newer).
+  When a new edition is stabilized, migrate with `cargo fix --edition` in a
+  separate commit.
+- Prefer the newest stable std APIs over older crates that only fill gaps in
+  std.
+- Must pass before handing off: `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+- Errors: `thiserror` in library crates, `anyhow` only in the binary and xtask.
+  No `unwrap()`/`expect()` on data that comes from the install or mods; such
+  data is untrusted. Broken content produces a reported error and is skipped,
+  as the original does, never a panic.
+- Logging: `tracing`. No `println!` outside CLI output.
+- `unsafe` only in `abyssal-render` (Vulkan) and explicit FFI modules. Every
+  `unsafe` block has a `// SAFETY:` comment.
+- No global mutable state. No `static mut`. Configuration is passed explicitly
+  or through ECS resources.
+- Public items have doc comments. Comments explain *why*, not *what*.
+- Respect the crate dependency direction in `docs/ARCHITECTURE.md` §4. In
+  particular, `abyssal-sim`, `abyssal-ai` and `abyssal-world` never depend on
+  rendering, audio or UI crates.
+
+---
+
+## 4. Multithreading and GPU rules
+
+- The main thread only pumps window events. Never block it.
+- Only the simulation thread mutates the ECS `World`. Parallelism inside the
+  simulation comes from the `bevy_ecs` scheduler and `rayon`, not from ad-hoc
+  threads.
+- The renderer reads only `RenderSnapshot`s. It never touches the `World`.
+- Use channels or the triple buffer between threads. No `Mutex` on hot paths;
+  if you need one, justify it in a comment.
+- Results must not depend on thread timing: anything that fills registries or
+  generates content in parallel merges results in a deterministic order.
+- Heavy per-frame visual work (lighting, shadows, LOS, particles, water,
+  post-processing) belongs on the GPU. CPU fallbacks are allowed only for debugging.
+- Vulkan: validation layers must be clean in debug builds. Every new pass is
+  declared in the frame graph; no manual barriers outside it.
+- Measure before and after performance changes (`tracing` spans, `cargo xtask bench`)
+  and put the numbers in the commit message.
+
+---
+
+## 5. Compatibility rules
+
+- Target game version: **1.15.40.0** (see `HANDOFF.md` if it changes).
+- Content loading must accept everything vanilla and common mods use: lenient
+  case-insensitive XML names, `%ModDir%`, `<Override>`, `variantof`/`inherit`, load
+  order, and broken files (reported, not fatal).
+- File lookups go through the case-insensitive resolver (`abyssal-platform`).
+  Never build paths to content with plain `std::fs` calls.
+- Never write into the game install. Original saves are written only through the
+  save writer, and only after it passes round-trip tests.
+- The UI must look like the original. Prefer reading layouts and styles from data.
+  Reproduce code-built layouts from the reference and check them with a
+  screenshot parity test.
+
+### 5.1 Saves (must work both ways)
+
+- Saves made by the original load in abyssal; saves made by abyssal load in the
+  original. Breaking either direction is a blocking bug.
+- Keep unknown XML elements and attributes and write them back unchanged.
+- Back up a save before overwriting it.
+
+### 5.2 Multiplayer with original clients
+
+- abyssal speaks the original's protocol exactly (`docs/ARCHITECTURE.md` §12).
+  There is no abyssal-only protocol; never "improve" the wire format.
+- Every message serializer needs a byte-parity test before it is marked `parity`.
+- Anything that affects entity ids, RNG streams, content order or content hashes
+  is compatibility-critical: change it only with a parity test that proves it
+  still matches.
+- Compatibility is pinned to the target game version. When it changes, update
+  everything through `cargo xtask version-diff`, not by hand.
+
+### 5.3 Physics
+
+- Physics must behave like the original (Farseer 3.5, Box2D 2.x family). Do not
+  swap in another engine or solver to "look similar". Parallelism is allowed
+  only where it does not change results (independent islands, sorted merges).
+
+### 5.4 Code mods (C# and Lua)
+
+- The compat layer lives in `compat/` (C#, LGPL-3.0-or-later, same comment and
+  language rules as Rust). It reproduces the public API shape mods compile
+  against; member bodies forward to Rust. It must not contain original code.
+- Mod code runs only in the scripting stage on the simulation thread.
+- A Harmony patch on a method without a hook point is reported to the user,
+  never silently ignored.
+- Prioritize API coverage by `cargo xtask mod-api-usage`, not by guesswork.
+
+---
+
+## 6. Localization rules
+
+- Game texts come from the install via `abyssal-l10n`. Never copy them into the repo.
+- Our own user-visible strings (launcher, new settings, errors) live in
+  `i18n/<lang>/*.ftl`. Add the key to **every** supported language in the same change.
+  If you cannot translate it properly, add a machine draft marked with a
+  `# review` comment above the message.
+- `cargo xtask i18n-check` must pass.
+- Supported languages: see `docs/ARCHITECTURE.md` §13.
+
+---
+
+## 7. Testing and parity
+
+- Unit tests use hand-written fixtures only.
+- Tests that need the install are `#[ignore]` and read `ABYSSAL_GAME_DIR`.
+  Run them with `cargo test --workspace -- --ignored` when the install is available.
+- Every ported behaviour gets a parity test (`crates/abyssal-parity`) when the
+  behaviour can be observed: data loading, formulas, generation from seeds,
+  component simulation, UI screenshots.
+- Update the ledger entry status (`todo → studying → implemented → parity`) in
+  the same change.
+
+---
+
+## 8. Workflow
+
+- Work in small, coherent steps; each step builds and passes the checks in §3.
+- Commit only when the user asks. Commit messages: Conventional Commits
+  (`feat(sim): …`, `fix(render): …`), in English.
+- Claude is a co-author of the project (`AUTHORS.md`). Every commit an AI agent
+  writes ends with a co-author trailer, e.g.
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (use the model that
+  actually wrote it).
+- Git identity of the project lead is set in the repository config (GitHub
+  noreply address). Do not change it and never put a personal email in commits.
+- Record significant design decisions as ADRs (`docs/adr/NNNN-title.md`:
+  context, decision, consequences).
+- Do not leave the repository in a broken state between sessions. If you must
+  stop mid-task, describe exactly where in `HANDOFF.md`.
+
+### End of every session: update `HANDOFF.md`
+
+Before you finish, update `HANDOFF.md`:
+- **State**: what works now (with the commands to see it).
+- **Done this session**: a short list.
+- **In progress**: unfinished work, file paths, what is left.
+- **Next steps**: ordered, concrete.
+- **Open questions** for the user.
+- **Gotchas** discovered (things the next agent would otherwise waste time on).
+
+Keep it short and current: replace stale content instead of appending a diary.
