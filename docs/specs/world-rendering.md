@@ -825,7 +825,8 @@ Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.w
   `bodyoffset`/`bodyrotation`, the same rectangle as `physics.md` §3.11); structures
   without a body keep their sprite rectangle (UNVERIFIED). Doors cast shadows from
   their closed part (top part for doors, left part for hatches, none when fully open;
-  windows not cut out yet); a door that moved more than 5 units or reached 0/1 redraws
+  the window, scaled from the leaf sprite pixels and moving with the leaf, is cut out
+  of both the shadow and the LOS segment, `doors.md` §11); a door that moved more than 5 units or reached 0/1 redraws
   only the mask tiles of the lights it reaches and re-uploads the LOS segments: every
   door has a LOS segment (merged at build as if closed) cut to its closed part, none
   when fully open. Merged ends are not recomputed while doors move (the original does).

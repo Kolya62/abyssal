@@ -227,7 +227,7 @@ notes = "NearlyEquals semantics for vectors. (spec: docs/specs/level-resources.m
 original = "Libraries/BarotraumaLibs/BarotraumaCore/Utils/MathUtils.cs"
 status = "studying"
 source = "reference"
-notes = "InverseLerp, NearlyEqual, rect/line intersection, WrapAnglePi semantics. (spec: docs/specs/level-resources.md §1, §4)"
+notes = "InverseLerp, NearlyEqual, rect/line intersection, WrapAnglePi semantics. (spec: docs/specs/level-resources.md §1, §4) Signals: NearlyEqual in signal equality, divide and tan guards; PositiveModulo in oscillator and selectors; IsValid in arithmetic. (spec: docs/specs/signal-components.md §4, §8, §13, §18)"
 
 [[entry]]
 original = "Libraries/XNATypes/MathHelper.cs"

@@ -33,8 +33,9 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - `C/Characters/Health/CharacterHealth.cs` (network read, oxygen sounds, blood
   particles, tints and overlays, visual refresh interval — not the health window UI)
 - `S/Characters/Health/DamageModifier.cs` (damage modifiers on limbs and wearables)
-- `V/Characters/Health/HealingCooldownServer.cs`, `C/Characters/Health/HealingCooldownClient.cs`
-  (healing request cooldown, only as a hook)
+- `V/Characters/Health/HealingCooldownServer.cs`,
+  `C/Characters/Health/HealingCooldownClient.cs` (healing request cooldown, only as a
+  hook)
 - `S/Characters/Character.cs` (update order, pressure, oxygen available, stun, damage
   entry points, implode, kill, revive, vitality properties, pressure protection, health
   multipliers, ability resistances, attack skill gain)
@@ -47,7 +48,8 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - `S/Characters/Animation/HumanoidAnimController.cs` (CPR)
 - `S/Characters/CharacterNetworking.cs`, `V/Characters/CharacterNetworking.cs`,
   `C/Characters/CharacterNetworking.cs`, `V/Networking/GameServer.cs`,
-  `S/Networking/NetConfig.cs` (health update interval and status message)
+  `S/Networking/NetworkMember.cs` and `S/Networking/ServerSettings.cs` (update period,
+  tick rate), `S/Networking/NetConfig.cs` (health update interval and status message)
 - `S/Map/FireSource.cs` (only: burn damage to characters, as a hook)
 - `S/StatusEffects/StatusEffect.cs` (only: how a status effect delivers afflictions)
 - `S/Timing.cs` (fixed step)
@@ -104,10 +106,21 @@ All "Matches original behaviour" constants; Abyssal reproduces them exactly.
 
 A character file may contain several `<Health>` elements (also inside a variant's
 override): one is chosen per character, weighted by `commonness` (default 1), with the
-character's own seeded generator (an MT seeded with the character seed string hash; the
-character spec owns the draw order). No `<Health>` → defaults (§2.4). In a variant file
-whose chosen `<Health>` has no `<Limb>` children, the limb healths come from the original
-file's first `<Health>`.
+character's construction generator: a game MT seeded with `StringToInt(character seed)`
+(`random.md` §4.1, §6.2). That generator makes exactly two possible draws, in this order,
+and nothing else in the constructor uses it:
+1. the `<Inventory>` element, if there are two or more (weighted pick, `random.md` §3.5);
+2. the `<Health>` element, if there are two or more (same pick, 1 draw).
+
+A single candidate is taken without a draw, so a character with one inventory element and
+three health elements uses draw #1 for health. The candidate lists are the direct
+children of the character prefab's config element in document order (for a variant, the
+prefab's merged element, `character-params.md`); if the variant override contains at
+least one `<Inventory>` (resp. `<Health>`), the override's elements replace the list.
+The enemy AI element choice uses a separate generator with the same seed (`random.md`
+§6.2), so it does not shift these draws. No `<Health>` → defaults (§2.4). In a variant
+file whose chosen `<Health>` has no `<Limb>` children, the limb healths come from the
+original file's first `<Health>`.
 
 Attributes (health parameters; case-insensitive):
 
@@ -521,7 +534,11 @@ AI reactions; server only for karma).
   to 0, drop it from the set, and spread the surplus `r − strength` over the entries
   before it: `r += surplus / i`. When the consumed entry was the **first** (i = 0), the
   index restarts at the remaining count and the walk continues over entries already
-  reduced in this call (quirk: more than `amount` can be removed, see §21 test 5).
+  reduced in this call (quirk: more than `amount` can be removed, see §21 test 5; traced
+  step by step against the reference source, both test 5 cases). If the restarted count is
+  0 (the set is empty) nothing is added and the walk ends. An entry whose strength equals
+  `r` exactly takes the subtract branch and ends at 0 (it still counts as a treated entry
+  and is removed by the next health update).
   Otherwise subtract `r` and, for a treatment, record the success (OnUse/OnSuccess) or
   failure time stamp;
 - recalculate vitality (no kill check).
@@ -545,10 +562,10 @@ Example: burns of 0.02, 0.5, 1.0 on three limb healths, reduction 0.075 (human, 
 Human with one `bleeding` 30 on the torso, nothing else. Tick order: bloodloss update
 (decay), then bleeding (decay 0.1/s, then +30/60 = 0.5/s to bloodloss).
 - Net bloodloss rate ≈ 0.5 − 0.1 = 0.4/s, falling slowly as bleeding decays.
-- Bloodloss reaches 5 after ≈ 12.9 s (from 0: 0.4t − t²/1200 = 5). At t = 60 s: bleeding = 24; bloodloss ≈
-  ∫(s(t)/60 − 0.1) = (30·60 − 0.05·60²)/60 − 6 = 27 − 6 = 21 → vitality decrease
-  lerp(0, 0.75, 16/40) × 100 = 30; bleeding decrease lerp(2, 4, 4/20) = 2.4 × 2 (torso) = 4.8
-  → vitality ≈ 65.
+- Bloodloss reaches 5 after ≈ 12.9 s (from 0: 0.4t − t²/1200 = 5). At t = 60 s: bleeding =
+  24; bloodloss ≈ ∫(s(t)/60 − 0.1) = (30·60 − 0.05·60²)/60 − 6 = 27 − 6 = 21 → vitality
+  decrease lerp(0, 0.75, 16/40) × 100 = 30; bleeding decrease lerp(2, 4, 4/20) = 2.4 × 2
+  (torso) = 4.8 → vitality ≈ 65.
 
 ### 8.3 Client blood particles
 
@@ -770,8 +787,13 @@ Clients implode only when the server's status says the cause is Pressure (or the
 For characters that do **not** need air the original checks crush depth (real-world depth
 > crush depth and protection below it, outside or lethal hull → implode). That branch is
 guarded by "not protected", but a character that does not need air is always immune and
-therefore protected, so **the branch never runs** in 1.15.40.0. Derived; confirm by
-observation (a crawler sent below a level's crush depth outside should survive).
+therefore protected, so **the branch never runs** in 1.15.40.0. This follows from the
+definitions alone: immunity is "does not need air, or has the immune-to-pressure ability
+flag, or god mode", and the "needs air" flag is read twice in the same tick with nothing
+running in between, so a status effect that toggles it cannot open the branch either.
+(Fish-type ragdolls also start with pressure protection `int.MaxValue`, which the 0.1 s
+reset of §9.1 never clears for characters that do not need air — a second reason.) An
+observation test is optional (a crawler outside below a level's crush depth survives).
 Abyssal keeps the branch disabled the same way. The value is still read by monster AI
 (avoid depths > 0.75 × crush depth).
 
@@ -851,14 +873,17 @@ request per client per 0.4 s. UI/network spec.
 
 ### 16.1 When health is sent **[server]**
 
-Each character has a health update timer and interval. Every server network update
-(1 / tick rate, default 20 → 0.05 s): if the timer ≤ 0, start a new interval (timer =
-interval) unless an update is already pending, and mark pending; else timer −= update
-interval; the interval grows by the update interval, clamped to 0..2 s (10 s while dead;
-the timer is clamped to the interval). Setting the interval to 0 (new affliction, stun,
-kill, health changes) makes the next update immediate; a periodic effect firing sets the
-**timer** to 0. A character position update carries the health **status** when the timer
-≤ 0 (plus enemy AI state); status events (kill, revive, forced) carry it too.
+Each character has a health update timer and interval. Every server network update (period
+= `1000 / TickRate` ms in **integer** milliseconds, clamped to 1..500 ms; default tick
+rate 20 → 50 ms = 0.05 s, 30 → 33 ms; the tick rate setting itself is clamped to 1..60;
+the server loop schedules the next update by wall clock, so the step used below is always
+that integer period): if the timer ≤ 0, start a new interval (timer = interval) unless an
+update is already pending, and mark pending; else timer −= update interval; the interval
+grows by the update interval, clamped to 0..2 s (10 s while dead; the timer is clamped to
+the interval). Setting the interval to 0 (new affliction, stun, kill, health changes)
+makes the next update immediate; a periodic effect firing sets the **timer** to 0. A
+character position update carries the health **status** when the timer ≤ 0 (plus enemy AI
+state); status events (kill, revive, forced) carry it too.
 
 ### 16.2 Status block (fields; byte layout is the network spec's)
 
@@ -927,7 +952,7 @@ keep them for round trips, AGENTS.md §5.1).
 | impulse direction `Vector(1)` when an attack with impulse hits exactly at the limb's position | unsynced |
 | client visual refresh phase, blood particles | unsynced |
 | CPR revive chance | **server-and-client** (authority only; shifts that stream, `game-loop.md` §8.2) |
-| health element choice | the character's own seeded MT (character spec) |
+| health element choice | the character's construction MT, after the inventory pick (§2.1) |
 
 Nothing in the health formulas needs cross-machine bit-exactness; the server's status
 messages are authoritative.
@@ -951,9 +976,16 @@ active effect, how client visuals are scheduled, analytics/achievements (not por
   reproduces the clamp; vanilla content cannot reach M ≤ 0 (campaign minimum 0.5).
 - A limb with a health index outside the limb healths → error and no damage (§5.1).
 - `SetAllDamage` adds instances directly, so its strengths are not scaled by 100/M.
-- Removing by predicate can remove an irremovable affliction; later code still uses the
-  removed instance (e.g. oxygen) — the original's behaviour; Abyssal keeps the instance
-  alive outside the map in that case (UNVERIFIED whether any content does this).
+- Removing by predicate does not protect the irremovable afflictions. The only caller in
+  1.15.40.0 is talent reset (respec), which removes every instance whose prefab type is
+  `talentbuff`; the four irremovable prefabs have types bloodloss, stun, pressure and
+  oxygenlow, so vanilla never hits this. A mod that overrides one of them with type
+  `talentbuff` would drop it from the map while the character keeps using the instance
+  (oxygen, stun, pressure keep working, but the instance is no longer updated, saved or
+  sent). Abyssal reproduces the removal; it keeps the four instances owned by the health
+  component (not only by the map), so the same thing happens without dangling state.
+  Debug commands and campaign healing use the remove-all / remove-negative paths, which
+  reset the irremovable instances to 0 instead of removing them.
 - Bloodloss and oxygenlow are whole-body; their vitality is never limb-multiplied.
 - God mode: no afflictions, no damage, vitality = max, no stun, no pressure.
 - Characters that are dead skip the rest of the update after talents (§7.1 step 3): dead
@@ -1000,15 +1032,10 @@ Parity (install / original needed, `#[ignore]`):
 
 ## Open questions / UNVERIFIED
 
-- Test 5 expected values (over-reduction quirk of §7.5): confirm by probe.
-- §12.4 crush depth unreachable: confirm in game.
-- Server network update interval value used for health (tick rate default 20 → 0.05 s):
-  confirm against `V/Networking/GameServer.cs` update interval when the network spec is
-  written.
-- Removal of irremovable afflictions by predicate (§20): check whether any content path
-  does it.
-- The character spec must document the health element draw order in the character's
-  seeded generator (§2.1).
+None open. Everything above was derived from the reference source and the install's
+data; §21 tests 12–14 confirm it against the shipped build (the §7.5 over-reduction and
+the §12.4 dead crush-depth branch are the two results most worth observing).
+
 
 ## Ledger notes (to apply)
 
@@ -1024,8 +1051,9 @@ Ledger `ledger/characters.toml`, status `studying`, `source = "reference"`:
 - `S/Characters/Health/DamageModifier.cs` — "Matching by id/type, probability and damage
   multipliers, armour sector, deflection. (spec: docs/specs/character-health.md §5.5)"
 - `C/Characters/Health/DamageModifier.cs` — "Client part (sounds/particles), not covered."
-- `V/Characters/Health/HealingCooldownServer.cs`, `C/Characters/Health/HealingCooldownClient.cs`
-  — "Healing request cooldown 0.4 s / 0.5 s (hook). (spec: docs/specs/character-health.md §15.5)"
+- `V/Characters/Health/HealingCooldownServer.cs`,
+  `C/Characters/Health/HealingCooldownClient.cs` — "Healing request cooldown 0.4 s / 0.5 s
+  (hook). (spec: docs/specs/character-health.md §15.5)"
 - `S/Characters/Character.cs` — append: "Health parts: pressure timer and implosion, oxygen
   available, stun, damage entry points, kill, revive, health multiplier. (spec:
   docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12)"
@@ -1033,6 +1061,72 @@ Ledger `ledger/characters.toml`, status `studying`, `source = "reference"`:
   (spec: docs/specs/character-health.md §5.5; docs/specs/afflictions.md §10)"
 - `S/Characters/Limb.cs` — "Limb damage: probability draw, damage modifiers, multipliers.
   (spec: docs/specs/character-health.md §5.5)"
-- `S/Characters/CauseOfDeath.cs` — "Cause types. (spec: docs/specs/character-health.md §11.1)"
+- `S/Characters/CauseOfDeath.cs` — "Cause types. (spec: docs/specs/character-health.md
+  §11.1)"
 - `S/Characters/Animation/HumanoidAnimController.cs` — append: "CPR oxygen, damage and
   revive chance. (spec: docs/specs/character-health.md §11.3)"
+
+## Implementation status (Abyssal)
+
+Implemented from this spec only (no reference source read):
+
+- `crates/abyssal-content/src/characters/health.rs`: `<Health>` parameters (§2.1,
+  legacy negative crush depth converted), limb healths and vitality multipliers
+  (§2.2, duplicate ids/types reported), the choice among several elements with the
+  construction MT (§2.1; spawn passes an empty seed until characters have seeds),
+  variant fallback to the ancestor's limb healths, the default container (§2.4).
+  Errors are spawn-time (`CharacterPrefabs::deferred_errors`).
+- `crates/abyssal-sim/src/sim/characters/health/container.rs`: the container (§3:
+  slot map with most-recently-freed reuse, the four irremovable afflictions first),
+  max/min vitality (§4), admission filters, scaling, stacking and resistance (§5.2–
+  §5.4), `DamageLimb` limb damage with the unsynced probability draw, multipliers and
+  attack result copies (§5.5), vitality, kill check and states (§6), reductions with
+  the over-reduction quirk (§7.5), stun setter (§10.1), cause of death from merged
+  afflictions and kill (§11.1–§11.2), revive and removal helpers (§11.4–§11.5),
+  strength queries and limb damage (§15.1–§15.2).
+- `tick.rs`: the health update in the §7.2 order, regeneration (§7.3), karma
+  threshold flag (§7.4), bleeding/bloodloss (§8), oxygen available and amount (§9),
+  pressure, protection lapse and implosion (§12; crush depth disabled per §12.4),
+  husk/space herpes/buff duration (`afflictions.md` §7).
+- `health/mod.rs`: wiring. Containers live in the `Healths` resource (by game id)
+  and are created at spawn when `CharacterPrefabs::afflictions` has the irremovable
+  four. In `TickSet::Characters` the character update calls a health hook at
+  `ragdoll.md` §13 steps 14–17 (pressure, oxygen available with hull oxygen use
+  visible to the next character, stacked health multiplier, health update); the
+  body's `Character` mirrors stun, incapacitated and max vitality; a kill runs the
+  ragdoll's death. Impact damage events become `blunttrauma` hits at the closest
+  limb after the ragdoll pass (`TickSet::Animation`); fire damage areas burn
+  characters in `TickSet::Structures` (box, `fire.md` §9.4 path distance with doors
+  ≥ 0.1 / gaps ≥ 0.75 open, burn split over visible limbs). APIs:
+  `Simulation::{apply_affliction, damage_character, reduce_affliction,
+  set_character_oxygen, set_pressure_protection, revive_character,
+  character_health(_mut), take_health_events}`. `CharacterSnapshot::health`
+  carries vitality, max vitality, oxygen, oxygen available, alive, unconscious and
+  the afflictions (identifier, strength, limb health).
+
+Hooks / not yet: status effects (OnDamaged, OnDeath, OnFire, eating regeneration),
+damage modifiers of limbs and worn items (armour sectors, deflection), talents,
+friendly fire, severing from damage, last-damage bookkeeping and attacker skill gain
+(§15.4), CPR (§11.3), suitable treatments for AI/HUD (§15.3), network (§16), saves
+(§17), client visuals (blood particles, oxygen sounds, tints), the level's max
+entity depth and real-world depth (no level: depth 1.0 m), joint-limit release on
+implosion.
+
+Assumptions:
+
+- §9.1 step 2: with a hull and the head out of water the source is the hull's
+  oxygen % whether or not the hull is used this tick (read after the use).
+- The speed multiplier the container exposes combines the pushed values like
+  `animation.md` §4.2 step 4 (greatest ≥ 1 minus (1 − least ≤ 1)).
+- Impact damage: `blunttrauma` (afflictions.md §2.6), no stun, through
+  `DamageLimb` at the limb closest to the contact point.
+- Implosion: the `pressure` admission recalculates with the kill check, so the
+  recorded cause is the `pressure` affliction (§16.3 accepts both).
+
+Tests: `health/tests.rs` (§21 tests 1–9 parts: max vitality 94.38, examples A/B/C,
+filters, stun §10.4, §6.5, test 5 both cases, slot reuse, §8.2 after 60 s, durations,
+§9.4 suffocation and drowning timelines, oxygen easing and hull use, §12.5 implosion
+at tick 300 ± 1 with organ damage 24.9, protection, job min vitality and revive).
+Install: `cargo test --release -p abyssal-sim --test real_subs humans_suffocate --
+--ignored` (Humpback: 700 oxygen/s used, fire burn ≈ √w per second, no oxygen →
+unconscious 26.38 s and dead 101.40 s by suffocation, flooded → drowning).

@@ -41,14 +41,22 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
   `UpdateWhenBroken`, correction delay)
 - `S/Items/Item.cs` (component update loop with the broken branch; condition setter
   with the weld-absorbs-damage rule)
-- `S/Items/Components/Repairable.cs` (`condition_out` signal — only as a neighbour)
+- `S/Items/Components/Repairable.cs` (`condition_out` signal: always active, sent from
+  both the normal and the broken update)
 - `S/Map/Gap.cs` (`Open` setter, `ConnectedDoor`, `PassAmbientLight`, `AutoOrient`,
   `IsRoomToRoom`)
 - `S/Map/SubmarineBody.cs` (door "outside" fixture on the sub body)
 - `S/Map/Submarine.cs` (`RectsOverlap`, loaded subs, docked subs, borders)
 - `S/Items/Components/DockingPort.cs` (door discovery, mirror door body, door gaps when
   docked — hooks)
-- `S/Items/Components/Holdable/RepairTool.cs` (welding/cutting progress — hook)
+- `S/Items/Components/Holdable/RepairTool.cs` (success roll, `OnUse`/`OnSuccess`
+  effects on the hit item each tick of use)
+- `S/StatusEffects/StatusEffect.cs` (target matching by tag, property effects added as
+  value × dt unless `setvalue`/`disabledeltatime`)
+- `S/Characters/Character.cs` (held items used once per tick while the input is held)
+- Farseer 3.5 (`Libraries/Farseer Physics Engine 3.5/Dynamics/`: `Fixture.cs`,
+  `Body.cs`, `Contacts/Contact.cs`, `ContactManager.cs`, `World.cs`): sensor switch,
+  contact re-enable order in a step
 - `S/Map/ISpatialEntity.cs` (sight through door windows — hook)
 - `S/Map/Hull.cs`, `S/Map/WayPoint.cs`, `S/Characters/AI/PathFinder.cs`,
   `S/Characters/AI/IndoorsSteeringManager.cs`, `S/Characters/AI/AIController.cs`,
@@ -435,8 +443,13 @@ tick 1's gap stage, and so on. On a dedicated server pushing would only happen o
 3. **[single player / MP client applying a local change]** stop any character's
    picking (crowbar forcing) of this door; play the interaction sound unless broken
    (hook: `OnPicked` sound when forced, else `OnOpen`/`OnClose` if the prefab has such
-   sounds, else `OnUse`). The dedicated server does **not** stop picking here (derived
-   difference; §21).
+   sounds, else `OnUse`). Single player always takes this path: it runs the client
+   build with no network member, so there is no server-side state change at all.
+   The dedicated server does **not** stop picking here: a forcing pick in progress keeps
+   running (its own cancel checks — aiming, losing interaction range, item removed or
+   taken — do not look at the door state) and, when it completes, toggles the door
+   **from its current state** (so a door opened by a button meanwhile is closed again),
+   unless the toggle cooldown blocks it (§5.3: another user within 1 s → failure).
 4. If opening: `stuck ← clamp(stuck − 30, 0, 100)` (written directly, so the welded flag
    is not re-evaluated; it is already false because step 1 passed).
 5. Apply the item's `OnOpen` or `OnClose` status effects with dt = 1.0.
@@ -466,9 +479,13 @@ Outputs:
   the cooldown and stuck/jammed checks (§5.3), before the state changes; sent even when
   `ToggleWhenClicked` is false.
 - **`condition_out`** (submarine doors only) is sent by the item's `Repairable`
-  component (condition as an integer percentage of max condition ÷ repair multiplier),
-  not by the door; see the repairable spec. UNVERIFIED (§21) whether it is sent every
-  tick.
+  component, not by the door: `Repairable` is always active (nothing ever deactivates
+  it), and its broken update runs its normal update, so the signal goes out **every
+  tick, also while broken** (then `"0"`). Value: `(int)(condition / (max condition /
+  max repair condition multiplier) × 100)` as a decimal string, truncated toward zero
+  (vanilla multiplier 1 → integer percent). In vanilla prefabs `Repairable` comes after
+  `Door` (and the button lights), so within an item's update `state_out` is sent before
+  `condition_out`. Details of `Repairable`: repairable spec.
 
 Consequences:
 - A constant non-zero signal on `toggle` from a circuit (sender none, last user none)
@@ -559,10 +576,26 @@ Setter rules:
    the flag keeps its previous value (**hysteresis**: a door welded to 100 stays welded
    until cut all the way to 0).
 
-Writers: welding tool effect `Stuck="5.0"` on success, plasma cutter `Stuck="-20.0"`,
-alien tools `Stuck="-80.0"` (install `tools.xml`, `alienitems.xml`; the per-application
-scaling belongs to the status-effects/repair-tool spec — UNVERIFIED here); load (§17);
-opening reduces it by 30 (§5.1).
+Writers: load (§17); opening reduces it by 30 (§5.1); repair tools through status
+effects that target the `weldable` tag (all vanilla doors, hatches and the duct block
+carry it; docking ports do not):
+
+| Tool (install) | Effect | Applied | Rate | Full run at dt = f32(1/60) |
+|---|---|---|---|---|
+| welding tool (`tools.xml`) | `Stuck="5.0"` | `OnSuccess` | +5 /s | 0 → ≥ 99 (welded): 1 188 ticks (19.8 s) |
+| plasma cutter (`tools.xml`) | `Stuck="-20.0"` | `OnSuccess` | −20 /s | 100 → 0 (free): 300 ticks (5 s); 30 → 0: 90 ticks |
+| alien tools (`alienitems.xml`, 2 items) | `Stuck="-80.0"` | `OnUse` | −80 /s | 100 → 0: 75 ticks |
+
+Rules behind the table: a held tool is used once per tick while the use/shoot input is
+held; each use that hits the door item applies the tool's `OnUse` and `OnSuccess` effects
+to every property object of the item (only the door has `Stuck`); a property effect adds
+`value × dt` (no `setvalue`/`disabledeltatime` on these effects), and the result goes
+through the setter above (clamp, hysteresis, ignored while open or broken). A use fails
+before any ray is cast when `U(0, 0.5) > degree of success` (repair-tool spec; a tool
+not used by a character has 0.5, which never fails) or the tool is in the wrong
+environment; then nothing is applied to the door. The tick counts above are for
+uninterrupted success with f32 accumulation (5 × f32(1/60) per tick). Sequence detail
+(progress bar, AI damage reaction from the weld delta): repair-tool spec.
 
 **Weld absorbs damage** (item condition setter): when the door is welded and the
 condition would drop by `d`: `stuck ← stuck − d` via the setter; if still welded,
@@ -601,7 +634,13 @@ gap write, no `state_out`, last broken time not updated.
 ### 7.2 Disable body
 
 1. If not impassable: the interior body becomes a **sensor** (no collision response) and
-   every contact currently in its contact list is disabled (`physics.md` §4.5). Its
+   every contact currently in its contact list is disabled (`physics.md` §4.5). The
+   contact disabling has **no observable effect**: the next step's contact update
+   re-enables every contact it updates before the solver runs, and contacts it skips
+   (no awake dynamic body) are not solved anyway. The sensor switch itself takes effect
+   in the very next physics step (same tick's `TickSet::Physics`): the contact update
+   turns the contact into an overlap test with no manifold, and the solver skips sensor
+   contacts. Switching also wakes the door body (no effect on a static body). Its
    enabled flag is not touched: the original uses a sensor instead of disabling so that
    repair-tool raycasts still hit a broken closed door (a door that broke while fully
    open keeps its disabled body).
@@ -621,8 +660,9 @@ condition % × max(repair condition multiplier, 1) > 50 (strictly). Below that t
 stays broken: sensor body, gap open 1, no `state_out`. Clearing the flag (also from a
 network event) runs **enable body**:
 
-1. If not impassable: sensor off, current contacts disabled, then push characters out of
-   the doorway (§9) using the current open amount (0 → the full leaf).
+1. If not impassable: sensor off, current contacts disabled (no effect, §7.2), then push
+   characters out of the doorway (§9) using the current open amount (0 → the full leaf).
+   The body collides normally from the next physics step on.
 2. Outside fixture mask ← sub mask, only if the body is currently enabled.
 3. **[client]** refresh convex hulls.
 4. Broken flag false; server event.
@@ -903,9 +943,12 @@ on the hull boundary):
 5. **Signals**: `toggle` "0" ignored, "abc" toggles; cooldown blocks another sender but
    not the same one; `set_state` ignores cooldown; constant `toggle` "1" from a circuit
    toggles every tick; welded/jammed ignore both silently; `state_out` sequence every
-   tick; nothing while broken.
+   tick; nothing while broken; `condition_out` every tick, also while broken (`"0"`),
+   value truncated (condition 99.9 of 100 → `"99"`), sent after `state_out`.
 6. **Weld**: weld to 100 → welded; cut to 50 → still welded; to 0 → free; welding an open
-   door does nothing; opening a door with weld 40 → 10; damage 30 to a door welded at 100
+   door does nothing; welding tool held on a closed door: welded on tick 1 188 (not
+   1 187); plasma cutter 100 → 0 in 300 ticks; a failed success roll leaves `Stuck`
+   unchanged; a door without the `weldable` tag is untouched; opening a door with weld 40 → 10; damage 30 to a door welded at 100
    → weld 70, condition unchanged; damage 120 → weld 0, condition −20.
 7. **Broken**: condition → 0: gap 1, sensor body, flag closed; condition 40 % → still
    broken; 51 % → enabled, push without stun, door closed; impassable duct block stays
@@ -929,26 +972,23 @@ Parity against the original (needs the game, debug console or a Lua/C# probe):
 
 ## 21. Open questions / UNVERIFIED
 
-- **UNVERIFIED** single player uses the client-side `set state` path (stops picking,
-  plays sounds) and the push threshold 0.9: derived from `GameMain.Client` / network
-  member being absent in single player; verify by forcing a door with a crowbar while
-  another character presses its button (picking should be cancelled).
-- **UNVERIFIED** whether the dedicated server leaves a character's picking running when
-  the state changes (server `set state` has no stop): verify on a dedicated server with
-  two clients.
-- **UNVERIFIED** `condition_out` cadence: depends on whether `Repairable` stays active
-  (repairable spec); verify by wiring `condition_out` to a memory/display and watching
-  updates on an undamaged door.
-- **UNVERIFIED** weld/cut amount per application of the tool effects (`Stuck="5.0"`,
-  `"-20.0"`): depends on status-effect dt scaling (status-effects/repair-tool spec);
-  verify by logging `Stuck` while welding for 1 s.
 - **UNVERIFIED** shipped 1.15.40.0 build identical to the reference commit for these
-  files: compare the §20 parity logs.
-- **UNVERIFIED** contact disabling on sensor switch only affects the next step
-  (`physics.md` §4.5 rules for re-enabled contacts): verify with a character leaning on a
-  door that breaks.
+  files: compare the §20 parity logs (door/gap values per tick, weld tick counts,
+  `condition_out` cadence).
 - Docking mirror bodies and door discovery details: docking spec. Character stun
-  combination, floor refresh and interaction timing: character spec.
+  combination, floor refresh and interaction timing: character spec. Degree of success
+  of repair tools: repair-tool spec.
+
+Resolved from the reference source (keep in the parity run, no longer open):
+- Single player uses the client-build `set state` path (stops picking, push threshold
+  0.9): the client build is the only one that runs single player, with no network member
+  (§5.1, §9).
+- The dedicated server leaves a forcing pick running across state changes; completion
+  toggles from the current state, subject to the cooldown (§5.1).
+- `condition_out` is sent every tick, also while broken (§5.2).
+- Weld/cut amounts: value × dt per successful tick of use (§6.1 table).
+- Contact disabling on the sensor switch has no effect; the sensor switch acts in the
+  next step (§7.2).
 
 ## 22. Implementation status (Abyssal)
 
@@ -957,6 +997,8 @@ the first linked gap's `open` (1 if broken), and `crates/abyssal-sim/src/physics
 creates the interior body and outside fixture **from the item rect** (physics.md §3.11);
 this spec changes the body size to the leaf sprite × scale (§3.1). Everything in §4–§17
 is still to do.
+
+Since: door signals are implemented through the unified item loop (`sim/items.rs`, `signals.md`): `toggle` with cooldown and the sender rule, `set_state`, then `state_out` and `condition_out` every tick; the door's condition is re-read from `ItemCondition` each update; `last_user` exists.
 
 ## 23. Notes for other specs (to apply by their owners)
 
@@ -993,3 +1035,13 @@ is still to do.
   door (hooks). (spec: docs/specs/doors.md §13)"
 - `Barotrauma/BarotraumaShared/SharedSource/Map/ISpatialEntity.cs`: "Sight through door
   windows (unscaled window, hatch range empty). (spec: docs/specs/doors.md §11)"
+- `Barotrauma/BarotraumaShared/SharedSource/Items/Components/Repairable.cs`: "condition_out
+  sent every tick, also while broken; value (int)(condition / (max / repair multiplier)
+  × 100). (spec: docs/specs/doors.md §5.2)"
+- `Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/RepairTool.cs`:
+  "Weld/cut a door: OnUse/OnSuccess effects on the hit item each successful tick; Stuck
+  += value × dt (welder +5/s, plasma cutter −20/s, alien −80/s). (spec:
+  docs/specs/doors.md §6.1)"
+- `Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/Pickable.cs`:
+  "Door forcing pick is not stopped by a server-side state change; completion toggles
+  from the current state. (spec: docs/specs/doors.md §5.1, §5.3)"

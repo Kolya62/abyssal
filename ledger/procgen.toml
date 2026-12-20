@@ -3,7 +3,7 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ProcGen/PerlinNoise.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ProcGen/Voronoi.cs"

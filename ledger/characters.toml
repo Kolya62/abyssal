@@ -395,7 +395,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AICharacter.cs"
 status = "studying"
 source = "reference"
-notes = "Simple-physics distances and AI decision inside the character update. (spec: docs/specs/game-loop.md §4.2) Simple physics switching rules (spec: docs/specs/ragdoll.md §10)"
+notes = "Simple-physics distances and AI decision inside the character update. (spec: docs/specs/game-loop.md §4.2) Simple physics switching rules (spec: docs/specs/ragdoll.md §10) Abyssal: simple-physics switching implemented (sim/characters/control.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AIChatMessage.cs"
@@ -403,27 +403,27 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/AnimController.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Shared state, param selection, moving-fast thresholds, speeds, use/hold item, hand IK, ladders, temporary swaps, constant torque. (spec: docs/specs/animation.md §3–§4, §7.2, §10, §12)"
+notes = "Shared state, param selection, moving-fast thresholds, speeds, use/hold item, hand IK, ladders, temporary swaps, constant torque. (spec: docs/specs/animation.md §3–§4, §7.2, §10, §12) Abyssal: implemented in sim/characters/anim.rs (animation.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/FishAnimController.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Fish update order, sine swim, walking monsters, flip/mirror state machine, death wiggle, eating. (spec: docs/specs/animation.md §16–§17)"
+notes = "Fish update order, sine swim, walking monsters, flip/mirror state machine, death wiggle, eating. (spec: docs/specs/animation.md §16–§17) Abyssal: implemented in sim/characters/fish.rs except eating and dragging."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/HumanoidAnimController.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "CPR oxygen, damage and revive chance. (spec: docs/specs/character-health.md §11.3) Humanoid update order, walk cycle, standing, swim, foot IK, falling prone, CPR, dragging, flip. (spec: docs/specs/animation.md §5–§11, §14–§15)"
+notes = "CPR oxygen, damage and revive chance. (spec: docs/specs/character-health.md §11.3) Humanoid update order, walk cycle, standing, swim, foot IK, falling prone, CPR, dragging, flip. (spec: docs/specs/animation.md §5–§11, §14–§15) Abyssal: implemented in sim/characters/humanoid.rs, ladder.rs; CPR, dragging, item holding not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/Ragdoll.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Physics summary only: frozen collider damping, limb collision handler, Teleport between hidden and world space. Animation later. (spec: docs/specs/physics.md §3.7, §6.2, §6.5) Building (colliders, limbs, joints, rest pose), categories, update order, hull detection and teleports, floor ray, levitation, water surface, flow forces, collisions and impacts, severing, simple physics, frozen, placement. (spec: docs/specs/ragdoll.md §2, §4–§12)"
+notes = "Physics summary only: frozen collider damping, limb collision handler, Teleport between hidden and world space. Animation later. (spec: docs/specs/physics.md §3.7, §6.2, §6.5) Building (colliders, limbs, joints, rest pose), categories, update order, hull detection and teleports, floor ray, levitation, water surface, flow forces, collisions and impacts, severing, simple physics, frozen, placement. (spec: docs/specs/ragdoll.md §2, §4–§12) Abyssal: implemented in crates/abyssal-sim/src/sim/characters/ (ragdoll.md status); network, latching, knockback, rebuilds not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Attack.cs"
@@ -433,15 +433,15 @@ notes = "Structure damage = structuredamage × damage multiplier (× dt if durat
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CauseOfDeath.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Cause types. (spec: docs/specs/character-health.md §11.1)"
+notes = "Cause types. (spec: docs/specs/character-health.md §11.1) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Character.cs"
 status = "studying"
 source = "reference"
-notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5) Health parts: pressure timer and implosion, oxygen available, stun, damage entry points, kill, revive, health multiplier. (spec: docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12) Body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13) Input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4) ApplyAttack entry: impulse from target impulse + target force × dt, world impulses, severance attempt. (spec: docs/specs/attacks-and-explosions.md §6.1)"
+notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5) Health parts: pressure timer and implosion, oxygen available, stun, damage entry points, kill, revive, health multiplier. (spec: docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12) Body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13) Input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4) ApplyAttack entry: impulse from target impulse + target force × dt, world impulses, severance attempt. (spec: docs/specs/attacks-and-explosions.md §6.1) Abyssal: ragdoll.md §13 body steps, stun/can-move predicates, ragdolling decision, spawn and teleport implemented (sim/characters/control.rs, mod.rs). Signals: single-player bot radio lines transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: input to target movement, movement limits, can-run, cursor facing implemented (animation.md §4)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterEventData.cs"
@@ -463,7 +463,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterPrefab.cs"
 status = "studying"
 source = "reference"
-notes = "Species id from speciesname/name, variant chain root (spec: docs/specs/character-params.md §1.1, §3)"
+notes = "Species id from speciesname/name, variant chain root (spec: docs/specs/character-params.md §1.1, §3) Abyssal: species id, variant chain and override root implemented in crates/abyssal-content/src/characters."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CorpsePrefab.cs"
@@ -471,21 +471,21 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/Affliction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Instance state, strength setters, vitality decrease, per-tick update (periodic, strength change, convulse), getters, status effect hooks. (spec: docs/specs/afflictions.md §3.4, §5)"
+notes = "Instance state, strength setters, vitality decrease, per-tick update (periodic, strength change, convulse), getters, status effect hooks. (spec: docs/specs/afflictions.md §3.4, §5) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/AfflictionBleeding.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Bleeding adds strength/60 per second to bloodloss. (spec: docs/specs/afflictions.md §7.1)"
+notes = "Bleeding adds strength/60 per second to bloodloss. (spec: docs/specs/afflictions.md §7.1) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/AfflictionHusk.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Husk stages, setter cap, final damage, appendage hooks, transformation on death. (spec: docs/specs/afflictions.md §7.2)"
+notes = "Husk stages, setter cap, final damage, appendage hooks, transformation on death. (spec: docs/specs/afflictions.md §7.2) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/AfflictionPrefab.cs"
@@ -501,9 +501,9 @@ notes = "Generic plus client hook. (spec: docs/specs/afflictions.md §7.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/AfflictionSpaceHerpes.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Server-side inverted controls and stuns by timers. (spec: docs/specs/afflictions.md §7.4)"
+notes = "Server-side inverted controls and stuns by timers. (spec: docs/specs/afflictions.md §7.4) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Buffs/BuffDurationIncrease.cs"
@@ -513,9 +513,9 @@ notes = "Buff decay slowdown through the diminish multiplier. (spec: docs/specs/
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/CharacterHealth.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Limb healths, affliction map and order, admission/scaling/stacking, resistance, reductions, update, oxygen, vitality, max/min vitality, cause of death, treatments, network write, save/load. (spec: docs/specs/character-health.md §2–§9, §11, §15–§17)"
+notes = "Limb healths, affliction map and order, admission/scaling/stacking, resistance, reductions, update, oxygen, vitality, max/min vitality, cause of death, treatments, network write, save/load. (spec: docs/specs/character-health.md §2–§9, §11, §15–§17) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/DamageModifier.cs"
@@ -548,9 +548,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Limb.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Physics summary only: limb joints (weld/revolute with motor and limits), pull mouse joints, latch welds. (spec: docs/specs/physics.md §3.7) Limb attacks on structures call Attack.DoDamage with deltaTime 1. (spec: docs/specs/wall-damage.md §4.5) Limb damage: probability draw, damage modifiers, multipliers. (spec: docs/specs/character-health.md §5.5) Limb bodies, joints (weld/revolute motor, limits, flipped anchors), pull joints, mirroring, per-tick update, severed state. (spec: docs/specs/ragdoll.md §2.2, §2.5, §3–§4)"
+notes = "Physics summary only: limb joints (weld/revolute with motor and limits), pull mouse joints, latch welds. (spec: docs/specs/physics.md §3.7) Limb attacks on structures call Attack.DoDamage with deltaTime 1. (spec: docs/specs/wall-damage.md §4.5) Limb damage: probability draw, damage modifiers, multipliers. (spec: docs/specs/character-health.md §5.5) Limb bodies, joints (weld/revolute motor, limits, flipped anchors), pull joints, mirroring, per-tick update, severed state. (spec: docs/specs/ragdoll.md §2.2, §2.5, §3–§4) Abyssal: bodies, joints, pull joints, mirroring, water/fade update implemented (sim/characters/)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/NPCPersonalityTrait.cs"
@@ -558,39 +558,39 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Params/Animation/AnimationParams.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Animation types, grounded/swim fields, lookup by animationtype, run defaults, footangles format. (spec: docs/specs/character-params.md §4.2, §5)"
+notes = "Animation types, grounded/swim fields, lookup by animationtype, run defaults, footangles format. (spec: docs/specs/character-params.md §4.2, §5) Abyssal: implemented in crates/abyssal-content/src/characters (character-params.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Params/Animation/FishAnimations.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Fish walk/run/swim fields; walk only with canwalk. (spec: docs/specs/character-params.md §5.6–§5.7)"
+notes = "Fish walk/run/swim fields; walk only with canwalk. (spec: docs/specs/character-params.md §5.6–§5.7) Abyssal: implemented in crates/abyssal-content/src/characters (character-params.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Params/Animation/HumanoidAnimations.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Humanoid walk/run/crouch/swim fields; crouch extra angles unconverted. (spec: docs/specs/character-params.md §5.3, §5.5)"
+notes = "Humanoid walk/run/crouch/swim fields; crouch extra angles unconverted. (spec: docs/specs/character-params.md §5.3, §5.5) Abyssal: implemented in crates/abyssal-content/src/characters (character-params.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Params/CharacterParams.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Root attributes, sub-element names, variant ai merge by tag, unmerged variant document. (spec: docs/specs/character-params.md §2–§3)"
+notes = "Root attributes, sub-element names, variant ai merge by tag, unmerged variant document. (spec: docs/specs/character-params.md §2–§3) Abyssal: implemented in crates/abyssal-content/src/characters (character-params.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Params/EditableParams.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Defaults then case-insensitive attributes; unknown attributes ignored. (spec: docs/specs/character-params.md §1.2)"
+notes = "Defaults then case-insensitive attributes; unknown attributes ignored. (spec: docs/specs/character-params.md §1.2) Abyssal: implemented in crates/abyssal-content/src/characters (character-params.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Params/Ragdoll/RagdollParams.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ragdoll root/collider/limb/joint fields, file lookup and cache, variant scale and impact tolerance. (spec: docs/specs/character-params.md §3.2–§3.3, §4.1, §6)"
+notes = "Ragdoll root/collider/limb/joint fields, file lookup and cache, variant scale and impact tolerance. (spec: docs/specs/character-params.md §3.2–§3.3, §4.1, §6) Abyssal: implemented in crates/abyssal-content/src/characters (character-params.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/SkillSettings.cs"

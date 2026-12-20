@@ -253,7 +253,13 @@ No code that reproduces original behaviour is written before its spec.
    - a **Sources** list at the top (original file paths, relative to the
      reference repo root) for the ledger;
    - anything not confirmed is marked **UNVERIFIED**, with how to verify it;
-   - a short test plan (fixtures, parity checks).
+   - a short test plan (fixtures, parity checks);
+   - **no open questions left behind**: before handing a spec off, settle every
+     question that the reference source, the install's data or the runtime's own
+     source can answer. Only two kinds may remain: points that need the running
+     game (marked **UNVERIFIED** with the exact check), and decisions that belong
+     to the user (listed under "Decisions for the user", raised with the user, not
+     decided silently).
 2. **Code**: implement from the spec only. Module docs name the spec
    (`//! Rules: docs/specs/<subsystem>.md §N`). Tests cover the spec's rules and
    edge cases.

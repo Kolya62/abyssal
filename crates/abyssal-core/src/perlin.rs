@@ -4,7 +4,11 @@
 //! Ken Perlin's improved noise (2002 reference algorithm: reference
 //! permutation, quintic fade, 12 gradient directions), mapped to 0–1.
 //! Used for the main menu background drift (`docs/specs/main-menu.md` §2.2)
-//! and light flicker (`docs/specs/world-rendering.md` §4.2).
+//! and light flicker (`docs/specs/world-rendering.md` §4.2). [`NoiseMap`] is
+//! the game's tabulated noise (`docs/specs/character-rendering.md` §6.9),
+//! the "perlin" of `docs/specs/animation.md` §16.7.
+
+use std::sync::LazyLock;
 
 /// The reference permutation of 0–255.
 const P: [u8; 256] = [
@@ -97,9 +101,101 @@ pub fn noise01(x: f64, y: f64, z: f64) -> f64 {
     (noise(x, y, z) + 1.0) / 2.0
 }
 
+/// Side of the [`NoiseMap`] table.
+const MAP_SIZE: usize = 256;
+
+/// The tabulated noise (`character-rendering.md` §6.9): a 256 × 256 table of
+/// four octaves of [`noise`], normalized to 0–1 by its own minimum and
+/// maximum, sampled with a mirrored fold and bilinear filtering.
+#[derive(Debug, Clone)]
+pub struct NoiseMap {
+    cells: Vec<f32>,
+}
+
+impl NoiseMap {
+    /// Builds the table.
+    pub fn build() -> Self {
+        // Matches original behaviour: frequencies 10, 20, 40, 80 with
+        // amplitudes 3, 1.5, 0.75, 0.375; z = 0.5 × frequency.
+        const OCTAVES: [(f64, f64); 4] = [(10.0, 3.0), (20.0, 1.5), (40.0, 0.75), (80.0, 0.375)];
+        let n = MAP_SIZE as f64;
+        let mut raw = Vec::with_capacity(MAP_SIZE * MAP_SIZE);
+        for i in 0..MAP_SIZE {
+            for j in 0..MAP_SIZE {
+                let (x, y) = (i as f64 / n, j as f64 / n);
+                let v: f64 = OCTAVES
+                    .iter()
+                    .map(|&(f, a)| a * noise(x * f, y * f, 0.5 * f))
+                    .sum();
+                raw.push(v);
+            }
+        }
+        let (lo, hi) = raw
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+                (lo.min(v), hi.max(v))
+            });
+        let span = if hi > lo { hi - lo } else { 1.0 };
+        Self {
+            cells: raw.iter().map(|v| ((v - lo) / span) as f32).collect(),
+        }
+    }
+
+    /// Cell `(i, j)` (row `i` along x).
+    fn cell(&self, i: usize, j: usize) -> f32 {
+        self.cells[i.min(MAP_SIZE - 1) * MAP_SIZE + j.min(MAP_SIZE - 1)]
+    }
+
+    /// Samples the map at `(x, y)`; the result is in 0–1.
+    pub fn sample(&self, x: f32, y: f32) -> f32 {
+        let fold = |v: f32| {
+            let v = v.abs() % 1.0;
+            let t = if v < 0.5 {
+                2.0 * v * MAP_SIZE as f32
+            } else {
+                MAP_SIZE as f32 - 2.0 * (v - 0.5) * MAP_SIZE as f32
+            };
+            t.min((MAP_SIZE - 1) as f32)
+        };
+        let (fx, fy) = (fold(x), fold(y));
+        if !(fx.is_finite() && fy.is_finite()) {
+            return 0.5;
+        }
+        let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+        let (x1, y1) = (fx.ceil() as usize, fy.ceil() as usize);
+        let (tx, ty) = (fx % 1.0, fy % 1.0);
+        let top = self.cell(x0, y0) + (self.cell(x1, y0) - self.cell(x0, y0)) * tx;
+        let bottom = self.cell(x0, y1) + (self.cell(x1, y1) - self.cell(x0, y1)) * tx;
+        top + (bottom - top) * ty
+    }
+}
+
+/// The process-wide noise table, built on first use. Immutable after
+/// construction (a lookup table, not state).
+pub fn noise_map() -> &'static NoiseMap {
+    static MAP: LazyLock<NoiseMap> = LazyLock::new(NoiseMap::build);
+    &MAP
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noise_map_is_normalized_and_folded() {
+        let m = noise_map();
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for i in 0..200 {
+            let v = m.sample(i as f32 * 0.013, i as f32 * 0.029);
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        assert!(lo >= 0.0 && hi <= 1.0, "{lo} {hi}");
+        assert!(hi > lo);
+        // Mirrored fold: x and 1 − x land on the same cell column.
+        assert!((m.sample(0.2, 0.3) - m.sample(0.8, 0.3)).abs() < 1e-3);
+        assert_eq!(m.sample(-0.2, 0.3), m.sample(0.2, 0.3));
+    }
 
     #[test]
     #[allow(clippy::approx_constant)]

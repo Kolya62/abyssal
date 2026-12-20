@@ -1,0 +1,1118 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Character draw lists for the world renderer.
+//!
+//! Rules: docs/specs/character-rendering.md — passes §3, depth §4.2, limb
+//! draw §5, deformable sprites §6, interpolation §8, culling §9,
+//! silhouettes §10.1, per-tick visual update §12, heads §13. Design:
+//! ADR 0015. The client keeps per-character visual state (layer, head,
+//! random colours, deformation instances, dead colour timers) keyed by
+//! game id, updates it once per simulation tick and turns the snapshot into
+//! a [`CharacterFrame`] every frame.
+//!
+//! Not drawn yet (hooks): worn items, held items (§4.4), ladder and
+//! controller depth offsets (§4.3), conditional sprites (no conditionals
+//! are evaluated, so they count as inactive), decorative sprites on limbs
+//! (§5.8), afflictions (burns, face/body tint, husk and herpes overlays,
+//! damage overlay strength), limb lights (§7), the simple physics outline
+//! (§3.2), front overlays (§11) and the highlight map (§10.3).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use abyssal_content::characters::CharacterPrefabs;
+use abyssal_content::characters::appearance::{
+    AttachmentKind, HeadChoice, HeadLooks, LimbSprite, RagdollAppearance, WearableSprite,
+};
+use abyssal_content::characters::{LimbType, RagdollParams};
+use abyssal_core::perlin::NoiseMap;
+use abyssal_core::random::{MtRandom, range_i32};
+use abyssal_render::world::WorldSprite;
+use abyssal_render::world::characters::{
+    CharacterFrame, CharacterSprite, DeformMesh, FRAME_TEXTURE_BASE, MeshInstance, SpriteMode,
+};
+use abyssal_sim::EntityId;
+use abyssal_sim::sim::{CharacterSnapshot, LimbSnapshot};
+
+use super::deform::{Deformation, combine};
+
+/// The wearable depth step `s` (§5.5).
+pub const STEP: f32 = 0.000_001;
+/// Base of the per-character layer (§4.2).
+const LAYER_BASE: f32 = 0.1;
+/// Layer per other character.
+const LAYER_PER_CHARACTER: f32 = 0.001;
+/// Depth of a limb that inherits another limb's depth, relative to it.
+const INHERITED_DEPTH: f32 = -0.000_000_1;
+/// Silhouettes are drawn above this zoom (§10.1).
+pub const SILHOUETTE_ZOOM: f32 = 0.5;
+
+/// Depths and draw order of a character's limbs (§4.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimbLayers {
+    /// Final depth per limb; `None` for limbs without an active sprite.
+    pub depths: Vec<Option<f32>>,
+    /// Limb indices in draw order (back first).
+    pub order: Vec<usize>,
+}
+
+/// Assigns limb depths: `default_depths` are the XML depths of each limb's
+/// active sprite (`None` without one), `inherit` the limb whose depth a limb
+/// takes (`inheritlimbdepth`), `others` the number of other characters
+/// alive when this one was built.
+pub fn limb_layers(
+    default_depths: &[Option<f32>],
+    inherit: &[Option<usize>],
+    others: usize,
+) -> LimbLayers {
+    let start = LAYER_BASE + LAYER_PER_CHARACTER * others as f32;
+    let inc = (0.000_05f32).min(0.0009 / default_depths.len().max(1) as f32);
+    let mut sorted: Vec<usize> = (0..default_depths.len())
+        .filter(|&i| default_depths[i].is_some())
+        .collect();
+    sorted.sort_by(|&a, &b| {
+        default_depths[a]
+            .unwrap_or(0.0)
+            .total_cmp(&default_depths[b].unwrap_or(0.0))
+    });
+    let mut depths = vec![None; default_depths.len()];
+    for (rank, &i) in sorted.iter().enumerate() {
+        depths[i] = Some(start + rank as f32 * inc);
+    }
+    for (i, from) in inherit.iter().enumerate() {
+        if let (Some(from), Some(_)) = (from, depths[i])
+            && let Some(Some(d)) = depths.get(*from)
+        {
+            depths[i] = Some(d + INHERITED_DEPTH);
+        }
+    }
+    sorted.reverse();
+    LimbLayers {
+        depths,
+        order: sorted,
+    }
+}
+
+/// A byte colour multiply with truncation (`world-rendering.md` §1.2).
+fn mul(a: [u8; 4], b: [u8; 4]) -> [u8; 4] {
+    std::array::from_fn(|i| ((u32::from(a[i]) * u32::from(b[i])) / 255) as u8)
+}
+
+fn unit(c: [u8; 4]) -> [f32; 4] {
+    c.map(|v| f32::from(v) / 255.0)
+}
+
+/// The three colours a limb draws with (§5.3), 0–1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimbColors {
+    /// Tinted colour (base sprite, plain conditional sprites).
+    pub color: [f32; 4],
+    /// Untinted colour (damaged overlay).
+    pub untinted: [f32; 4],
+    /// Brightness only (wearables).
+    pub blank: [f32; 4],
+}
+
+/// Inputs of the limb colour (§5.3) that do not come from the sprite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorInputs {
+    /// The limb's random colour.
+    pub random: Option<[u8; 4]>,
+    /// Ragdoll `color`.
+    pub ragdoll: [u8; 4],
+    /// Skin colour of characters with info.
+    pub skin: Option<[u8; 4]>,
+    /// Burn overlay strength 0..1.
+    pub burn: f32,
+    /// Dead colour progress (timer ÷ time), 0 when alive.
+    pub dead: f32,
+    /// Limb alpha.
+    pub alpha: f32,
+    /// Seconds left of a severed limb's fade.
+    pub fade_left: Option<f32>,
+    /// Override colour (silhouettes, highlight).
+    pub override_color: Option<[f32; 4]>,
+}
+
+/// The colour pipeline of §5.3 (no face or body tint yet).
+pub fn limb_colors(params: &LimbSprite, inputs: &ColorInputs) -> LimbColors {
+    let base = inputs.random.unwrap_or(params.color);
+    let mut tinted = base;
+    if !params.ignore_tint {
+        tinted = mul(tinted, inputs.ragdoll);
+        if let Some(skin) = inputs.skin {
+            tinted = mul(tinted, skin);
+        }
+    }
+    let burn = if params.ignore_tint { 0.0 } else { inputs.burn };
+    let brightness = (1.0 - burn).max(0.2);
+    let bright = |c: [u8; 4]| {
+        let f = unit(c);
+        [
+            f[0] * brightness,
+            f[1] * brightness,
+            f[2] * brightness,
+            f[3],
+        ]
+    };
+    let mut color = bright(tinted);
+    let mut untinted = bright(base);
+    let mut blank = [brightness, brightness, brightness, 1.0];
+    if inputs.dead > 0.0 {
+        let dead = unit(params.dead_color);
+        let t = inputs.dead.clamp(0.0, 1.0);
+        let lerp = |c: [f32; 4]| std::array::from_fn(|i| c[i] + (dead[i] - c[i]) * t);
+        color = lerp(color);
+        untinted = lerp(untinted);
+    }
+    if let Some(o) = inputs.override_color {
+        color = o;
+        untinted = o;
+        blank = o;
+    }
+    color = color.map(|c| c * inputs.alpha);
+    blank = blank.map(|c| c * inputs.alpha);
+    if let Some(left) = inputs.fade_left
+        && left < 1.0
+    {
+        let k = left.max(0.0);
+        color = color.map(|c| c * k);
+        untinted = untinted.map(|c| c * k);
+    }
+    LimbColors {
+        color,
+        untinted,
+        blank,
+    }
+}
+
+/// Inputs of one sprite quad.
+struct Quad {
+    texture: u32,
+    position: [f32; 2],
+    /// Rotation as submitted to the batch (clockwise on screen).
+    rotation: f32,
+    src: [f32; 4],
+    /// Pixel origin, already mirrored when the limb flipped.
+    origin: [f32; 2],
+    scale: [f32; 2],
+    flip: [bool; 2],
+    color: [f32; 4],
+    depth: f32,
+    mode: SpriteMode,
+    mask: Option<u32>,
+}
+
+fn quad(q: Quad) -> CharacterSprite {
+    let [x, y, w, h] = q.src;
+    let mut src = [x, y, w, h];
+    if q.flip[0] {
+        src[0] = x + w;
+        src[2] = -w;
+    }
+    if q.flip[1] {
+        src[1] = y + h;
+        src[3] = -h;
+    }
+    CharacterSprite {
+        texture: q.texture,
+        mask: q.mask,
+        depth: q.depth,
+        sprite: WorldSprite {
+            pivot: q.position,
+            offset: [-q.origin[0] * q.scale[0], -q.origin[1] * q.scale[1]],
+            size: [w * q.scale[0], h * q.scale[1]],
+            rotation: q.rotation,
+            light: 0.0,
+            src,
+            color: q.color,
+            body: 0.0,
+            pad: [0.0, q.mode.value(), 0.0],
+        },
+    }
+}
+
+/// What a species looks like, shared by its characters.
+#[derive(Debug)]
+struct Art {
+    ragdoll: RagdollParams,
+    looks: RagdollAppearance,
+    head: Option<HeadLooks>,
+    /// Max body extent per limb in px (§9).
+    extents: Vec<f32>,
+    deformable: bool,
+}
+
+impl Art {
+    fn build(prefabs: &CharacterPrefabs, species: &str) -> Option<Self> {
+        let prefab = prefabs.get(species)?;
+        let ragdoll = prefabs.scaled_ragdoll(species)?;
+        let variant_texture = prefab.variant.as_ref().and_then(|v| v.texture.as_deref());
+        let looks = RagdollAppearance::read(&prefab.element, &ragdoll, variant_texture);
+        for e in &looks.errors {
+            tracing::warn!("character {species}: {e}");
+        }
+        let head = (prefab.params.humanoid && prefab.has_character_info)
+            .then(|| HeadLooks::read(&prefab.element))
+            .flatten();
+        let extents = ragdoll
+            .limbs
+            .iter()
+            .map(|l| {
+                let k = l.scale * ragdoll.limb_scale;
+                ((l.width.max(l.height)) / 2.0 + l.radius).max(1.0) * k
+            })
+            .collect();
+        let deformable = looks.limbs.iter().any(|l| l.deformable.is_some());
+        Some(Self {
+            ragdoll,
+            looks,
+            head,
+            extents,
+            deformable,
+        })
+    }
+
+    fn limb_of_type(&self, t: LimbType) -> Option<usize> {
+        self.ragdoll.limbs.iter().position(|l| l.limb_type == t)
+    }
+}
+
+/// Resolved textures and source rect of a limb.
+#[derive(Debug, Clone, Default)]
+struct LimbTextures {
+    base: Option<u32>,
+    mask: Option<u32>,
+    /// Active sprite source rect (whole texture resolved, head cell applied).
+    src: [f32; 4],
+}
+
+/// A head attachment ready to draw.
+#[derive(Debug, Clone)]
+struct Attachment {
+    kind: AttachmentKind,
+    texture: Option<u32>,
+    sprite: WearableSprite,
+}
+
+/// Per-character visual state.
+#[derive(Debug)]
+struct Visual {
+    art: Arc<Art>,
+    layers: LimbLayers,
+    head: Option<HeadChoice>,
+    textures: Vec<LimbTextures>,
+    /// "Other" wearables of the head limb in drawing order (§13.4).
+    attachments: Vec<Attachment>,
+    random: Vec<Option<[u8; 4]>>,
+    deforms: Vec<Deformation>,
+    limb_deforms: Vec<Vec<usize>>,
+    dead: Vec<f32>,
+    visible: bool,
+}
+
+/// The view rectangle in world units (§9).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewRect {
+    /// Left edge.
+    pub left: f32,
+    /// Right edge.
+    pub right: f32,
+    /// Top edge (Y up).
+    pub top: f32,
+    /// Height.
+    pub height: f32,
+}
+
+impl ViewRect {
+    /// The rectangle a camera sees on a screen of `size`.
+    pub fn of(camera: &abyssal_render::world::Camera, size: (u32, u32)) -> Self {
+        let w = size.0 as f32 / camera.zoom;
+        let h = size.1 as f32 / camera.zoom;
+        Self {
+            left: camera.position[0] - w / 2.0,
+            right: camera.position[0] + w / 2.0,
+            top: camera.position[1] + h / 2.0,
+            height: h,
+        }
+    }
+
+    /// Whether a point within `e` of the rectangle is near the view.
+    pub fn near(&self, p: [f32; 2], e: f32) -> bool {
+        p[0] >= self.left - e
+            && p[0] <= self.right + e
+            && p[1] >= self.top - self.height - e
+            && p[1] <= self.top + e
+    }
+}
+
+/// What the frame builder needs besides the snapshot.
+pub struct FrameInputs<'a> {
+    /// Characters in list order.
+    pub characters: &'a [CharacterSnapshot],
+    /// Fixed-update accumulator fraction (§8).
+    pub alpha: f32,
+    /// Simulation ticks since the last frame (visual updates, §12).
+    pub ticks: u32,
+    /// Tick length.
+    pub dt: f32,
+    /// View.
+    pub view: ViewRect,
+    /// Camera zoom.
+    pub zoom: f32,
+    /// Ambient light of a hull by id (0–1), for silhouettes.
+    pub hull_ambient: &'a dyn Fn(EntityId) -> Option<[f32; 4]>,
+}
+
+/// Where a limb's parts go.
+#[derive(Default)]
+struct Parts {
+    mesh: Option<DeformMesh>,
+    sprites: Vec<CharacterSprite>,
+}
+
+/// Maps a content path to a real file.
+pub type ResolvePath = Box<dyn Fn(&str) -> Option<PathBuf> + Send>;
+
+/// Builds character draw lists frame by frame.
+pub struct CharacterViews {
+    resolve: ResolvePath,
+    textures: Vec<Arc<Path>>,
+    texture_ids: HashMap<PathBuf, u32>,
+    dims: HashMap<u32, Option<[f32; 2]>>,
+    art: HashMap<String, Option<Arc<Art>>>,
+    visuals: HashMap<EntityId, Visual>,
+    warned: HashSet<String>,
+}
+
+impl std::fmt::Debug for CharacterViews {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CharacterViews")
+            .field("textures", &self.textures.len())
+            .field("characters", &self.visuals.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The tags of a sprite-tag file name: the parts between `[` and `]`.
+fn bracket_tags(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = name;
+    while let Some(start) = rest.find('[') {
+        let Some(len) = rest[start + 1..].find(']') else {
+            break;
+        };
+        out.push(rest[start + 1..start + 1 + len].to_owned());
+        rest = &rest[start + 2 + len..];
+    }
+    out
+}
+
+/// Sprite tags of a humanoid (§13.1): the candidate files next to the head
+/// texture, sorted by file name ignoring case (decision D1), the first one.
+fn sprite_tags(head_texture: &Path) -> Vec<String> {
+    let (Some(dir), Some(stem)) = (head_texture.parent(), head_texture.file_stem()) else {
+        return Vec::new();
+    };
+    let stem = stem.to_string_lossy();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with('.') && n.to_ascii_lowercase().ends_with(".png"))
+        .filter(|n| {
+            let without = &n[..n.len() - 4];
+            without.split('[').next() == Some(stem.as_ref())
+        })
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+        .first()
+        .map(|n| bracket_tags(&n[..n.len() - 4]))
+        .unwrap_or_default()
+}
+
+impl CharacterViews {
+    /// `resolve` maps a content path to a real file.
+    pub fn new(resolve: ResolvePath) -> Self {
+        Self {
+            resolve,
+            textures: Vec::new(),
+            texture_ids: HashMap::new(),
+            dims: HashMap::new(),
+            art: HashMap::new(),
+            visuals: HashMap::new(),
+            warned: HashSet::new(),
+        }
+    }
+
+    fn texture_id(&mut self, path: PathBuf) -> u32 {
+        if let Some(&id) = self.texture_ids.get(&path) {
+            return id;
+        }
+        let id = FRAME_TEXTURE_BASE + self.textures.len() as u32;
+        self.textures.push(Arc::from(path.as_path()));
+        self.texture_ids.insert(path, id);
+        id
+    }
+
+    /// Texture size, read from the file header once.
+    fn texture_dims(&mut self, id: u32) -> Option<[f32; 2]> {
+        let path = self
+            .textures
+            .get(id.checked_sub(FRAME_TEXTURE_BASE)? as usize)?
+            .clone();
+        *self.dims.entry(id).or_insert_with(|| {
+            image::image_dimensions(path.as_ref())
+                .ok()
+                .map(|(w, h)| [w as f32, h as f32])
+        })
+    }
+
+    /// Resolves a content path; `None` (logged once) when missing.
+    fn resolve_texture(&mut self, raw: &str, tags: &[String]) -> Option<u32> {
+        if raw.trim().is_empty() {
+            return None;
+        }
+        let mut path = (self.resolve)(raw);
+        if !tags.is_empty()
+            && let Some(stem) = raw
+                .strip_suffix(".png")
+                .or_else(|| raw.strip_suffix(".PNG"))
+        {
+            let tagged: String = tags.iter().map(|t| format!("[{t}]")).collect();
+            if let Some(p) = (self.resolve)(&format!("{stem}{tagged}.png")) {
+                path = Some(p);
+            }
+        }
+        match path {
+            Some(p) => Some(self.texture_id(p)),
+            None => {
+                if self.warned.insert(raw.to_owned()) {
+                    tracing::warn!("character texture not found: {raw}");
+                }
+                None
+            }
+        }
+    }
+
+    fn art(&mut self, prefabs: &CharacterPrefabs, species: &str) -> Option<Arc<Art>> {
+        self.art
+            .entry(species.to_lowercase())
+            .or_insert_with(|| Art::build(prefabs, species).map(Arc::new))
+            .clone()
+    }
+
+    /// Creates the visual state of a newly seen character.
+    fn create(
+        &mut self,
+        prefabs: &CharacterPrefabs,
+        c: &CharacterSnapshot,
+        others: usize,
+    ) -> Option<Visual> {
+        let art = self.art(prefabs, &c.species)?;
+        Some(self.create_with(art, c.id, others, None))
+    }
+
+    /// [`Self::create`] for a known species; `head` replaces the rolled
+    /// head (tests, saved characters).
+    fn create_with(
+        &mut self,
+        art: Arc<Art>,
+        id: EntityId,
+        others: usize,
+        head: Option<HeadChoice>,
+    ) -> Visual {
+        // The unsynced stream stand-in: deterministic per character id
+        // (ADR 0015).
+        let mut rng = MtRandom::from_u32(u32::from(id.0).wrapping_mul(2_654_435_761));
+        let rolled = art.head.as_ref().map(|h| h.roll(&mut rng));
+        let head = head.or(rolled);
+        let preset = head
+            .zip(art.head.as_ref())
+            .map(|(choice, looks)| looks.presets[choice.preset].clone());
+        let humanoid_path = |raw: &str| match (&art.head, &preset) {
+            (Some(looks), Some(p)) => looks.replace_vars(raw, p),
+            _ => raw.to_owned(),
+        };
+        // Sprite tags from the head limb's sprite (§13.1).
+        let tags = match (&preset, art.limb_of_type(LimbType::Head)) {
+            (Some(_), Some(h)) => art.looks.limbs[h]
+                .sprite
+                .as_ref()
+                .map(|s| humanoid_path(&s.texture))
+                .and_then(|raw| (self.resolve)(&raw))
+                .map(|p| sprite_tags(&p))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut textures = Vec::with_capacity(art.looks.limbs.len());
+        let mut random = Vec::with_capacity(art.looks.limbs.len());
+        for (i, limb) in art.looks.limbs.iter().enumerate() {
+            let sprite = limb.default_sprite();
+            let base = sprite.and_then(|s| self.resolve_texture(&humanoid_path(&s.texture), &tags));
+            let mask = limb
+                .tint_mask
+                .as_ref()
+                .and_then(|m| self.resolve_texture(&humanoid_path(m), &tags));
+            let mut src = sprite.map_or([0.0; 4], |s| s.source);
+            if src[2] == 0.0
+                && src[3] == 0.0
+                && let Some(dims) = base.and_then(|b| self.texture_dims(b))
+            {
+                src[2] = dims[0];
+                src[3] = dims[1];
+            }
+            // Head sheet cell (§13.2).
+            if let (Some(p), Some(LimbType::Head)) =
+                (&preset, art.ragdoll.limbs.get(i).map(|l| l.limb_type))
+            {
+                src[0] = src[2] * p.sheet_index[0];
+                src[1] = src[3] * p.sheet_index[1];
+            }
+            textures.push(LimbTextures { base, mask, src });
+            random.push((!limb.random_colors.is_empty()).then(|| {
+                let n = limb.random_colors.len() as i32;
+                limb.random_colors[range_i32(&mut rng, 0, n).clamp(0, n - 1) as usize]
+            }));
+        }
+        // Head attachments in drawing order (§13.4).
+        let mut attachments = Vec::new();
+        if let (Some(choice), Some(looks)) = (head, &art.head) {
+            for index in [
+                choice.face_attachment,
+                choice.beard,
+                choice.moustache,
+                choice.hair,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let Some(a) = looks.attachments.get(index) else {
+                    continue;
+                };
+                for s in &a.sprites {
+                    let texture = self.resolve_texture(&humanoid_path(&s.texture), &[]);
+                    attachments.push(Attachment {
+                        kind: a.kind.clone(),
+                        texture,
+                        sprite: s.clone(),
+                    });
+                }
+            }
+        }
+        // Deformation instances; `sync` ≥ 0 shares one per (type, sync).
+        let noise = abyssal_core::perlin::noise_map();
+        let mut deforms: Vec<Deformation> = Vec::new();
+        let mut shared: HashMap<(String, i32), usize> = HashMap::new();
+        let limb_deforms = art
+            .looks
+            .limbs
+            .iter()
+            .map(|l| {
+                l.deformable
+                    .iter()
+                    .flat_map(|d| &d.deformations)
+                    .map(|p| {
+                        if p.sync >= 0
+                            && let Some(&i) = shared.get(&(p.type_name.clone(), p.sync))
+                        {
+                            return i;
+                        }
+                        deforms.push(Deformation::new(p, &mut rng, noise));
+                        let i = deforms.len() - 1;
+                        if p.sync >= 0 {
+                            shared.insert((p.type_name.clone(), p.sync), i);
+                        }
+                        i
+                    })
+                    .collect()
+            })
+            .collect();
+        let default_depths: Vec<Option<f32>> = art
+            .looks
+            .limbs
+            .iter()
+            .map(|l| l.params().and(l.default_sprite()).map(|s| s.depth))
+            .collect();
+        let inherit: Vec<Option<usize>> = art
+            .looks
+            .limbs
+            .iter()
+            .map(|l| l.inherit_limb_depth.and_then(|t| art.limb_of_type(t)))
+            .collect();
+        let layers = limb_layers(&default_depths, &inherit, others);
+        Visual {
+            layers,
+            head,
+            textures,
+            attachments,
+            random,
+            deforms,
+            limb_deforms,
+            dead: vec![0.0; art.looks.limbs.len()],
+            visible: false,
+            art,
+        }
+    }
+
+    /// Builds this frame's draw lists.
+    pub fn frame(
+        &mut self,
+        prefabs: &CharacterPrefabs,
+        inputs: &FrameInputs<'_>,
+    ) -> CharacterFrame {
+        let alive: HashSet<EntityId> = inputs.characters.iter().map(|c| c.id).collect();
+        self.visuals.retain(|id, _| alive.contains(id));
+        for (i, c) in inputs.characters.iter().enumerate() {
+            if !self.visuals.contains_key(&c.id)
+                && let Some(v) = self.create(prefabs, c, i)
+            {
+                self.visuals.insert(c.id, v);
+            }
+        }
+        // Visibility (§9) and the per-tick visual update (§12).
+        let noise = abyssal_core::perlin::noise_map();
+        for c in inputs.characters {
+            let Some(v) = self.visuals.get_mut(&c.id) else {
+                continue;
+            };
+            v.visible = c.limbs.iter().any(|l| {
+                let e = v.art.extents.get(l.index).copied().unwrap_or(0.0);
+                inputs.view.near(l.body.position, e)
+            });
+            for _ in 0..inputs.ticks.min(10) {
+                update_visual(v, c, inputs.dt, noise);
+            }
+        }
+        let mut out = CharacterFrame::default();
+        // Main scene: newest first (§3).
+        let mut sorted = Vec::new();
+        let mut deferred_groups: [Vec<&CharacterSnapshot>; 3] = Default::default();
+        for c in inputs.characters.iter().rev() {
+            let Some(v) = self.visuals.get(&c.id) else {
+                continue;
+            };
+            if !v.visible || c.simple_physics {
+                continue;
+            }
+            let deformable = v.art.deformable;
+            let last = v.art.looks.draw_last;
+            match (deformable, last) {
+                (false, false) => {
+                    for &limb in &v.layers.order {
+                        // Never a mesh: the character is not deformable.
+                        let parts = limb_parts(v, c, limb, inputs.alpha, None, &mut out.grids);
+                        sorted.extend(parts.sprites);
+                    }
+                }
+                (true, false) => deferred_groups[0].push(c),
+                (true, true) => deferred_groups[1].push(c),
+                (false, true) => deferred_groups[2].push(c),
+            }
+        }
+        // Back to front; ties keep call order.
+        sorted.sort_by(|a: &CharacterSprite, b| b.depth.total_cmp(&a.depth));
+        out.sorted = sorted;
+        for c in deferred_groups.into_iter().flatten() {
+            let Some(v) = self.visuals.get(&c.id) else {
+                continue;
+            };
+            for &limb in &v.layers.order {
+                let parts = limb_parts(v, c, limb, inputs.alpha, None, &mut out.grids);
+                out.deferred_meshes.extend(parts.mesh);
+                out.deferred_sprites.extend(parts.sprites);
+            }
+        }
+        // Light map silhouettes (§10.1): list order, characters in hulls.
+        if inputs.zoom > SILHOUETTE_ZOOM {
+            let mut second: Vec<(&Visual, &CharacterSnapshot, [f32; 4])> = Vec::new();
+            for c in inputs.characters {
+                let Some(v) = self.visuals.get(&c.id) else {
+                    continue;
+                };
+                let Some(hull) = c.hull else { continue };
+                if !v.visible || c.simple_physics {
+                    continue;
+                }
+                let ambient = (inputs.hull_ambient)(hull).unwrap_or([0.0; 4]);
+                let a = ambient[3];
+                let color = [ambient[0] * a, ambient[1] * a, ambient[2] * a, 1.0];
+                for &limb in &v.layers.order {
+                    if v.art.looks.limbs[limb].deformable.is_some() {
+                        continue;
+                    }
+                    let parts = limb_parts(v, c, limb, inputs.alpha, Some(color), &mut out.grids);
+                    out.silhouettes
+                        .sprites
+                        .extend(parts.sprites.into_iter().map(|mut s| {
+                            s.sprite.pad[1] = SpriteMode::Solid.value();
+                            s.mask = None;
+                            s
+                        }));
+                }
+                second.push((v, c, color));
+            }
+            for (v, c, color) in second {
+                for &limb in &v.layers.order {
+                    if v.art.looks.limbs[limb].deformable.is_none() {
+                        continue;
+                    }
+                    let parts = limb_parts(v, c, limb, inputs.alpha, Some(color), &mut out.grids);
+                    out.silhouettes.meshes.extend(parts.mesh.map(|mut m| {
+                        m.instance.mode = SpriteMode::Solid.value();
+                        m
+                    }));
+                    // The non-deformed parts draw textured × the override
+                    // colour (no threshold tint: another effect is active).
+                    out.silhouettes
+                        .mesh_sprites
+                        .extend(parts.sprites.into_iter().map(|mut s| {
+                            s.sprite.pad[1] = SpriteMode::Plain.value();
+                            s.mask = None;
+                            s
+                        }));
+                }
+            }
+        }
+        out.textures.clone_from(&self.textures);
+        out
+    }
+}
+
+/// The per-tick visual update of one character (§12, §6.7, §6.10).
+fn update_visual(v: &mut Visual, c: &CharacterSnapshot, dt: f32, noise: &NoiseMap) {
+    for l in &c.limbs {
+        let Some(app) = v.art.looks.limbs.get(l.index) else {
+            continue;
+        };
+        if !c.alive
+            && l.body.enabled
+            && let Some(p) = app.params()
+        {
+            v.dead[l.index] = (v.dead[l.index] + dt).min(p.dead_color_time);
+        }
+    }
+    if !v.visible || v.deforms.is_empty() {
+        return;
+    }
+    // Joint bend inputs from the current physics state (§6.7).
+    let rd = &v.art.ragdoll;
+    for j in &rd.joints {
+        let (Ok(a), Ok(b)) = (usize::try_from(j.limb1), usize::try_from(j.limb2)) else {
+            continue;
+        };
+        let (Some(la), Some(lb)) = (c.limbs.get(a), c.limbs.get(b)) else {
+            continue;
+        };
+        if la.severed || lb.severed {
+            continue;
+        }
+        let bends = |limb: usize| -> Vec<usize> {
+            v.limb_deforms
+                .get(limb)
+                .map(|ds| {
+                    ds.iter()
+                        .copied()
+                        .filter(|&d| v.deforms[d].is_bend())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let (ba, bb) = (bends(a), bends(b));
+        if ba.is_empty() || bb.is_empty() {
+            continue;
+        }
+        let (mut lower, mut upper) = if j.weld_joint {
+            (0.0, 0.0)
+        } else {
+            j.limits_radians()
+        };
+        let mirror = if c.flipped { -1.0 } else { 1.0 };
+        if c.flipped {
+            (lower, upper) = (-upper, -lower);
+        }
+        let strength = ((upper - lower).abs() / std::f32::consts::PI).clamp(0.0, 1.0);
+        let angle = (lb.body.rotation - la.body.rotation) * strength;
+        let k = j.scale * rd.joint_scale * 0.01;
+        let anchors = [
+            [j.limb1_anchor[0] * k * mirror, j.limb1_anchor[1] * k],
+            [j.limb2_anchor[0] * k * mirror, j.limb2_anchor[1] * k],
+        ];
+        for (limb, snap, anchor, sign, list) in
+            [(a, la, anchors[0], -1.0, ba), (b, lb, anchors[1], 1.0, bb)]
+        {
+            let Some(d) = v.art.looks.limbs[limb].deformable.as_ref() else {
+                continue;
+            };
+            let s = &d.sprite;
+            let size = [s.source[2] * s.size[0], s.source[3] * s.size[1]];
+            let origin = pixel_origin(s.origin, [s.source[2], s.source[3]], snap.dir);
+            for i in list {
+                v.deforms[i].set_bend(anchor, angle * sign, origin, size);
+            }
+        }
+    }
+    for d in &mut v.deforms {
+        if d.params.stop_when_host_is_dead && !c.alive {
+            continue;
+        }
+        if d.params.only_in_water && !c.in_water {
+            continue;
+        }
+        if d.params.use_movement_sine {
+            // The walk cycle position belongs to animation (hook: 0).
+            d.set_movement_phase(0.0);
+            continue;
+        }
+        d.update(dt, noise);
+    }
+}
+
+/// The pixel origin of a sprite, mirrored in x when the limb faces left
+/// (§5.2).
+fn pixel_origin(origin: [f32; 2], src_size: [f32; 2], dir: f32) -> [f32; 2] {
+    let x = origin[0] * src_size[0];
+    [
+        if dir < 0.0 { src_size[0] - x } else { x },
+        origin[1] * src_size[1],
+    ]
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Everything one limb draws (§5.5), with deformation grids appended to
+/// `grids`. `override_color` replaces the colours (silhouettes).
+fn limb_parts(
+    v: &Visual,
+    c: &CharacterSnapshot,
+    limb: usize,
+    alpha: f32,
+    override_color: Option<[f32; 4]>,
+    grids: &mut Vec<[f32; 2]>,
+) -> Parts {
+    let mut parts = Parts::default();
+    let (Some(app), Some(l), Some(tex)) = (
+        v.art.looks.limbs.get(limb),
+        c.limbs.iter().find(|l| l.index == limb),
+        v.textures.get(limb),
+    ) else {
+        return parts;
+    };
+    let Some(params) = app.params() else {
+        return parts;
+    };
+    if !l.body.enabled || (l.severed && l.fade_timer > l.fade_time) {
+        return parts;
+    }
+    let Some(depth) = v.layers.depths.get(limb).copied().flatten() else {
+        return parts;
+    };
+    let Some(sprite) = app.default_sprite() else {
+        return parts;
+    };
+    let rd = &v.art.ragdoll;
+    let Some(lp) = rd.limbs.get(limb) else {
+        return parts;
+    };
+    let colors = limb_colors(
+        params,
+        &ColorInputs {
+            random: v.random.get(limb).copied().flatten(),
+            ragdoll: rd.color,
+            skin: v.head.map(|h| h.skin_color),
+            burn: 0.0,
+            dead: if params.dead_color_time > 0.0 {
+                v.dead[limb] / params.dead_color_time
+            } else {
+                0.0
+            },
+            alpha: 1.0,
+            fade_left: l.severed.then_some(l.fade_time - l.fade_timer),
+            override_color,
+        },
+    );
+    let position = draw_position(l, alpha);
+    let rotation = lerp(l.body.prev_rotation, l.body.rotation, alpha);
+    let scale = lp.scale * rd.limb_scale * rd.texture_scale;
+    let src_size = [tex.src[2], tex.src[3]];
+    let origin = pixel_origin(sprite.origin, src_size, l.dir);
+    let flip = [
+        (l.dir < 0.0) ^ app.mirror_horizontally,
+        app.mirror_vertically,
+    ];
+    let hidden = l.hidden;
+    if !hidden && let Some(texture) = tex.base {
+        if let Some(d) = &app.deformable {
+            let active: Vec<&Deformation> = v
+                .limb_deforms
+                .get(limb)
+                .map(|ds| ds.iter().map(|&i| &v.deforms[i]).collect())
+                .unwrap_or_default();
+            let size = [
+                src_size[0] * d.sprite.size[0],
+                src_size[1] * d.sprite.size[1],
+            ];
+            let (res, grid, _) = combine(&active, size, c.flipped);
+            let base = grids.len();
+            grids.extend(grid);
+            parts.mesh = Some(DeformMesh {
+                texture,
+                instance: MeshInstance {
+                    position,
+                    rotation,
+                    mirror: if (l.dir < 0.0) ^ app.mirror_horizontally {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    scale: [scale, scale],
+                    origin,
+                    src: tex.src,
+                    color: colors.color,
+                    cells: [d.subdivisions[0] as f32, d.subdivisions[1] as f32],
+                    grid_res: [res[0] as f32, res[1] as f32],
+                    grid_base: base as f32,
+                    mode: SpriteMode::Plain.value(),
+                    pad: [0.0; 2],
+                },
+            });
+        } else {
+            parts.sprites.push(quad(Quad {
+                texture,
+                position,
+                rotation: -rotation,
+                src: tex.src,
+                origin,
+                scale: [scale, scale],
+                // Normal sprites only (§5.2).
+                flip,
+                color: colors.color,
+                depth,
+                mode: if tex.mask.is_some() {
+                    SpriteMode::TintMask
+                } else {
+                    SpriteMode::Plain
+                },
+                mask: tex.mask,
+            }));
+        }
+    }
+    // "Other" wearables of the head (§5.5 step 3c, §5.6).
+    let is_head = lp.limb_type == LimbType::Head && v.head.is_some();
+    if is_head && !hidden {
+        let mut d = STEP;
+        let hidden_types: Vec<&String> = v
+            .attachments
+            .iter()
+            .flat_map(|a| &a.sprite.hide_wearables_of_type)
+            .collect();
+        for a in &v.attachments {
+            if matches!(a.kind, AttachmentKind::Husk | AttachmentKind::Herpes) {
+                continue;
+            }
+            let kind_name = match &a.kind {
+                AttachmentKind::Hair => "hair",
+                AttachmentKind::Beard => "beard",
+                AttachmentKind::Moustache => "moustache",
+                AttachmentKind::FaceAttachment => "faceattachment",
+                AttachmentKind::Other(n) => n.as_str(),
+                AttachmentKind::Husk | AttachmentKind::Herpes => "",
+            };
+            if hidden_types.iter().any(|t| t.as_str() == kind_name) {
+                continue;
+            }
+            let Some(texture) = a.texture else {
+                d += STEP;
+                continue;
+            };
+            let w = &a.sprite;
+            let src = if w.inherit_source_rect {
+                match w.sheet_index {
+                    Some(i) => [
+                        src_size[0] * i[0],
+                        src_size[1] * i[1],
+                        src_size[0],
+                        src_size[1],
+                    ],
+                    None => tex.src,
+                }
+            } else {
+                w.source
+            };
+            let wsize = [src[2], src[3]];
+            let worigin = if w.inherit_origin {
+                origin
+            } else {
+                pixel_origin(w.origin, wsize, l.dir)
+            };
+            let wdepth = if w.inherit_limb_depth {
+                depth + w.relative_depth - d
+            } else {
+                w.depth
+            };
+            let wscale = w.scale
+                * if w.inherit_scale {
+                    (if w.ignore_texture_scale {
+                        1.0
+                    } else {
+                        rd.texture_scale
+                    }) * (if w.ignore_limb_scale { 1.0 } else { lp.scale })
+                        * (if w.ignore_ragdoll_scale {
+                            1.0
+                        } else {
+                            rd.limb_scale
+                        })
+                } else {
+                    1.0
+                };
+            let tint = match (&a.kind, v.head) {
+                (AttachmentKind::Hair, Some(h)) => unit(h.hair_color),
+                (AttachmentKind::Beard | AttachmentKind::Moustache, Some(h)) => {
+                    unit(h.facial_hair_color)
+                }
+                _ => [1.0; 4],
+            };
+            let b = colors.blank;
+            let color = [
+                b[0] * tint[0],
+                b[1] * tint[1],
+                b[2] * tint[2],
+                colors.color[3] * f32::from(w.color[3]) / 255.0,
+            ];
+            parts.sprites.push(quad(Quad {
+                texture,
+                position,
+                rotation: -rotation - w.rotation.to_radians() * l.dir,
+                src,
+                origin: worigin,
+                scale: [wscale, wscale],
+                flip,
+                color: override_color.unwrap_or(color),
+                depth: wdepth,
+                mode: SpriteMode::Plain,
+                mask: None,
+            }));
+            d += STEP;
+        }
+    }
+    parts
+}
+
+/// Interpolated draw position of a limb body (§8).
+fn draw_position(l: &LimbSnapshot, alpha: f32) -> [f32; 2] {
+    [
+        lerp(l.body.prev_position[0], l.body.position[0], alpha),
+        lerp(l.body.prev_position[1], l.body.position[1], alpha),
+    ]
+}
+
+#[cfg(test)]
+mod tests;

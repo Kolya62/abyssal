@@ -19,7 +19,13 @@ Related: `hull-water.md` (§1 units, §2.5 surface, §2.8 oxygen setter, §2.2 w
 §4.1–4.2 gap links and orientation, §12 hull status events, §14 hull removal),
 `game-loop.md` (§3.1 hull update, §3.6 status effects, §8 random streams), `power.md`
 (§7.3 junction box overvoltage), `random.md` (§3.1 streams, §3.3 scalar helpers, §3.4
-collection helpers), `submarine-format.md` (§5 hidden position).
+collection helpers), `submarine-format.md` (§5 hidden position), `doors.md` (§2.3–2.4
+door state, §5.6 client prediction, §7.5 readers: the path rule of §9.4),
+`character-health.md` (§5.5 `DamageLimb`, §13 burns, §16.3 client health read),
+`afflictions.md` (psychosis sub-updates), `attacks-and-explosions.md` (§9.4 `OnFire` on
+items), `particles.md` (prefabs, spawning), `world-rendering.md` (§4.1, §4.4 light
+sources and shading), `audio.md` (generic sound tags), `signal-components.md` (§24 smoke
+detector).
 
 Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 `C/` = `Barotrauma/BarotraumaClient/ClientSource/`,
@@ -96,8 +102,8 @@ Same conventions as `hull-water.md` §1: display units (px), **Y up**, a rect is
 | Burn decal threshold | w > 256 | decal identifier `burnt` |
 | Burn decal spacing | 256 px | §10 |
 | Max decals per hull | 10 | hull limit |
-| Light: initial | range 50, colour (1, 0.9, 0.7) | at creation |
-| Light: burning | colour (1, 0.45, 0.3) × U(0.8, 1); range 5 × max(w, h) | §14.1 |
+| Light: initial | range 50, colour bytes (255, 229, 178, 255) | at creation |
+| Light: burning | colour bytes (255, 114, 76, ⌊255 × U(0.8, 1)⌋); range 5 × max(w, h) | §14.1 |
 | Light offset | 30 px above the top | after the first move |
 | Flame particles | clamp(w / 2, 10, 200) per s | §14.2 |
 | Smoke chance | 1 in 5 flame particles | |
@@ -175,7 +181,7 @@ water line and then have its base 15 px under water.
 **Explosions never create fire sources.** An explosion with fire effects runs the
 `OnFire` status effects (dt = 1.0) of items within half its display range (not
 fire-proof, not in a fire-proof container, not ignored by tag); those item effects may
-contain `<Fire>` (explosion spec). The Reactor and repair-tool rows are hooks only.
+contain `<Fire>` (`attacks-and-explosions.md` §9.4). The Reactor and repair-tool rows are hooks only.
 
 ### 3.3 Hull admission and the cap
 
@@ -391,12 +397,16 @@ order):
    - **vertical gap**: X = the gap centre X clamped to `[left, right]` of the fire —
      **the clamp mixes the gap's world X with the fire's local span** (reproduce: for a
      submarine away from the origin the clamp usually pins X to one end of the local
-     span, i.e. a world X outside the submarine, and the creation then finds no hull);
+     span, i.e. a world X outside the submarine, and the creation then finds no hull).
+     The clamp tests the upper bound first, then the lower one, so with a reversed span
+     (`w < 0`, possible only on multiplayer clients, which create nothing anyway) the
+     result is always `left`;
      if the other hull's centre is above, Y = other hull's world bottom + 20; if below,
      Y = other hull's world top − 20; equal → Y stays.
-6. Create a fire at that point with the other hull as hint (§3.1: may land in a
-   different hull if the point is outside the other hull, may fail under water, may be
-   refused by the cap, does nothing on multiplayer clients).
+6. Create a fire at that point with the other hull as hint and **no source character**
+   (the parent's source is not inherited) (§3.1: may land in a different hull if the
+   point is outside the other hull, may fail under water, may be refused by the cap, does
+   nothing on multiplayer clients).
 
 Probability: 15 % per check per touching open gap, so on average a touching fire
 spreads through a given gap after about 5 / 0.15 ≈ 33 s (the first check is immediate).
@@ -422,13 +432,19 @@ not dead:
    severed nor hidden. Every limb that is not severed (hidden limbs included) receives a
    burn affliction of strength `d` at the fire's world position: no stun, no sound, no
    impulse, attacker = the source character, and the character's last damage source :=
-   the source character (character/affliction spec). So a character takes
+   the source character (`character-health.md` §5.5, §13). The stun argument 0 goes
+   through the stun setter that never lowers a stun. **Friendly fire**: in multiplayer
+   with friendly fire disabled, a fire whose source character is on the player team
+   burns nobody of that character's team except the source character itself (the burn
+   is not a buff); in single player there is no such rule. So a character takes
    `√min(w, 500)` burn per second in total (more if it has hidden limbs).
 4. **[client]** the displayed vitality is refreshed at once (HUD).
 5. The character's `OnFire` status effects are applied with dt (status-effect spec).
 
-Whether a multiplayer client's local burn is authoritative belongs to the character
-spec (**UNVERIFIED**, §20).
+On a multiplayer client the burn is applied **locally** (prediction): clients run the
+full health update between health messages, and the next message from the server
+replaces the local affliction strengths (`character-health.md` §16.3). Deaths from fire
+happen on clients only by message. The server's burn is authoritative.
 
 ### 9.2 Items
 
@@ -453,8 +469,8 @@ appear on the hull (§10).
 ### 9.4 Path distance between hulls (hook)
 
 A shortest-path search over hulls through gaps, used here with limit 10 000 and
-minimum openness 0.75 (the helper itself belongs to the hull/AI spec; the rules needed
-for fire):
+minimum openness 0.75 (the helper itself belongs to the hull/AI spec; door state comes
+from `doors.md` §2.3–2.4, §5.6, §7.5; the rules needed for fire):
 
 - Start at the fire's hull with the start point; target = the character's hull. When the
   target hull is taken from the queue, the result is its path length + the distance from
@@ -472,7 +488,8 @@ for fire):
 
 ### 9.5 Other readers (hooks)
 
-- **Smoke detector** item: every check interval, if not in water: any real fire in the
+- **Smoke detector** item (`signal-components.md` §24): every check interval (1 s), if
+  not in water: any real fire in the
   hulls connected to its hull (depth 10, closed gaps ignored) whose range box (§6.3)
   with margin `max(2 R, 500)` contains the detector's world position.
 - **Growables** (planters): every 10 s, health −= fire vulnerability for each real fire of
@@ -499,7 +516,18 @@ network event returns nothing). Each update, if `w > 256`:
   corner, append.
 
 At most one decal per tick; a full hull (10 decals) returns none (nothing is added to
-the list). Decals are created without a network event flag; the hull sends its decal
+the list).
+
+A decal's **world X** (used above and for the sort after merging) is the horizontal
+centre of the decal's **visible** part: the decal sprite (random variant and random
+scale within the prefab's range, decal spec) is centred on the creation point and
+clipped to the hull rect, and the centre of what remains is reported. For a decal not
+clipped by the hull's left or right wall this equals the creation X; clipped by
+`oL` px on the left and `oR` px on the right it is creation X + (oL − oR)/2 (the
+truncations to whole source pixels belong to the decal spec). It is measured with the
+submarine's **draw** (interpolated) position, the fire's own world position with its
+simulated position; the difference is below one tick of submarine movement. Abyssal may
+use the simulated position for both (decals are visual only). Decals are created without a network event flag; the hull sends its decal
 event itself (decal/hull spec). Fake fires make no decals.
 
 ## 11. Fake fires (psychosis)
@@ -516,9 +544,12 @@ affliction (stage `Characters`, affliction update; never on a dedicated server):
   hull as hint, as if from the network, max size 500 × 500, marked "caused by
   psychosis", damaging neither items nor characters; timer := 0.
 - A creation that fails (point under water, no hull) still yields an unremoved,
-  never-updated entry that stays in the affliction's list of 10 for good (derived:
-  only entries marked removed are dropped). Reproduce (it limits fake fires per
-  affliction instance) — **UNVERIFIED** in game.
+  never-updated entry that stays in the affliction's list of 10 for good: only entries
+  marked removed are dropped, and a fire that never entered a hull is never marked
+  removed. After ten failures (likely in a flooded submarine, since the point is at
+  mid-height) that affliction instance makes no more fake fires. Reproduce.
+- The order of the psychosis sub-updates (floods, sounds, fires, …) and the skipping of
+  the others while a fake flood runs are `afflictions.md`'s.
 
 Differences from real fires:
 
@@ -607,9 +638,11 @@ When it happens:
 
 ### 13.3 Saves
 
-Fires are **not saved**: neither the submarine file nor the campaign save has fire
-fields (derived from the hull save code; **UNVERIFIED** by a round trip, §20). A loaded
-save starts without fires; burn decals follow the decal save rules (decal spec).
+Fires are **not saved**: the hull element written to the submarine file and to the
+campaign save holds the rect, water, links, ambient light, painted background sections,
+decals and the hull's saveable properties; the fire count is not a saveable property and
+no other writer stores fires. A loaded save starts without fires; burn decals follow the
+decal save rules (decal spec). Round-trip check: §19 item 13.
 
 ## 14. What the renderer and audio read
 
@@ -618,9 +651,13 @@ save starts without fires; burn decals follow the decal save rules (decal spec).
 One point light per fire (real and fake), parented to the hull's submarine, in local
 space:
 
-- at creation: at the fire's position, range 50, colour (1, 0.9, 0.7);
-- every update: colour = (1, 0.45, 0.3) × `Range(0.8, 1)` (all channels, alpha
-  included, are scaled — flicker); if |range × 0.2 − max(w, h)| > 1 → range =
+- at creation: at the fire's position, range 50, colour (1, 0.9, 0.7) converted to
+  bytes by truncation: (255, 229, 178), alpha 255;
+- every update: colour = (1, 0.45, 0.3) → bytes (255, 114, 76), then multiplied by
+  `Range(0.8, 1)`: the bundled colour type's "colour × float" scales **only the alpha**
+  (truncated): alpha 204..255. The light's intensity is its RGB × alpha / 255
+  (`world-rendering.md` §4.1, §4.4), so the flicker is an intensity flicker of 0.8..1
+  with a constant hue; if |range × 0.2 − max(w, h)| > 1 → range =
   5 × max(w, h); if the light is more than √5 px from the fire position →
   position = fire position + (0, 30). The light therefore stays on the top-left corner
   until the fire has moved about 2.24 px (≈ 14 ticks of growth at g = 1), then sits 30 px
@@ -628,11 +665,13 @@ space:
 - removed with the fire.
 
 The renderer needs per fire: world position, size, the light (position, range,
-colour). Shadows/occlusion of this light are the light spec's (default point light).
+colour). It is an ordinary shadow-casting point light with default parameters
+(`world-rendering.md` §4.1–4.5).
 
 ### 14.2 Particles **[client]**
 
-Particles are client-side visuals (particle spec); fires only spawn them:
+Particles are client-side visuals (`particles.md`; directly created particles get the
+default draw order); fires only spawn them:
 
 - **Flames** (prefab `flame`, from the install): rate `clamp(w / 2, 10, 200)` per second,
   accumulated by a timer (several per tick when the interval is shorter than dt). Each:
@@ -669,8 +708,9 @@ relative to the listener:
   listener.
 
 Per size class: if both sides < 0.05 the loop fades out; else it plays (range 1500) at
-listener x + (right − left) × 100 with gain = max(left, right). Audio spec owns the
-playback.
+listener x + (right − left) × 100 with gain = max(left, right). Each tag is a generic
+sound prefab name (`audio.md`: a random prefab of that element name); the audio spec
+owns playback. Game screen only.
 
 ## 15. Tick stages (Abyssal `TickSet`)
 
@@ -691,9 +731,12 @@ playback.
 
 - **Refused fire still lights** [client builds, single player included]: a fire refused
   by the cap of 16 (or by a freed-id hull) has already created its light source in the
-  constructor and nothing removes it, so a static light (range 50, colour (1, 0.9, 0.7))
-  stays at that point (derived). Abyssal: do not create the light for a refused fire;
-  mention the difference in the ledger. **UNVERIFIED** whether visible in game.
+  constructor and nothing removes it: the light is registered with the light manager
+  at construction and stays until the lights are cleared when the submarines unload
+  (end of the round). So a static light (range 50, colour (255, 229, 178), alpha 255,
+  casting shadows) stays at that point, 5 px right of and 5 px below the requested
+  point, parented to the submarine. Abyssal: do not create the light for a refused fire
+  (a visual bug, no simulation effect); the ledger note says so.
 - **Negative width on clients**: with g < 0 (oxygen < 10 %) and no authority, `w` falls
   below 1 and below 0 without removal; damage is skipped (`w ≤ 0`), the damage range is
   NaN (√ of a negative), so range-box tests by AI readers pass on the X axis (NaN
@@ -712,12 +755,28 @@ playback.
   uses the surface as usual. Abyssal rejects such hulls (`hull-water.md` §14).
 - **Hidden limbs**: burn per limb is divided by the visible-limb count but applied to
   hidden limbs too (total burn > √min(w, 500)/s). If every unsevered limb is hidden, N =
-  0 and the per-limb burn is +∞ (original). Abyssal: reproduce the split; treat N = 0 as
-  "no burn" and log (no vanilla character has only hidden limbs — **UNVERIFIED**).
+  0 and the per-limb burn is +∞ (original). A limb is hidden by its ragdoll `hide`
+  attribute, by a status effect, or when replaced by a prosthesis. Install data
+  (measured): 18 vanilla ragdolls have limbs with `hide="true"` (crawlers, hammerheads,
+  mudraptors, latcher, charybdis, …); none has all limbs hidden; humans have none. So
+  these monsters take more than √min(w, 500)/s in total. Abyssal: reproduce the split;
+  treat N = 0 as "no burn" and log (unreachable with vanilla content).
 - **Characters in another submarine** (docked): the range box compares the
-  character's local position with the fire's local position although they may belong
-  to different submarines' spaces (derived quirk); the path distance uses world
-  positions. **UNVERIFIED** in game.
+  character's position in its own submarine's hidden space with the fire's position in
+  the fire's submarine's hidden space. Hidden positions of loaded submarines are at
+  least 5 000 px apart vertically and alternate between X = ±50 000
+  (`submarine-format.md` §5 step 3), far more than any fire box (hull height + 400). So a
+  fire never burns a character standing in a hull of another submarine, even next to a
+  docking port; a character in the fire's own submarine (including one who walked over)
+  is in the same space and is burnt normally. Reproduce by comparing in hidden space.
+- **Docking gaps** (`hull-water.md` §4.5): a docking gap belongs to the first
+  submarine and is registered only with the first docking hull, so a fire in the first
+  docking hull can spread through it and one in the second cannot. The spawn side is
+  chosen by comparing hull centres in hidden space, which for two submarines compares
+  different regions: the side follows the hidden layout, not the world (the point
+  still lands 20 px inside one edge of the other docking hull when that hull is wider
+  and taller than 20 px). Docking hulls have freed ids, so clients never hold fires in
+  them.
 - **Source character removed**: damage is attributed to nobody.
 - **Merging decals**: after a merge the surviving fire's decal list is sorted by X, so its
   front/back spacing rules (§10) continue from the combined extremes.
@@ -748,7 +807,9 @@ the look matches), the stray light of refused fires (§16), NaN guards.
 ## 18. Worked examples
 
 All at dt = 1/60, `f32`, one fire, no water unless said. Numbers from a step-by-step
-simulation of the rules above.
+simulation of the rules above. Water and oxygen amounts are hull values updated in `f32`
+through their setters, so subtracting small amounts from large volumes rounds (e.g.
+331.7 px² taken from 50 000 px² in 398 steps leaves 49 668.85, i.e. 331.15 removed).
 
 ### 18.1 Growth until the oxygen runs out
 
@@ -758,6 +819,11 @@ check passes (empty hull, surface 0); position (505, 95), size (10, 10), base 85
 
 Tick 1: g = 1; oxygen −= 10 × 50/60 = 8.333; x = 505 − 0.1667 = 504.833; w = h = 10.333;
 spread check runs immediately (no gaps), timer := 5.
+
+In the table, x, y, w, h are the values **after** the tick at time t (tick n = 60 t);
+"oxygen %" and g are the values the growth modifier reads **in** that tick, i.e. after
+the hull's deterioration and before this fire's consumption. The ticks 1046 and 1111
+below are the first ticks whose modifier reads less than 20 % and 10 %.
 
 | t (s) | x | y (top) | w | h | oxygen % | g |
 |---|---|---|---|---|---|---|
@@ -788,8 +854,9 @@ oxygen (g = 1) and water whose surface stays at 50 (depth 50 px).
 Per tick: a = (50 − 0)/60 = 0.8333 → w −= 0.8333, x += 0.4167, water −= 0.8333 px²; then
 growth w += 0.3333, x −= 0.1667. Net −0.5 px per tick = −30 px/s. Before tick n the
 width is 200 − 0.5 (n − 1); after the extinguish of tick 398 it is 0.667 < 1 → removed in
-the water step (6.63 s). Water evaporated: 398 × 0.8333 ≈ 331.7 px² (a room 1000 wide
-with 50 px of water holds 50 000 px²).
+the water step (6.63 s). Water evaporated: 398 × 0.8333 ≈ 331.7 px² as an exact sum (a
+room 1000 wide with 50 px of water holds 50 000 px²; in `f32` the hull then loses
+331.15, see the note at the top of §18).
 
 With the surface at 20 px above the base, a = growth: the width stays constant. With
 10 px it grows 10 px/s.
@@ -855,7 +922,14 @@ Hand-written fixtures (no install data), fixed seeds for the unsynced stream:
     failed creations.
 12. **Light/particles** (client, unit level): light jumps to +30 after the fire moved
     > √5 px; range 5 × max(w, h); particle count per second for w = 10, 100, 500 (10, 50,
-    200).
+    200); colour bytes (255, 114, 76) with alpha ⌊255 × u⌋ for u = 0.8 → 204.
+13. **Saves**: save a hull with burning fires and reload: no fires; water, oxygen and
+    decals as saved (round trip with the save writer).
+14. **Friendly fire / spaces**: a fire with a player-team source character in a
+    multiplayer setting with friendly fire off burns the source but not its teammates;
+    a character in a docked submarine's hull next to the fire is not in range (hidden
+    spaces ≥ 5 000 px apart); the same character after walking into the fire's
+    submarine is.
 
 Parity against the original (game under Wine, debug console with cheats, or a Lua/C#
 probe printing fire lists):
@@ -874,23 +948,18 @@ probe printing fire lists):
 ## 20. Open questions / UNVERIFIED
 
 - **UNVERIFIED** shipped 1.15.40.0 build identical to the reference commit for these
-  files: compare the §19 parity curves.
-- **UNVERIFIED** refused fires leave a visible stray light (§16): spawn more than 16 fires
-  in one room with `editfire` in single player and look for lights where no flames burn.
-- **UNVERIFIED** failed psychosis fake fires permanently occupy the affliction's 10 slots
-  (§11): needs a probe counting the affliction's list, or long observation in a flooded
-  submarine.
-- **UNVERIFIED** water depth threshold of 20 px (§6.1): verify with `editwater` as in §19.
-- **UNVERIFIED** fires are not saved (§13.3): save a campaign with a burning room and
-  reload.
-- **UNVERIFIED** characters in a docked submarine and the local-space range box (§16).
-- Whether multiplayer clients apply fire burns to characters authoritatively or only for
-  display: character/affliction network spec.
-- Exact light colour bytes (MonoGame colour conversion and the scaling of all four
-  channels): light/renderer spec.
-- Wire encoding of 8-bit ranged floats: network spec (`hull-water.md` §12 names the
-  fields).
-- Door open state, predicted state and broken flag used by §9.4: door spec.
+  files (no reason to doubt it, but nothing was compared): run the §19 parity checks.
+  The single-player observations to make there also confirm the derived quirks: the
+  20-px water threshold (§6.1), the stray light of a refused fire (§16) and the
+  no-fire-in-saves rule (§13.3).
+- **UNVERIFIED** psychosis fake fires blocked after ten failed creations (§11): the rule
+  follows from the code, but is hard to observe; check with a probe that counts the
+  affliction's list (or skip: it only changes how many hallucinated fires appear).
+- Open, owned by other specs: the wire encoding of the 8-bit ranged floats in hull
+  status events (network spec; `hull-water.md` §12 names the fields); the burn
+  affliction itself and the health network messages (`character-health.md`,
+  `afflictions.md`); the reactor's temperature model (reactor spec); the status-effect
+  position rules (status-effect spec); decals (decal spec).
 
 ## 21. Ledger notes (to apply)
 
@@ -904,7 +973,8 @@ One line per original file, `ledger/map.toml` style (`notes = "…"`, source =
   every 5 s, character burn √min(w,500)/s and item OnFire, authority-only removal, burn
   decals. (spec: docs/specs/fire.md §2–§10, §12)"
 - `Barotrauma/BarotraumaClient/ClientSource/Map/FireSource.cs` — "Fire light (range
-  5 × max size, flicker (1,0.45,0.3) × U(0.8,1), +30 offset) and flame/smoke particles
+  5 × max size, colour (255,114,76) with alpha flicker 204..255, +30 offset; a refused
+  fire leaks its light until unload, not reproduced) and flame/smoke particles
   (clamp(w/2,10,200)/s); unsynced draws, visual only. (spec: docs/specs/fire.md §14.1,
   §14.2)"
 - `Barotrauma/BarotraumaShared/SharedSource/Map/DummyFireSource.cs` — "Fake fire: max
@@ -946,3 +1016,84 @@ One line per original file, `ledger/map.toml` style (`notes = "…"`, source =
 - `Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/PowerTransfer.cs` —
   add to the existing note: "overvoltage fire creation point and size. (spec:
   docs/specs/fire.md §3.2)"
+
+## 22. Implementation status (Abyssal)
+
+Implemented in `crates/abyssal-sim/src/sim/fire.rs` (component `HullFires` on every hull,
+resource `Fires`; the per-hull step runs inside `water::update_hulls` between oxygen
+deterioration and the water part, `hull-water.md` §3 steps 3 → 4 → 7):
+
+- §2 state (`FireSource`: top-left local position, size, spread timer, source, damage
+  flags, fake marker, decal list), position and size setters.
+- §3.1 creation (hint, then hull lookup; surface test; no creation without authority
+  unless from the network), §3.3 admission and the cap of 16; size after creation via the
+  size setter (`Simulation::start_fire(point, size)`).
+- §4.1 order (fake purge without psychosis, fake update + merge, real update + merge;
+  descending loops; a fire spread into a later hull burns in the same tick), §4.2 all
+  simulation steps including the early stop after a water removal, §4.3, §4.4.
+- §5 oxygen use, §6.1 water extinguishing with evaporation, §6.2 tool extinguishing as an
+  API over caller-supplied world sample points (`Simulation::extinguish_at`, margin 100,
+  each fire once, real and fake) and psychosis fake floods
+  (`Simulation::extinguish_fake_fires`).
+- §7 merge with the exact index arithmetic (older survives, decals combined and sorted).
+- §8 spreading: one unsynced `Range(0, 1)` per open room-to-room gap before the contact
+  test, spawn points for horizontal and vertical gaps (vertical clamp quirk reproduced).
+- §9.1 / §9.2 as an outbox: each tick's `FireDamageArea`s (box, path limit, burn per
+  second, dt, source) in `Fires::damage` / `Simulation::fire_damage()`; item areas only
+  with authority.
+- §10 burn decals as positions in the hull's list (cap 10) and the fire's sorted list.
+- §11 fake fires as an API: `Simulation::start_fake_fire` (max 500 × 500, psychosis,
+  damages nothing, counts as from the network) and `Simulation::set_local_psychosis`.
+- Overvoltage fires (`power.md` §7.3 step 6): `PowerNet::fires` requests are consumed in
+  `TickSet::SpawnQueue` and started at the item's world position, size 10, no hint.
+- Renderer extraction: `SimSnapshot::fires` (id, hull id, world top-left, size, fake).
+
+Not yet (no consumer or caller exists): applying burns to characters and §9.4 path
+distance, item `OnFire` effects, §9.5 readers, §13 network status and its application,
+§14 light/particles/sounds (renderer and audio read the snapshot later), the psychosis
+affliction timer and hull choice (§11 first list), reactor / repair-tool / status-effect /
+`FireAction` / `editfire` callers, freed-id hull refusal (no docking hulls), hull removal,
+decal entities and fading, the hull-level positional extinguish of §6.3 (no caller).
+
+Assumptions (Abyssal choices, not spec facts):
+
+- General hull lookup for fires walks the hull list in order instead of entity-grid cells
+  (same answer unless hulls overlap; grid order is UNVERIFIED in `hull-water.md` §4.3). The
+  hint is tested against its **world** rect.
+- Overvoltage fires start right after the item stage instead of inside the junction box's
+  update; nothing in between reads hull fires yet.
+- Damage areas are published during the hull update; their future consumers apply them
+  later in the same tick.
+- Refused fires create no light (§16, allowed by §17).
+- Spread contact test compares world coordinates (identical to local within one
+  submarine). The vertical-gap clamp uses the upper bound first, so reversed bounds
+  (negative width, clients only) do not panic. Gap and hull centres use float halves.
+- Fires created by spreading or by overvoltage have no source character. Fake fires made
+  through the API damage nothing (both flags off), like psychosis fires.
+- Fire ids (`FireSource::id`) are Abyssal's own identity for tools and the renderer; list
+  order still follows the original.
+
+Spec questions (answered in the spec text):
+
+1. §18.1 table: oxygen % and g are read before that tick's consumption, x, y, w, h after
+   the tick — now stated above the table (the tests' reading is right).
+2. §18.2: 331.7 px² is the exact sum; the `f32` rounding note is at the top of §18.
+3. §10: a decal's world X is the centre of its visible (hull-clipped) sprite; it equals
+   the creation X unless the hull's side walls clip it — §10. The implementation's
+   assumption holds for unclipped decals; clipping needs decal sprite sizes (decal spec).
+4. §8 step 5: upper bound first, then lower; a reversed span gives `left` — §8 (matches
+   the implementation).
+5. Spread fires do not inherit the source character — §8 step 6 (matches the
+   implementation).
+
+Tests: unit tests in `crates/abyssal-sim/src/sim/fire.rs` (§18.1 table with removal tick
+2248 and one decal at ≈ 12.3 s, §18.2 removal tick 398 and evaporation, depth 20 / 10 /
+base above the surface, §18.3, size limit, fake-fire differences, §7 example and touching
+edges, §18.4 with forced draws including the draw for a non-touching gap and none for a
+closed one, vertical gaps above and below, §18.5 areas, decals);
+`crates/abyssal-sim/tests/fire.rs` (creation rules, water line, cap of 16, unlimited fake
+fires, psychosis purge, fake floods, sealed room burning out at ≈ tick 2245 through the
+whole hull update, spreading into a later hull in the same tick and into an earlier one
+the next tick, closed door, extinguisher box, damage areas); ignored install test
+`every_install_sub_burns` in `crates/abyssal-sim/tests/real_subs.rs` (300 subs, 3 fires
+each, 600 ticks, no NaN, fires inside their rooms, ≥ 1 px wide, ≤ 16 per hull).

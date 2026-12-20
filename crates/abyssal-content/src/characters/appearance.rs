@@ -1,0 +1,951 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! What characters look like: the sprite children of each limb, sprite
+//! deformations, head presets and head attachments.
+//!
+//! Rules: `docs/specs/character-rendering.md` §4.1 (sprite selection and
+//! texture paths), §5.6 (wearable sprite attributes), §6.1 and §6.3
+//! (deformable sprites and deformations), §13 (heads). This module only
+//! reads data; drawing happens in the client.
+
+use abyssal_core::random::{GameRng, weighted_index};
+use abyssal_xml::{Element, color, values};
+
+use super::ragdoll::{LimbParams, LimbType, RagdollParams};
+use super::read::XmlEnum;
+
+fn f32_attr(el: &Element, name: &str, default: f32) -> f32 {
+    el.attr(name)
+        .and_then(|v| values::parse_f32(v.trim()).ok())
+        .unwrap_or(default)
+}
+
+fn bool_attr(el: &Element, name: &str, default: bool) -> bool {
+    el.attr(name)
+        .and_then(|v| values::parse_bool(v).ok())
+        .unwrap_or(default)
+}
+
+fn vec2_attr(el: &Element, name: &str) -> Option<[f32; 2]> {
+    el.attr(name)
+        .map(|v| values::parse_vec2(v).unwrap_or([0.0; 2]))
+}
+
+fn vec4_attr(el: &Element, name: &str) -> Option<[f32; 4]> {
+    el.attr(name).map(|v| {
+        let parts: Vec<f32> = v
+            .split(',')
+            .map(|c| values::parse_f32(c.trim()).unwrap_or(0.0))
+            .collect();
+        match parts.as_slice() {
+            [x, y, z] => [*x, *y, *z, 0.0],
+            [x, y, z, w, ..] => [*x, *y, *z, *w],
+            _ => [0.0; 4],
+        }
+    })
+}
+
+fn color_attr(el: &Element, name: &str, default: [u8; 4]) -> [u8; 4] {
+    el.attr(name)
+        .map(color::parse_color_or_white)
+        .unwrap_or(default)
+}
+
+fn limb_type_attr(el: &Element, name: &str) -> Option<LimbType> {
+    el.attr(name)
+        .and_then(LimbType::parse)
+        .filter(|t| *t != LimbType::None)
+}
+
+/// A sprite element of a limb (§4.1): the map entity sprite attributes
+/// plus the character sprite params.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimbSprite {
+    /// The texture path that applies (content path, before the humanoid
+    /// `[VAR]` and tag rules); empty when nothing gives one.
+    pub texture: String,
+    /// Source rectangle in texels after `sourcerectscale` (each component
+    /// truncated); a zero size means the whole texture.
+    pub source: [f32; 4],
+    /// Pivot relative to the source rectangle.
+    pub origin: [f32; 2],
+    /// `size` relative to the source rectangle.
+    pub size: [f32; 2],
+    /// Depth clamped to [0.001, 0.999].
+    pub depth: f32,
+    /// `color`.
+    pub color: [u8; 4],
+    /// `deadcolor`.
+    pub dead_color: [u8; 4],
+    /// `deadcolortime`, seconds.
+    pub dead_color_time: f32,
+    /// `ignoretint`.
+    pub ignore_tint: bool,
+}
+
+impl LimbSprite {
+    fn read(el: &Element, texture: String, source_rect_scale: f32) -> Self {
+        let mut source = vec4_attr(el, "sourcerect").unwrap_or([0.0; 4]);
+        if (source_rect_scale - 1.0).abs() > f32::EPSILON {
+            for c in &mut source {
+                *c = (*c * source_rect_scale).trunc();
+            }
+        }
+        Self {
+            texture,
+            source,
+            origin: vec2_attr(el, "origin").unwrap_or([0.5, 0.5]),
+            size: vec2_attr(el, "size").unwrap_or([1.0, 1.0]),
+            depth: f32_attr(el, "depth", 0.001).clamp(0.001, 0.999),
+            color: color_attr(el, "color", [255; 4]),
+            dead_color: color_attr(el, "deadcolor", [255; 4]),
+            dead_color_time: f32_attr(el, "deadcolortime", 0.0),
+            ignore_tint: bool_attr(el, "ignoretint", false),
+        }
+    }
+
+    /// Source size in texels.
+    pub fn source_size(&self) -> [f32; 2] {
+        [self.source[2], self.source[3]]
+    }
+}
+
+/// How a deformation's grid is combined (§6.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeformBlend {
+    /// Added (× sprite size).
+    #[default]
+    Add,
+    /// Multiplied (no size factor).
+    Multiply,
+    /// Replaces (× sprite size).
+    Override,
+}
+
+/// Type-specific parameters of a deformation (§6.3).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeformKind {
+    /// Pushes points outward.
+    Inflate {
+        /// `frequency`.
+        frequency: f32,
+        /// `scale`.
+        scale: f32,
+    },
+    /// A grid written row by row.
+    Custom {
+        /// `frequency`.
+        frequency: f32,
+        /// `amplitude`.
+        amplitude: f32,
+        /// `row0`, `row1`, … as written (rows of `x,y` vectors).
+        rows: Vec<Vec<[f32; 2]>>,
+    },
+    /// Noise from the shared noise map.
+    Noise {
+        /// `frequency`.
+        frequency: f32,
+        /// `amplitude`.
+        amplitude: f32,
+        /// `changespeed`.
+        change_speed: f32,
+    },
+    /// Bends with the limb's joints.
+    JointBend,
+    /// Reacts to triggerers (stays zero on limbs, §6.8).
+    Positional,
+}
+
+/// One `<spritedeformation>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeformParams {
+    /// Type name as written (lowercase); instances are shared by
+    /// (type name, `sync`).
+    pub type_name: String,
+    /// Type parameters.
+    pub kind: DeformKind,
+    /// Grid resolution, each axis clamped to 2..15.
+    pub resolution: [usize; 2],
+    /// `strength`.
+    pub strength: f32,
+    /// `blendmode`.
+    pub blend: DeformBlend,
+    /// `maxrotation`, degrees.
+    pub max_rotation: f32,
+    /// `sync` (≥ 0 shares one instance per ragdoll).
+    pub sync: i32,
+    /// `usemovementsine`.
+    pub use_movement_sine: bool,
+    /// `sineoffset` (× π).
+    pub sine_offset: f32,
+    /// `stopwhenhostisdead`.
+    pub stop_when_host_is_dead: bool,
+    /// `onlyinwater`.
+    pub only_in_water: bool,
+}
+
+impl DeformParams {
+    /// Reads a deformation; `None` (with an error) for unknown types.
+    fn read(el: &Element, errors: &mut Vec<String>) -> Option<Self> {
+        let type_name = el
+            .attr("type")
+            .or_else(|| el.attr("typename"))
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let kind = match type_name.as_str() {
+            "inflate" => DeformKind::Inflate {
+                frequency: f32_attr(el, "frequency", 0.0),
+                scale: f32_attr(el, "scale", 1.0),
+            },
+            "custom" => {
+                let mut rows = Vec::new();
+                while let Some(row) = el.attr(&format!("row{}", rows.len())) {
+                    rows.push(
+                        row.split_whitespace()
+                            .map(|v| values::parse_vec2(v).unwrap_or([0.0; 2]))
+                            .collect(),
+                    );
+                }
+                DeformKind::Custom {
+                    frequency: f32_attr(el, "frequency", 0.0),
+                    amplitude: f32_attr(el, "amplitude", 1.0),
+                    rows,
+                }
+            }
+            "noise" => DeformKind::Noise {
+                frequency: f32_attr(el, "frequency", 0.0),
+                amplitude: f32_attr(el, "amplitude", 1.0),
+                change_speed: f32_attr(el, "changespeed", 0.0),
+            },
+            "bendjoint" | "jointbend" => DeformKind::JointBend,
+            "reacttotriggerers" => DeformKind::Positional,
+            other => {
+                errors.push(format!("unknown sprite deformation type \"{other}\""));
+                return None;
+            }
+        };
+        let res = vec2_attr(el, "resolution").unwrap_or([2.0, 2.0]);
+        if res[0] < 2.0 || res[1] < 2.0 {
+            errors.push(format!(
+                "sprite deformation resolution {res:?} is below 2; 2 is used"
+            ));
+        }
+        let axis = |v: f32| (v as i32).clamp(2, 15) as usize;
+        let blend = match el
+            .attr("blendmode")
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "multiply" => DeformBlend::Multiply,
+            "override" => DeformBlend::Override,
+            _ => DeformBlend::Add,
+        };
+        Some(Self {
+            type_name,
+            kind,
+            resolution: [axis(res[0]), axis(res[1])],
+            strength: f32_attr(el, "strength", 1.0),
+            blend,
+            max_rotation: f32_attr(el, "maxrotation", 90.0),
+            sync: f32_attr(el, "sync", -1.0) as i32,
+            use_movement_sine: bool_attr(el, "usemovementsine", false),
+            sine_offset: f32_attr(el, "sineoffset", 0.0),
+            stop_when_host_is_dead: bool_attr(el, "stopwhenhostisdead", false),
+            only_in_water: bool_attr(el, "onlyinwater", false),
+        })
+    }
+}
+
+/// A `<deformablesprite>` (§6.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeformableSprite {
+    /// The sprite.
+    pub sprite: LimbSprite,
+    /// Mesh cells in x and y.
+    pub subdivisions: [usize; 2],
+    /// Deformations in document order (unknown types skipped).
+    pub deformations: Vec<DeformParams>,
+}
+
+/// A `<conditionalsprite>` (§4.1). Its conditions are evaluated by the
+/// client once conditionals exist; until then it counts as inactive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConditionalSprite {
+    /// `exclusive`.
+    pub exclusive: bool,
+    /// The plain sprite child.
+    pub sprite: Option<LimbSprite>,
+    /// The deformable sprite child.
+    pub deformable: Option<DeformableSprite>,
+}
+
+/// Everything about a limb's looks (§4.1, §5).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LimbAppearance {
+    /// `<sprite>` (the last one when there are several, §4.1).
+    pub sprite: Option<LimbSprite>,
+    /// Colour params of the first `<sprite>` when a second replaced it.
+    pub first_sprite: Option<LimbSprite>,
+    /// `<deformablesprite>`.
+    pub deformable: Option<DeformableSprite>,
+    /// `<damagedsprite>`.
+    pub damaged: Option<LimbSprite>,
+    /// `<conditionalsprite>` elements in document order.
+    pub conditionals: Vec<ConditionalSprite>,
+    /// `<randomcolor colors>` choices.
+    pub random_colors: Vec<[u8; 4]>,
+    /// `<tintmask texture>`.
+    pub tint_mask: Option<String>,
+    /// `<huskmask texture>`.
+    pub husk_mask: Option<String>,
+    /// Number of `<lightsource>` children (limb lights are a hook, §7).
+    pub lights: usize,
+    /// `mirrorhorizontally`.
+    pub mirror_horizontally: bool,
+    /// `mirrorvertically`.
+    pub mirror_vertically: bool,
+    /// `inheritlimbdepth`.
+    pub inherit_limb_depth: Option<LimbType>,
+    /// `inherithiding`.
+    pub inherit_hiding: Option<LimbType>,
+}
+
+impl LimbAppearance {
+    /// The sprite params (§4.1): the deformable sprite's if the limb has
+    /// one, else the (first) `<sprite>`'s. `None` = the limb is not drawn.
+    pub fn params(&self) -> Option<&LimbSprite> {
+        self.deformable
+            .as_ref()
+            .map(|d| &d.sprite)
+            .or(self.first_sprite.as_ref())
+            .or(self.sprite.as_ref())
+    }
+
+    /// The active sprite with no conditional sprite active: the deformable
+    /// sprite's sprite, else `<sprite>`.
+    pub fn default_sprite(&self) -> Option<&LimbSprite> {
+        self.deformable
+            .as_ref()
+            .map(|d| &d.sprite)
+            .or(self.sprite.as_ref())
+    }
+
+    /// Reads a limb's children. `fallback_texture` is the texture path that
+    /// applies when an element has none (§4.1: variant root texture, else
+    /// the ragdoll texture).
+    pub fn read(
+        limb: &LimbParams,
+        ragdoll: &RagdollParams,
+        fallback_texture: &str,
+        errors: &mut Vec<String>,
+    ) -> Self {
+        let el = &limb.element;
+        let scale = ragdoll.source_rect_scale;
+        let own = |e: &Element| {
+            e.attr("texture")
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        // One path for <sprite> and <deformablesprite>: the first resolved
+        // one (§4.1).
+        let shared = el
+            .children
+            .iter()
+            .filter(|c| c.is("sprite") || c.is("deformablesprite"))
+            .find_map(own)
+            .unwrap_or_else(|| fallback_texture.to_owned());
+        let mut out = Self {
+            mirror_horizontally: bool_attr(el, "mirrorhorizontally", false),
+            mirror_vertically: bool_attr(el, "mirrorvertically", false),
+            inherit_limb_depth: limb_type_attr(el, "inheritlimbdepth"),
+            inherit_hiding: limb_type_attr(el, "inherithiding"),
+            ..Self::default()
+        };
+        let deformable = |c: &Element, texture: String, errors: &mut Vec<String>| {
+            let sub = vec2_attr(c, "subdivisions")
+                .or_else(|| vec2_attr(c, "resolution"))
+                .unwrap_or([1.0, 1.0]);
+            if sub[0] <= 0.0 || sub[1] <= 0.0 {
+                errors.push(format!(
+                    "limb {}: deformable sprite subdivisions {sub:?} must be positive \
+                     (the original fails to create the character)",
+                    limb.id
+                ));
+                return None;
+            }
+            Some(DeformableSprite {
+                sprite: LimbSprite::read(c, texture, scale),
+                subdivisions: [sub[0] as usize, sub[1] as usize],
+                deformations: c
+                    .children
+                    .iter()
+                    .filter(|d| d.is("spritedeformation"))
+                    .filter_map(|d| DeformParams::read(d, errors))
+                    .collect(),
+            })
+        };
+        for c in &el.children {
+            match c.name.to_ascii_lowercase().as_str() {
+                "sprite" => {
+                    let s = LimbSprite::read(c, shared.clone(), scale);
+                    if let Some(prev) = out.sprite.replace(s) {
+                        out.first_sprite.get_or_insert(prev);
+                    }
+                }
+                "deformablesprite" => out.deformable = deformable(c, shared.clone(), errors),
+                "damagedsprite" => {
+                    let texture = own(c).unwrap_or_else(|| fallback_texture.to_owned());
+                    out.damaged = Some(LimbSprite::read(c, texture, scale));
+                }
+                "conditionalsprite" => {
+                    let child_texture = |s: &Element| {
+                        own(s).or_else(|| {
+                            (!ragdoll.texture.trim().is_empty())
+                                .then(|| ragdoll.texture.trim().to_owned())
+                        })
+                    };
+                    let mut cond = ConditionalSprite {
+                        exclusive: bool_attr(c, "exclusive", false),
+                        sprite: None,
+                        deformable: None,
+                    };
+                    for s in &c.children {
+                        let Some(texture) = child_texture(s) else {
+                            if s.is("sprite") || s.is("deformablesprite") {
+                                errors.push(format!(
+                                    "limb {}: conditional sprite without a texture",
+                                    limb.id
+                                ));
+                            }
+                            continue;
+                        };
+                        if s.is("sprite") {
+                            cond.sprite = Some(LimbSprite::read(s, texture, scale));
+                        } else if s.is("deformablesprite") {
+                            cond.deformable = deformable(s, texture, errors);
+                        }
+                    }
+                    out.conditionals.push(cond);
+                }
+                "randomcolor" => {
+                    out.random_colors = c
+                        .attr("colors")
+                        .unwrap_or("")
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(color::parse_color_or_white)
+                        .collect();
+                }
+                "tintmask" => out.tint_mask = own(c),
+                "huskmask" => out.husk_mask = own(c),
+                "lightsource" => out.lights += 1,
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// The looks of every limb of a ragdoll, by limb index, plus the
+/// character-level drawing flags.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RagdollAppearance {
+    /// Per limb (same order as [`RagdollParams::limbs`]).
+    pub limbs: Vec<LimbAppearance>,
+    /// Character `drawlast`.
+    pub draw_last: bool,
+    /// Problems found while reading.
+    pub errors: Vec<String>,
+}
+
+impl RagdollAppearance {
+    /// Reads all limbs. `character` is the merged character element,
+    /// `variant_texture` the variant file's root `texture` if any.
+    pub fn read(
+        character: &Element,
+        ragdoll: &RagdollParams,
+        variant_texture: Option<&str>,
+    ) -> Self {
+        let mut errors = Vec::new();
+        let fallback = variant_texture
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(ragdoll.texture.trim());
+        let limbs = ragdoll
+            .limbs
+            .iter()
+            .map(|l| LimbAppearance::read(l, ragdoll, fallback, &mut errors))
+            .collect();
+        Self {
+            limbs,
+            draw_last: bool_attr(character, "drawlast", false),
+            errors,
+        }
+    }
+}
+
+// ---- heads (§13) ----
+
+/// A head preset (`<Head>`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadPreset {
+    /// Tags, lowercase (legacy `id`, `gender`, `race` turned into tags).
+    pub tags: Vec<String>,
+    /// `sheetindex`: column, row.
+    pub sheet_index: [f32; 2],
+}
+
+/// Kinds of head attachments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentKind {
+    /// Hair.
+    Hair,
+    /// Beard.
+    Beard,
+    /// Moustache.
+    Moustache,
+    /// Face attachment.
+    FaceAttachment,
+    /// Husk overlay.
+    Husk,
+    /// Herpes overlay.
+    Herpes,
+    /// Anything else (lowercase name).
+    Other(String),
+}
+
+impl AttachmentKind {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hair" => Self::Hair,
+            "beard" => Self::Beard,
+            "moustache" => Self::Moustache,
+            "faceattachment" => Self::FaceAttachment,
+            "husk" => Self::Husk,
+            "herpes" => Self::Herpes,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
+/// A wearable sprite (§5.6) as head attachments use it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WearableSprite {
+    /// `texture`.
+    pub texture: String,
+    /// `sourcerect`.
+    pub source: [f32; 4],
+    /// `sheetindex`.
+    pub sheet_index: Option<[f32; 2]>,
+    /// `origin` (relative).
+    pub origin: [f32; 2],
+    /// `depth`.
+    pub depth: f32,
+    /// `scale`.
+    pub scale: f32,
+    /// `rotation`, degrees.
+    pub rotation: f32,
+    /// `color`.
+    pub color: [u8; 4],
+    /// `inheritsourcerect`.
+    pub inherit_source_rect: bool,
+    /// `inheritorigin`.
+    pub inherit_origin: bool,
+    /// `inheritlimbdepth`.
+    pub inherit_limb_depth: bool,
+    /// `inheritscale` (also read from `inherittexturescale`).
+    pub inherit_scale: bool,
+    /// `ignoretexturescale`.
+    pub ignore_texture_scale: bool,
+    /// `ignorelimbscale`.
+    pub ignore_limb_scale: bool,
+    /// `ignoreragdollscale`.
+    pub ignore_ragdoll_scale: bool,
+    /// `relativedepth`.
+    pub relative_depth: f32,
+    /// `hidelimb`.
+    pub hide_limb: bool,
+    /// `hidewearablesoftype`, lowercase.
+    pub hide_wearables_of_type: Vec<String>,
+}
+
+impl WearableSprite {
+    /// Reads a `<sprite>` of a non-item wearable (inherit defaults true).
+    pub fn read(el: &Element) -> Self {
+        let inherit_scale = el
+            .attr("inheritscale")
+            .or_else(|| el.attr("inherittexturescale"))
+            .and_then(|v| values::parse_bool(v).ok())
+            .unwrap_or(true);
+        Self {
+            texture: el.attr("texture").unwrap_or("").trim().to_owned(),
+            source: vec4_attr(el, "sourcerect").unwrap_or([0.0; 4]),
+            sheet_index: vec2_attr(el, "sheetindex"),
+            origin: vec2_attr(el, "origin").unwrap_or([0.5, 0.5]),
+            depth: f32_attr(el, "depth", 0.001).clamp(0.001, 0.999),
+            scale: f32_attr(el, "scale", 1.0),
+            rotation: f32_attr(el, "rotation", 0.0),
+            color: color_attr(el, "color", [255; 4]),
+            inherit_source_rect: bool_attr(el, "inheritsourcerect", true),
+            inherit_origin: bool_attr(el, "inheritorigin", true),
+            inherit_limb_depth: bool_attr(el, "inheritlimbdepth", true),
+            inherit_scale,
+            ignore_texture_scale: bool_attr(el, "ignoretexturescale", false),
+            ignore_limb_scale: bool_attr(el, "ignorelimbscale", false),
+            ignore_ragdoll_scale: bool_attr(el, "ignoreragdollscale", false),
+            relative_depth: f32_attr(el, "relativedepth", 0.0),
+            hide_limb: bool_attr(el, "hidelimb", false),
+            hide_wearables_of_type: el
+                .attr("hidewearablesoftype")
+                .map(|v| {
+                    values::identifier_list(v)
+                        .map(str::to_ascii_lowercase)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// A `<Wearable>` of `<HeadAttachments>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadAttachment {
+    /// `type`.
+    pub kind: AttachmentKind,
+    /// `tags`, lowercase (empty = matches every head).
+    pub tags: Vec<String>,
+    /// `commonness`.
+    pub commonness: f32,
+    /// `replacewhenwearinghat` (index into the hair list), if written.
+    pub replace_when_wearing_hat: Option<i32>,
+    /// The `<sprite>` children.
+    pub sprites: Vec<WearableSprite>,
+}
+
+/// A `(#rrggbb, weight)` colour choice.
+pub type WeightedColor = ([u8; 4], f32);
+
+/// Head data of a humanoid with character info (§13).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HeadLooks {
+    /// `<Heads>` presets.
+    pub presets: Vec<HeadPreset>,
+    /// `<Vars>`: variable name (uppercase) and its tag list (lowercase).
+    pub vars: Vec<(String, Vec<String>)>,
+    /// `<HeadAttachments>` in document order.
+    pub attachments: Vec<HeadAttachment>,
+    /// `haircolors`.
+    pub hair_colors: Vec<WeightedColor>,
+    /// `facialhaircolors`.
+    pub facial_hair_colors: Vec<WeightedColor>,
+    /// `skincolors`.
+    pub skin_colors: Vec<WeightedColor>,
+}
+
+fn tag_list(value: &str) -> Vec<String> {
+    values::identifier_list(value)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Parses `(#rrggbb, w); (#rrggbb, w)`; an empty or missing list gives the
+/// default with weight 1.
+fn weighted_colors(value: Option<&str>, default: [u8; 4]) -> Vec<WeightedColor> {
+    let list: Vec<WeightedColor> = value
+        .unwrap_or("")
+        .split(';')
+        .filter_map(|item| {
+            let item = item.trim().trim_start_matches('(').trim_end_matches(')');
+            let (c, w) = item.rsplit_once(',')?;
+            let weight = values::parse_f32(w.trim()).ok()?;
+            Some((color::parse_color_or_white(c.trim()), weight))
+        })
+        .collect();
+    if list.is_empty() {
+        vec![(default, 1.0)]
+    } else {
+        list
+    }
+}
+
+/// WhiteSmoke.
+const WHITE_SMOKE: [u8; 4] = [245, 245, 245, 255];
+/// Default skin colour (§13.3).
+pub const DEFAULT_SKIN: [u8; 4] = [255, 215, 200, 255];
+
+impl HeadLooks {
+    /// Reads the head data of a character element; `None` without presets.
+    pub fn read(character: &Element) -> Option<Self> {
+        let heads = character.child("heads")?;
+        let presets: Vec<HeadPreset> = heads
+            .children_named("head")
+            .map(|h| {
+                let mut tags = h.attr("tags").map(tag_list).unwrap_or_default();
+                if let Some(id) = h.attr("id") {
+                    tags.push(format!("head{}", id.trim()).to_ascii_lowercase());
+                }
+                for legacy in ["gender", "race"] {
+                    if let Some(v) = h.attr(legacy).filter(|v| !v.trim().is_empty()) {
+                        tags.push(v.trim().to_ascii_lowercase());
+                    }
+                }
+                HeadPreset {
+                    tags,
+                    sheet_index: vec2_attr(h, "sheetindex").unwrap_or([0.0; 2]),
+                }
+            })
+            .collect();
+        if presets.is_empty() {
+            return None;
+        }
+        let vars = character
+            .child("vars")
+            .map(|v| {
+                v.children_named("var")
+                    .map(|var| {
+                        (
+                            var.attr("var").unwrap_or("").trim().to_ascii_uppercase(),
+                            var.attr("tags").map(tag_list).unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let attachments = character
+            .child("headattachments")
+            .map(|a| {
+                a.children_named("wearable")
+                    .map(|w| HeadAttachment {
+                        kind: AttachmentKind::parse(w.attr("type").unwrap_or("")),
+                        tags: w.attr("tags").map(tag_list).unwrap_or_default(),
+                        commonness: f32_attr(w, "commonness", 1.0),
+                        replace_when_wearing_hat: w
+                            .attr("replacewhenwearinghat")
+                            .and_then(|v| values::parse_i32(v).ok()),
+                        sprites: w
+                            .children_named("sprite")
+                            .map(WearableSprite::read)
+                            .collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            presets,
+            vars,
+            attachments,
+            hair_colors: weighted_colors(character.attr("haircolors"), WHITE_SMOKE),
+            facial_hair_colors: weighted_colors(character.attr("facialhaircolors"), WHITE_SMOKE),
+            skin_colors: weighted_colors(character.attr("skincolors"), DEFAULT_SKIN),
+        })
+    }
+
+    /// The attachment list of a kind for a head (§13.3): an empty entry
+    /// first (`None`), then the attachments whose tags are a subset of the
+    /// head's tags, with their weights.
+    pub fn attachment_list(
+        &self,
+        kind: &AttachmentKind,
+        head: &HeadPreset,
+    ) -> Vec<(Option<usize>, f32)> {
+        let empty = if *kind == AttachmentKind::Hair {
+            0.1
+        } else {
+            1.0
+        };
+        std::iter::once((None, empty))
+            .chain(
+                self.attachments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.kind == *kind)
+                    .filter(|(_, a)| a.tags.iter().all(|t| head.tags.contains(t)))
+                    .map(|(i, a)| (Some(i), a.commonness)),
+            )
+            .collect()
+    }
+
+    /// Replaces each `[KEY]` (case-insensitive) in a texture path by the
+    /// preset tag that belongs to that variable's list (§13.1).
+    pub fn replace_vars(&self, path: &str, head: &HeadPreset) -> String {
+        let mut out = path.to_owned();
+        for (var, tags) in &self.vars {
+            let Some(tag) = head.tags.iter().find(|t| tags.contains(t)) else {
+                continue;
+            };
+            let key = format!("[{var}]");
+            while let Some(pos) = out.to_ascii_uppercase().find(&key) {
+                out.replace_range(pos..pos + key.len(), tag);
+            }
+        }
+        out
+    }
+
+    /// Rolls a new character's head (§13.3), in the original's draw order
+    /// on one stream.
+    pub fn roll(&self, rng: &mut impl GameRng) -> HeadChoice {
+        let preset = rng.next_below(self.presets.len() as i32).max(0) as usize;
+        let head = &self.presets[preset.min(self.presets.len() - 1)];
+        let mut pick = |kind: AttachmentKind| {
+            let list = self.attachment_list(&kind, head);
+            let weights: Vec<f32> = list.iter().map(|(_, w)| *w).collect();
+            weighted_index(rng, &weights)
+                .and_then(|i| list.get(i))
+                .and_then(|(a, _)| *a)
+        };
+        let hair = pick(AttachmentKind::Hair);
+        let beard = pick(AttachmentKind::Beard);
+        let moustache = pick(AttachmentKind::Moustache);
+        let face = pick(AttachmentKind::FaceAttachment);
+        let mut color = |list: &[WeightedColor]| {
+            let weights: Vec<f32> = list.iter().map(|(_, w)| *w).collect();
+            weighted_index(rng, &weights)
+                .and_then(|i| list.get(i))
+                .map_or([255; 4], |(c, _)| *c)
+        };
+        let hair_color = color(&self.hair_colors);
+        let facial_hair_color = color(&self.facial_hair_colors);
+        let skin_color = color(&self.skin_colors);
+        HeadChoice {
+            preset,
+            hair,
+            beard,
+            moustache,
+            face_attachment: face,
+            hair_color,
+            facial_hair_color,
+            skin_color,
+        }
+    }
+}
+
+/// A character's head (indices into [`HeadLooks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadChoice {
+    /// Index into [`HeadLooks::presets`].
+    pub preset: usize,
+    /// Hair attachment ([`HeadLooks::attachments`] index).
+    pub hair: Option<usize>,
+    /// Beard.
+    pub beard: Option<usize>,
+    /// Moustache.
+    pub moustache: Option<usize>,
+    /// Face attachment.
+    pub face_attachment: Option<usize>,
+    /// Hair colour.
+    pub hair_color: [u8; 4],
+    /// Facial hair colour.
+    pub facial_hair_color: [u8; 4],
+    /// Skin colour.
+    pub skin_color: [u8; 4],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abyssal_core::random::MtRandom;
+    use abyssal_xml::Document;
+
+    const CHARACTER: &str = r##"<Character skincolors="(#102030, 1); (#405060, 3)">
+      <Heads>
+        <Head tags="head1,male" sheetindex="0,0"/>
+        <Head id="2" gender="female" sheetindex="1,0"/>
+      </Heads>
+      <Vars><Var var="GENDER" tags="female,male"/></Vars>
+      <HeadAttachments>
+        <Wearable type="Hair" tags="male"><sprite texture="hair.png" sheetindex="2,0"/></Wearable>
+        <Wearable type="Hair" tags="female"><sprite texture="fhair.png" sheetindex="1,0"/></Wearable>
+        <Wearable type="FaceAttachment" commonness="0.5"><sprite texture="f.png"/></Wearable>
+        <Wearable type="Husk"><sprite texture="husk.png" hidewearablesoftype="Beard"/></Wearable>
+      </HeadAttachments>
+    </Character>"##;
+
+    const RAGDOLL: &str = r#"<Ragdoll texture="body_[GENDER].png" sourcerectscale="0.5">
+      <limb id="0" type="Torso" mirrorhorizontally="true" inheritlimbdepth="Head">
+        <sprite sourcerect="10,20,31,40" origin="0.25,0.5" depth="1"/>
+        <tintmask texture="mask.png"/>
+        <damagedsprite texture="dmg.png" sourcerect="0,0,8,8"/>
+      </limb>
+      <limb id="1" type="Head">
+        <deformablesprite texture="head.png" sourcerect="0,0,64,64" subdivisions="3,2">
+          <spritedeformation type="inflate" resolution="5,5" frequency="2" scale="0.2"/>
+          <spritedeformation type="custom" resolution="1,20" row0="0,0 1,1" row1="0.5,0.5 1,0"/>
+          <spritedeformation type="bezier"/>
+        </deformablesprite>
+        <randomcolor colors="255,0,0,255;0,255,0,255"/>
+      </limb>
+    </Ragdoll>"#;
+
+    #[test]
+    fn limb_sprites_and_deformations() {
+        let mut errors = Vec::new();
+        let rd = RagdollParams::read(&Document::parse(RAGDOLL).unwrap().root, &mut errors);
+        let ch = Document::parse(CHARACTER).unwrap().root;
+        let app = RagdollAppearance::read(&ch, &rd, None);
+        let torso = &app.limbs[0];
+        let s = torso.sprite.as_ref().unwrap();
+        assert_eq!(
+            s.texture, "body_[GENDER].png",
+            "the ragdoll texture applies"
+        );
+        assert_eq!(s.source, [5.0, 10.0, 15.0, 20.0], "scaled and truncated");
+        assert_eq!(s.depth, 0.999);
+        assert_eq!(torso.tint_mask.as_deref(), Some("mask.png"));
+        assert_eq!(torso.damaged.as_ref().unwrap().texture, "dmg.png");
+        assert!(torso.mirror_horizontally);
+        assert_eq!(torso.inherit_limb_depth, Some(LimbType::Head));
+        let head = &app.limbs[1];
+        let d = head.deformable.as_ref().unwrap();
+        assert_eq!(d.sprite.texture, "head.png");
+        assert_eq!(d.subdivisions, [3, 2]);
+        assert_eq!(d.deformations.len(), 2, "the unknown type is skipped");
+        assert_eq!(d.deformations[0].resolution, [5, 5]);
+        assert_eq!(d.deformations[1].resolution, [2, 15], "clamped to 2..15");
+        let DeformKind::Custom { rows, .. } = &d.deformations[1].kind else {
+            panic!("custom expected");
+        };
+        assert_eq!(rows[1], vec![[0.5, 0.5], [1.0, 0.0]]);
+        assert_eq!(head.random_colors.len(), 2);
+        assert_eq!(head.params().unwrap().texture, "head.png");
+        assert!(app.errors.iter().any(|e| e.contains("bezier")));
+        assert!(app.errors.iter().any(|e| e.contains("below 2")));
+    }
+
+    #[test]
+    fn heads_vars_lists_and_roll() {
+        let ch = Document::parse(CHARACTER).unwrap().root;
+        let looks = HeadLooks::read(&ch).unwrap();
+        assert_eq!(looks.presets[1].tags, ["head2", "female"]);
+        assert_eq!(
+            looks.replace_vars("a/Human_[gender]_heads.png", &looks.presets[0]),
+            "a/Human_male_heads.png"
+        );
+        let hairs = looks.attachment_list(&AttachmentKind::Hair, &looks.presets[0]);
+        assert_eq!(hairs, vec![(None, 0.1), (Some(0), 1.0)]);
+        let faces = looks.attachment_list(&AttachmentKind::FaceAttachment, &looks.presets[1]);
+        assert_eq!(faces, vec![(None, 1.0), (Some(2), 0.5)]);
+        assert_eq!(looks.skin_colors[1], ([0x40, 0x50, 0x60, 255], 3.0));
+        assert_eq!(looks.hair_colors, vec![(WHITE_SMOKE, 1.0)]);
+        assert_eq!(
+            looks.attachments[3].sprites[0].hide_wearables_of_type,
+            ["beard"]
+        );
+        // Same seed, same head; the draw count is fixed (1 + 4 + 3).
+        let a = looks.roll(&mut MtRandom::new(7).unwrap());
+        let b = looks.roll(&mut MtRandom::new(7).unwrap());
+        assert_eq!(a, b);
+        let mut rng = MtRandom::new(7).unwrap();
+        let _ = looks.roll(&mut rng);
+        let mut reference = MtRandom::new(7).unwrap();
+        for _ in 0..8 {
+            reference.next_double();
+        }
+        assert_eq!(rng.next_double(), reference.next_double());
+    }
+}

@@ -8,7 +8,9 @@
 
 mod attrs;
 pub mod decorative;
+pub mod inventory;
 pub mod item;
+pub mod particles;
 pub mod sprite;
 pub mod structure;
 

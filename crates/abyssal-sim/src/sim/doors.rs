@@ -4,17 +4,20 @@
 //! Doors and hatches: open state, animation, the linked gap and the door
 //! body. Rules: `docs/specs/doors.md`.
 //!
-//! Not yet (no characters, signals or damage): pushing characters out of
-//! the doorway (§9), the other-submarine check (§10), signals (§5.2),
-//! interaction (§5.3), jamming (§6.3), condition changes (§7.1, §7.3).
+//! Signals (§5.2): the inputs are handled by [`door_signal`], `state_out`
+//! is sent by the item loop after [`update_door`].
+//!
+//! Not yet: pushing characters out of the doorway (§9), the other-submarine
+//! check (§10), interaction and `activate_out` (§5.3), jamming (§6.3),
+//! condition changes (§7.1, §7.3).
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_xml::{Element, values};
-use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Query, Res, ResMut};
-use bevy_ecs::schedule::Schedule;
+use bevy_ecs::prelude::{Component, Entity, World};
 
+use super::signals::Signal;
 use super::water::GapState;
-use super::{EntityIndex, EntityOrder, GameId, Physics, TickSet};
+use super::{EntityIndex, GameId, Physics};
 use crate::entities::{EntityKind, Item, MapEntity};
 
 /// One tick in seconds (`f32` view of [`super::STEP`]).
@@ -55,6 +58,9 @@ pub struct DoorState {
     pub condition: f32,
     /// The linked gap.
     pub gap: Option<Entity>,
+    /// The character that last toggled the door (§5.4; `None` = a circuit
+    /// or nobody).
+    pub last_user: Option<Entity>,
     /// Body state last applied to the physics scene.
     body_enabled: bool,
 }
@@ -85,6 +91,7 @@ impl DoorState {
             broken: false,
             condition: item.condition,
             gap: None,
+            last_user: None,
             body_enabled: true,
         };
         if let Some(Some(saved)) = item.components.get(door.component) {
@@ -175,7 +182,7 @@ impl DoorState {
 }
 
 /// Finds each door's linked gap: the first gap in the item's links (§3.4).
-pub fn link_doors(world: &mut bevy_ecs::world::World, entities: &[(Entity, &MapEntity)]) {
+pub fn link_doors(world: &mut World, entities: &[(Entity, &MapEntity)]) {
     let links: Vec<(Entity, Option<Entity>)> = {
         let index = world.resource::<EntityIndex>();
         entities
@@ -205,50 +212,87 @@ pub fn link_doors(world: &mut bevy_ecs::world::World, entities: &[(Entity, &MapE
     }
 }
 
-/// Adds the door system to the item stage.
-pub fn add_systems(schedule: &mut Schedule) {
-    schedule.add_systems(update_doors.in_set(TickSet::Items));
-}
-
-/// §4.1 for every door in item list order.
-pub(crate) fn update_doors(
-    order: Res<EntityOrder>,
-    mut doors: Query<(&GameId, &mut DoorState)>,
-    mut gaps: Query<&mut GapState>,
-    mut physics: ResMut<Physics>,
-) {
+/// §4.1 for one door, called by the item loop in component order. Returns
+/// the open flag when `state_out` must be sent (§4.1 step 6: not while
+/// broken).
+pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
     let dt = STEP;
-    for &e in &order.items {
-        let Ok((id, mut door)) = doors.get_mut(e) else {
-            continue;
-        };
+    let id = world.get::<GameId>(e)?.0;
+    let condition = world
+        .get::<super::ItemCondition>(e)
+        .map(|c| c.ratio() * 100.0);
+    let (gap, amount, body) = {
+        let mut door = world.get_mut::<DoorState>(e)?;
+        // The item condition is authoritative (`game-loop.md` §3.4).
+        if let Some(c) = condition {
+            door.condition = c;
+        }
         // §7.1: at condition ≤ 0 only the broken update runs (nothing yet).
         if door.condition <= 0.0 {
-            continue;
+            return None;
         }
         door.cooldown_timer -= dt;
         if door.broken {
             // §7.3: repair clears the flag above 50 % (no repairs yet).
-            continue;
+            return None;
         }
         if door.open && door.is_stuck {
             // §4.2: an open welded door keeps its amount and its gap.
-            continue;
+            return Some(door.open);
         }
         let closing = door.animate(dt);
-        if let Some(g) = door.gap
-            && let Ok(mut gap) = gaps.get_mut(g)
-        {
-            gap.set_open(door.amount);
-        }
+        let mut body = None;
         if !closing {
             // §4.5: off only while fully open, unless impassable.
             let enabled = door.impassable || door.amount < 1.0;
             if enabled != door.body_enabled {
                 door.body_enabled = enabled;
-                physics.0.set_door_physics(id.0, enabled, false, enabled);
+                body = Some(enabled);
             }
         }
+        (door.gap, door.amount, body)
+    };
+    if let Some(g) = gap
+        && let Some(mut gap) = world.get_mut::<GapState>(g)
+    {
+        gap.set_open(amount);
+    }
+    if let Some(enabled) = body {
+        world
+            .resource_mut::<Physics>()
+            .0
+            .set_door_physics(id, enabled, false, enabled);
+    }
+    world.get::<DoorState>(e).map(|d| d.open)
+}
+
+/// A signal into a door's connection `name` (§5.2).
+pub(crate) fn door_signal(world: &mut World, e: Entity, name: &str, signal: &Signal) {
+    let Some(mut door) = world.get_mut::<DoorState>(e) else {
+        return;
+    };
+    // Jamming (§6.3) does not exist yet.
+    if door.is_stuck {
+        return;
+    }
+    match name {
+        "toggle" => {
+            if !signal.is_true() {
+                return;
+            }
+            if door.cooldown_timer > 0.0 && signal.sender != door.last_user {
+                // Failure (§5.4): no state change.
+                return;
+            }
+            door.cooldown_timer = door.toggle_cooldown;
+            door.last_user = signal.sender;
+            let target = !door.open;
+            door.set_state(target);
+        }
+        "set_state" => {
+            door.set_state(signal.is_true());
+        }
+        _ => {}
     }
 }
 
@@ -271,6 +315,7 @@ mod tests {
             broken: false,
             condition: 100.0,
             gap: None,
+            last_user: None,
             body_enabled: true,
         }
     }

@@ -630,6 +630,11 @@ pub struct MachineDraw {
     /// `RepairThreshold`); below it the draw is multiplied by
     /// lerp(1.5, 1, condition ratio) (`power.md` §11).
     pub repair_threshold: Option<f32>,
+    /// Draw factor of engines ((|f*| ÷ 100)^1.5), sonars (1 active, 0.1
+    /// passive) and transducers (by their sonar's mode), written by
+    /// `machines::devices` before each solve (`engine-steering.md` §3,
+    /// `sonar.md` §3, §5.1).
+    pub ratio: f32,
 }
 
 impl Device {
@@ -720,6 +725,11 @@ impl Device {
             }
             // pumps-vents-oxygen.md §5.1: made active at construction.
             Role::Consumer(ConsumerKind::OxygenGenerator) => self.active = true,
+            // engine-steering.md §2, sonar.md §2.1, §5.1: active from
+            // construction.
+            Role::Consumer(
+                ConsumerKind::Engine | ConsumerKind::Sonar | ConsumerKind::SonarTransducer,
+            ) => self.active = true,
             Role::Consumer(_) => {}
         }
     }
@@ -916,11 +926,16 @@ impl Device {
         let has_any = self.power_in.is_some() || !self.power_outs.is_empty();
         let pc = self.power_consumption;
         match &mut self.role {
-            // pumps-vents-oxygen.md §3.6: ∝ |flow %|, 0 while disabled.
+            // pumps-vents-oxygen.md §3.6: ∝ |flow %|, 0 while disabled. The
+            // rule stores its own result, so a NaN draw (§3.5) stays as the
+            // current consumption even though the classification then takes
+            // the source branch and does not store it.
             Role::Consumer(ConsumerKind::Pump) => {
                 if is_in && self.active && !self.machine.disabled {
                     let draw = pc * self.machine.flow_percentage.abs() / 100.0;
-                    draw * self.machine.repair_factor(view.condition_ratio(self.item))
+                    let draw = draw * self.machine.repair_factor(view.condition_ratio(self.item));
+                    self.curr_consumption = draw;
+                    draw
                 } else {
                     0.0
                 }
@@ -929,6 +944,28 @@ impl Device {
             Role::Consumer(ConsumerKind::OxygenGenerator) => {
                 if is_in && self.active {
                     pc * self.machine.repair_factor(view.condition_ratio(self.item))
+                } else {
+                    0.0
+                }
+            }
+            // engine-steering.md §3: ∝ (|f*| / 100)^1.5 with the repair
+            // factor.
+            Role::Consumer(ConsumerKind::Engine) => {
+                if is_in && self.active {
+                    self.machine.ratio
+                        * pc
+                        * self.machine.repair_factor(view.condition_ratio(self.item))
+                } else {
+                    0.0
+                }
+            }
+            // turrets.md §10.1: a turret never loads the grid (each shot
+            // takes energy from directly wired batteries).
+            Role::Consumer(ConsumerKind::Turret) => 0.0,
+            // sonar.md §3, §5.1: mode factor, no repair adjustment.
+            Role::Consumer(ConsumerKind::Sonar | ConsumerKind::SonarTransducer) => {
+                if is_in && self.active {
+                    pc * self.machine.ratio
                 } else {
                     0.0
                 }

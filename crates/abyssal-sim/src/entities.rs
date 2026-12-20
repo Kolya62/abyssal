@@ -72,7 +72,9 @@ pub struct Structure {
     pub prefab: usize,
     /// Instance flips.
     pub flipped: [bool; 2],
-    /// Rotation in degrees, (−180, 180].
+    /// `Rotation` attribute in degrees as written in the file. The stored
+    /// rotation of the original (radians, wrapped in f32) is
+    /// [`crate::sim::walls::rotation_from_degrees`] of this value.
     pub rotation: f32,
     /// Sprite colour.
     pub sprite_color: [u8; 4],
@@ -155,11 +157,17 @@ pub struct Item {
     pub sprite_color: [u8; 4],
     /// Condition in percent of the max condition.
     pub condition: f32,
+    /// `MaxRepairConditionMultiplier` (item attribute, ≥ 0, default 1):
+    /// part of the max condition (`signal-components.md` §25.5).
+    pub max_repair_condition_multiplier: f32,
     /// Component elements from the file, aligned with the prefab's
     /// components (`None` = prefab values).
     pub components: Vec<Option<Element>>,
     /// Container slots (each a stack of items).
     pub contained: Vec<Vec<EntityId>>,
+    /// Every container's slots after loading (`item-containers.md` §10.2);
+    /// `contained` is the first one's.
+    pub containers: Vec<Vec<Vec<EntityId>>>,
     /// The container this item is in.
     pub container: Option<EntityId>,
     /// Wire nodes (sub-local).

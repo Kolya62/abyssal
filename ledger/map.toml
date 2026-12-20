@@ -15,7 +15,7 @@ notes = "Particles, flash light, tinnitus hooks. (spec: docs/specs/attacks-and-e
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/FireSource.cs"
 status = "studying"
 source = "reference"
-notes = "Fire light (range 5 × max size, flicker (1,0.45,0.3) × U(0.8,1), +30 offset) and flame/smoke particles (clamp(w/2,10,200)/s); unsynced draws, visual only. (spec: docs/specs/fire.md §14.1, §14.2)"
+notes = "Fire light (range 5 × max size, colour (255,114,76) with alpha flicker 204..255, +30 offset; a refused fire leaks its light until unload, not reproduced) and flame/smoke particles (clamp(w/2,10,200)/s); unsynced draws, visual only. (spec: docs/specs/fire.md §14.1, §14.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Gap.cs"
@@ -235,9 +235,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/DummyFireSource.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Fake fire: max size, damage range 5, no oxygen use, no drift, no spreading; still evaporates hull water. (spec: docs/specs/fire.md §11)"
+notes = "Fake fire: max size, damage range 5, no oxygen use, no drift, no spreading; still evaporates hull water. (spec: docs/specs/fire.md §11) Abyssal: fake fires implemented (Simulation::start_fake_fire, set_local_psychosis)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Entity.cs"
@@ -257,9 +257,9 @@ notes = "Explosions create no fire sources; they run OnFire effects (dt 1) of it
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/FireSource.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Updated inside the hull update, merged after; spreading uses the unsynced generator. (spec: docs/specs/game-loop.md §3.1) Fire state (top-left local position, size, spread timer), creation at +5/−5 with size 10 and surface test, growth 20 px/s × min(O2%/10 − 1, 1), settling lerp, size limit, oxygen use 50 × w, water/tool extinguish with evaporation, merge (older survives), spreading 15 % per gap every 5 s, character burn √min(w,500)/s and item OnFire, authority-only removal, burn decals. (spec: docs/specs/fire.md §2–§10, §12)"
+notes = "Updated inside the hull update, merged after; spreading uses the unsynced generator. (spec: docs/specs/game-loop.md §3.1) Fire state (top-left local position, size, spread timer), creation at +5/−5 with size 10 and surface test, growth 20 px/s × min(O2%/10 − 1, 1), settling lerp, size limit, oxygen use 50 × w, water/tool extinguish with evaporation, merge (older survives), spreading 15 % per gap every 5 s, character burn √min(w,500)/s and item OnFire, authority-only removal, burn decals. (spec: docs/specs/fire.md §2–§10, §12) Abyssal: implemented in sim/fire.rs (fire.md §22); character/item damage are outbox hooks (FireDamageArea)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Gap.cs"
@@ -271,7 +271,7 @@ notes = "Gap loading: horizontal attribute (exact \"true\"), hull search points,
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Hull.cs"
 status = "implemented"
 source = "reference"
-notes = "Water volume clamp, surface easing, wave constants (summary only; simulation spec pending), AmbientLight attribute. (spec: docs/specs/world-rendering.md §4.6, §6.1, §6.2) Hull loading: rect/legacy x,y,width,height, water clamp, backgroundsections cells, decals, oxygen default, wet-room forcing, room name generation. (spec: docs/specs/submarine-format.md) Game loop: Per-tick hull update order: oxygen decay, fires, decals, tick-based wave step with neighbour coupling, pressure drop, water-update flag. (spec: docs/specs/game-loop.md §3.1, §7) Hull water: water/oxygen setters, pressure height, lethal pressure, surface rules, wave arrays and step, gap coupling, sleep rule, FindHullUnoptimized/FindHull lookup, status event fields, removal. (spec: docs/specs/hull-water.md §2, §3, §4.3, §12, §14) Abyssal: hull water state, setters, wave step, coupling, lethal decay and sleep implemented in abyssal-sim/src/sim/water.rs (hull-water.md §18); fires and network status not yet. Fires: real/fake lists, cap 16, fake purge without psychosis then fake and real update/merge in the hull update, status write of fire count and normalised x/top/width, read clamp 0.05..0.95, positional extinguish (no caller). (spec: docs/specs/fire.md §3.3, §4.1, §6.3, §13) GetLinkedHulls (recursive editor links) and GetConnectedHulls (gap walk with shared expansion budget) as used by pumps and oxygen generators. (spec: docs/specs/pumps-vents-oxygen.md §2.2–2.3) Abyssal: linked/connected hull walks implemented (sim/machines/hulls.rs)."
+notes = "Water volume clamp, surface easing, wave constants (summary only; simulation spec pending), AmbientLight attribute. (spec: docs/specs/world-rendering.md §4.6, §6.1, §6.2) Hull loading: rect/legacy x,y,width,height, water clamp, backgroundsections cells, decals, oxygen default, wet-room forcing, room name generation. (spec: docs/specs/submarine-format.md) Game loop: Per-tick hull update order: oxygen decay, fires, decals, tick-based wave step with neighbour coupling, pressure drop, water-update flag. (spec: docs/specs/game-loop.md §3.1, §7) Hull water: water/oxygen setters, pressure height, lethal pressure, surface rules, wave arrays and step, gap coupling, sleep rule, FindHullUnoptimized/FindHull lookup, status event fields, removal. (spec: docs/specs/hull-water.md §2, §3, §4.3, §12, §14) Abyssal: hull water state, setters, wave step, coupling, lethal decay and sleep implemented in abyssal-sim/src/sim/water.rs (hull-water.md §18); fires and network status not yet. Fires: real/fake lists, cap 16, fake purge without psychosis then fake and real update/merge in the hull update, status write of fire count and normalised x/top/width, read clamp 0.05..0.95, positional extinguish (no caller). (spec: docs/specs/fire.md §3.3, §4.1, §6.3, §13) GetLinkedHulls (recursive editor links) and GetConnectedHulls (gap walk with shared expansion budget) as used by pumps and oxygen generators. (spec: docs/specs/pumps-vents-oxygen.md §2.2–2.3) Abyssal: linked/connected hull walks implemented (sim/machines/hulls.rs). Abyssal: fire lists, cap of 16, update order and merging implemented (sim/fire.rs); refused fires create no light."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/HullEventData.cs"
@@ -475,7 +475,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineBody.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Impacts from the previous step handled first, then forces (authority only). (spec: docs/specs/game-loop.md §5.1, §5.2) Physics side: sub body fixtures (walls 50, hulls 100, doors/static items 5), fixed rotation, no sleep, ignores gravity; buoyancy, drag, out-of-bounds forces; impact handling and character entry summarised. (spec: docs/specs/physics.md §3.3, §6.2-§6.4) Abyssal: sub body fixtures, flags and placement, buoyancy and drag (optional) implemented from physics.md §3.3, §6.4; impacts, level bounds, docking not yet. Door outside fixture (interior body size, density 5, at item position, mask toggled by the door). (spec: docs/specs/doors.md §3.3, §8) Wall damage hooks: ApplyImpact ranged damage (range impact × 50, damage impact × 3), destructible level wall touch (range 500), depth damage (5–10 s, 60 s grace, 50–500, range 100), character entry needs a hole or an all-holes wall; sub body fixtures never change with damage. (spec: docs/specs/wall-damage.md §4.5, §7.3, §7.4)"
+notes = "Impacts from the previous step handled first, then forces (authority only). (spec: docs/specs/game-loop.md §5.1, §5.2) Physics side: sub body fixtures (walls 50, hulls 100, doors/static items 5), fixed rotation, no sleep, ignores gravity; buoyancy, drag, out-of-bounds forces; impact handling and character entry summarised. (spec: docs/specs/physics.md §3.3, §6.2-§6.4) Abyssal: sub body fixtures, flags and placement, buoyancy and drag (optional) implemented from physics.md §3.3, §6.4; impacts, level bounds, docking not yet. Door outside fixture (interior body size, density 5, at item position, mask toggled by the door). (spec: docs/specs/doors.md §3.3, §8) Wall damage hooks: ApplyImpact ranged damage (range impact × 50, damage impact × 3), destructible level wall touch (range 500), depth damage (5–10 s, 60 s grace, 50–500, range 100), character entry needs a hole or an all-holes wall; sub body fixtures never change with damage. (spec: docs/specs/wall-damage.md §4.5, §7.3, §7.4) Abyssal: character collision handler, limb impacts and ApplyImpact on the crew implemented (physics.md §6.7, sim/characters/sub_contact.rs); level and sub-sub impacts not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineInfo.cs"

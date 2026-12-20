@@ -24,7 +24,7 @@ mod update;
 
 use std::collections::HashMap;
 
-use bevy_ecs::prelude::{Entity, IntoScheduleConfigs, Query, Res, ResMut, Resource};
+use bevy_ecs::prelude::{Entity, IntoScheduleConfigs, Query, ResMut, Resource};
 use bevy_ecs::schedule::Schedule;
 
 pub use device::{
@@ -33,7 +33,7 @@ pub use device::{
 };
 pub use grid::Grid;
 
-use super::{Disabled, ItemCondition, TickCount, TickSet, Unsynced};
+use super::{ItemCondition, TickSet};
 use crate::EntityId;
 use grid::Grids;
 use slots::SlotList;
@@ -113,8 +113,9 @@ pub struct PowerItem {
     pub devices: Vec<usize>,
 }
 
-/// A signal a power component sends this tick (§12). The signal system does
-/// not exist yet; this is its outbox.
+/// A signal a power component sent this tick (§12). The item loop sends
+/// each one for real right after the component's update; the outbox keeps
+/// a record of the tick's power signals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalOut {
     /// Sending item.
@@ -126,7 +127,7 @@ pub struct SignalOut {
 }
 
 /// A fire a junction box started when it broke from overvoltage (§7.3
-/// step 6). The fire system does not exist yet; this is its inbox.
+/// step 6). Drained by the fire system (`sim/fire.rs`) in the spawn stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FireRequest {
     /// The broken item.
@@ -206,7 +207,8 @@ pub struct PowerNet {
     changed: SlotList<ConnId>,
     item_by_id: HashMap<EntityId, usize>,
     wire_by_id: HashMap<EntityId, WireId>,
-    /// Signals sent by power components in this tick's item update.
+    /// Signals sent by power components in this tick's item update (a
+    /// record; they are delivered by the signal system).
     pub signals: Vec<SignalOut>,
     /// Fires requested in this tick's item update.
     pub fires: Vec<FireRequest>,
@@ -358,6 +360,50 @@ impl PowerNet {
             .find(|&c| self.conns.get(c.0 as usize).is_some_and(|c| c.name == name))
     }
 
+    /// The first connection of item index `item` named `name` (§3.2 of
+    /// `signals.md`: case-sensitive, first match wins).
+    pub fn item_connection_named(&self, item: usize, name: &str) -> Option<ConnId> {
+        self.items
+            .get(item)?
+            .connections
+            .iter()
+            .copied()
+            .find(|&c| self.conns.get(c.0 as usize).is_some_and(|c| c.name == name))
+    }
+
+    /// Index of the item owning `conn`.
+    pub fn connection_owner(&self, conn: ConnId) -> Option<usize> {
+        self.conns.get(conn.0 as usize).map(|c| c.item)
+    }
+
+    /// The far ends of `conn`'s wires in wire-set order with their items,
+    /// skipping unconnected ends (`signals.md` §6).
+    pub fn far_ends(&self, conn: ConnId) -> Vec<(ConnId, usize)> {
+        let Some(c) = self.conns.get(conn.0 as usize) else {
+            return Vec::new();
+        };
+        c.wires
+            .iter()
+            .filter_map(|w| {
+                let ends = self.wires.get(w.0 as usize)?.ends;
+                let other = if ends[0] == Some(conn) {
+                    ends[1]
+                } else {
+                    ends[0]
+                }?;
+                Some((other, self.conns.get(other.0 as usize)?.item))
+            })
+            .collect()
+    }
+
+    /// True when `conn` has at least one wire ("connected to something",
+    /// `signals.md` §3.3; circuit-box links do not exist yet).
+    pub fn has_wires(&self, conn: ConnId) -> bool {
+        self.conns
+            .get(conn.0 as usize)
+            .is_some_and(|c| !c.wires.is_empty())
+    }
+
     /// Game id of the item owning `conn`.
     pub fn connection_item(&self, conn: ConnId) -> Option<EntityId> {
         let c = self.conns.get(conn.0 as usize)?;
@@ -456,36 +502,14 @@ impl PowerNet {
     }
 }
 
-/// Registers the power systems: the solve in [`TickSet::Power`] and the
-/// power components' item update in [`TickSet::Items`].
+/// Registers the power solve in [`TickSet::Power`]. The power components'
+/// part of the item update runs in the unified item loop
+/// (`sim/items.rs`).
 pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems(solve_power.in_set(TickSet::Power));
-    schedule.add_systems(update_power_items.in_set(TickSet::Items));
 }
 
 pub(crate) fn solve_power(mut net: ResMut<PowerNet>, conditions: Query<&ItemCondition>) {
     net.sync_conditions(|e| conditions.get(e).ok().map(|c| (c.value, c.max)));
     net.solve(STEP);
-}
-
-pub(crate) fn update_power_items(
-    mut net: ResMut<PowerNet>,
-    ticks: Res<TickCount>,
-    mut rng: ResMut<Unsynced>,
-    mut conditions: Query<&mut ItemCondition>,
-    disabled: Query<(), bevy_ecs::query::With<Disabled>>,
-) {
-    // Power items are kept in creation order, which is the item list
-    // order (`EntityOrder::items`) for every item they contain.
-    // The round timer has already advanced in this tick's session stage.
-    let round_time = (ticks.0 + 1) as f64 * super::clock::STEP;
-    for item in &mut net.items {
-        item.disabled = disabled.get(item.entity).is_ok();
-    }
-    let writes = net.update_items(STEP, round_time, &mut rng.0);
-    for (entity, value) in writes {
-        if let Ok(mut c) = conditions.get_mut(entity) {
-            c.set(value);
-        }
-    }
 }

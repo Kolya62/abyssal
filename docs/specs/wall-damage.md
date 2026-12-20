@@ -60,12 +60,20 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
   `S/Items/Components/ElectricalDischarger.cs` (readers of section state only)
 - `S/Networking/Primitives/Message/Message.cs`, `Libraries/Lidgren.Network/NetBuffer.Read.cs`
   (ranged float encoding)
+- `V/Networking/NetEntityEvent/ServerEntityEventManager.cs`,
+  `S/Networking/NetEntityEvent/NetEntityEvent.cs` (unique events for mid-round joiners)
+- `S/Physics/Physics.cs` (collision categories, default item mask), `S/Items/Item.cs`
+  (item body mask, item collision handler, `Use`), `S/Characters/Character.cs` (held item
+  use per update), `C/Screens/SubEditorScreen.cs` (test mode selects the game screen),
+  `S/Screens/Screen.cs`, `C/Screens/EditorScreen.cs` (editor flag) — readers and hooks
 - `L/Utils/MathUtils.cs` (`NearlyEqual`, `InverseLerp`, `WrapAngleTwoPi`,
   `PositiveModulo`, `CircleIntersectsRectangle`, `RotatePoint`, `RotatePointAroundTarget`),
   `X/MathHelper.cs` (`Clamp`, `Lerp`, `WrapAngle`, `ToRadians`, π constants),
   `X/Rectangle.cs` (`Center`, `Intersects`), `X/Point.cs` (integer division)
 - Install data: `Content/Map/StructurePrefabs.xml`, `Content/Map/Pirates/PirateStructures.xml`,
   `Content/Map/Thalamus/thalamusstructures.xml`, `Content/Map/Outposts/OutpostStructurePrefabs.xml`,
+  `Content/Items/Shipwrecks/StructurePrefabsWrecked.xml`,
+  `DLC/Home & Harbor/Content/Structures/StructurePrefabs.xml`,
   `Content/Upgrades/UpgradeModules.xml`, `Content/SkillSettings.xml`,
   `Content/Items/Tools/tools.xml`, `Content/Items/Weapons/explosives.xml`, creature
   ragdolls, and the 301 `.sub` files (measured, §3.4).
@@ -156,9 +164,12 @@ constants (impacts, depth damage, campaign, repair tools) are in §4.
   fix). Vanilla: only the four ice walls set `indestructibleinoutposts="false"`.
 - **Tutorials** (client): the tutorial sets its main submarine to god mode and makes walls
   indestructible.
-- Install survey (9 808 body walls, platforms excluded, in 301 `.sub` files): 952 are saved
-  `Indestructible="True"` (771 in outpost modules, 107 outposts, 66 tutorial outposts,
-  4 beacon stations, 3 Home & Harbor modules, 1 wreck); 54 have `DisableCollision="True"`.
+- Install survey (301 `.sub` files under `Content/` and `DLC/`, every `<Structure>` element
+  including those embedded in `<LinkedSubmarine>`, prefabs from every structure prefab
+  file): 11 407 instances of body prefabs that are not platforms, of which 93 have
+  `DisableCollision="True"`, leaving **11 314 body walls**. 1 068 are saved
+  `Indestructible="True"` (by submarine type: 886 outpost modules, 176 outposts, 4 beacon
+  stations, 1 wreck, 1 player sub). No prefab sets `indestructible="true"`.
 
 ## 3. Wall sections
 
@@ -168,9 +179,12 @@ As `map-entity-prefabs.md` §3.5, decided **once** when the structure is constru
 prefab `ishorizontal` if present; else horizontal if only `resizehorizontal`, vertical if
 only `resizevertical`; else horizontal iff body width > body height (equal → vertical).
 Body width = prefab `bodywidth × scale` if `bodywidth > 0`, else the rect width (likewise
-height). At that moment `scale` is the **prefab's** scale (the instance `Scale` attribute
-is applied later and does not re-decide the orientation; derived, see §17). Rotation and
-flips never change the orientation.
+height); both are therefore always > 0 and the last rule always decides. At that moment
+`scale` is the **prefab's** scale: the base entity constructor assigns the prefab scale
+before the orientation is decided, and the instance `Scale` attribute is applied later,
+when the saved properties are read, without re-deciding the orientation (confirmed in the
+source). The rect is the instance rect from the file. Rotation and flips never change the
+orientation.
 
 ### 3.2 Splitting into sections
 
@@ -190,9 +204,10 @@ construction and at load):
   re-splitting (§13 item 9).
 - Structures without a body (and stairs) have exactly one section equal to the rect.
 
-Install survey (body walls): 2 444 have 1 section, 2 410 have 2, 2 037 have 3, the rest
-more; the longest is a 59 072-px heavy ruin wall with 616 sections (§11). 817 walls have
-a full-length last section; the most common last-section lengths are 48, 89, 64, 32, 16.
+Install survey (11 314 body walls, §2): 7 162 horizontal, 4 152 vertical; 2 761 have
+1 section, 2 859 have 2, 2 280 have 3, the rest more; the longest is a 59 072-px
+`endruinwallheavyhorizontal` with 616 sections (§11). 983 walls have a full-length last
+section; the most common last-section lengths are 48, 89, 64, 32, 80, 16.
 
 ### 3.3 Section state
 
@@ -221,9 +236,9 @@ Derived per section (queries other systems use):
   prefab `health`, but loading then resets every serializable property to its declared
   default (100) and applies the file's attributes (`submarine-format.md` §2.4), so a
   `<Structure>` without a `MaxHealth` attribute ends up with **100**, not the prefab
-  health. Vanilla files always save it: every one of the 9 808 body walls in the install
-  has `MaxHealth`, and 3 703 of them differ from their prefab's `health` (e.g. `ff_x_wall`,
-  prefab 75, saved as 1000 in 1 437 walls). The saved value wins.
+  health. Vanilla files always save it: every one of the 11 407 body-prefab instances in
+  the install (§2) has `MaxHealth`, and 4 254 of them differ from their prefab's `health`
+  (e.g. `ff_x_wall`, prefab 75, saved as 1000 in 1 437 walls). The saved value wins.
 - Upgrades (`increasewallhealth`: `maxhealth="+20%"` per level, max level 6 in vanilla)
   change max health through the upgrade system (later spec). Adding an upgrade rebuilds the
   bodies (§7.2) but does **not** rescale existing section damage.
@@ -231,12 +246,14 @@ Derived per section (queries other systems use):
 - **Min health** (prefab `minhealth`, default 0): damage is capped at
   `maxHealth − minHealth`. A wall with min health > 0 can never reach a hole. Vanilla: only
   `icewall` / `icewall90` (`health 350`, `minhealth 200`, so damage ≤ 150, ratio ≤ 0.43).
-- Vanilla prefab `health` values (install): 200 (53 prefabs: exterior shells, bumpers, heavy
-  walls, pirate hulls), 100 (37: small shells, windows, default), 400 (sub fronts), 75
-  (interior `ff_*` / `inwall*` / `y_wallwpipes`), 55 (`leftwall`, `rightwall`, `topwall`),
-  50 (glass, thalamus walls), 5000/7000/10000/1 000 000 (ruin walls), 600/300 (weakened ruin
-  walls), 350/125 (ice walls). Saved `MaxHealth` values seen: 1000 (2 477 walls), 100, 10000,
-  5000, 75, 200, 800, 300, 400, 50, 55, 1 000 000, …
+- Vanilla prefab `health` values (install, 322 body prefabs that are not platforms):
+  100 (121 prefabs, including those without the attribute: small shells, windows, outpost
+  walls), 200 (103: exterior shells, bumpers, heavy walls, pirate hulls), 400 (28: sub
+  fronts), 50 (20: glass, thalamus walls), 5000 (16), 75 (15: interior `ff_*` / `inwall*` /
+  `y_wallwpipes`), 10000 (4), 55 (3: `leftwall`, `rightwall`, `topwall`), 1 000 000, 7000
+  (ruin walls), 600, 300 (weakened ruin walls), 350, 125 (ice walls), 2 each. Saved
+  `MaxHealth` values seen: 1000 (2 783 instances), 100 (1 928), 75 (1 365), 10000 (1 323),
+  200 (1 309), 5000 (1 309), 800, 300, 400, 50, 55, 1 000 000 (65), 7000, 600, …
 
 ### 3.5 Lookups other rules use
 
@@ -247,6 +264,11 @@ Derived per section (queries other systems use):
   `r → −r`; for a vertical wall `flippedx` maps `r → −r` and `flippedy` maps `r → −π − r`;
   finally `wrap`. So an unrotated horizontal wall flipped in X (or vertical flipped in Y)
   has body rotation **π**, and counts as rotated in every "rotation ≈ 0" test below.
+  Flips (at load or at runtime) only toggle the flip flags; they never change the stored
+  instance rotation. The physics body angle is `−bodyRotation` (§7.2), so with `B` = prefab
+  body rotation and `R` = instance rotation: unflipped or flipped on both axes the angle is
+  ≡ `−(B + R)`, flipped on exactly one axis it is ≡ `B + R` (mod π, a rectangle is
+  symmetric under π) — the whole rotation is mirrored, not only `B`.
 - **Body offset**: prefab `bodyoffset`, rotated by `−rotation` when the structure rotation
   ≠ 0 (rotation by angle `a`: `x' = cos a·x − sin a·y`, `y' = sin a·x + cos a·y`, computed in
   double, stored f32), then X negated if `flippedx`, Y negated if `flippedy`. Formulas
@@ -338,7 +360,7 @@ emitParticles = true, createProjectiles = false, distanceFalloff = true)`:
 | Destructible level wall touched | level collision with such a wall | §4.4 at the impact point, range 500, damage = the wall's damage-on-touch, no level damage |
 | Depth damage | submarine body update (`game-loop.md` §5.1), not in test mode, needs a level, after 60 s of round time, sub at cosmetic damage depth; every 5–10 s (unsynced) | per wall of the sub: `ratio = clamp((depth − wallCrushDepth)/500, 0, 1)`; skipped if `rand(0,1) > lerp(0.1, 1, ratio)`; if past crush depth: §4.4 at the wall's world position, range 100, damage `lerp(50, 500, ratio)`. Depth formulas: submarine/level spec |
 | Level trigger with an attack | trigger fires | §4.4 at the trigger point, range = attack damage range, damage = attack structure damage |
-| Repair tool (welder, plasma cutter, alien tools) | every use call that hits a structure section (not platforms, filtered by the tool's fixable/non-fixable lists) | §4.1 with `−fixAmount × degreeOfSuccess` (attacker = user), where `fixAmount` = tool `structurefixamount` × ammo multiplier × (1 + user stat) × (1 + quality modifier) (repair or damage stats chosen by the sign). Section from the picked point (local, not clamped; −1 → no effect). Then also each neighbour `section ± 1` with the same amount but **no attacker** when: the neighbour is section 0 and the target is section 1, or the neighbour is the last and the target is the second-to-last, or the neighbour's length is in (0, 28.8). Not multiplied by the tick length: vanilla welder `2.0`, plasma cutter `−0.5` per call. Talent "repaired outside leak" when the section stops leaking from outside |
+| Repair tool (welder, plasma cutter, alien tools) | every use call that hits a structure section (not platforms, filtered by the tool's fixable/non-fixable lists) | §4.1 with `−fixAmount × degreeOfSuccess` (attacker = user), where `fixAmount` = tool `structurefixamount` × ammo multiplier × (1 + user stat) × (1 + quality modifier) (repair or damage stats chosen by the sign). Section from the picked point (local, not clamped; −1 → no effect). Then also each neighbour `section ± 1` with the same amount but **no attacker** when: the neighbour is section 0 and the target is section 1, or the neighbour is the last and the target is the second-to-last, or the neighbour's length is in (0, 28.8). Not multiplied by the tick length: vanilla welder `2.0`, plasma cutter `−0.5` per call. A held tool is used once per character update, i.e. once per tick while the use input is held (no cooldown); a call is skipped when its skill roll fails (`rand(0, 0.5) > degreeOfSuccess`), the environment is wrong (air/water), or the required contained item (fuel tank) is missing. So a welder at degree of success 1 repairs 120 per second at 60 ticks/s. Talent "repaired outside leak" when the section stops leaking from outside |
 | Campaign hull repair (bought) | round start in campaign | `SetDamage(i, 0, no network event, no explosion)` for every section of every wall of player submarines that are the main sub or docked to it |
 | Lost shuttle repair (bought) | linked shuttle load in campaign | `SetDamage(i, 0, no network event, no explosion)` for its walls |
 | Respawn shuttle | respawn reset | §4.1 with −100 000 for every section (indestructible walls skipped by §4.1) |
@@ -432,10 +454,18 @@ shorter than the rect does not shift the gap (derived; reproduce).
 2. **Padding**: `X −= 10`, `Y += 10`, `W += 20`, `H += 20`.
 3. **Re-orientation by structure rotation**: let `a = wrap2π(rotation − π/4)` (rotation =
    the structure's own rotation in radians, without prefab body rotation or flips); the
-   gap is "turned" iff `a mod π < π/2` (f32). In exact maths this is rotation ∈
-   [45°, 135°) ∪ [−135°, −45°); in f32 the boundaries come out as: 45° turned,
-   135° not, −45° **turned**, −135° turned, 225° not, 315° turned. Abyssal must evaluate it
-   in f32 as written. A turned gap swaps width and height around its centre: with integer
+   gap is "turned" iff `a mod π < π/2` (f32). The stored rotation is always in (−π, π]:
+   assigning the `Rotation` attribute (degrees) converts it to radians (f32 degrees
+   widened to double, × π/180, cast to f32) and wraps it with `WrapAngle` (f32 `%` by 2π,
+   then ± 2π). Flips never change it (§3.5). `wrap2π(x)` is `((x % 2π) + 2π) % 2π` in f32;
+   π, π/2, π/4 and 2π are the f32 casts of the double constants. In exact maths "turned"
+   is rotation ∈ [45°, 135°) ∪ [−135°, −45°); in f32 the boundaries come out as follows,
+   for the **attribute value** in the file: 45° turned, 135° not, −45° **turned**,
+   −135° turned, 225° **not** (it wraps to a different f32 value than −135°), 315° turned
+   (wraps to the −45° case), 90° and −90° turned, 0° and 180° not. Abyssal must convert,
+   wrap and test in f32 exactly as described; testing an unwrapped 315° gives "not turned",
+   which is wrong. No install wall has a rotation outside (−180°, 180°]; 133 are at 45°,
+   76 at −45°, none at ±135°. A turned gap swaps width and height around its centre: with integer
    halves `w2 = W/2`, `h2 = H/2`, the new rect is
    `(X + w2 − h2, Y − h2 + w2, H, W)`.
 4. **Orientation**: horizontal gap (flow left/right, `hull-water.md` §4.2) = the wall is
@@ -555,7 +585,13 @@ Bodies live in the submarine's hidden space (`physics.md` §3.4, §6.5). A rebui
    strict (touching edges do not count). With a RepairableWall body present this is false
    for every section it covers. Without holes, sections outside the single body (prefabs
    whose body is shorter than the rect, e.g. offset shell pieces) are "no physics body"
-   and silently ignore all damage (§5 step 5; derived, §17).
+   and silently ignore all damage (§5 step 5; confirmed in the source: the skip comes right
+   after the clamp, before any event, gap or hook).
+
+An undamaged wall is one run covering every section, so its only body is built by the same
+rules: length along the wall `max(round(BW), 1)` (half to even), thickness `(int)` of the
+body size, angle `−bodyRotation` (§3.5). This is the interior body of `physics.md` §3.4;
+it is not the exact float body size.
 
 The rebuild also runs at construction, when rect/scale/rotation/flips change, when an
 upgrade is added, when a disabled wall is re-enabled for the first time, and at load if the
@@ -567,7 +603,9 @@ file had any section damage (§10.1). Rebuilding changes body creation order (`p
 - **Characters** collide only with Wall/Level categories (`physics.md` §2.3), so they pass
   through a hole; they do not collide with the RepairableWall body.
 - **Items** collide with RepairableWall by default, so a damaged wall's full-rect body
-  blocks items even over holes (derived from the filters; §17).
+  blocks items even over holes (confirmed in the source: the default item mask includes
+  RepairableWall, the body keeps the default "collide with everything" mask, and neither
+  the wall's nor the item's collision handler rejects the contact).
 - **Projectiles** (masks Character/Wall/Level/ItemBlocking) fly through holes.
 - **Submarine ray casts** that ask to ignore disabled walls skip a wall fixture when the hit
   point's section is a hole.
@@ -650,7 +688,8 @@ skipped and keep their raw loaded damage. Indestructible walls still get their g
 (§2). The outpost indestructibility rule (§2) runs after this pass.
 
 In the sub editor no breach gaps are created at load or by damage; they appear when a round
-starts (the editor's test mode: §17).
+starts. The editor's **test mode** switches to the ordinary game screen, which is not an
+editor screen, so damage during a test run creates breach gaps like a normal round.
 
 ## 11. Network
 
@@ -666,6 +705,12 @@ starts (the editor's test mode: §17).
   create and remove gaps, rebuild bodies and play breach effects locally; their
   `createNetworkEvent` has no effect.
 - Client-side damage calls (§4.1) never change damage; the server is authoritative.
+- **Clients joining mid-round**: besides the normal event list the server keeps one
+  "unique" event per entity and payload; a structure event has no payload, so there is one
+  unique event per structure that queued any event this round. A mid-round client is sent
+  those, written at send time, so it receives the **current** state of every wall that
+  changed during the round. Walls that never changed this round send nothing; the client
+  has their state from the submarine file it loaded.
 - Wire-format byte layout and event ordering: networking spec (parity tests there).
 
 ## 12. Client-only effects (hooks)
@@ -709,11 +754,15 @@ starts (the editor's test mode: §17).
    and reduce each other's flow (`hull-water.md` §4.7).
 9. Resizing, rotating or flipping a wall re-splits it into **new** section objects: damage
    is copied by index (only if the count is unchanged) but the gap references are **not**.
-   Existing breach gaps stay in the world with their old rects, keep simulating water, are
-   no longer owned by the wall (not removed on repair or with the wall), and the next
-   `SetDamage` on that section creates a second gap (derived). Besides the editor this can
-   happen when a submarine is flipped after its map-loaded pass (combat and encounter
-   mission subs, ruins, respawn shuttle) if it already had breach gaps (§17).
+   Existing breach gaps stay in the world, keep simulating water, are no longer owned by
+   the wall (not removed on repair or with the wall), and the next `SetDamage` on that
+   section creates a second gap. After an editor resize or rotation they keep their old
+   rects. A **submarine flip** mirrors them like every other entity of the sub (a gap is a
+   map entity with no flip logic of its own), so the orphan stays at the mirrored breach
+   and the second gap is created on top of it. This happens only if a submarine with
+   breach gaps is flipped after its map-loaded pass (combat and encounter mission subs,
+   ruins, respawn shuttle); no vanilla sub file carries damaged sections that would make
+   it happen at load (3 `section` children in the whole install).
 10. Repairing a hole by one step: the hole closes as soon as damage < max health (rebuild),
     the gap stays until damage < 10 %.
 11. Repair tool neighbour rule: targeting section 1 always repairs section 0 too, and
@@ -780,7 +829,7 @@ instance `rect = -352,-454,1091,96`, scale 1, `MaxHealth 200`, `flippedy`.
   section 2: target is the second-to-last). Per call each section loses 2: after 1 call
   damage 73 → not a hole (rebuild), open `lerp(0.35, 0.75, (0.9733 − 0.7)/0.3) = 0.7144`;
   after 12 calls 51 → ratio 0.68 → open `0.35 × (0.58/0.6) = 0.3383`; the gap is removed
-  when damage < 7.5 → after 34 calls (damage 7). At one call per tick (§17) that is
+  when damage < 7.5 → after 34 calls (damage 7). At one call per tick (§4.5) that is
   34/60 ≈ 0.57 s. The user gains `0.1 × 2 × 34 = 6.8` mechanical skill points for the
   target section only (neighbours have no attacker).
 
@@ -857,14 +906,20 @@ Unit tests (hand-written fixtures, `crates/abyssal-sim`):
   (no gap), "no physics body" skip, hole on/off triggers exactly one rebuild, diff hooks
   called only when `diff ≠ 0`.
 - Gap rect: §14.1, §14.2, §14.3, §14.4 numbers exactly; turned rotation 90°; the f32 band
-  table (45° turned, 135° not, −45° turned, −135° turned); diagonal at 35° and 60° body
+  table from attribute values through the rotation setter (45° turned, 135° not, −45°
+  turned, −135° turned, 225° not, 315° turned, 180° not); diagonal at 35° and 60° body
   rotation (60° → not diagonal: open interval); diagonal lower/upper half and flip Y.
-- Body rebuild: §14.1 run rects, widths, positions; RepairableWall body only with holes or
-  no runs; all-hole wall → only the RepairableWall body.
+- Body rebuild: §14.1 run rects, widths, positions; an undamaged wall's single body has the
+  rounded length and truncated thickness of §7.2 (e.g. body width 160.5 → 160, 161.5 →
+  162); a horizontal wall rotated by `R` and flipped in X has body angle ≡ `B + R`
+  (mod π); RepairableWall body only with holes or no runs; all-hole wall → only the
+  RepairableWall body.
 - Attack form: circle hits several sections with full damage; rotated wall transform;
   result is last section's amount.
 - Ranged damage: falloff factor, 3 × range broad check, no-falloff mode.
-- Repair neighbours: 2-, 3- and 5-section walls, short neighbour < 28.8.
+- Repair neighbours: 2-, 3- and 5-section walls, short neighbour < 28.8. Repair amount per
+  use call: a held welder (2.0, degree of success 1) repairs 2.0 per tick, 120 per second
+  at 60 ticks/s.
 - Save/load round trip: `section` children only for damaged/ignored sections; damage float
   text round-trips; unknown attributes kept; load → map-loaded creates gaps; editor → none.
 - Network: ratio encoding/decoding (`(uint)(255 r)`), count mismatch error.
@@ -883,39 +938,39 @@ Parity (`crates/abyssal-parity`, needs the original):
 - Save the damaged sub from the original, load in Abyssal and vice versa; compare section
   damage and the recreated gaps.
 - Multiplayer: original server damages a wall; Abyssal client reproduces gaps from the
-  8-bit values (and the reverse).
+  8-bit values (and the reverse). A client joining mid-round receives one event per
+  structure that changed this round, carrying the current state (§11).
+- Timing: weld a known wall section in the original and compare the damage drop per second
+  with §4.5 (per call, one call per tick).
 
 ## 17. Open questions / UNVERIFIED
 
-- **UNVERIFIED** repair tools apply their fix amount once per use call and the use call runs
-  once per tick while the trigger is held (welder ≈ 120 damage/s): the amount is not scaled
-  by the tick length in `FixBody`; verify by timing a weld of a known wall in game.
-- **UNVERIFIED** items are blocked by the RepairableWall body over holes (§7.3): derived from
-  collision filters; verify by throwing an item at a hole in a damaged wall.
-- **UNVERIFIED** orientation uses the prefab scale at construction (§3.1), which differs from
-  `map-entity-prefabs.md` §3.5 ("bodywidth × scale"); it matters only for prefabs with no
-  resize flags and exactly one of `bodywidth`/`bodyheight` set (e.g. `shellacap90dega`,
-  `sshella01`-like pieces) when instance scale ≠ prefab scale. Verify by placing such a
-  piece at a different scale and checking its sections (debug draw) in the original; then
-  align the two specs.
-- **UNVERIFIED** the f32 boundary outcomes of the re-orientation test at ±45°/±135° (§6.3,
-  §16 unit tests): computed with IEEE f32; 132 install walls are at 45° and 75 at −45°. Verify by
-  breaching a −45° wall and checking the gap orientation (debug draw).
-- **UNVERIFIED** "no physics body" sections on prefabs whose body is shorter than the rect
-  are undamageable (§7.2 step 5); verify by attacking the end of such a piece (e.g. a
-  `sshella04`, body 354 wide) in game.
-- **UNVERIFIED** sub editor **test mode** counts as an editor screen for the gap rule (no
-  breach gaps) or not; verify by damaging a wall in test mode.
-- **UNVERIFIED** client damage particles are almost never emitted on multiplayer clients
-  (§12); verify visually.
-- **UNVERIFIED** orphaned breach gaps after a runtime submarine flip (§13 item 9): derived;
-  happens only if the flipped sub had breach gaps from loaded damage. Verify by saving a
-  damaged sub as a mission/encounter sub and checking for duplicate gaps (debug draw).
-- **UNVERIFIED** whether structure states are sent to clients joining mid-round (initial
-  entity state): networking spec.
-- **UNVERIFIED** shipped 1.15.40.0 build identical to the reference commit for these files.
-- Depth/crush-depth formulas, explosion behaviour, upgrades, attack resolution, repair tool
-  aiming and skills, mission hooks: their own specs.
+Still open:
+
+- **UNVERIFIED** the shipped 1.15.40.0 build is identical to the reference commit for these
+  files. Verify with the parity probes of §16 (or by comparing the shipped assembly's
+  methods named in Sources, if a difference shows up).
+- Nothing in this spec has been compared with the running game yet; §16 lists the parity
+  checks. The points below were open in the first version and are now settled by reading
+  the source more closely; the parity checks still cover them.
+
+Settled from the source (kept here so readers of the first version see what changed):
+
+- Repair tools: one use call per tick while the use input is held, fix amount per call
+  (§4.5). The in-game timing is a parity check (§16), not an open question.
+- Items collide with the RepairableWall body over holes (§7.3).
+- Orientation uses the prefab scale (§3.1); `map-entity-prefabs.md` §3.5 should say so.
+- Re-orientation band: the rotation is always the wrapped f32 value; the table in §6.3 is
+  for attribute values passed through the setter (315° turned, 225° not).
+- "No physics body" sections ignore all damage (§7.2 step 5).
+- The sub editor's test mode is not an editor screen: breach gaps are created (§10.3).
+- Multiplayer clients emit damage particles only through the 10 % single-particle case
+  (§12).
+- Orphaned breach gaps after a runtime flip are mirrored with the sub (§13 item 9).
+- Mid-round joiners get the current state of every wall that changed this round (§11).
+
+Belongs to other specs: depth/crush-depth formulas, explosion behaviour, upgrades, attack
+resolution, repair tool aiming and skills, mission hooks.
 
 ## Ledger notes (to apply)
 
@@ -962,8 +1017,8 @@ Parity (`crates/abyssal-parity`, needs the original):
   docs/specs/wall-damage.md §4.5)"
 - `Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/RepairTool.cs`
   (items.toml): "Structure fixing: −fixAmount × degree of success per use call (not × dt),
-  stat/quality/ammo multipliers, neighbour rule (ends, < 28.8 px), outside-leak talent.
-  (spec: docs/specs/wall-damage.md §4.5)"
+  one call per tick while held, stat/quality/ammo multipliers, neighbour rule (ends,
+  < 28.8 px), outside-leak talent. (spec: docs/specs/wall-damage.md §4.5)"
 - `Barotrauma/BarotraumaShared/SharedSource/Items/Components/Projectile.cs` (items.toml):
   "Structure hits go through Attack.DoDamage with deltaTime 1; sub body hit only moves the
   projectile into the sub. (spec: docs/specs/wall-damage.md §4.5)"
@@ -989,6 +1044,13 @@ Parity (`crates/abyssal-parity`, needs the original):
 - `Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/DamageBeaconStationAction.cs`
   (events.toml): "Calls beacon station wall damage with its probability. (spec:
   docs/specs/wall-damage.md §4.5)"
+- `Barotrauma/BarotraumaServer/ServerSource/Networking/NetEntityEvent/ServerEntityEventManager.cs`
+  (networking.toml): "Mid-round joiners: one unique event per entity and payload, written
+  at send time; structures get their current wall state. (spec: docs/specs/wall-damage.md
+  §11)"
+- `Barotrauma/BarotraumaClient/ClientSource/Screens/SubEditorScreen.cs` (screens.toml):
+  "Test mode selects the game screen (not an editor), so wall damage creates breach gaps.
+  (spec: docs/specs/wall-damage.md §10.3)"
 - `Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/Tutorials/Tutorial.cs`
   (gamesession.toml): "Tutorial sub in god mode, walls indestructible. (spec:
   docs/specs/wall-damage.md §2)"
@@ -1022,6 +1084,18 @@ Done:
   request (range, stun, strength, attacker, projectile angle) in the `WallEvents` outbox.
 - §7.2: run bodies, RepairableWall body, "no physics body" flags; bodies rebuilt in the
   physics scene when the hole state changes, and built with holes at load (§10.1 step 4).
+- §3.5, §6.3 step 3, §7.2 for every wall: the loader keeps the `Rotation` attribute as
+  written (`Structure::rotation`, degrees) and `rotation_from_degrees` converts and wraps it
+  in f32 radians as the setter does (225° stays distinct from −135°, 315° is the −45°
+  case). Undamaged walls get their single run body from the same §7.2 code
+  (`WallGeometry::whole_body`, `loaded_bodies`): rounded length, truncated thickness,
+  angle `−bodyRotation` (a one-axis flip mirrors the whole rotation). The renderer's
+  shadow rectangle (`physics::structure_body_rect`) is that body; the submarine-body
+  fixture (§7.4) keeps the float body size with the same centre and angle
+  (`WallGeometry::submarine_fixture`). Tests: `rotation_wraps_in_radians`, the full band
+  table in `turned_band_in_f32`, `undamaged_body_rounds_length_and_truncates_thickness`,
+  `one_axis_flip_mirrors_the_whole_angle`, and the loader test
+  `structure_rotation_is_wrapped_in_radians`.
 - §9: AI target sight range per tick in `TickSet::Structures` (`|sub body velocity| / 10`).
 - §10.1, §10.3: raw loaded damage (out-of-range index → error log, skipped), then the
   map-loaded `SetDamage` pass before the end-of-load gap re-link.
@@ -1054,21 +1128,26 @@ Assumptions (flag if wrong):
   known overlapping gaps").
 - The nearby-gap reduction (§6.7 step 1) reads the other gaps' open amount as others read
   it (0 when disabled).
-- Undamaged walls keep the interior body of `physics.md` §3.11; only rebuilt walls (holes,
-  or loaded damage) use the §7.2 geometry. `DisableCollision` walls now get no interior body
-  (§2); their submarine-body fixture is unchanged.
+- `DisableCollision` walls get no interior body (§2); their submarine-body fixture is
+  unchanged.
 
-Questions:
-- The §6.3 band table says raw 315° is "turned"; evaluated in f32 as written
-  (`a mod π` = 1.5707967 ≥ π/2) it is **not** turned (225° and −45° match the table). The
-  loader wraps rotations to (−180°, 180°], so a saved 315° arrives as −45° (turned); is the
-  table entry meant for the wrapped value?
-- `physics.md` §3.11 and this spec disagree on the body angle of a rotated wall flipped on
-  exactly one axis: §3.11 negates `bodyrotation` (angle = B − R), §3.5 here maps the whole
-  rotation (angle ≡ B + R mod π). Also §7.2 rounds the run width while §3.11 uses the exact
-  body width. Which is right (does the load-time flip negate the instance rotation)?
-- The install survey in §2 counts 9 808 body walls; loading the 301 files with their linked
-  subs gives 11 314 (platforms, disabled and `DisableCollision` walls excluded). Probably the
-  linked subs; worth confirming the survey's scope.
-- `fixwalls` (−100 000 per section) cannot fully repair the 1 000 000-health ruin walls;
-  correct per §4.5 as written, noted because a full repair needs the campaign `SetDamage(0)`.
+Questions, answered from the source (spec updated in the same change):
+- 315° in the band table: the table is for the attribute value after the `Rotation`
+  setter, which always wraps (§6.3 step 3); the original never tests an unwrapped angle.
+  315° → −45° case → turned; 225° wraps to an f32 value just past −135° and is **not**
+  turned, unlike −135°. Abyssal's loader must convert and wrap exactly as §6.3 describes
+  (f32 `%`, then ± 2π) so that 225° keeps its own f32 value.
+- Body angle and size: this spec is right; `physics.md` §3.11 is wrong on both points.
+  Flips never change the instance rotation; the angle is `−bodyRotation` with the whole
+  rotation mirrored (§3.5): ≡ `B + R` (mod π) when flipped on exactly one axis. Every wall
+  body, damaged or not, is built by §7.2: length rounded half to even (min 1), thickness
+  truncated. So the undamaged interior body should use the §7.2 geometry too.
+- Survey scope: the first survey's prefab table missed the outpost, ruin and DLC prefab
+  files. With every prefab file the 301 files give 11 314 body walls (plus 93
+  `DisableCollision`), matching the install test; §2, §3.2 and §3.4 now use the full
+  numbers. Linked subs are embedded in the files and already counted.
+- `fixwalls`: correct as implemented. Each call subtracts 100 000 from every section of
+  every non-indestructible wall, clamped at 0; a section with more damage than that needs
+  several calls. The 65 install walls saved with `MaxHealth` 1 000 000 are not
+  Indestructible, so this case is reachable; a full repair of such a wall needs repeated
+  calls or the campaign `SetDamage(0)`.

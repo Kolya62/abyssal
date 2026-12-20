@@ -356,7 +356,9 @@ are considered on Stairs, Platform, Wall and Level fixtures; each hit is either 
 or clips the ray:
 - **Stairs**: ignored when in water and TargetMovement.y < 0.5. Otherwise a stand
   candidate (if closer than the best so far) when not being dragged and (collider bottom ≥
-  stair bottom + 30 px, or TargetMovement.y > 0.5). Then ignored if stairs are ignored.
+  stair bottom + 30 px, or TargetMovement.y > 0.5; stair bottom = the structure's rect
+  bottom, compared in display px; `stairsleft3`: −299 px). Then ignored if stairs are
+  ignored.
   (A third alternative, "already on stairs", is dead: Stairs was just cleared.)
 - **Platform**: a candidate when not ignoring platforms, closer, and (bottom ≥ platform
   top − 16 px, or the raw target movement y > 0). Then ignored when bottom < platform top
@@ -514,13 +516,20 @@ handler returns true. The world is locked: impacts are queued and applied in the
 tick's ragdoll update (§5 step 2). Hull fixtures are Wall rectangles on the submarine's
 world body (user data = the hull).
 
+Contacts with a submarine's world body are also judged by the **sub body's own
+handler** (`physics.md` §6.7): the character check (inside → never; cannot enter →
+always; otherwise hull probes and an adjacent gap within 200 px), the deferred entry
+into the hull's space, and the sub's own limb-impact queue (`physics.md` §6.7.5–6.7.7;
+it can queue impacts for contacts this handler vetoes). The contact exists only when
+both handlers say "collide"; the combined table is `physics.md` §6.7.1.
+
 ### 8.2 Vetoes and queueing (in order)
 
 1. The other body is a submarine body and the character is inside that sub → no contact.
 2. The other fixture is a hull fixture: the character is inside any sub → no contact.
    Ragdoll `Partial` → contact only for the collider and for limbs whose
    `canentersubmarine` is false (limbs may poke in, the collider may not). False/True fall
-   through (the sub body's own handler decides entry, `physics.md` §6.3).
+   through (the sub body's own handler decides entry, `physics.md` §6.7.2).
 3. v = the **collider's** linear velocity (even for limb contacts); outside a sub and
    hitting a submarine body: v −= sub velocity.
 4. The other body is not a structure: queue an impact unless the other fixture is a
@@ -540,6 +549,17 @@ world body (user data = the hull).
    f. else climb with contact.
    With contact → Stairs = it, continue to 8. Do not climb → Stairs = none, no contact.
    Climb without contact → no contact, Stairs unchanged.
+   "Stair bottom" and "stair top" are the structure's **current rect** edges (rect Y − H
+   and rect Y, the same frame as the collider), not the ends of the stair body, which
+   is anchored to the rect bottom and may end below the rect top (`physics.md`
+   §3.4.1). Thresholds exactly as in the original: + 10 px, − 80 px (5 × the 16 px
+   grid), converted to sim units; collider bottom per §6.4. In c the normal is the
+   manifold's **local** normal, i.e. in the reference body's frame: for a circle limb
+   or collider (polygon–circle, stair is A) it is the stair box's own frame, so "y < 0"
+   means the box's underside face, perpendicular to the slope; for polygon–polygon it
+   is the frame of whichever body owns the reference face. Example with Humpback
+   `stairsleft3` (rect (−617, 14, 254, 343)): a: collider bottom < −319 px; b: collider
+   bottom ≥ −66 px.
 8. Queue an impact; contact.
 
 Queued data: own fixture, other fixture, manifold local normal, world normal and first
@@ -979,3 +999,93 @@ character pushed by a breached door's flow, a crawler walking and swimming.
 - `S/Physics/PhysicsBody.cs` — add to notes: "water forces, move-to-target and draw smoothing for characters (spec: docs/specs/ragdoll.md §7.2, §11)"
 - `S/Characters/Character.cs` — add to notes: "body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13)"
 - `S/Characters/AICharacter.cs` — add to notes: "simple physics switching rules (spec: docs/specs/ragdoll.md §10)"
+
+## Implementation status (Abyssal)
+
+Implemented from this spec (and the sections of `physics.md`, `hull-water.md`,
+`game-loop.md`, `character-params.md` and `animation.md` §3 it points to) in
+`crates/abyssal-sim/src/sim/characters/`: `build.rs` (§2), `ragdoll.rs` (data model,
+§2.4, §2.6, §2.8, §2.9, §3.2, §4, §6.4, §9.2, §9.4–§9.6, §10, §11, §12.2, §12.4),
+`update.rs` (§5–§7, §8.3, §9.4, §12.1), `contact.rs` (§8.1, §8.2, §12.2), `control.rs`
+(§9.1, §9.3, §10, §13), `env.rs` (what the pass reads from hulls, gaps, subs and
+structures), `mod.rs` (components, spawning §12.5, systems, snapshot, `Simulation` API).
+Physics additions: `PhysicsScene::step_with` (listener), `solver_mut`, sub-body fixtures
+carry their entity id as user value, `World::set_joint_anchors`/`set_mouse_anchor`.
+
+Design: a character is an ECS entity with `GameId`, `Character` (identity plus the
+health/control state the body reads: alive, stun, incapacitated, ragdoll input, impact
+and knockback timers, impact tolerance, buoyancy multiplier) and `Ragdoll` (body handles
+and body state). Bodies live in the scene's single solver world; handles stay with the
+character. `EntityOrder::characters` is the character list = ragdoll list (creation
+order). Systems: `Characters` (§13 body steps, ragdolling decision, simple-physics
+switching), `CapturePrevious` (§11), `Animation` (controller stand-in, then the ragdoll
+pass), `Physics` (step with the §8 handler; impacts and stairs written back after it).
+Damage and severing go to an outbox (`CharacterEvent`). `SimSnapshot::characters` carries
+id, species, sub, hull, collider and per-limb transforms (current and previous, world px),
+dir/flip, severed/fade, in-water.
+
+Tests: `crates/abyssal-sim/tests/characters.rs` (18, hand-written fixtures: spawn and
+ids, rest pose, settle on a floor, joint limits, hard landing → impact damage and stun
+(§8.3 example), sinking and a floating corpse, falling through a hatch, teleports between
+hulls and spaces, cannot-enter push-out, flip twice, severing, simple physics, stun and
+recovery, crouch collider, previous transforms, frozen, simple-physics distance, gap flow
+push with one stun, water-entry wave), unit tests in `build.rs` (§16 items 1, main limb
+chain, bad ids) and `update.rs` (§7.2, §6.5, §6.3, §7.4 worked examples). Install:
+`characters_stay_together_in_humpback` in `tests/real_subs.rs` (human, crawler,
+mudraptor, hammerhead for 600 ticks: human/crawler/mudraptor stand on floors, the
+hammerhead (`canentersubmarine` False) is pushed out and sinks in open water; no NaN;
+farthest limb 192/183/185/989 px from the collider vs reset 550/780/1200/3000; total limb
+masses 10.8/23.1/24.5/197.8 kg).
+
+Not implemented (hooks for later specs): network positions (§5 step 4), the gap
+outside-collision refresh (step 8), level barriers (step 11, no level yet), client
+visuals and sounds, body smoothing and draw offsets (§11; lerped and plain placements both
+reset the previous transform), latching (§9.7), knockback (§9.8), un-severing and
+wearables (§3.4), status effects and attack cooldowns (§3.3), runtime limb add/remove and
+rebuilds (§2.1 steps 1–2, §2.10 except removing the whole character), dragging, ropes,
+items, the death timer and falling prone (animation). **The submarine body's own
+character handler (`physics.md` §6.3) is not implemented**, so characters outside a sub
+collide with its hull fixtures and cannot swim in through gaps; teleports and spawns into
+hulls work.
+
+The animation controllers (`animation.md`, its implementation status) replaced the
+temporary stand-in; they run in the first pass of `TickSet::Animation` and own the impact
+stun, the hand-over to the ragdoll and the collider re-enable.
+
+Assumptions (verify with the probe):
+1. A spawned character takes the first free id from 1 (it has no submarine when created,
+   like an item spawned without one, `submarine-format.md` §4.4).
+2. §2.7 "the main limb is not moved": a joint whose limb B is the main limb is skipped.
+3. §2.2 empty slot: limbs after the first missing id are dropped (bodies destroyed).
+4. Head and torso heights (§6.2, §7.1) come from the current grounded parameters, set by
+   the animation controller (`animation.md` implementation status, assumption 15).
+5. §7.1 "0.5 × collider max extent" = 0.5 × max(width + 2r, height + 2r).
+6. `floorY` is cached between throttled refreshes like the other floor state; §7.1 step 2
+   works on a local copy.
+7. §12.1 in → out: "room-to-room-capable" = a gap with two linked hulls; the limb margin
+   is the distance from the limb position to the gap rect; every gap of the old hull
+   counts for the limb rule (open or not).
+8. Platform top and stair top/bottom (§6.2, §8.2) are the structure rect's edges
+   (confirmed in the source; stair body geometry `physics.md` §3.4.1).
+9. §2.4 "taller" compares the box heights; one solver flag stands for both "physics
+   enabled" and "enabled" (new collider on iff not frozen and not in simple physics).
+10. §9.4: living characters re-enable every limb except severed limbs past their fade time
+   (otherwise the fade disable would be undone every tick).
+11. Dead characters count as incapacitated (input not allowed).
+12. Impacts queued in a step replace the queue of the previous step, so a skipped ragdoll
+   update (disabled, frozen) drops them.
+13. The stun affliction decays by 1/s in the character update until `character-health.md`
+   exists; max vitality = `vitality` of the first `health` element.
+14. Teleport (§12.2): "contacts disabled for this step" is done by refusing the limbs'
+   contacts in pre-solve for the next step.
+15. The distance check's obstacle ray counts every Wall-category fixture, sensors (broken
+   doors) included (literal).
+
+Derived consequence worth checking: a living character spawned in mid-air has collider
+velocity exactly 0 in its first ragdoll update and is not on the ground, so §6.5 ragdolls
+it ("probably stuck") for one tick and the stand-in hands control to the ragdoll (the
+main limb takes the collider's zero velocity).
+
+Spec questions: assumptions 2, 5, 6, 7, 8, 9 and 10 are readings of ambiguous sentences;
+the spec should state them. Also: §9.4 "every limb's physics enabled" vs severed limbs;
+§12.1 step 7 whether breach gaps count for the limb margin.

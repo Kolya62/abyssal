@@ -87,6 +87,14 @@ pub fn deg_to_rad(degrees: f32) -> f32 {
     (f64::from(degrees) * (std::f64::consts::PI / 180.0)) as f32
 }
 
+/// The stored rotation of a structure in radians from its `Rotation`
+/// attribute in degrees (§6.3 step 3): converted with [`deg_to_rad`], then
+/// wrapped to (−π, π] in f32. Wrapping in radians (not in degrees first)
+/// matters: 225° keeps its own f32 value instead of becoming −135°.
+pub fn rotation_from_degrees(degrees: f32) -> f32 {
+    wrap(deg_to_rad(degrees))
+}
+
 /// Wraps an angle to (−π, π].
 fn wrap(a: f32) -> f32 {
     if a > -PI && a <= PI {
@@ -218,7 +226,9 @@ pub struct WallBody {
 
 impl WallGeometry {
     /// Geometry of a structure instance (§3.1, §3.5). `rotation` is the
-    /// instance rotation in degrees, `scale` the instance scale.
+    /// instance `Rotation` attribute in degrees as written in the file
+    /// (converted and wrapped by [`rotation_from_degrees`]), `scale` the
+    /// instance scale.
     pub fn new(
         rect: Rect,
         prefab: &StructurePrefab,
@@ -243,7 +253,7 @@ impl WallGeometry {
             },
         };
         let body_size = [size(0, rect.w, scale), size(1, rect.h, scale)];
-        let rot = deg_to_rad(rotation);
+        let rot = rotation_from_degrees(rotation);
         let mut r = deg_to_rad(prefab.body_rotation) + rot;
         let (split_flip, other_flip) = if horizontal {
             (flipped[0], flipped[1])
@@ -613,6 +623,27 @@ impl WallGeometry {
         }
         out
     }
+
+    /// The body of the wall without holes: one run covering the whole rect
+    /// (§7.2, last paragraph), with the rounded length and truncated
+    /// thickness. The interior body of an undamaged wall and the rectangle
+    /// its shadows are cast from.
+    pub fn whole_body(&self) -> WallBody {
+        self.run_body(&self.rect, false)
+    }
+
+    /// The wall's fixture on the submarine body (§7.4, `physics.md` §3.3):
+    /// centre (structure position + scaled body offset), the exact float
+    /// body size, and the angle `−bodyRotation`.
+    pub fn submarine_fixture(&self) -> ([f32; 2], [f32; 2], f32) {
+        let pos = self.position();
+        let off = self.scaled_offset();
+        (
+            [pos[0] + off[0], pos[1] + off[1]],
+            self.body_size,
+            -self.body_rotation,
+        )
+    }
 }
 
 /// "No physics body" per section (§7.2 step 5): the section overlaps none
@@ -642,10 +673,11 @@ fn holes(damage: impl Iterator<Item = f32>, max_health: f32) -> Vec<bool> {
     damage.map(|d| d >= max_health).collect()
 }
 
-/// The bodies a loaded wall gets at construction, or `None` when the
-/// single undamaged body applies (§10.1 step 4: a rebuild only when some
-/// loaded damage is > 0).
-pub fn loaded_bodies(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> Option<Vec<WallBody>> {
+/// The bodies a loaded wall has after construction, in creation order
+/// (§7.2). The construction-time rebuild sees no damage, so an undamaged
+/// wall gets its single run body whatever its max health; only loaded
+/// damage > 0 rebuilds with holes (§10.1 step 4).
+pub fn loaded_bodies(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> Vec<WallBody> {
     let geometry = WallGeometry::new(e.rect, p, s.flipped, s.rotation, e.scale);
     let sections = geometry.split();
     let mut damage = vec![0.0f32; sections.len()];
@@ -655,10 +687,10 @@ pub fn loaded_bodies(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> Optio
         }
     }
     if !damage.iter().any(|d| *d > 0.0) {
-        return None;
+        return geometry.bodies(&sections, &[]);
     }
     let holes = holes(damage.into_iter(), s.max_health);
-    Some(geometry.bodies(&sections, &holes))
+    geometry.bodies(&sections, &holes)
 }
 
 // ---------------------------------------------------------------------------
@@ -1858,6 +1890,92 @@ mod tests {
     }
 
     #[test]
+    fn rotation_wraps_in_radians() {
+        // In range: unchanged.
+        assert_eq!(rotation_from_degrees(-45.0), deg_to_rad(-45.0));
+        assert_eq!(rotation_from_degrees(180.0), PI);
+        // Wrapped after the conversion, in f32.
+        assert_eq!(rotation_from_degrees(315.0), deg_to_rad(315.0) - TAU);
+        assert_eq!(rotation_from_degrees(225.0), deg_to_rad(225.0) - TAU);
+        assert_ne!(rotation_from_degrees(225.0), deg_to_rad(-135.0));
+        assert_eq!(rotation_from_degrees(-270.0), deg_to_rad(-270.0) + TAU);
+        let r = rotation_from_degrees(720.0 + 30.0);
+        assert!(r > -PI && r <= PI && (r - deg_to_rad(30.0)).abs() < 1e-5);
+        // The geometry keeps the wrapped value.
+        let p = prefab(r#"<w body="true" resizehorizontal="true"/>"#);
+        let g = WallGeometry::new(rect(0, 0, 96, 32), &p, [false; 2], 225.0, 1.0);
+        assert_eq!(g.rotation, rotation_from_degrees(225.0));
+    }
+
+    #[test]
+    fn undamaged_body_rounds_length_and_truncates_thickness() {
+        // §16: body width 160.5 → 160 and 161.5 → 162 (half to even),
+        // thickness 30.7 → 30.
+        let body = |w: &str| {
+            let p = prefab(&format!(
+                r#"<w body="true" resizehorizontal="true" bodywidth="{w}" bodyheight="30.7"/>"#
+            ));
+            WallGeometry::new(rect(0, 0, 160, 32), &p, [false; 2], 0.0, 1.0).whole_body()
+        };
+        assert_eq!(body("160.5").size, [160, 30]);
+        assert_eq!(body("161.5").size, [162, 30]);
+        let b = body("160.5");
+        assert!(!b.repairable);
+        assert_eq!(b.angle, 0.0);
+        assert_eq!(b.center, [80.0, -16.0]);
+        // Vertical: the length is the height, the thickness the width.
+        let p =
+            prefab(r#"<w body="true" resizevertical="true" bodywidth="20.9" bodyheight="321"/>"#);
+        let g = WallGeometry::new(rect(0, 0, 32, 161), &p, [false; 2], 0.0, 0.5);
+        assert_eq!(g.whole_body().size, [10, 160]);
+        // The undamaged run body of `bodies` is the same body.
+        let s = g.split();
+        assert_eq!(g.bodies(&s, &[]), vec![g.whole_body()]);
+    }
+
+    #[test]
+    fn one_axis_flip_mirrors_the_whole_angle() {
+        // §3.5: with prefab body rotation B and instance rotation R, the
+        // body angle is ≡ −(B + R) unflipped or flipped twice, ≡ B + R when
+        // flipped on exactly one axis (mod π).
+        let p = prefab(
+            r#"<w body="true" resizehorizontal="true" bodyheight="20" bodyrotation="-16"/>"#,
+        );
+        let angle = |flipped: [bool; 2], r: f32| {
+            WallGeometry::new(rect(0, 0, 256, 32), &p, flipped, r, 1.0)
+                .whole_body()
+                .angle
+        };
+        let same_mod_pi = |a: f32, b: f32| {
+            let d = wrap_two_pi(a - b) % PI;
+            d < 1e-5 || PI - d < 1e-5
+        };
+        for r in [-4.0, 0.0, 30.0, 90.0] {
+            let sum = deg_to_rad(-16.0 + r);
+            assert!(same_mod_pi(angle([false; 2], r), -sum), "{r}");
+            assert!(same_mod_pi(angle([true, true], r), -sum), "{r}");
+            assert!(same_mod_pi(angle([true, false], r), sum), "{r}");
+            assert!(same_mod_pi(angle([false, true], r), sum), "{r}");
+        }
+        // §14.3: flipped X, R = −4°, B = −16° → body rotation −160°, angle 160°.
+        let p = prefab(
+            r#"<w body="true" bodywidth="266" bodyheight="60" bodyoffset="0,-10" bodyrotation="-16"/>"#,
+        );
+        let g = WallGeometry::new(rect(964, 461, 256, 160), &p, [true, false], -4.0, 1.0);
+        let b = g.whole_body();
+        assert!((b.angle - deg_to_rad(160.0)).abs() < 1e-5);
+        assert_eq!(b.size, [266, 60]);
+        // Whole rect: d = 0, so the centre is the position + offset.
+        assert!((b.center[0] - (1092.0 - 0.6976)).abs() < 1e-3, "{b:?}");
+        assert!((b.center[1] - (381.0 - 9.9756)).abs() < 1e-3, "{b:?}");
+        // The submarine fixture keeps the float size with the same frame.
+        let (c, size, a) = g.submarine_fixture();
+        assert_eq!(size, [266.0, 60.0]);
+        assert_eq!(c, b.center);
+        assert_eq!(a, b.angle);
+    }
+
+    #[test]
     fn turned_band_in_f32() {
         let p = prefab(r#"<w body="true" resizehorizontal="true"/>"#);
         let turned = |deg: f32| {
@@ -1865,17 +1983,19 @@ mod tests {
             let a = wrap_two_pi(g.rotation - FRAC_PI_4);
             a % PI < FRAC_PI_2
         };
+        // §6.3 step 3: attribute values through the rotation setter.
         assert!(turned(45.0));
         assert!(!turned(135.0));
         assert!(turned(-45.0));
         assert!(turned(-135.0));
+        // 225° wraps in radians to an f32 value just past −135°: not turned.
         assert!(!turned(225.0));
-        // Raw 315° evaluates to "not turned" in f32 (a mod π = 1.5707967);
-        // the loader wraps it to −45° first, which is turned. See the
-        // implementation status in wall-damage.md.
-        assert!(!turned(315.0));
+        // 315° wraps to the −45° case.
+        assert!(turned(315.0));
         assert!(turned(90.0));
+        assert!(turned(-90.0));
         assert!(!turned(0.0));
+        assert!(!turned(180.0));
         // A turned horizontal wall gets a horizontal gap, sizes swapped.
         let g = WallGeometry::new(rect(0, 0, 96, 32), &p, [false; 2], 90.0, 1.0);
         let b = g.breach_shape(&g.split()[0]);

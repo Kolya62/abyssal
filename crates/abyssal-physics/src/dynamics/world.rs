@@ -1433,6 +1433,10 @@ impl World {
         self.joints.get(j).ok_or(PhysicsError::InvalidJoint)
     }
 
+    fn joint_mut_ref(&mut self, j: JointHandle) -> PhysicsResult<&mut Joint> {
+        self.joints.get_mut(j).ok_or(PhysicsError::InvalidJoint)
+    }
+
     fn wake_joint_bodies(&mut self, j: JointHandle) {
         let (a, b) = {
             let joint = &self.joints[j];
@@ -1557,6 +1561,41 @@ impl World {
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    /// Sets the local anchors of a revolute or weld joint (the game mirrors
+    /// them when a character turns around). The bodies are not woken, as
+    /// the original's anchor setters do not wake them either.
+    pub fn set_joint_anchors(
+        &mut self,
+        j: JointHandle,
+        anchor_a: Vec2,
+        anchor_b: Vec2,
+    ) -> PhysicsResult<()> {
+        check_finite_v(anchor_a, "anchor")?;
+        check_finite_v(anchor_b, "anchor")?;
+        match &mut self.joint_mut_ref(j)?.kind {
+            JointKind::Revolute(r) => {
+                r.local_anchor_a = anchor_a;
+                r.local_anchor_b = anchor_b;
+            }
+            JointKind::Weld(w) => {
+                w.local_anchor_a = anchor_a;
+                w.local_anchor_b = anchor_b;
+            }
+            _ => return Err(PhysicsError::WrongJointType),
+        }
+        Ok(())
+    }
+
+    /// Sets the body-local anchor of a mouse joint.
+    pub fn set_mouse_anchor(&mut self, j: JointHandle, anchor: Vec2) -> PhysicsResult<()> {
+        check_finite_v(anchor, "mouse anchor")?;
+        match &mut self.joint_mut_ref(j)?.kind {
+            JointKind::Mouse(m) => m.local_anchor = anchor,
+            _ => return Err(PhysicsError::WrongJointType),
         }
         Ok(())
     }

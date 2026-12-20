@@ -946,7 +946,7 @@ ADR 0013):
 Cross-submarine values are compared in world space (`SubFrames`); identical to the
 original's hidden-space rule within one submarine. Docking gaps (§4.5) do not exist yet.
 
-Not yet: fires, characters, pumps/vents, wall breach gaps (structure damage), re-linking
+Not yet (fires are implemented since, `fire.md` §22): characters, pumps/vents, wall breach gaps (structure damage), re-linking
 after hull/gap changes at runtime (§4.4), door-driven open amounts each tick (`doors.md` §4.3;
 doors are not simulated; open state stays as loaded), network status events (§12), the outside
 collider (§5.2 step 3, needs a level), damage depth.

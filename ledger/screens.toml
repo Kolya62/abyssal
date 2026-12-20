@@ -133,7 +133,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/SubEditorScreen.cs"
 status = "studying"
 source = "reference"
-notes = "Editor draw path, editor camera (max zoom 10, middle-mouse pan), editor ambient light. (spec: docs/specs/world-rendering.md §2.3, §3.6) Prefab/drawing side: Editor batches A-D and their entity predicates. (spec: docs/specs/map-entity-prefabs.md §5.4)"
+notes = "Editor draw path, editor camera (max zoom 10, middle-mouse pan), editor ambient light. (spec: docs/specs/world-rendering.md §2.3, §3.6) Prefab/drawing side: Editor batches A-D and their entity predicates. (spec: docs/specs/map-entity-prefabs.md §5.4) Test mode selects the game screen (not an editor), so wall damage creates breach gaps. (spec: docs/specs/wall-damage.md §10.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/TestScreen.cs"

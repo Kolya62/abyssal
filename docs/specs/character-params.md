@@ -43,6 +43,10 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
   `FishAnimController.cs`, `S/Characters/Limb.cs`, `S/Physics/PhysicsBody.cs`,
   `S/Physics/Physics.cs`, `S/Characters/Character.cs`, `S/Characters/CharacterInfo.cs`,
   `C/Characters/Limb.cs`, `S/Items/Components/Machines/Sonar.cs` (default sonar range)
+- When things load: `S/Characters/Character.cs` (constructor: params, human-variant
+  check, husk ragdoll step), `S/Characters/Health/Afflictions/AfflictionHusk.cs`
+  (non-husked species name), `S/Events/EventManager.cs`, `S/Events/MonsterEvent.cs`,
+  `C/Networking/GameClient.cs` (round-start preload), `S/Events/Missions/MonsterMission.cs`
 
 ---
 
@@ -65,9 +69,21 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 7. Each spawned character builds fresh character params from its prefab: the file
    re-read, merged with the parent's already-merged element when it is a variant. The
    **unmerged** variant document is kept as well; several rules read it on purpose (§3).
-8. Ragdoll params and animation params are taken from global caches (§4), lazily. The
-   client additionally preloads each species' default ragdoll during content loading
-   (for textures); an error there is a console error printed while loading.
+   Character params are built only at spawn (and once when a monster mission is created,
+   to read the first monster's params), never during content loading, so their errors
+   (missing `health`, §9) are spawn-time errors. Content loading itself only registers
+   the prefab (rules 2–6).
+8. Ragdoll params and animation params are taken from global caches (§4), lazily.
+   **Client preload** (textures): it is not part of content loading. It runs on the
+   client at round start (single player: when the event manager starts the round;
+   multiplayer: when the round-start message is finalised) and covers only the character
+   files the round needs: the species of the selected monster events, wreck defensive
+   agents and characters spawned by status effects of wreck items. For each such file it
+   runs the default ragdoll lookup with the file's own species and root element (§3.2,
+   §4.1). Any exception inside (including the vanilla "crash" of §4.1 step 5) is caught
+   and turned into a console error, and the preload of that file stops. Errors here are
+   round-time console errors: they never refuse a package (§9). Confirmed from the
+   source.
 
 ### 1.2 How attribute values become parameters
 
@@ -164,8 +180,14 @@ the parent and the variant have an `ai` element with children, the merged childr
 all parent children in order, then each variant child in order replaces the (k+1)-th
 merged child with the same `tag` (k = how many variant children with that tag came
 before it) or is appended when there is no such child. The parent element used is the
-parent's already-merged element, so chains accumulate. A variant of the human species
-logs an error but continues. The merged root keeps the parent's element name.
+parent's already-merged element, so chains accumulate. The merged root keeps the
+parent's element name.
+
+Human variants: when a character is **spawned** whose direct parent (`inherit` /
+`variantof`) is `human`, or whose own species is `human` while it has a variant link, an
+error is printed and the spawn continues normally. The check exists only at spawn, so it
+never refuses a package; a variant of a variant of `human` is not reported. Confirmed
+from the source.
 
 Rules that read the **unmerged** variant document: root `texture`; `ragdoll`
 `scalemultiplier`/`texturescale`/`sourcerectscale`/`impacttolerance` (§3.3); `attack`
@@ -296,6 +318,49 @@ tolerance 30 → 60; Moloch_m 1.2; Hammerhead_mNamed 1.3.
 Keyed by (species S, file key); global in the original, cleared whenever any character
 file loads or unloads. Abyssal: a registry resource rebuilt on content changes; filling it
 in parallel is allowed only with a deterministic result (AGENTS.md §4).
+
+### 4.4 Husk ragdolls (spawn time)
+
+At spawn, after the character params are built and before the animation controller is
+created, a husk species may take another species' ragdoll. Confirmed from the source.
+
+1. The step runs only when the character params have `husk` true **and** either
+   `nonhuskedspecies` is non-empty or `usehuskappendage` is true.
+2. Matching affliction: walk the husk-type affliction prefabs (`afflictions.md` §7.2) in
+   registry order, skipping those with an empty husked-species name. The candidate
+   non-husked species is `nonhuskedspecies`, else the husk's species id with that
+   affliction's husked-species name removed (`Humanhusk` − `husk` → `Human`). The first
+   affliction whose targets contain the candidate wins and fixes the non-husked species.
+3. No match → spawn-time error; the non-husked species becomes `human` (humanoid) or
+   `crawler` (others), and the species name used in step 4 is replaced by the same
+   value, so the spawn does not crash.
+4. Ragdoll: only when the caller passed no ragdoll params and the husk is **not** a
+   variant. Lookup name N = the non-husked species when `usehuskappendage` is true, else
+   the husk's species (or the replacement of step 3). The default ragdoll lookup (§3.2)
+   then runs with species N, ragdoll species N and the **husk's** root element (the
+   unmerged variant document, else the merged element): an explicit `path`/`file` in the
+   husk's `ragdolls` element is loaded with ragdoll species N; otherwise the folder of N
+   is used and the file is chosen by §4.1 step 3 with N's default name.
+5. The result is cached under (N, key), so vanilla Humanhusk gets **the same instance**
+   as ordinary humans (cache `[human][HumanDefaultRagdoll]`), not a copy. The husk's own
+   ragdoll folder is never consulted on this path. Husk appendage limbs are added when
+   the ragdoll is built (`ragdoll.md`), not to the params.
+6. When the step does not set the ragdoll (not a husk, a husk variant, or params passed
+   in), the controller later runs the default lookup with the character's own species
+   (§3.2).
+7. With `hasinfo` true and no character info given, the info is created for the
+   non-husked species.
+
+Vanilla: Humanhusk (`nonhuskedspecies` human, `usehuskappendage` true, no `Ragdolls`
+folder) → human ragdoll through step 4. Crawlerhusk (`nonhuskedspecies` crawler,
+`usehuskappendage` false) runs steps 2–3 but loads its own ragdoll. Husk, Husk_chimera,
+Husk_exosuit and Husk_prowler skip the step and use their own folders.
+
+The client preload (§1.1 rule 8) does **not** apply these rules: preloading Humanhusk
+would look in `Humanhusk/Ragdolls/`, report "invalid directory", fail to load the
+default path and (vanilla) throw, which the preload turns into a second error. No vanilla
+event preloads Humanhusk, so vanilla never shows these errors; a mod event that spawns
+Humanhusk does (round-time errors only).
 
 ---
 
@@ -613,8 +678,8 @@ a seven-segment skirt (ρ 1). Total ≈ 1119 kg. SwimSlow speed 2 with
 | Tigerthresher_hatchling | Tigerthresher | × 0.5 | yes |
 
 Crawlerhusk, Hammerheadgold, Mudraptor_unarmored and Humanhusk are separate species, not
-variants. Humanhusk has no `Ragdolls` folder; it gets the human ragdoll through the husk
-rules (`afflictions.md` §7.2; UNVERIFIED route, §11).
+variants. Humanhusk has no `Ragdolls` folder; it gets the human ragdoll (shared instance)
+at spawn through the husk rules of §4.4 (confirmed from the source).
 
 ---
 
@@ -639,21 +704,32 @@ rules (`afflictions.md` §7.2; UNVERIFIED route, §11).
 
 The original's behaviour per case; Abyssal reports every case with the error channel
 (`content-packages.md` §6). During **content loading**, any console error fails the whole
-package in the original (`content-packages.md` §6.3): that covers §1.1 failures and the
-client's ragdoll preload. Ragdoll and animation params otherwise load lazily at spawn
-time, where an error does not refuse a package: the fallback applies. Abyssal resolves
-and validates every species' default ragdoll and animation set at content load (so the
-user sees errors early), refuses the package by default for the cases the original
-refuses, and otherwise applies the original's fallback while reporting.
+package in the original (`content-packages.md` §6.3). For characters the only
+content-load errors are the §1.1 rules 2–5 failures (and generic prefab-registry errors
+such as duplicate base definitions, `content-packages.md`). Everything else in this
+spec happens later and never refuses a package: character params, the husk step (§4.4)
+and the ragdoll and animation lookups run at spawn; the client ragdoll preload runs at
+round start (§1.1 rule 8). Confirmed from the source. Abyssal resolves and validates
+every species' default ragdoll and animation set at content load (so the user sees
+errors early) but reports those findings as **non-refusing** (deferred) errors, refuses
+the package only for the content-load cases, and otherwise applies the original's
+fallback while reporting.
 
-| Case | Original |
+| Case | When (original) | Original |
+|---|---|---|
+| unreadable character file, no species name, duplicate file | content load | error, not registered (package fails) |
+| deprecated `name` | content load | warning, accepted |
+| no `health` child | spawn | error, defaults |
+| human variant (§3.1) | spawn | error, continues |
+| husk without a matching husk affliction (§4.4) | spawn | error, human/crawler ragdoll |
+| any ragdoll or animation case below | spawn, or round start for the client preload | as listed |
+
+
+| Case (spawn / preload time) | Original |
 |---|---|
-| unreadable character file, no species name, duplicate file | error, not registered (package fails at load) |
-| deprecated `name` | warning, accepted |
-| no `health` child | error, defaults |
 | bad attribute value | §1.2 |
 | ragdoll folder missing, empty, named file missing | error, default path |
-| ragdoll fails to load: vanilla | crash; Abyssal: fatal error for that species |
+| ragdoll fails to load: vanilla | crash at spawn (in the preload: caught, two errors); Abyssal: error for that species, never a crash |
 | ragdoll fails to load: mod | error, human/crawler fallback ragdoll |
 | invalid limb or collider size (no radius and not both width and height) | error, radius set to 10 px (`ragdoll.md` §2.1) |
 | limb id < 0, > 255 or ≥ limb count | exception: the character cannot be created |
@@ -689,6 +765,13 @@ Unit tests:
 8. Caches: a scaled variant gets its own instance; a root-only variant shares the
    parent's; the shared-instance scale edge case.
 9. Variant `ai` merge by `tag`.
+10. Husk step (§4.4): fixtures `Base` (own ragdoll), `Basehusk` (`husk`,
+    `nonhuskedspecies` base, `usehuskappendage` true, no ragdoll folder) and a husk
+    affliction targeting `base`: the husk resolves to the very same instance as `Base`;
+    with `usehuskappendage` false it uses its own folder; without a matching affliction
+    → error and the human/crawler ragdoll; a husk variant skips the step.
+11. Error timing (§9): a mod with a missing `health` child, a human variant and a broken
+    ragdoll file is **not** refused at content load; the errors appear at spawn.
 
 Parity (`#[ignore]`, needs `ABYSSAL_GAME_DIR`): load every vanilla character and compare
 the resolved ragdoll and animation files per species and the post-scale `limbscale` /
@@ -699,11 +782,13 @@ of a spawned human, crawler and hammerhead to confirm §7.
 
 1. Computed limb masses (§7) — confirm with a body dump in the original.
 2. Shared-instance variant-scale edge case (§3.3) — test with a two-level variant mod.
-3. Humanhusk ragdoll route — spawn it and read the original's ragdoll log line.
+3. ~~Humanhusk ragdoll route~~ — resolved from the source (§4.4). Parity check: spawn a
+   Humanhusk and read the ragdoll log line (expected: `Human/Ragdolls/HumanDefaultRagdoll.xml`).
 4. Whether blink rotation is applied physically (torque) or only to sprites — needed only
    for mods with blinking limbs; check `Limb` blink code.
-5. Whether the client preload's errors fail a mod package in practice (preload phase vs
-   the error counting window of `content-packages.md` §6.3).
+5. ~~Whether the client preload's errors fail a mod package~~ — resolved: the preload runs
+   at round start, outside content loading, so its errors never refuse a package
+   (§1.1 rule 8, §9).
 6. Joint `clockwiserotation` consumer (believed editor-only).
 
 ## Ledger notes (to apply)
@@ -715,4 +800,104 @@ of a spawned human, crawler and hammerhead to confirm §7.
 - `S/Characters/Params/Animation/HumanoidAnimations.cs` — studying, reference: "Humanoid walk/run/crouch/swim fields; crouch extra angles unconverted. (spec: docs/specs/character-params.md §5.3, §5.5)"
 - `S/Characters/Params/Animation/FishAnimations.cs` — studying, reference: "Fish walk/run/swim fields; walk only with canwalk. (spec: docs/specs/character-params.md §5.6–§5.7)"
 - `S/Characters/CharacterPrefab.cs` — add to notes: "species id from speciesname/name, variant chain root (spec: docs/specs/character-params.md §1.1, §3)"
-- `S/ContentManagement/ContentFile/CharacterFile.cs` — add to notes: "cache clearing on load/unload, override root, client ragdoll preload (spec: docs/specs/character-params.md §1.1)"
+- `S/ContentManagement/ContentFile/CharacterFile.cs` — add to notes: "cache clearing on load/unload, override root, client ragdoll preload at round start (spec: docs/specs/character-params.md §1.1)"
+- `S/Characters/Character.cs` — add to notes: "spawn-time params build, human-variant error, husk ragdoll step (spec: docs/specs/character-params.md §1.1, §3.1, §4.4)"
+
+## Implementation status (Abyssal)
+
+Implemented in `crates/abyssal-content/src/characters/` (from this spec only):
+`read.rs` (§1.2 field reading), `params.rs` (§2, §3.1 variant-only reads), `ragdoll.rs`
+(§6, §3.3 scale, §9 build checks, shape and mass rules), `animation.rs` (§5, §4.2 step 5),
+`lookup.rs` (§3.2, §3.4, §4.1–§4.3, §4.4 step 4), `husk.rs` (§4.4 steps 1–3 and the husk
+affliction input), `mod.rs` (registry, §1.1, overrides, variant merge with the `ai` rule,
+spawn ragdoll per species, `build_from_reports`). Entry points:
+`abyssal_content::characters::build_from_reports` → `CharacterPrefabs`;
+`CharacterPrefabs::build_with_husks` (fixtures; `build` = no husk afflictions).
+
+- **Done**: species identifiers, `override` roots, duplicate files and base definitions,
+  overrides by package index, variants (generic merge + `ai` by `tag`, parent's root
+  name, missing parent / cycle hide the variant), every field and default of §2 (body
+  and movement fields; AI/visual/meta attributes stay in `CharacterPrefab::element`),
+  §5, §6 (Sim fields plus `texture`, `color`, `texturescale`, `sourcerectscale`,
+  `blinkfrequency`; the other visual limb attributes stay in `LimbParams::element`),
+  degree conversion on defaults and values, the unconverted quirks (fish `footangles`,
+  crouch extra angles), `constantangle` and joint limits converted on use (NaN → 0),
+  scale clamps through the setters, Run climbing defaults, the ragdoll and animation
+  lookups with their caches keyed by (species, key), shared vs separate variant ragdoll
+  instances, unloaded animation params, the human/crawler fallback for mod ragdolls.
+  `RagdollBuilds` applies the variant scale once per instance, by whichever variant
+  builds first (§3.3 edge case). `iscontainable` default from the computed total limb
+  mass. Requests by file name (`request_animation`, `request_ragdoll`) use the same caches.
+- **Husk step (§4.4)**: `CharacterPrefab::ragdoll` is the instance a spawned character
+  gets: for a non-variant husk the step applies to (trigger of step 1), the lookup with
+  species and ragdoll species N and the husk's own element (explicit `path`/`file` loaded
+  for N, else N's folder), cached under N — vanilla Humanhusk gets Human's instance;
+  otherwise the §3.2 default lookup (Crawlerhusk, Husk, Husk_chimera, Husk_exosuit,
+  Husk_prowler, husk variants). `CharacterPrefab::non_husked` holds the species of steps
+  2–3 (also for husk variants). The affliction check needs husk afflictions, which have no
+  registry in this crate yet: it is an **input** (`HuskAffliction`: identifier,
+  `huskedspeciesname`, `targets`, registry order). `build_from_reports` reads it from
+  the reports' `Afflictions` files (`HuskAffliction::from_reports`, a minimal reader
+  following `afflictions.md` §1–§2.3: `Husk`/`AfflictionHusk` elements, `Afflictions`
+  and `Override` containers, first definition fixes the position, an override replaces it
+  in place, other duplicates ignored); replace it with the affliction registry when that
+  exists. `CharacterPrefabs::build` passes no afflictions, so every husk the step applies
+  to gets the step 3 error and replacement.
+- **Error classes** (§9): `errors` = only what the original prints while loading content
+  (refuses the package): §1.1 failures, duplicate base definitions, missing variant
+  parents / cycles. `deferred_errors` = spawn-time and round-start errors with a fallback,
+  never refusing: character value errors, missing `health`, human variants (direct parent
+  `human`, or own species `human` with a variant link), the husk step's missing
+  affliction, every ragdoll lookup/load/value error (including the vanilla "crash", for
+  which the species gets no ragdoll), ragdoll build checks (§9 limb ids, sizes, joint
+  indices, no valid main limb), all animation errors. `warnings`: deprecated `name`.
+- **Tests**: 19 unit tests with hand-written fixtures covering §10 items 1–11 (items 10
+  and 11: `husk_step_*`, `spawn_time_errors_do_not_refuse_the_package`), plus 2 in
+  `husk.rs`; `#[ignore]` install test `characters_load_without_errors`
+  (`crates/abyssal-content/tests/real_install.rs`): 86 species (73 vanilla + 13 Home &
+  Harbor), 79 ragdoll instances, 250 animation instances, zero errors of any class; checks
+  the §7 values (incl. computed total masses 10.76 / 23.10 / 24.49 / 197.8 / 1119 kg),
+  variant scales, shared/separate instances, Humanhusk sharing Human's instance
+  (`[human][humandefaultragdoll]`), Crawlerhusk's own instance with non-husked `crawler`,
+  the other husks skipping the step, and the Spineling_morbusine fallback.
+
+Assumptions (verify with the parity harness):
+1. Husk step details not fixed by §4.4: the husked-species name is removed from the
+   species id case-insensitively, every occurrence; "targets contain" compares ignoring
+   case and an empty `targets` list contains nothing; a lookup name N without a prefab
+   reports an error, tries `<N>DefaultRagdoll.xml` (empty folder) and then follows §4.1
+   step 5 for the husk (vanilla: no ragdoll; mod: human/crawler copy cached under N).
+   Errors of the husk lookup are attributed to the husk's package.
+2. `[Serialize]` enums also accept a number when it is the index of a declared name;
+   other numbers are errors.
+3. `footangles`: whitespace around ids and angles is allowed; a repeated id replaces the
+   earlier angle; an empty segment (e.g. a trailing comma) is a bad pair.
+4. Ragdoll and animation files whose root is `override` are read from its first child
+   (spec says so only for animation filtering).
+5. The mod-ragdoll fallback (§4.1 step 5) is a copy of the human/crawler default
+   instance, cached under the failing species' key.
+6. "Vanilla content" (§4.1 step 5) = the vanilla core package; DLC packages fall back
+   like mods.
+7. The deprecated `name` attribute, when non-empty, replaces `speciesname` (literal
+   reading of §1.1 rule 5).
+8. The ragdoll resolved at content load stands for both the spawn lookup and the client
+   preload (§1.1 rule 8); the preload's own route (no husk step, merged element) is not
+   modelled separately. Its errors are round-time ones, so this only affects which
+   messages a mod husk would also print at round start.
+9. Fish Crouch and `NotDefined` requests are errors returning unloaded params, like fish
+   Walk/Run with `canwalk` false.
+
+Changed after the spec update (Answers below): the provisional Humanhusk rule ("husk +
+`nonhuskedspecies` + own ragdoll folder missing → separate instance under the husk") is
+gone, replaced by §4.4 (Humanhusk now shares Human's instance: 79 instead of 80
+instances); ragdoll lookup errors moved from `errors` to `deferred_errors`; the
+human-variant check also covers a `human` species with a variant link.
+
+Answers (from the reference, spec updated):
+- Humanhusk / old assumption 1: the real route is §4.4 (spawn-time husk step, triggered by
+  `husk` + `usehuskappendage`, needs a matching husk affliction, and **shares** the
+  non-husked species' cached instance). Implemented.
+- Human variant: spawn only (§3.1, §9) — deferred, as implemented.
+- Missing `health`: spawn only (§1.1 rule 7, §9) — deferred, as implemented.
+- Preload: runs at round start, not at content load; its errors never refuse a package
+  (§1.1 rule 8, §9). Ragdoll-file errors now go to `deferred_errors`.

@@ -348,6 +348,9 @@ pub struct ItemPrefab {
     pub upgrades: Vec<Element>,
     /// Item-level conditions are not needed; kept for completeness.
     pub conditions: Vec<Condition>,
+    /// Inventory data: stack sizes, pickable slots, item containers
+    /// (`inventory.md`, `item-containers.md`).
+    pub inventory: super::inventory::InventoryDef,
 }
 
 /// Child elements of an item that are not components.
@@ -526,6 +529,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         wire: None,
         upgrades: Vec::new(),
         conditions: Vec::new(),
+        inventory: super::inventory::InventoryDef::default(),
     };
     prefab.aliases = abyssal_xml::values::string_list(str_or(el, "aliases"))
         .filter(|a| !a.is_empty())
@@ -638,6 +642,8 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         .filter(|c| c.is("isactiveconditional"))
         .flat_map(parse_conditions)
         .collect();
+    prefab.inventory =
+        super::inventory::parse_inventory(el, &prefab.identifier, &prefab.tags, &prefab.components);
     prefab
 }
 

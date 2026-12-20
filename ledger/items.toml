@@ -177,7 +177,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/ButtonTerminal.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: client sends on echo without activation check. (spec: docs/specs/signal-components.md §25.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/CircuitBox.cs"
@@ -185,41 +187,56 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/Connection.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: client part only registers signals on wires for the visual flash; no simulation. (spec: docs/specs/signals.md §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/ConnectionPanel.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: client rewiring event format. (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/ConnectionSelectorComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: client applies synced selection. (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/CustomInterface.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: client element changes and echo replay. (spec: docs/specs/signal-components.md §25.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/MemoryComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: client applies synced value. (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/MotionSensor.cs"
 status = "todo"
+notes = "Signals: client part is drawing only. (spec: docs/specs/signal-components.md §21)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/Terminal.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: local entry and echo send the signal. (spec: docs/specs/signal-components.md §25.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/WifiComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: client channel sync and chat display. (spec: docs/specs/signals.md §11.4, §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/Wire.cs"
 status = "studying"
 source = "reference"
-notes = "Draw inputs: depth from item id mod 100, hanging ends. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Default wire sprite constants, section quads, depth, hanging ends. (spec: docs/specs/map-entity-prefabs.md §4.8)"
+notes = "Draw inputs: depth from item id mod 100, hanging ends. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Default wire sprite constants, section quads, depth, hanging ends. (spec: docs/specs/map-entity-prefabs.md §4.8) Signals: wire visuals and dragging belong to the wiring interaction spec (named only). (spec: docs/specs/signals.md §4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/StatusHUD.cs"
@@ -313,7 +330,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/LightComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: on/off sync with 0.5 s debounce. (spec: docs/specs/signal-components.md §20)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Machines/Controller.cs"
@@ -383,7 +402,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/ButtonTerminal.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: button index event, activation check. (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/CircuitBox.cs"
@@ -391,31 +412,44 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/ConnectionPanel.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: rewiring network event (user id, per-connection wire ids, disconnected wires). (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/ConnectionSelectorComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: selection sync with 0.5 s debounce. (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/CustomInterface.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: element values event, button replay. (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/MemoryComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: value sync with 0.5 s debounce. (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/Terminal.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: client entry accepted, signal sent, echoed; history sync. (spec: docs/specs/signals.md §14; docs/specs/signal-components.md §25.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/WifiComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: channel and channel-memory sync (ranged ints 0…10000). (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/Wire.cs"
 status = "todo"
+notes = "Signals: wire network events belong to the wiring interaction spec (named only). (spec: docs/specs/signals.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/SwappableProsthetic.cs"
@@ -443,7 +477,7 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/CharacterInventory.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/DockingPort.cs"
@@ -478,7 +512,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/Holdable.cs"
 status = "studying"
 source = "reference"
-notes = "Attached state and attached-by-default at map load. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Attached items lose their body; spritedepthwhendropped offset. (spec: docs/specs/map-entity-prefabs.md §4.4, §5.2) Aim/hold pose selection, swing noise, disabled-by-ranged-weapon rule as used by weapons. (spec: docs/specs/handheld-weapons.md §2) Level resources: attach/deattach, map-loaded re-attach, attach target cell, pick rules; full holdable spec still todo. (spec: docs/specs/level-resources.md §8, §9.3–§9.4)"
+notes = "Attached state and attached-by-default at map load. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Attached items lose their body; spritedepthwhendropped offset. (spec: docs/specs/map-entity-prefabs.md §4.4, §5.2) Aim/hold pose selection, swing noise, disabled-by-ranged-weapon rule as used by weapons. (spec: docs/specs/handheld-weapons.md §2) Level resources: attach/deattach, map-loaded re-attach, attach target cell, pick rules; full holdable spec still todo. (spec: docs/specs/level-resources.md §8, §9.3–§9.4) Abyssal: inventory parts implemented (inventory.md §21); the rest not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/IdCard.cs"
@@ -516,7 +550,7 @@ notes = "Ranged weapon data, equip clamp, reload with skill/dual wield/talents, 
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/RepairTool.cs"
 status = "studying"
 source = "reference"
-notes = "Extinguishing along the ray at 10 % steps, 100-px box, real and fake fires; fireprobability × dt chance of a fire at 0.9 of the ray (authority). (spec: docs/specs/fire.md §3.2, §6.2) Structure fixing: −fixAmount × degree of success per use call (not × dt), stat/quality/ammo multipliers, neighbour rule (ends, < 28.8 px), outside-leak talent. (spec: docs/specs/wall-damage.md §4.5) Level resources: deattach timer increment and sensor ray filter only. (spec: docs/specs/level-resources.md §9.1–§9.2) Abyssal: wall repair neighbour rule implemented (Simulation::repair_wall_at); the tool itself not yet."
+notes = "Extinguishing along the ray at 10 % steps, 100-px box, real and fake fires; fireprobability × dt chance of a fire at 0.9 of the ray (authority). (spec: docs/specs/fire.md §3.2, §6.2) Structure fixing: −fixAmount × degree of success per use call (not × dt), one call per tick while held, stat/quality/ammo multipliers, neighbour rule (ends, < 28.8 px), outside-leak talent. (spec: docs/specs/wall-damage.md §4.5) Level resources: deattach timer increment and sensor ray filter only. (spec: docs/specs/level-resources.md §9.1–§9.2) Abyssal: wall repair neighbour rule implemented (Simulation::repair_wall_at); the tool itself not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/Sprayer.cs"
@@ -532,13 +566,13 @@ notes = "Throw states, angles, release impulse with downward reduction, flight c
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemComponent.cs"
 status = "studying"
 source = "reference"
-notes = "Component element matching (exact prefab element name, in order), attribute loading, version upgrades. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawable component interface, texture folder for component sprites. (spec: docs/specs/map-entity-prefabs.md §2.5, §4.8) Game loop: Default update applies OnActive; broken update when condition is 0. (spec: docs/specs/game-loop.md §3.3) DegreeOfSuccess (unclamped). (spec: docs/specs/turrets.md §5.1)"
+notes = "Component element matching (exact prefab element name, in order), attribute loading, version upgrades. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawable component interface, texture folder for component sprites. (spec: docs/specs/map-entity-prefabs.md §2.5, §4.8) Game loop: Default update applies OnActive; broken update when condition is 0. (spec: docs/specs/game-loop.md §3.3) DegreeOfSuccess (unclamped). (spec: docs/specs/turrets.md §5.1) Signals: generic inputs activate/use/trigger_in, toggle, set_active/set_state; IgnoreSignals; handlers run regardless of active/broken; UpdateWhenBroken; component construction errors. (spec: docs/specs/signals.md §7.1, §13; docs/specs/signal-components.md §1.2) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemContainer.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "contained attribute (slots , and stacks ;), post-load insertion, SpawnWithId spawns and their ids. (spec: docs/specs/submarine-format.md) Prefab/drawing side: hideitems, itempos, iteminterval, itemsperrow, itemrotation, contained positions. (spec: docs/specs/map-entity-prefabs.md §4.8)"
+notes = "contained attribute (slots , and stacks ;), post-load insertion, SpawnWithId spawns and their ids. (spec: docs/specs/submarine-format.md) Prefab/drawing side: hideitems, itempos, iteminterval, itemsperrow, itemrotation, contained positions. (spec: docs/specs/map-entity-prefabs.md §4.8) Abyssal: OnContaining AvailableFuel applied for reactors in machines/devices.rs. Abyssal: implemented in sim/inventory (inventory.md §21, item-containers.md §19 status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemLabel.cs"
@@ -556,7 +590,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Controller.cs"
 status = "studying"
 source = "reference"
-notes = "Periscope aim: cursor angle from the turret barrel pivot, position_out/trigger_out, deselect signal without sender. (spec: docs/specs/turrets.md §4.1)"
+notes = "Periscope aim: cursor angle from the turret barrel pivot, position_out/trigger_out, deselect signal without sender. (spec: docs/specs/turrets.md §4.1) Signals: signal outputs: toggle switch continuous signal_out/trigger_out, momentary press/use/select, position_out. (spec: docs/specs/signal-components.md §25.4) Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Deconstructor.cs"
@@ -564,9 +598,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Engine.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Legacy rule: subs older than 1.15 keep rotation cosmetic. (spec: docs/specs/submarine-format.md)"
+notes = "Legacy rule: subs older than 1.15 keep rotation cosmetic. (spec: docs/specs/submarine-format.md) Abyssal: implemented in sim/machines (docs/specs/engine-steering.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Fabricator.cs"
@@ -598,9 +632,9 @@ notes = "Pump: flow % setter (clamp, round to even), target level over linked hu
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Reactor.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Power output side only: output range from turbine output, temperature and tolerance. Temperature/meltdown model later. (spec: docs/specs/power.md §10) Abyssal: power range implemented from saved inputs (power.md §16); optimal ranges and the reactor model not yet. Overheating fire timer and firedelay (default 30) creating a fire at the reactor. (spec: docs/specs/fire.md §3.2; reactor spec later)"
+notes = "Power output side only: output range from turbine output, temperature and tolerance. Temperature/meltdown model later. (spec: docs/specs/power.md §10) Abyssal: power range implemented from saved inputs (power.md §16); optimal ranges and the reactor model not yet. Overheating fire timer and firedelay (default 30) creating a fire at the reactor. (spec: docs/specs/fire.md §3.2; reactor spec later) Abyssal: implemented in sim/machines (docs/specs/reactor.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/ReactorBase.cs"
@@ -610,15 +644,15 @@ notes = "Power output side only: -1 consumption on outputs, multi-reactor load s
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Sonar.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/SonarTransducer.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Steering.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Vent.cs"
@@ -653,7 +687,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/Powe
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/power/update.rs"
 source = "reference"
-notes = "Junction boxes: consumption + extra load, extra load decay, overvoltage damage and fire (unsynced draws), broken handling, signal readings with hysteresis, dirty flags. (spec: docs/specs/power.md §7, §12) Abyssal: consumption + extra load, extra-load decay, overvoltage damage with unsynced draws, fire request outbox, broken/repair flagging, hysteresis signals implemented (power.md §16); signal pass-through cache approximated (power.md §16 Q6). Overvoltage fire creation point and size. (spec: docs/specs/fire.md §3.2)"
+notes = "Junction boxes: consumption + extra load, extra load decay, overvoltage damage and fire (unsynced draws), broken handling, signal readings with hysteresis, dirty flags. (spec: docs/specs/power.md §7, §12) Abyssal: consumption + extra load, extra-load decay, overvoltage damage with unsynced draws, fire request outbox, broken/repair flagging, hysteresis signals implemented (power.md §16); signal pass-through cache approximated (power.md §16 Q6). Overvoltage fire creation point and size. (spec: docs/specs/fire.md §3.2) Abyssal: overvoltage fire requests are consumed by sim/fire.rs (started at the item, size 10). Signals: junction-box pass-through over signal* connections: reachability cache (refreshed at update start), skip own item and source, no step increment, effects with delta time 1. (spec: docs/specs/signals.md §9) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/Powered.cs"
@@ -680,7 +714,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Repairable.cs"
 status = "studying"
 source = "reference"
-notes = "Power hooks only: consumption x lerp(1.5,1) below repair threshold, tinkering powers devices. (spec: docs/specs/power.md §11)"
+notes = "Power hooks only: consumption x lerp(1.5,1) below repair threshold, tinkering powers devices. (spec: docs/specs/power.md §11) RepairThreshold default 80, legacy showrepairuithreshold/airepairthreshold, strict compare on condition % relative to default max condition. (spec: docs/specs/pumps-vents-oxygen.md §3.6) Abyssal: threshold read in sim/power/build.rs; MaxRepairConditionMultiplier not modelled. Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Rope.cs"
@@ -696,31 +730,45 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/AdderComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: operation. (spec: docs/specs/signal-components.md §4) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ArithmeticComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: two-input timing, float parse, NaN/∞ suppressed, clamp max then min, float text. (spec: docs/specs/signal-components.md §1.2, §4) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/BooleanOperatorComponent/AndComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: n-of-2 rule. (spec: docs/specs/signal-components.md §2) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/BooleanOperatorComponent/BooleanOperatorComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: gate timing, \"0\" ignored, outputs, deactivation. (spec: docs/specs/signal-components.md §1.2, §2) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/BooleanOperatorComponent/OrComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: n-of-2 rule. (spec: docs/specs/signal-components.md §2) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/BooleanOperatorComponent/XorComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: n-of-2 rule. (spec: docs/specs/signal-components.md §2) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ButtonTerminal.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: button signals, activating items, state_out. (spec: docs/specs/signal-components.md §25.2) Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/CircuitBox.cs"
@@ -728,150 +776,208 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ColorComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: RGB float text, HSV to byte values. (spec: docs/specs/signal-components.md §17) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ConcatComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: separator, max length 256. (spec: docs/specs/signal-components.md §15) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/Connection.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "link w/i elements, max wires, wire connection after load. (spec: docs/specs/submarine-format.md) Game loop: Signals delivered synchronously to all receiver components; connection OnUse effects; flags power connections as changed. (spec: docs/specs/game-loop.md §6.2, §6.3) Electricity: power flag by name (case-sensitive) or ispower, priority, grid ref, recipients order, connect/disconnect grid bookkeeping. (spec: docs/specs/power.md §2.1, §3.5) Abyssal: power flag, max wires, priority, grid reference, recipients with wire-set slot order implemented in abyssal-sim/src/sim/power/ (power.md §16)."
+notes = "link w/i elements, max wires, wire connection after load. (spec: docs/specs/submarine-format.md) Game loop: Signals delivered synchronously to all receiver components; connection OnUse effects; flags power connections as changed. (spec: docs/specs/game-loop.md §6.2, §6.3) Electricity: power flag by name (case-sensitive) or ispower, priority, grid ref, recipients order, connect/disconnect grid bookkeeping. (spec: docs/specs/power.md §2.1, §3.5) Abyssal: power flag, max wires, priority, grid reference, recipients with wire-set slot order implemented in abyssal-sim/src/sim/power/ (power.md §16). Signals: definition attributes, wire walk order and skip rules (same item, last trail entry), delivery to all components, receiver-side OnUse effects (not on \"0\", yes on empty), deferred wire removal, link save sorted by id. (spec: docs/specs/signals.md §3, §6, §7, §12.1) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ConnectionPanel.cs"
 status = "studying"
 source = "reference"
-notes = "Connections matched by index, disconnectedwires. (spec: docs/specs/submarine-format.md) Electricity: removal clears grids and drops the connections from the changed set. (spec: docs/specs/power.md §3.5) Abyssal: connections and saved links matched by index loaded into ConnectionRecord (submarine.rs); removal not yet (power.md §16)."
+notes = "Connections matched by index, disconnectedwires. (spec: docs/specs/submarine-format.md) Electricity: removal clears grids and drops the connections from the changed set. (spec: docs/specs/power.md §3.5) Abyssal: connections and saved links matched by index loaded into ConnectionRecord (submarine.rs); removal not yet (power.md §16). Signals: panel connection list (max 256), load by index, disconnectedwires, Locked, removal detaches wires. (spec: docs/specs/signals.md §3.1, §8.3, §12.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ConnectionSelectorComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: selection clamp, wrap, skip empty. (spec: docs/specs/signal-components.md §18) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/CustomInterface.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: elements, Labels/Signals/ElementStates, button and continuous sends, tick box \"True\"/\"False\" text, enable inputs. (spec: docs/specs/signal-components.md §25.3) Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/DelayComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: tick queue (D = trunc(delay/step)), merge of repeated signals, capacity 2·max(D,1), reset flags, set_delay any-style parse. (spec: docs/specs/signal-components.md §12) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/DemultiplexerComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: forward to selected output, selected_output_out. (spec: docs/specs/signal-components.md §18) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/DivideComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: divisor nearly 0 → no output. (spec: docs/specs/signal-components.md §4) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/EqualsComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: string compare, fixed values, one fresh input suffices. (spec: docs/specs/signal-components.md §9) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ExponentiationComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: double pow rounded to float, failed exponent parse → 0. (spec: docs/specs/signal-components.md §6) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/FunctionComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: round half to even, -0 fixes, factorial up to 20, sqrt of negative ignored. (spec: docs/specs/signal-components.md §7) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/GreaterComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: numeric compare, numeric-only fixed values, no sender. (spec: docs/specs/signal-components.md §10) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/LightComponent.cs"
 status = "studying"
 source = "reference"
-notes = "Saved light properties (Range, IsOn, LightColor always instance values). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Light attributes and resting brightness. (spec: docs/specs/map-entity-prefabs.md §4.8)"
+notes = "Saved light properties (Range, IsOn, LightColor always instance values). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Light attributes and resting brightness. (spec: docs/specs/map-entity-prefabs.md §4.8) Signals: toggle with IgnoreContinuousToggle 0.1 s, set_state, set_color. (spec: docs/specs/signal-components.md §20)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/MemoryComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: value every tick (even empty), writeable only for exactly \"1\" on lock_state/signal_store. (spec: docs/specs/signal-components.md §11) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ModuloComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: truncated remainder, modulus nearly 0 → 1. (spec: docs/specs/signal-components.md §5) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/MotionSensor.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: targets, ranges, unsynced initial timer, detection order, step count 1. (spec: docs/specs/signal-components.md §21) Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/MultiplexerComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: forward selected input, selected_input_out. (spec: docs/specs/signal-components.md §18) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/MultiplyComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: operation. (spec: docs/specs/signal-components.md §4) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/NotComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: inversion forwarded immediately, continuous output. (spec: docs/specs/signal-components.md §3) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/OscillatorComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: pulse/sawtooth/square/sine (double text)/triangle, frequency 0…240, shared phase. (spec: docs/specs/signal-components.md §13) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/OxygenDetector.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: truncated percentage, low_oxygen at ≤ 35, nothing outside hulls. (spec: docs/specs/signal-components.md §23) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/RegExFindComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: .NET dialect, capture group by name, TIMEOUT/ERROR outputs, 1 ms slow-match rule; engine choice open. (spec: docs/specs/signal-components.md §16) Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/RelayComponent.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/power/device.rs"
 source = "reference"
-notes = "Relay as two-grid power device: buffer draw curve, smoothing, output from previous voltage, symmetric buffer update, overvoltage clamp, short circuit, instant overvoltage break. (spec: docs/specs/power.md §8) Abyssal: power side (draw curve, smoothing, range/output, pending buffer update, overvoltage clamp, short circuit, instant overvoltage break) and state/power/load signals, toggle/set_state/signal forwarding implemented (power.md §16)."
+notes = "Relay as two-grid power device: buffer draw curve, smoothing, output from previous voltage, symmetric buffer update, overvoltage clamp, short circuit, instant overvoltage break. (spec: docs/specs/power.md §8) Abyssal: power side (draw curve, smoothing, range/output, pending buffer update, overvoltage clamp, short circuit, instant overvoltage break) and state/power/load signals, toggle/set_state/signal forwarding implemented (power.md §16). Signals: signal side: pair forwarding when on, toggle/set_state, clients ignore state signals. (spec: docs/specs/signal-components.md §19) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/Signal.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: signal record fields and defaults, equality (creation time only in structural equality). (spec: docs/specs/signals.md §2) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/SignalCheckComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: compare and forward, asymmetric set inputs. (spec: docs/specs/signal-components.md §14) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/SmokeDetector.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: 1 s fire check, range max(2·damage range, 500). (spec: docs/specs/signal-components.md §24) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/StringComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: two-input string timing. (spec: docs/specs/signal-components.md §15) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/SubtractComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: operation. (spec: docs/specs/signal-components.md §4) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/Terminal.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: inputs, history (60) save attributes, welcome message. (spec: docs/specs/signal-components.md §25.1) Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/TrigonometricFunctionComponent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: degree conversion, tan/asin/acos pass-through quirks, atan2 with 0.1 s input timeout. (spec: docs/specs/signal-components.md §8) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/WaterDetector.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Signals: 1 s state switch delay, water_% pixel rule, high_pressure. (spec: docs/specs/signal-components.md §22) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/WifiComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: global list order, receive conditions (channel, receiver-side team flag, jam, connected output, sender range, required items), strength with receiver range, steps +1, trail loop check, chat lines, channel memory save. (spec: docs/specs/signals.md §11) Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/Wire.cs"
 status = "studying"
 source = "reference"
-notes = "nodes attribute (sub-local floats), sections. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Width, UseSpriteDepth, nodes. (spec: docs/specs/map-entity-prefabs.md §4.8) Electricity: wire connect/disconnect flags both ends as changed. (spec: docs/specs/power.md §3.5) Abyssal: wire ends, load-time connection and runtime connect/disconnect with immediate grid bookkeeping implemented in abyssal-sim/src/sim/power/grid.rs (power.md §16)."
+notes = "nodes attribute (sub-local floats), sections. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Width, UseSpriteDepth, nodes. (spec: docs/specs/map-entity-prefabs.md §4.8) Electricity: wire connect/disconnect flags both ends as changed. (spec: docs/specs/power.md §3.5) Abyssal: wire ends, load-time connection and runtime connect/disconnect with immediate grid bookkeeping implemented in abyssal-sim/src/sim/power/grid.rs (power.md §16). Signals: two undirected ends, connect rules, cross-sub clearing, nodes attribute format, saved/unsaved properties. (spec: docs/specs/signals.md §4, §12.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/StatusEffectEnumerable.cs"
@@ -911,14 +1017,14 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Inventory.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Item.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); water forces, sub transitions, impacts not yet. Weld absorbs damage before condition (door). (spec: docs/specs/doors.md §6.1) Water drag ×0.1 for bullet bodies, launched drag coefficient 0.1. (spec: docs/specs/projectiles.md §7) AddDamage for items with ItemDamageMultiplier and OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2) Generic Use: aim requirement, broken items, required contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2)"
+notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); water forces, sub transitions, impacts not yet. Weld absorbs damage before condition (door). (spec: docs/specs/doors.md §6.1) Water drag ×0.1 for bullet bodies, launched drag coefficient 0.1. (spec: docs/specs/projectiles.md §7) AddDamage for items with ItemDamageMultiplier and OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2) Generic Use: aim requirement, broken items, required contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2) Signals: connection name lookup (first name wins, case-sensitive), send by name/connection, step count, duplicate guard (>5 steps, >2 trail hits), chain limit (>10 → deferred coroutine), recipient trail, sender-side connection effects. (spec: docs/specs/signals.md §3.2, §5, §8) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: inventory parts implemented (inventory.md §21); the rest not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemEventData.cs"
@@ -930,14 +1036,14 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemInventory.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemPrefab.cs"
 status = "studying"
 rust = "crates/abyssal-content/src/prefabs/item.rs"
 source = "reference"
-notes = "Find: legacyitem_ identifier, alias fallbacks. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Identifiers (legacyitem_), variants (own texture paths, parent folder), sprite children, size, canflipx/canflipy defaults, tags. (spec: docs/specs/map-entity-prefabs.md §1.3, §1.5, §4.1-4.3) Item <Body>/<StaticBody> data and damagedby* flags parsed (physics.md §3.2). levelresource parsing, commonness inheritance, fixed quantity, Size = unscaled sprite size. (spec: docs/specs/level-resources.md §2.1–§2.3)"
+notes = "Find: legacyitem_ identifier, alias fallbacks. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Identifiers (legacyitem_), variants (own texture paths, parent folder), sprite children, size, canflipx/canflipy defaults, tags. (spec: docs/specs/map-entity-prefabs.md §1.3, §1.5, §4.1-4.3) Item <Body>/<StaticBody> data and damagedby* flags parsed (physics.md §3.2). levelresource parsing, commonness inheritance, fixed quantity, Size = unscaled sprite size. (spec: docs/specs/level-resources.md §2.1–§2.3) Abyssal: inventory parts implemented (inventory.md §21); the rest not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemStatManager.cs"
@@ -945,9 +1051,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/RelatedItem.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Containable hide, itempos, rotation. (spec: docs/specs/map-entity-prefabs.md §4.8)"
+notes = "Containable hide, itempos, rotation. (spec: docs/specs/map-entity-prefabs.md §4.8) Abyssal: implemented in sim/inventory (inventory.md §21, item-containers.md §19 status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/StartItemSet.cs"

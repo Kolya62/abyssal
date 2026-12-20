@@ -29,6 +29,14 @@ const ITEMS: &str = r#"<Items>
     <ConnectionPanel><input name="power_in"/><input name="toggle"/><input name="set_active"/>
       <input name="set_speed"/><input name="set_targetlevel"/><output name="condition_out"/></ConnectionPanel>
     <Repairable RepairThreshold="80"/></Item>
+  <Item identifier="defaultpump" tags="pump"><Sprite texture="p.png" sourcerect="0,0,8,8"/>
+    <Pump maxflow="600" PowerConsumption="300.0" MinVoltage="0.3" IsOn="true"/>
+    <ConnectionPanel><input name="power_in"/></ConnectionPanel>
+    <Repairable/></Item>
+  <Item identifier="legacypump" tags="pump"><Sprite texture="p.png" sourcerect="0,0,8,8"/>
+    <Pump maxflow="600" PowerConsumption="300.0" MinVoltage="0.3" IsOn="true"/>
+    <ConnectionPanel><input name="power_in"/></ConnectionPanel>
+    <Repairable AIRepairThreshold="50"/></Item>
   <Item identifier="freepump" tags="pump"><Sprite texture="p.png" sourcerect="0,0,8,8"/>
     <Pump maxflow="600" IsOn="true"/>
     <ConnectionPanel><input name="toggle"/><input name="set_active"/><input name="set_speed"/>
@@ -461,9 +469,9 @@ fn pump_signals() {
     assert!(active(&sim, 10));
 }
 
-// §14.1: a NaN speed makes the draw NaN; the classification then treats it
-// as a source (power.md §4.3 has no NaN case, see the spec's status), which
-// leaves the grid finite.
+// §3.5, §14.1: a NaN speed makes the draw NaN; the rule stores it as the
+// current consumption, and the classification treats it as a source (not
+// ≥ 0), which leaves the grid finite.
 #[test]
 fn nan_speed_keeps_the_grid_finite() {
     let body = powered_pump(
@@ -478,8 +486,54 @@ fn nan_speed_keeps_the_grid_finite() {
     sim.tick();
     sim.tick();
     assert_eq!(hull(&sim, 1).water, water);
+    assert!(draw(&sim, 10).is_nan(), "the stored draw stays NaN");
+    let pump_id = sim.id(10);
     for p in sim.snapshot().powered {
-        assert!(p.voltage.is_finite() && p.power.is_finite(), "{p:?}");
+        assert!(p.voltage.is_finite(), "{p:?}");
+        assert!(p.id == pump_id || p.power.is_finite(), "{p:?}");
+    }
+    // The pump adds no load, so the source alone overvolts the grid.
+    let voltage = sim
+        .power()
+        .first_device(pump_id)
+        .map(|d| sim.power().voltage(d));
+    assert_eq!(voltage, Some(1000.0));
+}
+
+// §3.6 repair threshold: default 80, legacy prefab attribute, saved value
+// last, strict comparison.
+#[test]
+fn repair_threshold_sources() {
+    let cases = [
+        ("defaultpump", "60", "", 360.0),
+        ("defaultpump", "80", "", 300.0),
+        ("legacypump", "60", "", 300.0),
+        ("legacypump", "40", "", 390.0),
+        (
+            "defaultpump",
+            "60",
+            r#"<Repairable RepairThreshold="50"/>"#,
+            300.0,
+        ),
+    ];
+    for (identifier, condition, saved, expected) in cases {
+        let body = powered_pump(
+            r#"<Hull ID="1" rect="0,100,1000,300" water="150000"/>"#,
+            &format!(r#"conditionpercentage="{condition}""#),
+            &format!(r#"<Pump FlowPercentage="-100"/>{saved}"#),
+            1000.0,
+        )
+        .replace(
+            r#"identifier="pump""#,
+            &format!(r#"identifier="{identifier}""#),
+        );
+        let mut sim = build(&body);
+        sim.tick();
+        let d = draw(&sim, 10);
+        assert!(
+            (d - expected).abs() < 1e-3,
+            "{identifier} at {condition} % {saved}: {d} ≠ {expected}"
+        );
     }
 }
 

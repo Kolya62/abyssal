@@ -8,6 +8,8 @@
 //! of hulls on different submarines are compared in world space through
 //! [`SubFrames`]; within one submarine this is the same as the original's
 //! hidden-space comparison (§1, §7.1).
+//!
+//! Fires (§3 step 4) live in [`super::fire`] and run from the hull update.
 
 use std::collections::HashSet;
 
@@ -15,9 +17,10 @@ use abyssal_core::random;
 use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Query, Res, ResMut, Resource};
 use bevy_ecs::schedule::Schedule;
 
+use super::fire::FireParams;
 use super::{EntityOrder, TickSet, Unsynced};
-use crate::Rect;
 use crate::entities::{Gap, Hull};
+use crate::{EntityId, Rect};
 
 /// One tick in seconds (`f32` view of [`super::STEP`]).
 const STEP: f32 = super::clock::STEP as f32;
@@ -209,14 +212,26 @@ impl HullState {
         self.heights.len() - 1
     }
 
-    /// Hull update up to the gap coupling (§3 steps 2–10.1); false when it
-    /// stops early.
+    /// Hull update up to the gap coupling (§3 steps 2–10.1, without the
+    /// fires of step 4); false when it stops early.
+    #[cfg(test)]
     fn update_before_coupling(&mut self, dt: f32) -> bool {
+        self.update_air(dt);
+        self.update_water(dt)
+    }
+
+    /// §3 steps 2–3: draw surface easing and oxygen deterioration.
+    fn update_air(&mut self, dt: f32) {
         // Step 2, client build: the draw surface eases every tick.
         let bottom = self.bottom();
         self.draw_surface = lerp(self.draw_surface, self.level(), SURFACE_EASING * dt).max(bottom);
         // Step 3.
         self.set_oxygen(self.oxygen - OXYGEN_DETERIORATION * dt);
+    }
+
+    /// §3 steps 7–10.1; false when the update stops early.
+    fn update_water(&mut self, dt: f32) -> bool {
+        let bottom = self.bottom();
         // Step 7.
         if !self.update {
             self.lethal = 0.0;
@@ -315,6 +330,16 @@ pub struct GapState {
     overlap_dirty: bool,
     /// Global creation index (ties in §4.7).
     pub creation: u32,
+    /// "Higher surface" for the client's flow particles, gap-local
+    /// (`gap-particles.md` §2.1); kept when not written.
+    pub higher_surface: f32,
+    /// "Lower surface" for the client's flow particles, gap-local
+    /// (`gap-particles.md` §2.1); kept when not written.
+    pub lower_surface: f32,
+    /// Set when this tick's run reached its last step, where the client
+    /// emits flow particles (`gap-particles.md` §1): the run's dt and the
+    /// run's position among this tick's emitting runs (shuffled order).
+    pub emission: Option<(f32, u32)>,
 }
 
 impl GapState {
@@ -336,6 +361,9 @@ impl GapState {
             overlap: 0.0,
             overlap_dirty: true,
             creation,
+            higher_surface: 0.0,
+            lower_surface: 0.0,
+            emission: None,
         }
     }
 
@@ -535,11 +563,23 @@ pub fn add_systems(schedule: &mut Schedule) {
 }
 
 /// §3: every hull in list order.
-fn update_hulls(order: Res<EntityOrder>, mut hulls: Query<&mut HullState>, gaps: Query<&GapState>) {
+fn update_hulls(
+    order: Res<EntityOrder>,
+    mut hulls: Query<&mut HullState>,
+    gaps: Query<&GapState>,
+    mut fires: FireParams,
+) {
     let dt = STEP;
+    fires.begin_tick();
     for &e in &order.hulls {
+        match hulls.get_mut(e) {
+            Ok(mut h) => h.update_air(dt),
+            Err(_) => continue,
+        }
+        // Step 4: fake, then real fires (`fire.md` §4.1).
+        fires.update_hull(e, dt, &order, &mut hulls, &gaps);
         let (go_on, list) = match hulls.get_mut(e) {
-            Ok(mut h) => (h.update_before_coupling(dt), h.gaps.clone()),
+            Ok(mut h) => (h.update_water(dt), h.gaps.clone()),
             Err(_) => continue,
         };
         if !go_on {
@@ -626,11 +666,13 @@ fn update_gaps(
 ) {
     for mut g in &mut gaps {
         g.water_moved = 0.0;
+        g.emission = None;
     }
     let mut shuffled = order.gaps.clone();
     random::shuffle(&mut rng.0, &mut shuffled);
+    let mut emitting = 0;
     for e in shuffled {
-        update_gap(e, &frames, &mut hulls, &mut gaps);
+        update_gap(e, &frames, &mut hulls, &mut gaps, &mut emitting);
     }
 }
 
@@ -644,6 +686,7 @@ fn update_gap(
     frames: &SubFrames,
     hulls: &mut Query<&mut HullState>,
     gaps: &mut Query<&mut GapState>,
+    emitting: &mut u32,
 ) {
     let Ok(gap) = gaps.get(e) else { return };
     if gap.disabled {
@@ -710,6 +753,9 @@ fn update_gap(
         ];
     }
     gap.opened_timer -= dt;
+    // Step 10 runs on the client: flow particles (`gap-particles.md` §1).
+    gap.emission = Some((dt, *emitting));
+    *emitting += 1;
     if let Ok(mut stored) = gaps.get_mut(e) {
         // Propagation may have added to this gap's water moved meanwhile.
         let moved = stored.water_moved.max(gap.water_moved);
@@ -808,6 +854,8 @@ fn room_to_room(
     let ratio = STEP / dt;
     if gap.horizontal {
         let gap_off = frames.world_y(gap.sub) - frames.world_y(a.sub);
+        // Particle input (`gap-particles.md` §2.1), in the gap's frame.
+        gap.higher_surface = a.surface.max(b.surface + off) - gap_off;
         let top1 = a.surface + a.heights[a.last()];
         let top2 = b.surface + off + b.heights[0];
         let contact = top1.max(top2) > gap.rect.y as f32 - gap.size() + gap_off;
@@ -821,6 +869,13 @@ fn room_to_room(
             if src.water <= 0.0 {
                 return;
             }
+            // Particle inputs (`gap-particles.md` §2.1, §13.4): the target
+            // is the destination; its surface minus its *last* wave height,
+            // in the gap's frame.
+            let dst_entity = if forward { e2 } else { e1 };
+            gap.flow_target = Some(dst_entity);
+            gap.lower_surface = dst.surface - dst.heights[dst.last()]
+                + (frames.world_y(dst.sub) - frames.world_y(gap.sub));
             let dp = if forward {
                 src.pressure - (dst.pressure + off)
             } else {
@@ -951,6 +1006,9 @@ fn room_to_outside(
         let gap_off = frames.world_y(gap.sub) - frames.world_y(h.sub);
         let speed = gap.pressure_speed() * dt;
         if gap.horizontal {
+            // Particle inputs (`gap-particles.md` §2.1), in the gap's frame.
+            gap.higher_surface = h.surface - gap_off;
+            gap.lower_surface = gap.rect.y as f32;
             let centre = h.rect.x as f32 + h.rect.w as f32 / 2.0;
             let right = gap.rect.x as f32 > centre;
             gap.flow_force[0] = if right { -delta * ratio } else { delta * ratio };
@@ -1103,6 +1161,181 @@ fn visit(
             hulls,
             gaps,
         );
+    }
+}
+
+/// A hull as the client's particles see it (`particles.md` §5–§7,
+/// `gap-particles.md` §2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowHull {
+    /// Game id.
+    pub id: EntityId,
+    /// Submarine index.
+    pub sub: usize,
+    /// Rectangle (sub-local).
+    pub rect: Rect,
+    /// Simulated surface (sub-local, §2.5).
+    pub surface: f32,
+    /// Water volume.
+    pub water: f32,
+    /// Connected gaps in registration order, as indices into
+    /// [`FlowView::gaps`].
+    pub gaps: Vec<usize>,
+    /// Editor-linked hulls, as indices into [`FlowView::hulls`].
+    pub linked: Vec<usize>,
+}
+
+/// A gap's state after the last tick, for the client's flow particles
+/// (`gap-particles.md` §2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GapSnapshot {
+    /// Game id.
+    pub id: EntityId,
+    /// Submarine index.
+    pub sub: usize,
+    /// Rectangle (sub-local).
+    pub rect: Rect,
+    /// Opening in a vertical wall (flow is horizontal).
+    pub horizontal: bool,
+    /// `Open` as others read it (0 when disabled).
+    pub open: f32,
+    /// Linked hulls (0, 1 or 2), as indices into [`FlowView::hulls`].
+    pub links: Vec<usize>,
+    /// Flow target hull, as an index into [`FlowView::hulls`].
+    pub flow_target: Option<usize>,
+    /// Flow force of the last run.
+    pub flow_force: [f32; 2],
+    /// Smoothed flow force.
+    pub smoothed_force: [f32; 2],
+    /// Opened timer.
+    pub opened_timer: f32,
+    /// Higher surface (gap-local).
+    pub higher_surface: f32,
+    /// Lower surface (gap-local).
+    pub lower_surface: f32,
+    /// This tick's emission point: run dt and position among this tick's
+    /// emitting runs.
+    pub emission: Option<(f32, u32)>,
+}
+
+impl GapSnapshot {
+    /// True with exactly two links.
+    pub fn is_room_to_room(&self) -> bool {
+        self.links.len() == 2
+    }
+}
+
+/// Hulls and gaps after the last tick, in list order, with the submarine
+/// frames: what the client's particle system reads each tick.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FlowView {
+    /// Hulls in hull-list order.
+    pub hulls: Vec<FlowHull>,
+    /// Gaps in gap-list order.
+    pub gaps: Vec<GapSnapshot>,
+    /// World position of each submarine's local origin.
+    pub sub_world: Vec<[f32; 2]>,
+    /// Hidden position of each submarine (`hull-water.md` §1).
+    pub sub_hidden: Vec<[f32; 2]>,
+}
+
+/// Extracts the [`FlowView`] of the world.
+pub fn flow_view(world: &bevy_ecs::world::World) -> FlowView {
+    let order = world.resource::<EntityOrder>();
+    let frames = world.resource::<SubFrames>();
+    let id_of = |e: Entity| world.get::<super::GameId>(e).map(|g| g.0);
+    let hull_index: std::collections::HashMap<Entity, usize> = order
+        .hulls
+        .iter()
+        .filter(|&&e| world.get::<HullState>(e).is_some())
+        .enumerate()
+        .map(|(i, &e)| (e, i))
+        .collect();
+    let gap_index: std::collections::HashMap<Entity, usize> = order
+        .gaps
+        .iter()
+        .filter(|&&e| world.get::<GapState>(e).is_some())
+        .enumerate()
+        .map(|(i, &e)| (e, i))
+        .collect();
+    let hulls = order
+        .hulls
+        .iter()
+        .filter_map(|&e| {
+            let h = world.get::<HullState>(e)?;
+            Some(FlowHull {
+                id: id_of(e)?,
+                sub: h.sub,
+                rect: h.rect,
+                surface: h.surface,
+                water: h.water,
+                gaps: h
+                    .gaps
+                    .iter()
+                    .filter_map(|g| gap_index.get(g).copied())
+                    .collect(),
+                linked: h
+                    .linked
+                    .iter()
+                    .filter_map(|l| hull_index.get(l).copied())
+                    .collect(),
+            })
+        })
+        .collect();
+    let gaps = order
+        .gaps
+        .iter()
+        .filter_map(|&e| {
+            let g = world.get::<GapState>(e)?;
+            Some(GapSnapshot {
+                id: id_of(e)?,
+                sub: g.sub,
+                rect: g.rect,
+                horizontal: g.horizontal,
+                open: g.open_value(),
+                links: g
+                    .links
+                    .iter()
+                    .filter_map(|l| hull_index.get(l).copied())
+                    .collect(),
+                flow_target: g.flow_target.and_then(|t| hull_index.get(&t).copied()),
+                flow_force: g.flow_force,
+                smoothed_force: g.smoothed_force,
+                opened_timer: g.opened_timer,
+                higher_surface: g.higher_surface,
+                lower_surface: g.lower_surface,
+                emission: g.emission,
+            })
+        })
+        .collect();
+    FlowView {
+        hulls,
+        gaps,
+        sub_world: frames.world.clone(),
+        sub_hidden: frames.hidden.clone(),
+    }
+}
+
+/// Feeds each submarine body's buoyancy with its hulls' current water
+/// (`physics.md` §6.4.1: the water as the water simulation leaves it). Runs
+/// right before the submarine update of the physics stage.
+pub(crate) fn sync_submarine_water(world: &mut bevy_ecs::world::World) {
+    let Some(order) = world.get_resource::<EntityOrder>() else {
+        return;
+    };
+    let mut sums: Vec<f32> = Vec::new();
+    for &e in &order.hulls {
+        if let Some(h) = world.get::<HullState>(e) {
+            if sums.len() <= h.sub {
+                sums.resize(h.sub + 1, 0.0);
+            }
+            sums[h.sub] += h.water;
+        }
+    }
+    if let Some(mut physics) = world.get_resource_mut::<super::components::Physics>() {
+        for (i, w) in sums.into_iter().enumerate() {
+            physics.0.set_submarine_water(i, w);
+        }
     }
 }
 

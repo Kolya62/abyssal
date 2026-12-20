@@ -15,6 +15,7 @@ use crate::entities::{
     ConnectionRecord, EntityKind, Gap, Hull, Item, LightState, LinkedSubPlaceholder, MapEntity,
     Rect, Structure, WayPoint, WireLink,
 };
+use crate::sim::inventory::load::ContainerLoadReport;
 use crate::{EntityId, EntityIds, IdError, IdRemap};
 
 /// A game version `a.b.c.d`.
@@ -69,6 +70,9 @@ pub struct Submarine {
     pub issues: Vec<String>,
     /// The parent sub, for linked subs.
     pub parent: Option<usize>,
+    /// What happened to the saved container contents
+    /// (`item-containers.md` §10.2).
+    pub containers: ContainerLoadReport,
 }
 
 impl Submarine {
@@ -221,8 +225,11 @@ struct Loader<'a> {
     entities: Vec<MapEntity>,
     /// Raw link ids per created entity index.
     links: Vec<Vec<i64>>,
-    /// Raw contained ids per entity index.
-    contained: Vec<Vec<Vec<i64>>>,
+    /// Raw contained ids per entity index: per container, per slot.
+    contained: Vec<Vec<Vec<Vec<i64>>>>,
+    /// What happened to the container contents (filled by
+    /// `resolve_references`).
+    container_report: ContainerLoadReport,
     /// Raw wire ids referenced by connection panels.
     wire_refs: Vec<i64>,
     /// Raw `(wire id, end)` links per connection, by entity index.
@@ -331,7 +338,10 @@ impl<'a> Loader<'a> {
         let structure = Structure {
             prefab: index,
             flipped,
-            rotation: wrap_degrees(attr_f32(el, "rotation", 0.0)),
+            // Kept as written: the rotation setter converts to radians and
+            // wraps there in f32 (wall-damage.md §6.3 step 3); folding in
+            // degrees first would change 225° into −135°.
+            rotation: attr_f32(el, "rotation", 0.0),
             sprite_color: attr_color(el, "spritecolor", [255; 4]),
             texture_scale,
             texture_offset,
@@ -361,7 +371,7 @@ impl<'a> Loader<'a> {
         Ok(Some(()))
     }
 
-    fn push(&mut self, entity: MapEntity, links: Vec<i64>, contained: Vec<Vec<i64>>) {
+    fn push(&mut self, entity: MapEntity, links: Vec<i64>, contained: Vec<Vec<Vec<i64>>>) {
         self.entities.push(entity);
         self.links.push(links);
         self.contained.push(contained);
@@ -488,22 +498,18 @@ impl<'a> Loader<'a> {
                 .map_or(prefab.attached_by_default, |e| {
                     attr_bool(e, "attached", false)
                 });
-        let mut contained = Vec::new();
-        if let Some(e) = prefab
-            .container
-            .as_ref()
-            .and_then(|c| component(c.component))
-            && let Some(list) = e.attr("contained")
-        {
-            contained = list
-                .split(',')
-                .map(|slot| {
-                    slot.split(';')
-                        .filter_map(|s| s.trim().parse::<i64>().ok())
-                        .collect()
-                })
-                .collect();
-        }
+        // Every container's `contained` (item-containers.md §10.2).
+        let contained: Vec<Vec<Vec<i64>>> = prefab
+            .inventory
+            .containers
+            .iter()
+            .map(|c| {
+                component(c.component)
+                    .and_then(|e| e.attr("contained"))
+                    .map(crate::sim::inventory::load::parse_contained)
+                    .unwrap_or_default()
+            })
+            .collect();
         let wire_nodes = prefab
             .components
             .iter()
@@ -552,8 +558,11 @@ impl<'a> Loader<'a> {
             rotation,
             sprite_color: attr_color(el, "spritecolor", prefab.sprite_color),
             condition,
+            max_repair_condition_multiplier: attr_f32(el, "maxrepairconditionmultiplier", 1.0)
+                .max(0.0),
             components,
             contained: Vec::new(),
+            containers: Vec::new(),
             container: None,
             wire_nodes,
             wire_links: 0,
@@ -876,6 +885,7 @@ impl World {
             entities: Vec::new(),
             links: Vec::new(),
             contained: Vec::new(),
+            container_report: ContainerLoadReport::default(),
             wire_refs: Vec::new(),
             raw_connections: Vec::new(),
             linked_elements: Vec::new(),
@@ -928,6 +938,7 @@ impl World {
             name,
             sub_type,
             game_version: version,
+            containers: std::mem::take(&mut loader.container_report),
             entities: loader.entities,
             position,
             issues: loader.issues,
@@ -1019,40 +1030,29 @@ fn resolve_references(loader: &mut Loader<'_>) {
             .collect();
         loader.entities[i].links = links;
     }
-    let mut container_of: Vec<(usize, EntityId)> = Vec::new();
-    for (i, slots) in loader.contained.iter().enumerate() {
-        if slots.is_empty() {
-            continue;
-        }
-        let container_id = loader.entities[i].id;
-        let resolved: Vec<Vec<EntityId>> = slots
-            .iter()
-            .map(|stack| {
-                stack
-                    .iter()
-                    .map(|id| remap.get(*id))
-                    .filter(|id| by_id.contains_key(id))
-                    .collect()
-            })
-            .collect();
-        for stack in &resolved {
-            for id in stack {
-                if let Some(&j) = by_id.get(id) {
-                    container_of.push((j, container_id));
-                }
-            }
-        }
-        if let EntityKind::Item(item) = &mut loader.entities[i].kind {
-            item.contained = resolved;
-        }
-    }
-    for (j, container) in container_of {
-        if let EntityKind::Item(item) = &mut loader.entities[j].kind
-            && item.container.is_none()
-        {
-            item.container = Some(container);
-        }
-    }
+    // Container contents with the container rules (item-containers.md
+    // §10.2): ids are remapped; the rules decide what ends up inside.
+    let raw: Vec<Vec<Vec<Vec<EntityId>>>> = loader
+        .contained
+        .iter()
+        .map(|containers| {
+            containers
+                .iter()
+                .map(|slots| {
+                    slots
+                        .iter()
+                        .map(|stack| stack.iter().map(|id| remap.get(*id)).collect())
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    loader.container_report = crate::sim::inventory::load::fill_records(
+        &mut loader.entities,
+        &raw,
+        loader.prefabs,
+        loader.version,
+    );
     for raw in &loader.wire_refs {
         if let Some(&j) = by_id.get(&remap.get(*raw))
             && let EntityKind::Item(item) = &mut loader.entities[j].kind
@@ -1250,6 +1250,35 @@ mod tests {
                 h: 50
             }
         );
+    }
+
+    #[test]
+    fn structure_rotation_is_wrapped_in_radians() {
+        // wall-damage.md §6.3 step 3: the setter converts, then wraps in
+        // f32 radians, so 225° does not become the −135° case.
+        let prefabs = prefabs();
+        let doc = Document::parse(
+            r#"<Submarine><Hull ID="1" rect="0,50,80,50"/>
+              <Structure ID="2" name="w" identifier="wall" rect="0,50,64,64" Rotation="225"/>
+              <Structure ID="3" name="w" identifier="wall" rect="0,50,64,64" Rotation="315"/></Submarine>"#,
+        )
+        .unwrap();
+        let mut world = World::new();
+        let i = world.load_submarine(&doc.root, &prefabs, [0.0; 2]).unwrap();
+        let rotations: Vec<f32> = world.submarines[i]
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Structure(s) => {
+                    Some(crate::sim::walls::rotation_from_degrees(s.rotation))
+                }
+                _ => None,
+            })
+            .collect();
+        let rad = crate::sim::walls::deg_to_rad;
+        let tau = std::f32::consts::TAU;
+        assert_eq!(rotations, vec![rad(225.0) - tau, rad(315.0) - tau]);
+        assert_ne!(rotations[0], rad(-135.0));
     }
 
     #[test]

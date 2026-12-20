@@ -4,12 +4,17 @@
 //! The simulation: an ECS world filled from loaded records and a tick
 //! schedule in the original's order (ADR 0011, ADR 0013).
 
+pub mod characters;
 pub mod clock;
 pub mod components;
 pub mod doors;
+pub mod fire;
+pub mod inventory;
+pub mod items;
 pub mod machines;
 pub mod power;
 pub mod schedule;
+pub mod signals;
 pub mod walls;
 pub mod water;
 
@@ -18,21 +23,29 @@ use abyssal_core::random::MtRandom;
 use bevy_ecs::prelude::{IntoScheduleConfigs, ResMut};
 use bevy_ecs::schedule::Schedule;
 
+pub use characters::{
+    BodySnapshot, Character, CharacterEvent, CharacterSnapshot, LimbSnapshot, Ragdoll, SpawnError,
+};
 pub use clock::{FixedClock, STEP};
 pub use components::{
     Disabled, EntityIndex, EntityOrder, GameId, ItemCondition, ItemRef, LocalRect, Physics,
     StructureRef, SubIndex, TickCount, Unsynced,
 };
 pub use doors::DoorState;
+pub use fire::{
+    FakeFire, FireDamageArea, FireReach, FireSnapshot, FireSource, FireStart, Fires, HullFires,
+};
 pub use machines::{
-    OxygenGeneratorSnapshot, OxygenGeneratorState, PumpSnapshot, PumpState, VentState,
+    EngineSnapshot, EngineState, MachineEvent, OxygenGeneratorSnapshot, OxygenGeneratorState,
+    PumpSnapshot, PumpState, ReactorSnapshot, ReactorState, SonarState, SteeringSnapshot,
+    SteeringState, TransducerState, VentState,
 };
 pub use power::{PowerNet, PoweredSnapshot};
 pub use schedule::{TickSet, tick_schedule};
 pub use walls::{
     BreachEffect, DamageFlags, RangedDamage, WallAttack, WallEvent, WallSnapshot, WallState,
 };
-pub use water::{GapState, HullState, SubFrames};
+pub use water::{FlowHull, FlowView, GapSnapshot, GapState, HullState, SubFrames};
 
 use crate::{EntityId, EntityKind, PhysicsScene, SceneOptions, World};
 
@@ -84,6 +97,22 @@ pub struct SimSnapshot {
     /// Damaged walls in wall-list order: per-section damage ratios for the
     /// damage shader (`wall-damage.md` §7.5).
     pub walls: Vec<WallSnapshot>,
+    /// Fires in hull-list order, real then fake per hull (`fire.md` §14).
+    pub fires: Vec<FireSnapshot>,
+    /// Characters in list order (`ragdoll.md` body state for drawing).
+    pub characters: Vec<CharacterSnapshot>,
+    /// Gaps in list order: flow state for the client's particles
+    /// (`gap-particles.md` §2).
+    pub gaps: Vec<GapSnapshot>,
+    /// Reactors in item list order (temperature, output, rates).
+    pub reactors: Vec<ReactorSnapshot>,
+    /// Engines in item list order (force, applied thrust).
+    pub engines: Vec<EngineSnapshot>,
+    /// Steering components in item list order (target velocity).
+    pub steering: Vec<SteeringSnapshot>,
+    /// Container and character inventory contents (`inventory.md`,
+    /// `item-containers.md`); shared until the contents change.
+    pub inventories: std::sync::Arc<inventory::InventorySnapshot>,
 }
 
 /// Read-only state of one door after a tick.
@@ -148,10 +177,14 @@ impl Simulation {
                         order.structures.push(spawned.id());
                     }
                     EntityKind::Item(i) => {
+                        // The max condition includes the repair multiplier
+                        // (`signal-components.md` §25.5); health, campaign
+                        // and quality multipliers are 1 until they exist.
                         let max = prefabs
                             .items
                             .get(i.prefab)
-                            .map_or(100.0, |p| p.max_condition);
+                            .map_or(100.0, |p| p.max_condition)
+                            * i.max_repair_condition_multiplier;
                         spawned.insert((
                             ItemRef { prefab: i.prefab },
                             ItemCondition {
@@ -196,6 +229,8 @@ impl Simulation {
                 .map(|i| physics.hidden_position(i).unwrap_or([0.0; 2]))
                 .collect(),
         };
+        let statics = characters::CharacterStatics::build(records, prefabs, &frames.hidden);
+        characters::insert_resources(&mut world, statics);
         world.insert_resource(frames);
         world.insert_resource(Physics(physics));
         // Entity map-loaded steps (breach gaps of loaded damage), then the
@@ -204,14 +239,20 @@ impl Simulation {
         water::link_gaps(&mut world);
         doors::link_doors(&mut world, &door_records);
         machines::build(&mut world, records, prefabs);
+        fire::build(&mut world);
+        items::build(&mut world, records, prefabs);
+        inventory::build(&mut world, records, prefabs);
 
         let mut schedule = tick_schedule();
         water::add_systems(&mut schedule);
         power::add_systems(&mut schedule);
-        doors::add_systems(&mut schedule);
         machines::add_systems(&mut schedule);
+        items::add_systems(&mut schedule);
+        inventory::add_systems(&mut schedule);
+        signals::add_systems(&mut schedule);
         walls::add_systems(&mut schedule);
-        schedule.add_systems(step_physics.in_set(TickSet::Physics));
+        fire::add_systems(&mut schedule);
+        characters::add_systems(&mut schedule);
         schedule.add_systems(count_tick.in_set(TickSet::Deferred));
         Self {
             world,
@@ -362,6 +403,77 @@ impl Simulation {
         machines::neutralize_ballast(&mut self.world, sub)
     }
 
+    /// Starts a real fire at a world point (`fire.md` §3.1). `size` goes
+    /// through the size setter as status effects and scripted events do.
+    /// Returns the fire's id, or `None` when no fire started.
+    pub fn start_fire(&mut self, point: [f32; 2], size: Option<[f32; 2]>) -> Option<u64> {
+        let start = FireStart {
+            size,
+            ..FireStart::at(point)
+        };
+        fire::start_fire(&mut self.world, &start)
+    }
+
+    /// Starts a psychosis fake fire (`fire.md` §11) at a world point, with
+    /// `hull` tried first. It survives only while
+    /// [`Simulation::set_local_psychosis`] is above 0.
+    pub fn start_fake_fire(&mut self, point: [f32; 2], hull: Option<EntityId>) -> Option<u64> {
+        let hint = hull.and_then(|id| self.world.resource::<EntityIndex>().get(id));
+        let start = FireStart {
+            hint,
+            fake: Some(FakeFire {
+                max_size: fire::PSYCHOSIS_MAX_SIZE,
+                psychosis: true,
+            }),
+            from_network: true,
+            ..FireStart::at(point)
+        };
+        fire::start_fire(&mut self.world, &start)
+    }
+
+    /// Extinguishing tool hook (`fire.md` §6.2): fires whose range box
+    /// contains one of the world sample points shrink by
+    /// `amount_per_second` × dt. Returns how many fires were hit.
+    pub fn extinguish_at(
+        &mut self,
+        points: &[[f32; 2]],
+        hull: Option<EntityId>,
+        amount_per_second: f32,
+    ) -> usize {
+        let hint = hull.and_then(|id| self.world.resource::<EntityIndex>().get(id));
+        fire::extinguish_at(&mut self.world, points, hint, amount_per_second)
+    }
+
+    /// Psychosis fake flood hook (`fire.md` §6.2): every fake fire shrinks
+    /// by `amount_per_second` × dt.
+    pub fn extinguish_fake_fires(&mut self, amount_per_second: f32) {
+        fire::extinguish_fake_fires(&mut self.world, amount_per_second);
+    }
+
+    /// Psychosis strength of the locally controlled character (0 when
+    /// there is none); fake psychosis fires go out while it is ≤ 0.
+    pub fn set_local_psychosis(&mut self, strength: f32) {
+        self.world.resource_mut::<Fires>().local_psychosis = strength;
+    }
+
+    /// What this tick's fires reach (for the character and item systems).
+    pub fn fire_damage(&self) -> &[FireDamageArea] {
+        &self.world.resource::<Fires>().damage
+    }
+    /// The burning fires (real, then fake per hull), as
+    /// [`SimSnapshot::fires`] without building the whole snapshot.
+    pub fn fires(&self) -> Vec<FireSnapshot> {
+        fire::snapshot(&self.world)
+    }
+
+    /// Oxygen ÷ volume of a hull (`None` for an unknown hull).
+    pub fn hull_oxygen_fraction(&self, hull: EntityId) -> Option<f32> {
+        let e = self.world.get_resource::<EntityIndex>()?.get(hull)?;
+        let h = self.world.get::<HullState>(e)?;
+        let volume = h.volume();
+        Some(if volume > 0.0 { h.oxygen / volume } else { 0.0 })
+    }
+
     /// Extracts what the client draws.
     pub fn snapshot(&self) -> SimSnapshot {
         let order = self.world.resource::<EntityOrder>();
@@ -409,12 +521,15 @@ impl Simulation {
             pumps: machines::pump_snapshots(&self.world),
             oxygen_generators: machines::generator_snapshots(&self.world),
             walls: walls::snapshot(&self.world),
+            fires: fire::snapshot(&self.world),
+            characters: characters::snapshot(&self.world),
+            gaps: water::flow_view(&self.world).gaps,
+            reactors: machines::devices::reactor_snapshots(&self.world),
+            engines: machines::devices::engine_snapshots(&self.world),
+            steering: machines::devices::steering_snapshots(&self.world),
+            inventories: inventory::ecs_snapshot(&self.world),
         }
     }
-}
-
-fn step_physics(mut physics: ResMut<Physics>) {
-    physics.0.step();
 }
 
 fn count_tick(mut ticks: ResMut<TickCount>) {

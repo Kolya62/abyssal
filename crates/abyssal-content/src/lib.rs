@@ -8,8 +8,10 @@
 //! The behaviour follows `docs/specs/content-packages.md`,
 //! `docs/specs/content-hash.md` and `docs/specs/workshop-menu.md`.
 
+pub mod afflictions;
 mod apply;
 mod assess;
+pub mod characters;
 pub mod crew;
 mod discovery;
 mod enabled;

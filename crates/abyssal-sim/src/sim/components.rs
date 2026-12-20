@@ -100,6 +100,8 @@ pub struct EntityOrder {
     pub structures: Vec<Entity>,
     /// Items.
     pub items: Vec<Entity>,
+    /// Characters (also the ragdoll list, `ragdoll.md` §1).
+    pub characters: Vec<Entity>,
 }
 
 /// The physics scene of phase 3, stepped by [`crate::sim::TickSet::Physics`].

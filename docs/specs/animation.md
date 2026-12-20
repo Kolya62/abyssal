@@ -1318,3 +1318,108 @@ Parity (needs the install and a probe in the original, `#[ignore]`):
 - `S/Characters/Animation/FishAnimController.cs` — studying, reference: "Fish update order, sine swim, walking monsters, flip/mirror state machine, death wiggle, eating. (spec: docs/specs/animation.md §16–§17)"
 - `S/Characters/Character.cs` — add to notes: "input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4)"
 
+
+## Implementation status (Abyssal)
+
+Implemented from this spec in `crates/abyssal-sim/src/sim/characters/`: `anim.rs` (§1
+helpers, §3 state, parameter selection, speeds, constant torque, §4 control, §7 IK and
+limb lengths, §11, ray-checked limb placement, §18 step events), `humanoid.rs` (§5, §6,
+§8, §9, §12.3, §15), `ladder.rs` (§10, both controllers), `fish.rs` (§16 except §16.8),
+`control.rs` (§4 as step 20 of the character update in `TickSet::Characters`; the
+controller dispatch in the first pass of `TickSet::Animation`). The noise of §16.7 is
+`abyssal_core::perlin::NoiseMap` (`character-rendering.md` §6.9). The temporary
+controller stand-in is gone; its impact-stun, cannot-move and re-enable rules are §5
+steps 4, 6, 7 and §16.2 steps 5, 6, 9.
+
+Design: the controller state is `Animator` (`Ragdoll::anim`): the five parameter sets
+cloned from the species at spawn, `Anim` state, `TargetDir`, `WalkPos`, swim cycles,
+crouching, swimming with its 0.5 s lock, death/fall/use-item timers, flip lock, fish flip
+timer and cooldown, creation time (fish settle delay), speed multiplier (1), per-tick
+disabled flags, limb lengths (§7.3, measured at spawn), ladder grip. All per-tick
+arithmetic is literal (no dt scaling) except the timers.
+
+API (`Simulation`): `set_character_input(id, Option<MovementInput>)` (left, right, up,
+down, run, crouch, ragdoll: makes the character the controlled one; §4.1 and the
+controlled branch of `ragdoll.md` §9.3), `set_character_cursor`, `set_character_facing`
+(`TargetDir`, as AI would), `set_character_ladder(id, Option<LadderGrip>)` (a ladder
+rect in world px; hook until ladder items can be selected), `set_target_movement` (AI
+stand-in), `flip_character` (now also sets `TargetDir`). `CharacterEvent::Step` carries
+§18 events.
+
+Tests: unit tests in `anim.rs` (§1.2 table and the §20.1 movement numbers, `rotate`
+torque incl. the §20.2 collider torque, wrap vs clamp, mass factor, small helpers,
+movement limits), `humanoid.rs` (§20.1 worked example: step, lift, torso/head targets,
+ΔWalkPos, foot targets with the −0.15 plant and lift factor, hand targets with old/new
+phase, cycle length), `ladder.rs` (rung snapping), `fish.rs` (§16.9 quirk, 255° sheet
+range, §20.2 wave step and collider lerp). `tests/animation.rs` (hand-written humanoid
+and fish): standing pose, walking 3 s (distance, phase, alternating step events),
+running and turning, crouch collider and pose, swimming, climbing a ladder and letting go,
+fish swimming forward, falling prone when stunned and getting up. Existing
+`tests/characters.rs` adjusted where the stand-in's limp limbs were asserted.
+Install (`characters_stay_together_in_humpback`): vanilla human standing 600 ticks: head
+161.8, torso 122.1, waist 95.5, feet 10.7 px above the floor; limb lengths 0.2839 /
+0.2884 / 0.3840 / 0.5005 m (matches §7.3); walking right 300 ticks: 841 px relative to
+the sub (steady movement 1.7449 m/s), WalkPos −28.62, 9 step events, pose kept.
+
+Not implemented (hooks): items (§12: use, hold, aim, the `PostPhysics` placement, grab
+positions, handcuffs, pose-controlling controllers), CPR (§14.1), dragging (§14.2,
+§16.8), eating, ropes, the editor test pose (§12.4), temporary animation swaps (§3.9),
+health penalties (limp, leg and hand penalties, space herpes: healthy values), status-
+effect speed multipliers (1), network movement override, aim wobble, AI flags (reverse,
+flip permission, aiming), ladder stacking, triggers and the sub-velocity term (§10 steps
+4, 9, 11), blinking (visual), stuck limbs (none exist).
+
+Assumptions (verify with the probe):
+1. "≈ 0" (moving horizontally, horizontal input at the surface) is |x| < 1e−4.
+2. §6.3 limp = −0.1 + 1.1·legPenalty + herpes (the "starting at −0.1" belongs to the
+   limp sum); a healthy leg penalty is 0, so the swim leg torque factor is 1.2.
+3. §7.2 upper-arm sprite orientation = the limb's `spriteorientation` (degrees), else the
+   ragdoll's `spritesheetorientation` (human 180° → a hanging arm has angle 0).
+4. §7.3 legs are measured on the right side (left as a fallback), like the arms.
+5. §7.1/§7.2: shin, foot, forearm and hand rotations do not wrap (like thigh and upper
+   arm); the hip is the thigh-side anchor of the joint to a Waist/Torso limb, the shoulder
+   the body-A anchor of the joint from the upper arm to a Torso/Waist limb.
+6. §6.5 "uphill" and "moving horizontally" are evaluated before the steep-slope push;
+   the stairs/uphill branch moves the head with the torso's 0.8/2 factors and bob.
+7. §6.8 step 4 uses the jointscale-scaled `footmoveoffset.x`; no waist → torso.
+8. §6.9 `stepsizewhenstanding` counts as set when either component is non-zero.
+9. §9 step 7: the `movement.y` reduction is inside the surface condition.
+10. §9 step 9: treading-water increments are added on top of the regular ones.
+11. §11 head protection: hand IK with arm torque 0.1·strength, hand torque 1.
+12. §5 step 7 keeps the collider's angle (step 8 straightens it); §16.2 step 6 does not
+    touch the velocity.
+13. §3.3 uses the ragdoll's in-water flag, so during the 0.5 s swim lock the humanoid's
+    stand/swim find no params of their kind and do nothing (as the text reads).
+14. Unloaded animation files are used as zeros (original); types a species does not use
+    are absent.
+15. §3.4 heights come from the current grounded type (Crouch / Run by the land threshold
+    / Walk) and are refreshed at the start of every controller update (replaces
+    `ragdoll.md` implementation assumption 4).
+16. §10: "unless both feet are severed" covers torso, head and collider pulls; the knee
+    torque goes to the shins; the leg-angle skip compares the thigh with the waist/torso;
+    the head's "moving down" is TargetMovement.y < 0; "collider height" is the capsule's
+    `height`; a platform floor is a floor fixture with the Platform category.
+17. §4.3: crouching = Crouch held, updated only while on the ground.
+18. The debug control without a cursor faces the horizontal input (not the original's
+    rule, which needs a cursor).
+19. §16.6: `mirrorlerp` places like a teleport (no draw smoothing yet); the mirror runs
+    for grounded params or swim params with `mirror`.
+20. §16.3 tail multiplier: |main − tail| from body angles, |mainTarget − tailAngle| from
+    the params; §16.4 torso/head move whenever the height is set (not NaN).
+21. §16.4 step events fire on every tick their condition holds (no interval).
+22. §12.3 without a cursor (AI) the head is not turned.
+23. §15 step 4 legs mirror about the torso's long axis (negate the local x); the text's
+    "negate its y" is read as that axis.
+24. §4.2 on land the raw vector is not normalised but its length is clamped to the
+    speed, so Right+Up walks at speed/√2 horizontally.
+
+Findings: in Humpback the hammerhead (pushed out of a hull, pressed against the hull) is
+pulled together by its swim pull joint and pushes the submarine to 0.6–1 m/s within 10 s
+(the submarine's own character handler, `physics.md` §6.3, is still missing); an idle
+conscious swimmer hovers (§9 step 8 lerps the collider velocity to 0) and its collider
+can fall asleep; the §6.9 elbow/wrist torques overshoot on very light hand bodies
+(< 0.1 kg), vanilla masses are stable.
+
+Spec questions: assumptions 2, 3, 4, 9, 10, 16, 21 and 23 are readings of ambiguous
+sentences; the epsilon of assumption 1; whether §16.6 mirror means "on land" or "grounded
+params".

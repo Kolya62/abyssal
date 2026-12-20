@@ -453,9 +453,19 @@ length, so fractions are comparable.
 `shotgunshell`: hitscan, 8 rays, spread 15°, random (not static) → each ray deviates by
 15° × pool value ∈ [−7.5°, 7.5°) from the weapon direction (plus the weapon's own spread,
 `handheld-weapons.md` §3.4), consuming 8 consecutive pool entries. Every pellet damages
-the first target it reaches (max targets 1 per ray, but the hit set is shared, so a body
-already hit by an earlier pellet is skipped by later pellets — derived from the shared
-set; UNVERIFIED).
+the first target it accepts. The hit set is **not** cleared between rays of one shot
+(only a physical launch clears it, §5), but the hitscan hit test does not consult it, so
+a body already hit by an earlier pellet **can be hit again** by later pellets: eight
+pellets into one limb deal eight times the damage. The shared set has three effects
+(derived from the source; certain):
+- after the first pellet that hits, max targets (1) is already reached, so every later
+  pellet still stops at its first accepted hit (no change);
+- a later pellet that hits nothing does **not** take the "lost projectile" branch (§9
+  step 6), because max targets count as reached; only misses before the first hit queue
+  the removal (the shell's remaining pellets still fire, since removal is deferred);
+- the impact speed factor uses remaining hits = max(max targets − hits so far, 0), so
+  from the second recorded hit on it is 0.4 instead of 0.5 (it only matters for
+  sticking and deflection, not for hitscan damage).
 
 ### 9.2 Tracer and particles (client hook)
 
@@ -576,9 +586,9 @@ character limb, a hitscan round, a sticking spear.
 ## Open questions / UNVERIFIED
 
 - Chaingun tunnelling (§7.1).
-- Shared hit set across shotgun pellets (§9.1).
-- Exact explosion damage multiplier behaviour for OnImpact explosions (reset on
-  explode, `attacks-and-explosions.md` §9.2).
+- Resolved from the source: shotgun pellets share the hit set but may hit the same body
+  again (§9.1); the launcher damage multiplier given to OnImpact explosions is discarded
+  by the reset at explode time (`attacks-and-explosions.md` §9.2).
 - The status-effect launch path (`SpawnItem` aim spread) is specified by the status
   effect spec; here only the projectile side.
 - Client prediction of hitscan hits (hide/show) is visual; verify timings with a

@@ -226,9 +226,12 @@ damage > 0 with an attacker. Result = the last section's damage.
 - Destructible level wall: adds the attack's **level wall damage** to its damage
   (authority; network update flagged when non-zero); destroyed with fragments when the
   damage reaches max health. Result = structure damage (not the level wall damage).
-- Level object (direct attack): only when it takes level wall damage; damage :=
-  **max(health, level wall damage)** — so any direct hit destroys it outright (derived;
-  looks like an original slip; reproduce). Explosions damage level objects by the scaled
+- Level object (direct attack): contribution := the attack's level wall damage when the
+  object takes level wall damage, else 0; damage := **max(health, contribution)** — the
+  max is applied in both cases, so any direct attack that reaches a level object
+  destroys it outright (derived from the source; certain; looks like an original slip;
+  reproduce). In practice only objects that take level wall damage are reached:
+  others do not collide with projectiles and hitscan rays skip them. Explosions damage level objects by the scaled
   amount directly (§9.5).
 
 ## 7. Explosion data (`<Explosion>`)
@@ -297,8 +300,11 @@ explosion itself never creates one (`fire.md` §3.2).
 
 ### 9.2 Effective range and multipliers
 
-The attack's damage multiplier is reset to **1** at every explosion (so multipliers set
-earlier by a launcher are discarded — derived). Then, when the damage source is an item:
+The attack's damage multiplier is reset to **1** at every explosion. A projectile's
+launch copies the launcher's damage multiplier into its own attack **and** into the
+attacks of its OnImpact explosions, but the reset at explode time discards it, so
+weapon damage modifiers never scale explosive rounds (derived from the source; certain).
+Only the quality and attacker-stat factors below apply. Then, when the damage source is an item:
 effective range := range × (1 + source item quality "explosion radius" + its launcher's
 (if a projectile) quality modifier), damage multiplier × (1 + the two items'
 "explosion damage" quality modifiers), and the attack's source item := the damage source
@@ -332,8 +338,9 @@ For each character in the character list:
      rule passes): damage the character at a point 0.01 px from the limb towards the
      centre (random direction when they coincide), stun × factor, damage sound only on
      the closest limb when enabled, damage multiplier × talent multiplier; remember the
-     result per limb. Note: the attack's **penetration is not passed** here, so
-     `penetration` on explosions has no effect on characters (derived; UNVERIFIED);
+     result per limb. Note: this character damage call has no penetration input, so
+     `penetration` on explosions has no effect on characters (derived from the source;
+     certain);
    - attack status effects (with the attacker as user): targets the character
      (Character) and/or the limb (Limb); applied as OnUse, Always and InWater or
      NotInWater (by the underwater test), damage source as the entity;
@@ -411,8 +418,10 @@ explosion (same space) multiply the effect:
 | Structure in the ignored cover list | 1 |
 | Any other body (not item, not structure) | 0.1 |
 
-The section tested is the one containing the **explosion position** (clamped), not the
-crossing point (derived).
+The section tested is the one containing the **explosion position** (clamped to the
+structure), not the point where the segment crosses the wall (derived from the source;
+certain). Consequence: a long wall with one breached section near the blast counts as
+"leaking" (0.1) for every target behind it, even far from the breach.
 
 ## 10. Visual and audio hooks (client)
 
@@ -493,10 +502,9 @@ N limb bodies (capsules), a wall with three sections, a door item, items with an
 
 ## Open questions / UNVERIFIED
 
-- Penetration on explosions not reaching character damage (§9.3).
-- Launcher damage multipliers discarded by the explosion reset (§9.2) — check with a
-  handheld weapon with a damage modifier firing explosive ammo.
-- Cover check uses the section at the explosion position (§9.8).
+- Resolved from the source (keep the parity checks of §13 item 10): explosion
+  penetration ignored for characters (§9.3), launcher multiplier discarded (§9.2),
+  cover section taken at the explosion position (§9.8), level object max rule (§6.4).
 - Client particle counts (§10).
 - `DestructibleLevelWall` and `LevelObject` beyond the damage entry points belong to the
   level spec.
@@ -523,6 +531,7 @@ N limb bodies (capsules), a wall with three sections, a door item, items with an
 - `S/Map/Structure.cs` — add to notes: "Attack on a structure damages every section
   intersecting the damage range circle. (spec: docs/specs/attacks-and-explosions.md §6.3)"
 - `S/Map/Levels/LevelObjects/LevelObject.cs` — add to notes: "Direct attack damage =
-  max(health, level wall damage). (spec: docs/specs/attacks-and-explosions.md §6.4)"
+  max(health, level wall damage or 0): any direct attack destroys it. (spec:
+  docs/specs/attacks-and-explosions.md §6.4)"
 - `S/StatusEffects/StatusEffect.cs` — add to notes: "Explosion and Fire children
   trigger points. (spec: docs/specs/attacks-and-explosions.md §8)"

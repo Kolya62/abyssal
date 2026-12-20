@@ -5,6 +5,9 @@
 //! water, looked at with the free camera.
 
 pub mod camera;
+pub mod characters;
+pub mod deform;
+pub mod particles;
 pub mod scene;
 pub mod tiling;
 pub mod viewer;

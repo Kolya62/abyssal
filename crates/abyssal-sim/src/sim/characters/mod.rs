@@ -1,0 +1,1048 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Characters: ECS entities with a ragdoll body.
+//!
+//! Rules: docs/specs/ragdoll.md (the body), docs/specs/animation.md (the
+//! controllers: input → target movement, humanoid and fish animation);
+//! spawning `ragdoll.md` §12.5, ids `submarine-format.md` §4.4. No AI or
+//! health yet beyond the hooks the specs name.
+//!
+//! Design: every character is an entity with [`GameId`], [`Character`]
+//! (identity, the health and control state the body reads) and [`Ragdoll`]
+//! (body handles and body state). The bodies live in the one solver world
+//! of [`PhysicsScene`](crate::PhysicsScene); the handles stay with the
+//! character, so the scene does not need to know about characters.
+//! [`EntityOrder::characters`] is the original's character list, which is
+//! also the ragdoll list (both in creation order). The tick systems are
+//! exclusive and walk that list in order:
+//!
+//! - `TickSet::Characters`: knockback and impact timers, stun decay, the
+//!   ragdolling decision, control (input → target movement),
+//!   simple-physics switching ([`control`], [`anim`]);
+//! - `TickSet::CapturePrevious`: previous transforms (§11);
+//! - `TickSet::Animation`: the animation controllers ([`humanoid`],
+//!   [`fish`], [`ladder`]), then the ragdoll pass ([`update`]);
+//! - `TickSet::Physics`: the step with the character collision handler
+//!   ([`contact`]); queued impacts and stairs are written back after it.
+
+pub mod anim;
+pub mod build;
+pub mod contact;
+pub mod control;
+pub mod env;
+pub mod fish;
+pub mod health;
+pub mod humanoid;
+pub mod ladder;
+pub mod math;
+pub mod ragdoll;
+pub mod sub_contact;
+pub mod update;
+
+use std::collections::{HashMap, HashSet};
+
+use abyssal_content::characters::{CharacterPrefabs, LimbType, RagdollBuilds};
+use abyssal_physics::{BodyHandle, NoListener, Vec2};
+use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Mut, Resource};
+use bevy_ecs::schedule::Schedule;
+use bevy_ecs::world::World;
+
+use crate::sim::components::{EntityIndex, EntityOrder, GameId, Physics, TickCount, Unsynced};
+use crate::sim::schedule::TickSet;
+use crate::sim::walls::Ids;
+use crate::sim::water::HullState;
+use crate::sim::{STEP, Simulation};
+use crate::{EntityId, IdError};
+
+pub use anim::{AnimState, Animator, LadderGrip, MovementInput};
+pub use control::CharacterSession;
+pub use env::{CharacterStatics, StructureInfo, StructureKind};
+pub use ragdoll::{Collider, Limb, LimbJoint, Part, Pose, QueuedImpact, Ragdoll};
+
+use contact::{CharacterContacts, ContactChar};
+use env::Env;
+use update::{Cx, PassOut};
+
+/// Display → sim (`physics.md` §1.1).
+pub const DISPLAY_TO_SIM: f32 = crate::physics::DISPLAY_TO_SIM;
+/// Sim → display.
+pub const SIM_TO_DISPLAY: f32 = crate::physics::SIM_TO_DISPLAY;
+
+fn dt() -> f32 {
+    STEP as f32
+}
+
+/// The state of a character that its body reads and writes. Health,
+/// control and AI own most of it later; until then it is set through the
+/// [`Simulation`] methods.
+#[derive(Component, Debug, Clone)]
+pub struct Character {
+    /// Game id.
+    pub id: EntityId,
+    /// Species identifier.
+    pub species: String,
+    /// Humanoid controller (vs fish).
+    pub humanoid: bool,
+    /// Alive.
+    pub alive: bool,
+    /// Unconscious or paralysed (`character-health.md` hook).
+    pub incapacitated: bool,
+    /// Strength of the stun affliction (seconds left).
+    pub stun: f32,
+    /// Ragdolled this tick (§9.3).
+    pub ragdolled: bool,
+    /// The ragdoll input (AI must request it every tick).
+    pub ragdoll_input: bool,
+    /// Impact damage is ignored while > 0 (§8.3).
+    pub impact_damage_timer: f32,
+    /// Knockback cooldown (§9.8).
+    pub knockback_cooldown: f32,
+    /// Strongest impact of this tick, turned into a stun by the controller.
+    pub strongest_impact: f32,
+    /// Impact tolerance (m/s), the variant's override applied.
+    pub impact_tolerance: f32,
+    /// Maximum vitality (caps impact damage).
+    pub max_vitality: f32,
+    /// `deadbuoyancymultiplier`.
+    pub dead_buoyancy_multiplier: f32,
+    /// `simplephysicsdistanceindoors` (px).
+    pub simple_physics_indoors: f32,
+    /// `simplephysicsdistanceoutdoors` (px).
+    pub simple_physics_outdoors: f32,
+    /// Flow resistance stat (talents and items), 0 = none.
+    pub flow_resistance: f32,
+    /// Character-level hull (§12.3).
+    pub hull: Option<Entity>,
+    /// Enabled (distance rules, `game-loop.md` §4.1).
+    pub enabled: bool,
+    /// Removed from the game.
+    pub removed: bool,
+    /// Movement input of a controlled character (`animation.md` §4.1);
+    /// `None`: AI or tests write the target movement.
+    pub input: Option<MovementInput>,
+    /// The controlled character's cursor (world px), for facing and looking.
+    pub cursor: Option<[f32; 2]>,
+    /// Lock timer of the controlled character's ragdolling (`ragdoll.md`
+    /// §9.3).
+    pub ragdoll_lock: f32,
+}
+
+impl Character {
+    /// Stun as read (§9.1): 1 while ragdolled, else the affliction.
+    pub fn stun_value(&self) -> f32 {
+        if self.ragdolled { 1.0 } else { self.stun }
+    }
+
+    /// Input allowed (§9.1). Dead characters count as incapacitated.
+    pub fn input_allowed(&self) -> bool {
+        !self.removed && self.alive && !self.incapacitated && self.stun_value() <= 0.0
+    }
+
+    /// Can move (§9.1).
+    pub fn can_move(&self, rd: &Ragdoll) -> bool {
+        (rd.in_water || rd.params.can_walk) && self.input_allowed()
+    }
+
+    /// Alive, not stunned and not incapacitated: the collider bottom then
+    /// includes the legs (§6.4).
+    pub fn upright(&self) -> bool {
+        self.alive && self.stun_value() <= 0.0 && !self.incapacitated
+    }
+
+    /// Buoyancy multiplier of the water forces (§3.3 step 3, §5 step 15).
+    pub fn buoyancy_multiplier(&self) -> f32 {
+        if self.alive {
+            1.0
+        } else {
+            self.dead_buoyancy_multiplier
+        }
+    }
+
+    /// The stun setter (§9.1, single player): stuns shorter than one tick
+    /// are dropped when not stunned, and a stun is never lowered unless
+    /// `allow_lower`. Returns true when the sign changed (the caller resets
+    /// the pull joints).
+    pub fn set_stun(&mut self, value: f32, allow_lower: bool, dt: f32) -> bool {
+        if value.is_nan() {
+            return false;
+        }
+        if self.stun <= 0.0 && value < dt {
+            return false;
+        }
+        if !allow_lower && value < self.stun {
+            return false;
+        }
+        let was = self.stun > 0.0;
+        self.stun = value.max(0.0);
+        was != (self.stun > 0.0)
+    }
+}
+
+/// Something the body did that health, effects or the client react to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CharacterEvent {
+    /// Impact damage to apply as an affliction (§8.3 step 4).
+    ImpactDamage {
+        /// The character.
+        character: EntityId,
+        /// Affliction strength.
+        amount: f32,
+        /// Contact point (world px).
+        point: [f32; 2],
+        /// The limb hit, `None` for the collider.
+        limb: Option<usize>,
+    },
+    /// A joint was severed (§9.5 step 5 hooks: decals, gibs, sounds,
+    /// network event, OnSevered effects).
+    Severed {
+        /// The character.
+        character: EntityId,
+        /// Joint index.
+        joint: usize,
+        /// Limbs that became severed.
+        limbs: Vec<usize>,
+        /// Midpoint of the two limbs (world px).
+        point: [f32; 2],
+    },
+    /// A foot step (`animation.md` §18); sounds and particles are client
+    /// consumers.
+    Step {
+        /// The character.
+        character: EntityId,
+        /// The foot's limb id.
+        limb: usize,
+        /// On a ladder.
+        climbing: bool,
+    },
+}
+
+/// Outbox of [`CharacterEvent`]s, drained by [`Simulation::take_character_events`].
+#[derive(Resource, Debug, Default)]
+pub struct CharacterEvents(pub Vec<CharacterEvent>);
+
+/// Ragdoll parameter instances as this session mutates them (variant scale
+/// applied once per instance, `character-params.md` §3.3).
+#[derive(Resource, Debug, Default)]
+pub struct Builds(pub RagdollBuilds);
+
+/// Why a character could not be spawned.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum SpawnError {
+    /// No such species.
+    #[error("unknown species \"{0}\"")]
+    UnknownSpecies(String),
+    /// The species has no ragdoll.
+    #[error("species \"{0}\" has no ragdoll")]
+    NoRagdoll(String),
+    /// The ragdoll could not be built.
+    #[error(transparent)]
+    Build(#[from] build::BuildError),
+    /// No id.
+    #[error(transparent)]
+    Id(#[from] IdError),
+}
+
+/// A body's transform for drawing (world px, Y up).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodySnapshot {
+    /// Position after the last tick.
+    pub position: [f32; 2],
+    /// Angle after the last tick (rad).
+    pub rotation: f32,
+    /// Position at the previous-transform capture.
+    pub prev_position: [f32; 2],
+    /// Angle at the previous-transform capture.
+    pub prev_rotation: f32,
+    /// The body is enabled (resting corpses and inactive bodies are not).
+    pub enabled: bool,
+}
+
+/// One limb for drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimbSnapshot {
+    /// Limb id (index into the ragdoll's limb params).
+    pub index: usize,
+    /// Role.
+    pub limb_type: LimbType,
+    /// Transform.
+    pub body: BodySnapshot,
+    /// Facing (+1 right, −1 left); drawn rotation is rotation − π when −1
+    /// for mirroring limbs (`ragdoll.md` §4).
+    pub dir: f32,
+    /// Severed.
+    pub severed: bool,
+    /// Seconds since severing (fades out in the last second of the fade
+    /// time, `ragdoll.md` §3.4).
+    pub fade_timer: f32,
+    /// Fade time.
+    pub fade_time: f32,
+    /// Hidden (`hide`).
+    pub hidden: bool,
+    /// In water.
+    pub in_water: bool,
+}
+
+/// One character for drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharacterSnapshot {
+    /// Game id.
+    pub id: EntityId,
+    /// Species identifier.
+    pub species: String,
+    /// Submarine the character is in.
+    pub submarine: Option<usize>,
+    /// Current hull.
+    pub hull: Option<EntityId>,
+    /// The active collider.
+    pub collider: BodySnapshot,
+    /// Facing (+1 right, −1 left).
+    pub dir: f32,
+    /// Flipped.
+    pub flipped: bool,
+    /// Alive.
+    pub alive: bool,
+    /// Ragdolled.
+    pub ragdolled: bool,
+    /// Stun as read.
+    pub stun: f32,
+    /// In water.
+    pub in_water: bool,
+    /// On the ground.
+    pub on_ground: bool,
+    /// Simple physics (limbs glued to the collider).
+    pub simple_physics: bool,
+    /// Limbs by id.
+    pub limbs: Vec<LimbSnapshot>,
+    /// Health (`character-health.md`); `None` without a health container.
+    pub health: Option<health::HealthSnapshot>,
+}
+
+/// Registers the character systems.
+pub fn add_systems(schedule: &mut Schedule) {
+    schedule.add_systems(update_characters.in_set(TickSet::Characters));
+    schedule.add_systems(capture_previous.in_set(TickSet::CapturePrevious));
+    schedule.add_systems((controllers, ragdolls).chain().in_set(TickSet::Animation));
+    schedule.add_systems(
+        (
+            crate::sim::water::sync_submarine_water,
+            sub_contact::submarine_impacts,
+            step_physics,
+        )
+            .chain()
+            .in_set(TickSet::Physics),
+    );
+    schedule.add_systems(sub_contact::deferred_entries.in_set(TickSet::Deferred));
+    health::add_systems(schedule);
+}
+
+/// Resources the character systems need.
+pub fn insert_resources(world: &mut World, statics: CharacterStatics) {
+    world.insert_resource(statics);
+    world.insert_resource(CharacterEvents::default());
+    world.insert_resource(Builds::default());
+    world.insert_resource(CharacterSession::default());
+    sub_contact::insert_resources(world);
+    health::insert_resources(world);
+}
+
+fn game_time(world: &World) -> f64 {
+    world
+        .get_resource::<TickCount>()
+        .map_or(0.0, |t| t.0 as f64 * STEP)
+}
+
+/// Runs `f` for each character in `entities` with a full context.
+fn for_characters(
+    world: &mut World,
+    entities: &[Entity],
+    mut f: impl FnMut(&mut Cx<'_>, &mut Character, &mut Ragdoll),
+) {
+    if entities.is_empty() {
+        return;
+    }
+    let time = game_time(world);
+    let mut out = PassOut::default();
+    world.resource_scope(|world, mut physics: Mut<Physics>| {
+        let env = Env::capture(world, &physics);
+        world.resource_scope(|world, mut rng: Mut<Unsynced>| {
+            world.resource_scope(|world, statics: Mut<CharacterStatics>| {
+                let mut q = world.query::<(&mut Character, &mut Ragdoll)>();
+                for &e in entities {
+                    let Ok((mut ch, mut rd)) = q.get_mut(world, e) else {
+                        continue;
+                    };
+                    let mut cx = Cx {
+                        solver: physics.0.solver_mut(),
+                        env: &env,
+                        statics: &statics,
+                        rng: &mut rng.0,
+                        time,
+                        dt: dt(),
+                        out: &mut out,
+                    };
+                    f(&mut cx, &mut ch, &mut rd);
+                }
+            });
+        });
+    });
+    apply_out(world, out);
+}
+
+fn apply_out(world: &mut World, out: PassOut) {
+    for (hull, column, dv) in out.waves {
+        if let Some(mut h) = world.get_mut::<HullState>(hull)
+            && let Some(v) = h.velocities.get_mut(column)
+        {
+            *v += dv;
+        }
+    }
+    if !out.events.is_empty()
+        && let Some(mut events) = world.get_resource_mut::<CharacterEvents>()
+    {
+        events.0.extend(out.events);
+    }
+}
+
+fn update_characters(world: &mut World) {
+    let entities = control::order(world);
+    let session = world
+        .get_resource::<CharacterSession>()
+        .copied()
+        .unwrap_or_default();
+    let mut health = health::Pass::begin(world);
+    for_characters(world, &entities, |cx, ch, rd| {
+        let (env, dt, rng) = (cx.env, cx.dt, &mut *cx.rng);
+        let mut hook =
+            |solver: &mut abyssal_physics::World, ch: &mut Character, rd: &mut Ragdoll| {
+                health.update(solver, env, rng, dt, ch, rd)
+            };
+        control::update_character(cx.solver, env, session, dt, ch, rd, &mut hook);
+    });
+    health.finish(world);
+}
+
+fn capture_previous(world: &mut World) {
+    let entities = control::order(world);
+    for_characters(world, &entities, |cx, _, rd| rd.capture_previous(cx.solver));
+}
+
+fn controllers(world: &mut World) {
+    let entities = control::order(world);
+    for_characters(world, &entities, control::controller);
+}
+
+/// Switches the active collider (`ragdoll.md` §2.4) with the upward wall
+/// ray that ignores submarine bodies; false when refused.
+pub(crate) fn switch_collider(cx: &mut Cx<'_>, rd: &mut Ragdoll, index: usize) -> bool {
+    let subs = cx.env.sub_bodies.clone();
+    rd.switch_collider(cx.solver, index, |solver, a, b| {
+        let mut hit = false;
+        solver.ray_cast_filtered(a, b, crate::physics::category::WALL, |fh, _, _, _| {
+            let sub = solver
+                .fixture(fh)
+                .is_some_and(|f| subs.contains(&Some(f.body())));
+            if sub {
+                -1.0
+            } else {
+                hit = true;
+                0.0
+            }
+        });
+        hit
+    })
+}
+
+fn ragdolls(world: &mut World) {
+    let entities = control::order(world);
+    for_characters(world, &entities, update::update);
+}
+
+/// The physics step with the character collision handler (§8).
+fn step_physics(world: &mut World) {
+    let entities = control::order(world);
+    world.resource_scope(|world, mut physics: Mut<Physics>| {
+        if entities.is_empty() {
+            physics.0.step();
+            return;
+        }
+        let Some(statics) = world.get_resource::<CharacterStatics>() else {
+            physics.0.step();
+            return;
+        };
+        let mut parts = HashMap::new();
+        let mut chars = Vec::new();
+        let mut skip = HashSet::new();
+        let mut slots = Vec::new();
+        {
+            let solver = physics.0.solver();
+            for &e in &entities {
+                let (Some(ch), Some(rd)) = (world.get::<Character>(e), world.get::<Ragdoll>(e))
+                else {
+                    continue;
+                };
+                let slot = chars.len();
+                for (i, c) in rd.colliders.iter().enumerate() {
+                    parts.insert(c.body, (slot, Part::Collider(i)));
+                }
+                for l in &rd.limbs {
+                    parts.insert(l.body, (slot, Part::Limb(l.id)));
+                    if rd.skip_contacts && !l.severed {
+                        skip.insert(l.body);
+                    }
+                }
+                let cp = rd.collider_pose(solver).unwrap_or_default();
+                chars.push(ContactChar {
+                    sub: rd.sub,
+                    has_hull: rd.hull.is_some(),
+                    partial: rd.can_enter()
+                        == abyssal_content::characters::CanEnterSubmarine::Partial,
+                    can_enter: rd.can_enter(),
+                    limb_can_enter: rd.limbs.iter().map(|l| l.can_enter_submarine).collect(),
+                    collider_velocity: rd
+                        .collider()
+                        .map_or(Vec2::ZERO, |c| ragdoll::velocity(solver, c.body)),
+                    collider_bottom: rd.collider_bottom(solver, ch.upright()).y,
+                    collider_y: cp.position.y,
+                    ignore_platforms: rd.ignore_platforms,
+                    raw_target_y: rd.target_movement.y,
+                    in_water: rd.in_water,
+                    stairs: rd.stairs,
+                    impacts: Vec::new(),
+                });
+                slots.push(e);
+            }
+        }
+        let sub_bodies: HashMap<BodyHandle, usize> = (0..physics.0.submarine_count())
+            .filter_map(|i| physics.0.submarine_body(i).map(|b| (b, i)))
+            .collect();
+        let sub_velocities = (0..physics.0.submarine_count())
+            .map(|i| physics.0.submarine_velocity(i))
+            .collect();
+        // The submarine handler (physics.md §6.7) needs hulls, gaps and
+        // broken walls only while someone is outside.
+        let env = chars
+            .iter()
+            .any(|c| c.sub.is_none())
+            .then(|| Env::capture(world, &physics));
+        let all_holes = if env.is_some() {
+            world
+                .get_resource::<EntityOrder>()
+                .map(|o| {
+                    o.structures
+                        .iter()
+                        .filter_map(|&e| world.get::<crate::sim::walls::WallState>(e))
+                        .filter(|w| w.all_holes())
+                        .map(|w| w.id)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        let mut listener = CharacterContacts {
+            parts,
+            chars,
+            sub_bodies,
+            sub_velocities,
+            statics,
+            skip,
+            env: env.as_ref(),
+            all_holes,
+            entries: Vec::new(),
+            limb_hits: Vec::new(),
+        };
+        physics.0.step_with(&mut listener);
+        let entries: Vec<(Entity, Entity)> = listener
+            .entries
+            .iter()
+            .filter_map(|&(slot, hull)| {
+                let e = *slots.get(slot)?;
+                Some((e, env.as_ref()?.hulls.get(hull)?.entity))
+            })
+            .collect();
+        let limb_hits: Vec<sub_contact::LimbHit> = listener
+            .limb_hits
+            .iter()
+            .filter_map(|&(sub, slot, limb, velocity, point)| {
+                Some(sub_contact::LimbHit {
+                    sub,
+                    character: *slots.get(slot)?,
+                    limb,
+                    velocity,
+                    point,
+                })
+            })
+            .collect();
+        let results = std::mem::take(&mut listener.chars);
+        for (e, c) in slots.into_iter().zip(results) {
+            if let Some(mut rd) = world.get_mut::<Ragdoll>(e) {
+                rd.impacts = c.impacts;
+                rd.stairs = c.stairs;
+                rd.skip_contacts = false;
+            }
+        }
+        if let Some(mut p) = world.get_resource_mut::<sub_contact::PendingEntries>() {
+            p.0.extend(entries);
+        }
+        if let Some(mut q) = world.get_resource_mut::<sub_contact::SubmarineImpacts>() {
+            q.0.extend(limb_hits);
+        }
+    });
+}
+
+/// `vitality` of the species' first `health` element (default 100).
+fn max_vitality(prefabs: &CharacterPrefabs, species: &str) -> f32 {
+    prefabs
+        .get(species)
+        .and_then(|p| p.element.child("health"))
+        .and_then(|h| h.attr("vitality"))
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(100.0)
+}
+
+/// Spawns a character (§12.5) at a world position (px).
+pub fn spawn(
+    world: &mut World,
+    prefabs: &CharacterPrefabs,
+    species: &str,
+    position: [f32; 2],
+    id: Option<EntityId>,
+) -> Result<EntityId, SpawnError> {
+    let prefab = prefabs
+        .get(species)
+        .ok_or_else(|| SpawnError::UnknownSpecies(species.to_owned()))?;
+    let params = world
+        .resource_mut::<Builds>()
+        .0
+        .build(prefabs, species)
+        .cloned()
+        .ok_or_else(|| SpawnError::NoRagdoll(species.to_owned()))?;
+    // A new character has no submarine yet, so its id is the first free
+    // one from 1 (`submarine-format.md` §4.4).
+    let id = {
+        let mut ids = world.resource_mut::<Ids>();
+        match id {
+            Some(id) => ids.0.take(id)?,
+            None => ids.0.take_first_free(1)?,
+        }
+    };
+    let impact_tolerance = prefab.impact_tolerance(&params);
+    let mut issues = Vec::new();
+    let built = {
+        let mut physics = world.resource_mut::<Physics>();
+        build::build(physics.0.solver_mut(), params, id, &mut issues)
+    };
+    let mut rd = match built {
+        Ok(rd) => rd,
+        Err(e) => {
+            world.resource_mut::<Ids>().0.free(id);
+            return Err(e.into());
+        }
+    };
+    for issue in &issues {
+        tracing::warn!("character {species}: {issue}");
+    }
+    let animator = Animator::new(prefabs, species, &rd, game_time(world));
+    humanoid::refresh_heights(&animator, prefab.params.humanoid, &mut rd);
+    rd.anim = animator;
+    let ch = Character {
+        id,
+        species: prefab.identifier.clone(),
+        humanoid: prefab.params.humanoid,
+        alive: true,
+        incapacitated: false,
+        stun: 0.0,
+        ragdolled: false,
+        ragdoll_input: false,
+        impact_damage_timer: 0.0,
+        knockback_cooldown: 0.0,
+        strongest_impact: 0.0,
+        impact_tolerance,
+        max_vitality: max_vitality(prefabs, species),
+        dead_buoyancy_multiplier: prefab.params.dead_buoyancy_multiplier,
+        simple_physics_indoors: prefab.params.simple_physics_distance_indoors,
+        simple_physics_outdoors: prefab.params.simple_physics_distance_outdoors,
+        flow_resistance: 0.0,
+        hull: None,
+        enabled: true,
+        removed: false,
+        input: None,
+        cursor: None,
+        ragdoll_lock: 0.0,
+    };
+    let e = world.spawn((GameId(id), ch, rd)).id();
+    world.resource_mut::<EntityOrder>().characters.push(e);
+    world.resource_mut::<EntityIndex>().0.insert(id, e);
+    if let Some(m) = health::on_spawn(world, prefabs, prefab, id)
+        && let Some(mut ch) = world.get_mut::<Character>(e)
+    {
+        ch.max_vitality = m;
+    }
+    let target = Vec2::new(position[0] * DISPLAY_TO_SIM, position[1] * DISPLAY_TO_SIM);
+    for_characters(world, &[e], |cx, ch, rd| {
+        rd.place(cx.solver, target, true, false);
+        update::find_hull(cx, ch, rd, None, true);
+        ch.hull = rd.hull;
+    });
+    Ok(id)
+}
+
+fn body_snapshot(
+    solver: &abyssal_physics::World,
+    body: BodyHandle,
+    prev: Pose,
+    offset: [f32; 2],
+) -> BodySnapshot {
+    let p = ragdoll::pose(solver, body);
+    let px = |v: Vec2| {
+        [
+            v.x * SIM_TO_DISPLAY + offset[0],
+            v.y * SIM_TO_DISPLAY + offset[1],
+        ]
+    };
+    BodySnapshot {
+        position: px(p.position),
+        rotation: p.angle,
+        prev_position: px(prev.position),
+        prev_rotation: prev.angle,
+        enabled: ragdoll::enabled(solver, body),
+    }
+}
+
+/// Characters for drawing, in list order.
+pub fn snapshot(world: &World) -> Vec<CharacterSnapshot> {
+    let Some(physics) = world.get_resource::<Physics>() else {
+        return Vec::new();
+    };
+    let env = Env::capture(world, physics);
+    let solver = physics.0.solver();
+    control::order(world)
+        .into_iter()
+        .filter_map(|e| {
+            let ch = world.get::<Character>(e)?;
+            let rd = world.get::<Ragdoll>(e)?;
+            let c = rd.collider()?;
+            let offset = env.sub_position(rd.sub);
+            Some(CharacterSnapshot {
+                id: ch.id,
+                species: ch.species.clone(),
+                submarine: rd.sub,
+                hull: rd.hull.and_then(|h| world.get::<GameId>(h)).map(|g| g.0),
+                collider: body_snapshot(solver, c.body, c.prev, offset),
+                dir: rd.dir,
+                flipped: rd.flipped,
+                alive: ch.alive,
+                ragdolled: ch.ragdolled,
+                stun: ch.stun_value(),
+                in_water: rd.in_water,
+                on_ground: rd.on_ground,
+                simple_physics: rd.simple_physics,
+                limbs: rd
+                    .limbs
+                    .iter()
+                    .map(|l| LimbSnapshot {
+                        index: l.id,
+                        limb_type: l.limb_type,
+                        body: body_snapshot(solver, l.body, l.prev, offset),
+                        dir: l.dir,
+                        severed: l.severed,
+                        fade_timer: l.fade_timer,
+                        fade_time: l.fade_time,
+                        hidden: l.hidden,
+                        in_water: l.in_water,
+                    })
+                    .collect(),
+                health: health::snapshot_of(world, ch, rd),
+            })
+        })
+        .collect()
+}
+
+impl Simulation {
+    fn character_entity(&self, id: EntityId) -> Option<Entity> {
+        let e = self.world.resource::<EntityIndex>().get(id)?;
+        self.world.get::<Character>(e).is_some().then_some(e)
+    }
+
+    /// Spawns a character of `species` at a world position (px): builds its
+    /// ragdoll, places it and finds its hull (`ragdoll.md` §12.5). The id is
+    /// the first free one.
+    pub fn spawn_character(
+        &mut self,
+        prefabs: &CharacterPrefabs,
+        species: &str,
+        position: [f32; 2],
+    ) -> Result<EntityId, SpawnError> {
+        spawn(&mut self.world, prefabs, species, position, None)
+    }
+
+    /// [`Self::spawn_character`] with a given id (network spawns, saves).
+    pub fn spawn_character_with_id(
+        &mut self,
+        prefabs: &CharacterPrefabs,
+        species: &str,
+        position: [f32; 2],
+        id: EntityId,
+    ) -> Result<EntityId, SpawnError> {
+        spawn(&mut self.world, prefabs, species, position, Some(id))
+    }
+
+    /// A character's state and body.
+    pub fn character(&self, id: EntityId) -> Option<(&Character, &Ragdoll)> {
+        let e = self.character_entity(id)?;
+        Some((
+            self.world.get::<Character>(e)?,
+            self.world.get::<Ragdoll>(e)?,
+        ))
+    }
+
+    /// Runs `f` on one character with a full context; `None` for unknown
+    /// ids.
+    fn with_character<R>(
+        &mut self,
+        id: EntityId,
+        f: impl FnOnce(&mut Cx<'_>, &mut Character, &mut Ragdoll) -> R,
+    ) -> Option<R> {
+        let e = self.character_entity(id)?;
+        let mut f = Some(f);
+        let mut result = None;
+        for_characters(&mut self.world, &[e], |cx, ch, rd| {
+            if let Some(f) = f.take() {
+                result = Some(f(cx, ch, rd));
+            }
+        });
+        result
+    }
+
+    /// Sets the stun affliction through the stun setter (health hook).
+    pub fn set_character_stun(&mut self, id: EntityId, seconds: f32, allow_lower: bool) -> bool {
+        self.with_character(id, |cx, ch, rd| {
+            if ch.set_stun(seconds, allow_lower, cx.dt) {
+                rd.reset_pull_joints(cx.solver);
+            }
+        })
+        .is_some()
+    }
+
+    /// Sets the unconscious/paralysed flag (health hook).
+    pub fn set_character_incapacitated(&mut self, id: EntityId, value: bool) -> bool {
+        self.with_character(id, |_, ch, _| ch.incapacitated = value)
+            .is_some()
+    }
+
+    /// Requests ragdolling for the next character update (the Ragdoll input,
+    /// AI must request it every tick, §9.3).
+    pub fn request_ragdoll(&mut self, id: EntityId) -> bool {
+        self.with_character(id, |_, ch, _| ch.ragdoll_input = true)
+            .is_some()
+    }
+
+    /// Kills a character (body effects of §9.6).
+    pub fn kill_character(&mut self, id: EntityId) -> bool {
+        self.with_character(id, |cx, ch, rd| {
+            if ch.alive {
+                ch.alive = false;
+                rd.on_death(cx.solver, cx.dt);
+            }
+        })
+        .is_some()
+    }
+
+    /// Writes the wanted movement (m/s), clamped to ±20 per component
+    /// (`animation.md` §3.1), the way AI steering does; characters with a
+    /// movement input overwrite it every tick.
+    pub fn set_target_movement(&mut self, id: EntityId, movement: [f32; 2]) -> bool {
+        self.with_character(id, |_, _, rd| {
+            anim::write_target_movement(rd, Vec2::new(movement[0], movement[1]));
+        })
+        .is_some()
+    }
+
+    /// Sets (or with `None` clears) a character's movement input: while
+    /// set, the character is the controlled one and the control step turns
+    /// the keys into its target movement (`animation.md` §4.1). A debug
+    /// path for driving a character with the keyboard.
+    pub fn set_character_input(&mut self, id: EntityId, input: Option<MovementInput>) -> bool {
+        self.with_character(id, |_, ch, _| {
+            ch.input = input;
+            if input.is_none() {
+                ch.ragdoll_lock = 0.0;
+            }
+        })
+        .is_some()
+    }
+
+    /// Sets the controlled character's cursor (world px): a humanoid on foot
+    /// faces it (`animation.md` §3.7) and looks at it (§12.3). Without a
+    /// cursor the debug control faces the horizontal input.
+    pub fn set_character_cursor(&mut self, id: EntityId, cursor: Option<[f32; 2]>) -> bool {
+        self.with_character(id, |_, ch, _| ch.cursor = cursor)
+            .is_some()
+    }
+
+    /// Sets the wanted facing (+1 right, −1 left) as AI would; the
+    /// controller turns the character (`animation.md` §15, §16.6).
+    pub fn set_character_facing(&mut self, id: EntityId, dir: f32) -> bool {
+        self.with_character(id, |_, _, rd| {
+            if dir != 0.0 && dir.is_finite() {
+                rd.anim.target_dir = dir.signum();
+            }
+        })
+        .is_some()
+    }
+
+    /// Grabs (or with `None` lets go of) a ladder (`animation.md` §10). A
+    /// hook until ladder items can be selected.
+    pub fn set_character_ladder(&mut self, id: EntityId, ladder: Option<LadderGrip>) -> bool {
+        self.with_character(id, |_, _, rd| match ladder {
+            Some(l) => anim::start_climbing(&mut rd.anim, l),
+            None => {
+                anim::stop_climbing(&mut rd.anim);
+                rd.ignore_platforms = false;
+            }
+        })
+        .is_some()
+    }
+
+    /// Turns a character around (`ragdoll.md` §4, ragdoll part); the wanted
+    /// facing follows so the controller does not turn it back.
+    pub fn flip_character(&mut self, id: EntityId) -> bool {
+        self.with_character(id, |cx, _, rd| {
+            rd.flip(cx.solver);
+            rd.anim.target_dir = rd.dir;
+        })
+        .is_some()
+    }
+
+    /// Severs a limb joint (§9.5). Returns the newly severed limbs, `None`
+    /// when refused or unknown.
+    pub fn sever_joint(&mut self, id: EntityId, joint: usize) -> Option<Vec<usize>> {
+        self.with_character(id, |cx, ch, rd| {
+            let (a, b) = rd
+                .joints
+                .get(joint)
+                .and_then(|j| j.as_ref())
+                .map(|j| (j.limb_a, j.limb_b))?;
+            let limbs = rd.sever(cx.solver, joint, cx.rng)?;
+            let pa = ragdoll::pose(cx.solver, rd.limbs.get(a)?.body).position;
+            let pb = ragdoll::pose(cx.solver, rd.limbs.get(b)?.body).position;
+            let mid = math::mul(pa + pb, 0.5);
+            let point = cx.world_px(rd, mid);
+            cx.out.events.push(CharacterEvent::Severed {
+                character: ch.id,
+                joint,
+                limbs: limbs.clone(),
+                point,
+            });
+            Some(limbs)
+        })
+        .flatten()
+    }
+
+    /// Switches the active collider (crouching, §2.4); false when refused.
+    pub fn switch_collider(&mut self, id: EntityId, index: usize) -> bool {
+        self.with_character(id, |cx, _, rd| switch_collider(cx, rd, index))
+            .unwrap_or(false)
+    }
+
+    /// Simple physics on or off (§10), overriding the distance rule until
+    /// it decides again.
+    pub fn set_simple_physics(&mut self, id: EntityId, on: bool) -> bool {
+        self.with_character(id, |cx, _, rd| rd.set_simple_physics(cx.solver, on))
+            .is_some()
+    }
+
+    /// Frozen on or off (§9.4). Single player clears it again in the next
+    /// character update of a living character (§13 step 12); see
+    /// [`CharacterSession::multiplayer`].
+    pub fn set_character_frozen(&mut self, id: EntityId, frozen: bool) -> bool {
+        self.with_character(id, |cx, _, rd| rd.set_frozen(cx.solver, frozen, cx.dt))
+            .is_some()
+    }
+
+    /// Teleports a character to a world position (px) (§12.5): hulls and
+    /// submarine cleared, placed in world space, then the hull lookup moves
+    /// it into a submarine's space when it lands in a hull.
+    pub fn teleport_character(&mut self, id: EntityId, position: [f32; 2]) -> bool {
+        self.with_character(id, |cx, ch, rd| {
+            rd.hull = None;
+            rd.sub = None;
+            ch.hull = None;
+            let target = Vec2::new(position[0] * DISPLAY_TO_SIM, position[1] * DISPLAY_TO_SIM);
+            rd.place(cx.solver, target, true, false);
+            update::find_hull(cx, ch, rd, None, false);
+            ch.hull = rd.hull;
+        })
+        .is_some()
+    }
+
+    /// Enables or disables a character (§13: every non-severed limb body
+    /// and the collider follow).
+    pub fn set_character_enabled(&mut self, id: EntityId, enabled: bool) -> bool {
+        self.with_character(id, |cx, ch, rd| {
+            ch.enabled = enabled;
+            for l in &rd.limbs {
+                if !l.severed {
+                    ragdoll::warn_err(
+                        "limb",
+                        cx.solver.set_enabled(l.body, enabled, &mut NoListener),
+                    );
+                }
+            }
+            if let Some(c) = rd.collider() {
+                ragdoll::warn_err(
+                    "collider",
+                    cx.solver.set_enabled(c.body, enabled, &mut NoListener),
+                );
+            }
+        })
+        .is_some()
+    }
+
+    /// Removes a character: bodies and joints destroyed, id freed, left
+    /// out of the lists (§2.10).
+    pub fn remove_character(&mut self, id: EntityId) -> bool {
+        let Some(e) = self.character_entity(id) else {
+            return false;
+        };
+        if let Some(rd) = self.world.get::<Ragdoll>(e).cloned() {
+            let mut physics = self.world.resource_mut::<Physics>();
+            let solver = physics.0.solver_mut();
+            for j in rd.joints.iter().flatten() {
+                ragdoll::warn_err("joint", solver.destroy_joint(j.handle));
+            }
+            for l in &rd.limbs {
+                if let Some(j) = l.pull_joint {
+                    ragdoll::warn_err("pull joint", solver.destroy_joint(j));
+                }
+                ragdoll::warn_err("limb", solver.destroy_body(l.body, &mut NoListener));
+            }
+            for c in &rd.colliders {
+                ragdoll::warn_err("collider", solver.destroy_body(c.body, &mut NoListener));
+            }
+        }
+        self.world
+            .resource_mut::<EntityOrder>()
+            .characters
+            .retain(|&c| c != e);
+        self.world.resource_mut::<EntityIndex>().0.remove(&id);
+        self.world.resource_mut::<Ids>().0.free(id);
+        self.world.despawn(e);
+        true
+    }
+
+    /// Where simple-physics distances are measured from (§10); `None`
+    /// turns the distance rule off.
+    pub fn set_simple_physics_reference(&mut self, reference: Option<[f32; 2]>) {
+        self.world
+            .resource_mut::<CharacterSession>()
+            .simple_physics_reference = reference;
+    }
+
+    /// Drains the character event outbox (impact damage, severing).
+    pub fn take_character_events(&mut self) -> Vec<CharacterEvent> {
+        std::mem::take(&mut self.world.resource_mut::<CharacterEvents>().0)
+    }
+}

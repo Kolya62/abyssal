@@ -19,6 +19,10 @@ use crossbeam_channel::{Receiver, TryRecvError};
 use winit::event_loop::EventLoopProxy;
 
 use super::camera::{CameraInput, FreeCamera};
+use super::characters::{CharacterViews, FrameInputs, ViewRect};
+use super::particles::draw::{SpriteTable, sprite_table};
+use super::particles::gaps::GapEmitter;
+use super::particles::{Env, ParticleSystem};
 use super::scene::{SceneBuilder, light_brightness};
 use crate::play::render::Frame;
 use crate::play::{Content, UserEvent};
@@ -71,6 +75,14 @@ struct Loaded {
     dynamic: Vec<EntityId>,
     /// World position of each submarine.
     sub_positions: Vec<[f32; 2]>,
+    /// Particle prefabs with whole-texture sizes resolved, and how their
+    /// sprites are drawn.
+    particles: (
+        abyssal_content::prefabs::particles::ParticlePrefabs,
+        SpriteTable,
+    ),
+    /// Texture of per-frame point lights (fires).
+    light_texture: Option<u32>,
 }
 
 fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
@@ -90,7 +102,16 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
     let root = content.install_root.clone();
     let resolver = CaseInsensitiveResolver::new();
     let resolve = move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
-    let sim = Simulation::new(&world, &content.prefabs, SimOptions::default());
+    // Like the original's sub editor test mode (`physics.md` §6.4.1): the
+    // submarine bodies get buoyancy and drag without a level, and every
+    // loaded sub's ballast is neutralised once. The view follows sub 0
+    // (`sub_drift`).
+    let mut options = SimOptions::default();
+    options.physics.submarine_forces = true;
+    let mut sim = Simulation::new(&world, &content.prefabs, options);
+    for sub in 0..world.submarines.len() {
+        sim.neutralize_ballast(sub);
+    }
     for issue in sim.physics().issues() {
         tracing::warn!("physics: {issue}");
     }
@@ -100,9 +121,21 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
     builder.set_dynamic(&dynamic);
     builder.set_doors(&doors);
     builder.add_world(&world);
+    // Particle textures join the scene's texture list (`particles.md` §8).
+    let mut particles = content.particles.clone();
+    for prefab in &mut particles.prefabs {
+        prefab.resolve_whole_texture(&|s| {
+            s.texture
+                .as_ref()
+                .and_then(|p| image::image_dimensions(p.as_ref()).ok())
+                .map(|(w, h)| [w as f32, h as f32])
+        });
+    }
+    let table = sprite_table(&particles, &mut |s| builder.sprite_texture(s));
     let hull_ids = builder.hull_ids().to_vec();
     let door_ids = builder.door_ids().to_vec();
     let wall_ids = builder.wall_ids().to_vec();
+    let light_texture = builder.default_light_texture();
     let scene = builder.finish(1);
     let walls = wall_ids
         .iter()
@@ -129,7 +162,33 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
         walls,
         dynamic,
         sub_positions: world.submarines.iter().map(|s| s.position).collect(),
+        particles: (particles, table),
+        light_texture,
     })
+}
+
+/// The camera's world view rect: left, top, width, height (Y up).
+fn view_rect(camera: &abyssal_render::world::Camera, size: (u32, u32)) -> [f32; 4] {
+    let zoom = camera.zoom.max(f32::EPSILON);
+    let (w, h) = (size.0 as f32 / zoom, size.1 as f32 / zoom);
+    [
+        camera.position[0] - w / 2.0,
+        camera.position[1] + h / 2.0,
+        w,
+        h,
+    ]
+}
+
+/// The particles' view of the world after the last tick.
+fn particle_env(sim: &Simulation, view: [f32; 4]) -> Env {
+    let flow = abyssal_sim::sim::water::flow_view(sim.world());
+    let velocities = (0..flow.sub_world.len())
+        .map(|i| {
+            let v = sim.physics().submarine_velocity(i);
+            [v.x, v.y]
+        })
+        .collect();
+    Env::from_flow(&flow, velocities, view)
 }
 
 /// Runs until the window closes or Escape is pressed.
@@ -150,6 +209,8 @@ pub fn run(
             walls,
             dynamic,
             sub_positions,
+            particles: (particle_prefabs, particle_table),
+            light_texture,
         } = load_scene(&content, &setup.sub)?;
         let mut size = setup.size;
         let mut camera = FreeCamera::new(origin, size);
@@ -161,6 +222,14 @@ pub fn run(
         let controls = &setup.settings.controls;
         let bind = |name: &str| controls.binding(name);
         let (left, right, up, down) = (bind("Left"), bind("Right"), bind("Up"), bind("Down"));
+        let (run_key, crouch_key, ragdoll_key) = (bind("Run"), bind("Crouch"), bind("Ragdoll"));
+        // Debug character control: H spawns a human and takes control of
+        // it; Q cycles control through the spawned characters and back to
+        // the free camera. The movement bindings then drive the character
+        // (`animation.md` §4) and the camera follows it.
+        let mut spawned: Vec<EntityId> = Vec::new();
+        let mut controlled: Option<EntityId> = None;
+        let mut cycle_control = false;
         let mut held: Vec<String> = Vec::new();
         let mut cursor = [size.0 as f32 / 2.0, size.1 as f32 / 2.0];
         let mut middle = false;
@@ -170,7 +239,8 @@ pub fn run(
         let mut eye: Option<[f32; 2]> = None;
         let mut place_eye = false;
         let mut toggle_door = false;
-        let mut break_walls = false;
+        // Pending B presses (scripted presses may arrive in one frame).
+        let mut break_walls = 0u32;
         let mut fix_walls = false;
         let los_mode = setup.settings.graphics.los_mode;
         let tick = Duration::from_secs_f64(1.0 / f64::from(setup.rate_hz.max(1)));
@@ -180,6 +250,36 @@ pub fn run(
         let mut last = Instant::now();
         let mut next = Instant::now();
         let started = Instant::now();
+        // Client particles (ADR 0014): updated once per tick before the
+        // simulation (tick step 6), gap emission after it (step 13).
+        let particle_limit = setup.settings.graphics.particle_limit;
+        let mut particles = ParticleSystem::new(particle_prefabs, particle_limit, 0);
+        let mut gap_particles = GapEmitter::default();
+        // Fires (`fire.md` §14): R starts one at the cursor.
+        let mut fire_visuals = super::particles::fire::FireEmitter::default();
+        let mut start_fire = 0u32;
+        // The scene is drawn where the sub was loaded; everything the
+        // simulation reports in world space is drawn shifted by the sub's
+        // drift since then (the view is the sub's frame), and points picked
+        // on screen are shifted back for the simulation.
+        let mut drift = sub_drift(&sim, &sub_positions);
+        let mut env = particle_env(&sim, sim_rect(view_rect(&camera.camera, size), drift));
+        let mut clock = abyssal_sim::sim::FixedClock::new();
+        // Characters (`character-rendering.md`): debug spawns with H
+        // (human) and J (crawler) at the cursor.
+        let mut spawns: Vec<(&'static str, [f32; 2])> = Vec::new();
+        let mut character_views = {
+            let root = content.install_root.clone();
+            let resolver = CaseInsensitiveResolver::new();
+            CharacterViews::new(Box::new(move |raw: &str| {
+                resolver.resolve(&root.join(raw)).map(|r| r.path)
+            }))
+        };
+        let hull_index: std::collections::HashMap<EntityId, usize> = hull_ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i))
+            .collect();
         loop {
             loop {
                 match input.try_recv() {
@@ -212,8 +312,12 @@ pub fn run(
                                 "C" => aberration = !aberration,
                                 "V" => place_eye = true,
                                 "E" => toggle_door = true,
-                                "B" => break_walls = true,
+                                "B" => break_walls += 1,
                                 "N" => fix_walls = true,
+                                "H" => spawns.push(("human", cursor)),
+                                "Q" => cycle_control = true,
+                                "R" => start_fire += 1,
+                                "J" => spawns.push(("crawler", cursor)),
                                 _ => {}
                             }
                         }
@@ -228,7 +332,7 @@ pub fn run(
                 }
             }
             let now = Instant::now();
-            let ticks = sim.advance(now.duration_since(last).as_secs_f64());
+            let ticks = clock.advance(now.duration_since(last).as_secs_f64());
             last = now;
             let is = |b: &str| held.iter().any(|k| k.eq_ignore_ascii_case(b));
             for _ in 0..ticks {
@@ -238,8 +342,26 @@ pub fn run(
                     axis(is(&right) || is("Right"), is(&left) || is("Left")),
                     axis(is(&up) || is("Up"), is(&down) || is("Down")),
                 ];
+                if let Some(id) = controlled {
+                    let movement = abyssal_sim::sim::characters::MovementInput {
+                        left: is(&left) || is("Left"),
+                        right: is(&right) || is("Right"),
+                        up: is(&up) || is("Up"),
+                        down: is(&down) || is("Down"),
+                        run: is(&run_key),
+                        crouch: is(&crouch_key),
+                        ragdoll: is(&ragdoll_key),
+                    };
+                    sim.set_character_input(id, Some(movement));
+                    let aim = sim_point(camera.camera.screen_to_world(cursor, size), drift);
+                    sim.set_character_cursor(id, Some(aim));
+                }
                 let input = CameraInput {
-                    direction,
+                    direction: if controlled.is_some() {
+                        [0.0; 2]
+                    } else {
+                        direction
+                    },
                     fast: is("LeftShift"),
                     slow: is("LeftControl"),
                     wheel: std::mem::take(&mut wheel),
@@ -248,10 +370,11 @@ pub fn run(
                 };
                 camera.update(&input, step, size);
                 // Debug water edit at the cursor (the original's cheat rate).
-                if std::mem::take(&mut break_walls) {
+                if break_walls > 0 {
+                    break_walls -= 1;
                     // Debug: a small explosion's structure damage at the
                     // cursor (wall-damage.md §4.4).
-                    let at = camera.camera.screen_to_world(cursor, size);
+                    let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
                     let hit = sim.damage_walls_in_range(&abyssal_sim::sim::RangedDamage::new(
                         at, 80.0, 60.0,
                     ));
@@ -262,18 +385,106 @@ pub fn run(
                     tracing::info!("all walls repaired");
                 }
                 if std::mem::take(&mut toggle_door) {
-                    let at = camera.camera.screen_to_world(cursor, size);
+                    let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
                     match sim.toggle_door_at(at, 100.0) {
                         Some(open) => tracing::info!("door at {at:?}: open = {open}"),
                         None => tracing::info!("no door to toggle at {at:?}"),
                     }
                 }
+                if start_fire > 0 {
+                    start_fire -= 1;
+                    let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
+                    match sim.start_fire(at, None) {
+                        Some(id) => tracing::info!("fire {id} started at {at:?}"),
+                        None => tracing::info!("no fire at {at:?} (not in a dry hull)"),
+                    }
+                }
                 let edit = f32::from(u8::from(is("F"))) - f32::from(u8::from(is("G")));
                 if edit != 0.0 {
-                    let at = camera.camera.screen_to_world(cursor, size);
+                    let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
                     sim.edit_water(at, edit * 100_000.0 * step);
                 }
+                for (species, at) in std::mem::take(&mut spawns) {
+                    let at = sim_point(camera.camera.screen_to_world(at, size), drift);
+                    match sim.spawn_character(&content.characters, species, at) {
+                        Ok(id) => {
+                            tracing::info!("spawned {species} {} at {at:?}", id.0);
+                            spawned.push(id);
+                            if species == "human" {
+                                if let Some(old) = controlled.replace(id) {
+                                    sim.set_character_input(old, None);
+                                    sim.set_character_cursor(old, None);
+                                }
+                                tracing::info!("controlling {species} {}", id.0);
+                            }
+                        }
+                        Err(e) => tracing::warn!("cannot spawn {species}: {e}"),
+                    }
+                }
+                if std::mem::take(&mut cycle_control) {
+                    if let Some(old) = controlled {
+                        sim.set_character_input(old, None);
+                        sim.set_character_cursor(old, None);
+                    }
+                    let next = match controlled {
+                        None => 0,
+                        Some(c) => spawned.iter().position(|&s| s == c).map_or(0, |i| i + 1),
+                    };
+                    controlled = spawned.get(next).copied();
+                    match controlled {
+                        Some(id) => tracing::info!("controlling character {}", id.0),
+                        None => tracing::info!("free camera"),
+                    }
+                }
+                particles.update(&env, step, particle_limit);
+                sim.tick();
+                drift = sub_drift(&sim, &sub_positions);
+                env = particle_env(&sim, sim_rect(view_rect(&camera.camera, size), drift));
+                gap_particles.emit(&mut particles, &env);
+                let fires = sim.fires();
+                if !fires.is_empty() || !fire_visuals.is_empty() {
+                    let hull_info =
+                        |f: &abyssal_sim::sim::FireSnapshot| super::particles::fire::FireHull {
+                            index: hull_index.get(&f.hull).copied(),
+                            oxygen_fraction: sim.hull_oxygen_fraction(f.hull).unwrap_or(0.0),
+                        };
+                    fire_visuals.update(&mut particles, &env, &fires, hull_info, step);
+                }
             }
+            particles.interpolate(clock.alpha());
+            let characters = {
+                let snapshot = sim.snapshot();
+                // The camera follows the controlled character.
+                if let Some(c) =
+                    controlled.and_then(|id| snapshot.characters.iter().find(|c| c.id == id))
+                {
+                    let target = draw_point(c.collider.position, drift);
+                    let p = &mut camera.camera.position;
+                    p[0] += (target[0] - p[0]) * 0.15;
+                    p[1] += (target[1] - p[1]) * 0.15;
+                }
+                let ambient = |id: EntityId| {
+                    hull_index
+                        .get(&id)
+                        .and_then(|&i| scene.hulls.get(i))
+                        .map(|h| h.ambient)
+                };
+                character_views.frame(
+                    &content.characters,
+                    &FrameInputs {
+                        characters: &shifted_characters(&snapshot.characters, drift),
+                        alpha: clock.alpha(),
+                        ticks,
+                        dt: step,
+                        view: ViewRect::of(&camera.camera, size),
+                        zoom: camera.camera.zoom,
+                        hull_ambient: &ambient,
+                    },
+                )
+            };
+            let mut particle_lists =
+                super::particles::draw::lists(&particles, &particle_table, &env);
+            shift_particles(&mut particle_lists, drift);
             let mut bodies: Vec<BodyTransform> = dynamic
                 .iter()
                 .map(|id| body_transform(sim.physics(), &sub_positions, *id))
@@ -320,6 +531,23 @@ pub fn run(
                 }),
                 _ => None,
             };
+            // Fire lights (`fire.md` §14.1): ordinary shadow-casting point
+            // lights with the default texture.
+            let dynamic_lights: Vec<abyssal_render::world::WorldLight> = match light_texture {
+                Some(texture) => fire_visuals
+                    .lights(&sim.fires())
+                    .map(|l| abyssal_render::world::WorldLight {
+                        position: draw_point(l.position, drift),
+                        range: l.range,
+                        color: l.color,
+                        texture,
+                        cast_shadows: true,
+                        behind_subs: false,
+                        anim: Default::default(),
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
             let mut ui = UiDrawList::new(size);
             ui.clear = [0.0, 0.0, 0.0, 0.0];
             frames.write(Frame {
@@ -339,6 +567,9 @@ pub fn run(
                     hull_water,
                     door_open,
                     wall_damage,
+                    particles: particle_lists,
+                    characters,
+                    dynamic_lights,
                 }),
             });
             next += tick;
@@ -401,5 +632,71 @@ fn body_transform(
         ],
         angle: now.rotation - rest.rotation,
         ..BodyTransform::default()
+    }
+}
+
+/// How far submarine 0 has moved since it was loaded (world px).
+fn sub_drift(sim: &Simulation, loaded: &[[f32; 2]]) -> [f32; 2] {
+    match (sim.physics().submarine_world_position(0), loaded.first()) {
+        (Some(now), Some(at)) => [now[0] - at[0], now[1] - at[1]],
+        _ => [0.0; 2],
+    }
+}
+
+/// A point picked in the drawn scene, in the simulation's world space.
+fn sim_point(p: [f32; 2], drift: [f32; 2]) -> [f32; 2] {
+    [p[0] + drift[0], p[1] + drift[1]]
+}
+
+/// A simulation world point where it is drawn.
+fn draw_point(p: [f32; 2], drift: [f32; 2]) -> [f32; 2] {
+    [p[0] - drift[0], p[1] - drift[1]]
+}
+
+/// A drawn view rect (left, top, width, height) in simulation space.
+fn sim_rect(r: [f32; 4], drift: [f32; 2]) -> [f32; 4] {
+    [r[0] + drift[0], r[1] + drift[1], r[2], r[3]]
+}
+
+/// Character snapshots moved into the drawn frame.
+fn shifted_characters(
+    characters: &[abyssal_sim::sim::CharacterSnapshot],
+    drift: [f32; 2],
+) -> Vec<abyssal_sim::sim::CharacterSnapshot> {
+    let shift = |b: &mut abyssal_sim::sim::BodySnapshot| {
+        b.position = draw_point(b.position, drift);
+        b.prev_position = draw_point(b.prev_position, drift);
+    };
+    characters
+        .iter()
+        .cloned()
+        .map(|mut c| {
+            shift(&mut c.collider);
+            for l in &mut c.limbs {
+                shift(&mut l.body);
+            }
+            c
+        })
+        .collect()
+}
+
+/// Particle quads moved into the drawn frame.
+fn shift_particles(lists: &mut abyssal_render::world::ParticleLists, drift: [f32; 2]) {
+    if drift == [0.0; 2] {
+        return;
+    }
+    for list in [
+        &mut lists.behind_alpha,
+        &mut lists.behind_additive,
+        &mut lists.water_alpha,
+        &mut lists.air_alpha,
+        &mut lists.air_additive,
+        &mut lists.sub_additive,
+        &mut lists.light_water,
+        &mut lists.light_air,
+    ] {
+        for q in list.iter_mut() {
+            q.sprite.pivot = draw_point(q.sprite.pivot, drift);
+        }
     }
 }

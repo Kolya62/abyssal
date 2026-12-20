@@ -869,3 +869,5 @@ Parity traces (`crates/abyssal-parity`, `#[ignore]`, need `ABYSSAL_GAME_DIR`):
 - Exact interval counting of status effects (§3.6): status effect spec.
 - Whether the shipped 1.15.40.0 build differs from the reference commit in any of these
   loops: compare the update-order trace with this spec.
+
+Abyssal (2026-12-20): `TickSet::Items` is one exclusive loop over items in list order with every component per item and synchronous signals (`crates/abyssal-sim/src/sim/items.rs`); deferred signals run in `TickSet::Deferred`, and a deferral made inside the deferred stage yields immediately (`signals.md` status).

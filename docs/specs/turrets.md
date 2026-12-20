@@ -430,11 +430,22 @@ rounds that were already loaded (derived; vanilla never sets it).
 7. **[client]** Launch hook: recoil timer, OnUse sound, launch particles at the firing
    position along the firing direction, coloured by the last launched ammo (§13).
 
-UNVERIFIED: when the turret is used through the item's generic use **without** a sender
-(e.g. a button wired to `trigger_in`, sender none) and the shot succeeds, the generic use
-applies the component's OnUse effects a second time (dt = tick step) after step 6, so the
-recoil explosion would run twice. Verify by wiring a button to a coilgun, counting
-OnUse effect applications (e.g. a test mod with a counter status effect).
+**Double OnUse on sender-less triggers** (derived from the source; certain). A
+`trigger_in` signal first goes through the item's generic use with the signal's sender
+as user, and the generic use applies the component's OnUse effects again (dt = tick
+step) whenever the component reports success. Every vanilla turret is **not**
+character-usable, so:
+
+| `trigger_in` sender | Generic use | Direct fire (§11) | OnUse applications per shot |
+|---|---|---|---|
+| a character (periscope `trigger_out`, a button pressed by someone) | refused (component not character-usable) | yes | 1 (dt = 1) |
+| none (signal produced by a circuit with no character origin) | fires | no | 2 (dt = 1, then dt = tick step) |
+
+So a circuit-fired vanilla turret runs its OnUse "recoil explosion" twice per shot
+(camera shake, flash and sounds twice; the explosion has no damage). Which circuit
+signals carry no sender is defined by the signal spec. A character-usable modded turret
+gets two applications with any sender. Parity check: wire an oscillator to a coilgun in
+the original and count OnUse sound instances per shot.
 
 ## 9. Ammunition lookup
 
@@ -662,9 +673,15 @@ decrement per tick.
 - A turret with its own item container and auto-operate: the "try the turret itself"
   step uses the turret item, which calls the turret's use; the re-entrancy guard covers
   only calls that came through use (derived; no vanilla turret has a container).
-- A broken turret (condition 0): the generic use refuses, but the direct fire path of
-  `trigger_in` (non-character-usable with a character sender) has no condition check.
-  UNVERIFIED whether broken items still receive signals (connection spec).
+- A broken turret (condition 0) still receives signals: delivery into a connection does
+  not check the item's condition. The turret does not update while broken (no rotation,
+  no charging, **no reload countdown**; it has no broken-state update of its own). The
+  generic use refuses broken items, but the direct fire path of `trigger_in`
+  (non-character-usable turret, character sender) has no condition check. Result: a
+  broken vanilla turret aimed through a periscope fires **at most one** shot (only if
+  its reload was already ≤ 0 when it broke and the batteries can pay); that shot sets
+  the reload, which then never counts down until the turret is repaired. Sender-less
+  triggers cannot fire a broken turret. (Derived from the source; certain.)
 - Removed user → cleared on the next update.
 - Missing projectile body: rounds without a body are never found (§9.1).
 
@@ -706,8 +723,9 @@ body and a projectile, a battery with a power container.
 
 ## Open questions / UNVERIFIED
 
-- Double OnUse application on circuit-triggered shots (§8 note).
-- Whether broken turrets receive `trigger_in` (§16).
+- Resolved from the source (no longer open): double OnUse on sender-less triggers
+  (§8), broken turrets and signals (§16). Both still deserve a parity check in the
+  original, as described there.
 - Spinning barrel and crosshair constants (§13) — client only.
 - Bot operation (`CrewAIOperate`) and the auto-operate validity filters (team, outpost
   rules) are left to the AI spec; only the turret-side mechanics are here.

@@ -296,6 +296,15 @@ impl<'a> SceneBuilder<'a> {
         i
     }
 
+    /// Registers a sprite's texture for drawing outside the static lists
+    /// (particles): its texture index and source rect, the whole texture
+    /// for a zero source size. `None` when the texture is missing.
+    pub fn sprite_texture(&mut self, sprite: &SpriteDef) -> Option<(u32, [f32; 4])> {
+        let source = self.source(sprite)?;
+        let index = self.texture(sprite.texture.as_ref()?);
+        Some((index, source))
+    }
+
     fn install_texture(&mut self, raw: &str) -> Option<u32> {
         let path: Arc<Path> = Arc::from((self.resolve_install)(raw)?.as_path());
         Some(self.texture(&path))
@@ -1079,6 +1088,24 @@ impl<'a> SceneBuilder<'a> {
                 horizontal: door.horizontal,
                 open: if item.door_open { 1.0 } else { 0.0 },
                 los,
+                leaf: door
+                    .sprite
+                    .as_ref()
+                    .map(|s| s.source_size()[usize::from(!door.horizontal)] * e.scale)
+                    .unwrap_or(if door.horizontal {
+                        r.w as f32
+                    } else {
+                        r.h as f32
+                    }),
+                // `window` is x, y, w, h in unscaled leaf pixels from the
+                // leaf's top-left, y negative downwards (doors.md §2.1).
+                window: door.window.filter(|w| w[2] > 0.0 && w[3] > 0.0).map(|w| {
+                    if door.horizontal {
+                        [w[0] * e.scale, (w[0] + w[2]) * e.scale]
+                    } else {
+                        [-w[1] * e.scale, (-w[1] + w[3]) * e.scale]
+                    }
+                }),
             });
         }
         // Ladder background.
@@ -1295,7 +1322,9 @@ impl<'a> SceneBuilder<'a> {
         }
     }
 
-    fn default_light_texture(&mut self) -> Option<u32> {
+    /// The default point light texture (loaded on first use), for lights
+    /// added per frame such as fires (`fire.md` §14.1).
+    pub fn default_light_texture(&mut self) -> Option<u32> {
         if self.default_light.is_none() {
             self.default_light = self.install_texture(DEFAULT_LIGHT_TEXTURE);
         }
@@ -1334,6 +1363,11 @@ impl<'a> SceneBuilder<'a> {
             parts.sort_by(|a, b| b.depth.total_cmp(&a.depth));
             lists[slot] = parts.iter().map(|p| p.sprite).collect();
         }
+        // Characters interleave with this batch by depth (ADR 0015).
+        let back_depths = self.lists[slot(List::Back)]
+            .iter()
+            .map(|p| p.depth)
+            .collect();
         let [back_structures, back, walls, front, light_sprites] = lists;
         WorldScene {
             generation,
@@ -1344,6 +1378,7 @@ impl<'a> SceneBuilder<'a> {
                 walls,
                 front,
                 light_sprites,
+                back_depths,
             },
             lights: self.lights,
             occluders: self.occluders,

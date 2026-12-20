@@ -3,9 +3,11 @@
 
 //! Pumps, vents and oxygen generators: the item components that move water
 //! and oxygen inside submarines, and the round-start ballast
-//! neutralisation.
+//! neutralisation. Reactors, engines, steering and sonar live in
+//! [`devices`] and their own modules.
 //! Rules: `docs/specs/pumps-vents-oxygen.md` (order: `docs/specs/game-loop.md`
-//! §3.3, §6).
+//! §3.3, §6); `docs/specs/reactor.md`, `docs/specs/engine-steering.md`,
+//! `docs/specs/sonar.md`.
 //!
 //! Each component is an ECS component on its item entity ([`PumpState`],
 //! [`VentState`], [`OxygenGeneratorState`]). On/off, voltage and draw of
@@ -14,9 +16,14 @@
 //! each solve ([`MachineDraw`](super::power::MachineDraw)). Item link lists
 //! are kept in [`ItemLinks`] because vent auto-linking edits them.
 
+pub mod devices;
+pub mod engine;
 pub mod hulls;
 pub mod oxygen;
 pub mod pump;
+pub mod reactor;
+pub mod sonar;
+pub mod steering;
 
 use std::collections::HashMap;
 
@@ -26,17 +33,24 @@ use abyssal_physics::BodyType;
 use bevy_ecs::prelude::{
     Entity, IntoScheduleConfigs, Query, Res, ResMut, Resource, World as EcsWorld,
 };
-use bevy_ecs::query::Has;
 use bevy_ecs::schedule::Schedule;
+use bevy_ecs::system::SystemParam;
 
+pub use devices::{
+    DevicePart, EngineSnapshot, MachineEvent, MachineEvents, ReactorSnapshot, SteeringSnapshot,
+};
+pub use engine::EngineState;
 pub use hulls::HullRect;
 pub use oxygen::{OxygenGeneratorState, VentShare, VentState};
 pub use pump::PumpState;
+pub use reactor::ReactorState;
+pub use sonar::{SonarState, TransducerState};
+pub use steering::SteeringState;
 
 use super::water::{GapState, HullState};
 use super::{
-    Disabled, EntityIndex, EntityOrder, GameId, ItemCondition, Physics, SubIndex, TickCount,
-    TickSet, Unsynced, power,
+    EntityIndex, EntityOrder, GameId, ItemCondition, Physics, SubIndex, TickCount, TickSet,
+    Unsynced, power,
 };
 use crate::entities::{EntityKind, MapEntity};
 use crate::sim::power::PowerNet;
@@ -235,6 +249,7 @@ pub fn build(world: &mut EcsWorld, records: &World, prefabs: &MapPrefabs) {
     auto_link(world, &mut links, &auto_linking, &matchable);
     world.insert_resource(links);
     world.insert_resource(ballast);
+    devices::build(world, records, prefabs);
 }
 
 /// The submarine and sub-local point an item's hull is looked up at: its
@@ -303,17 +318,9 @@ fn auto_link(
 /// and the component updates in the item stage.
 pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems(sync_draw.in_set(TickSet::Power).before(power::solve_power));
-    // The original runs every component of an item, in component order,
-    // before the next item. Abyssal runs the power components of all items
-    // first, then the doors, then these; a later unification of the item
-    // stage must restore the per-item interleaving (it matters only where
-    // components of different systems talk to each other within a tick).
-    schedule.add_systems(
-        update_machines
-            .in_set(TickSet::Items)
-            .after(power::update_power_items)
-            .after(super::doors::update_doors),
-    );
+    devices::add_systems(schedule);
+    // The component updates run in the unified item loop (`sim/items.rs`)
+    // through [`update_part`].
 }
 
 /// Copies the pump state the draw rule reads into its powered component
@@ -330,73 +337,70 @@ fn sync_draw(mut net: ResMut<PowerNet>, pumps: Query<(&GameId, &PumpState)>) {
     }
 }
 
-/// The three components' updates in item-list order (§3.3, §4.3, §5.2).
-#[allow(clippy::too_many_arguments)]
-fn update_machines(
-    order: Res<EntityOrder>,
-    ticks: Res<TickCount>,
-    links: Res<ItemLinks>,
-    mut net: ResMut<PowerNet>,
-    items: Query<(&GameId, &ItemCondition, Has<Disabled>)>,
-    mut pumps: Query<&mut PumpState>,
-    mut vents: Query<&mut VentState>,
-    mut generators: Query<&mut OxygenGeneratorState>,
-    mut hulls: Query<&mut HullState>,
-    gaps: Query<&GapState>,
-) {
+/// Which machine component of an item to update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachinePart {
+    /// The pump (§3.3).
+    Pump,
+    /// The vent (§4.3).
+    Vent,
+    /// The oxygen generator (§5.2).
+    OxygenGenerator,
+}
+
+/// What the machine updates read and write, borrowed by the item loop.
+#[derive(SystemParam)]
+pub struct MachineParams<'w, 's> {
+    ticks: Res<'w, TickCount>,
+    links: Res<'w, ItemLinks>,
+    net: ResMut<'w, PowerNet>,
+    items: Query<'w, 's, (&'static GameId, &'static ItemCondition)>,
+    pumps: Query<'w, 's, &'static mut PumpState>,
+    vents: Query<'w, 's, &'static mut VentState>,
+    generators: Query<'w, 's, &'static mut OxygenGeneratorState>,
+    hulls: Query<'w, 's, &'static mut HullState>,
+    gaps: Query<'w, 's, &'static GapState>,
+}
+
+/// One machine component's update (§3.3, §4.3, §5.2), called by the item
+/// loop in component order for items that are not disabled.
+pub fn update_part(p: &mut MachineParams<'_, '_>, e: Entity, part: MachinePart) {
     let dt = STEP;
     // The round timer has already advanced in this tick's session stage.
-    let now = (ticks.0 + 1) as f64 * super::clock::STEP;
-    for &e in &order.items {
-        let Ok((id, condition, disabled)) = items.get(e) else {
-            continue;
-        };
-        if disabled {
-            continue;
+    let now = (p.ticks.0 + 1) as f64 * super::clock::STEP;
+    let Ok((id, condition)) = p.items.get(e) else {
+        return;
+    };
+    let id = id.0;
+    let ratio = condition.ratio();
+    let broken = condition.value <= 0.0;
+    match part {
+        MachinePart::Pump => {
+            update_pump(e, id, ratio, broken, &mut p.net, &mut p.pumps, &mut p.hulls)
         }
-        let id = id.0;
-        let ratio = condition.ratio();
-        let broken = condition.value <= 0.0;
-        let mut parts: [(usize, u8); 3] = [(usize::MAX, 0); 3];
-        if let Ok(p) = pumps.get(e) {
-            parts[0] = (p.component, 1);
-        }
-        if let Ok(v) = vents.get(e) {
-            parts[1] = (v.component, 2);
-        }
-        if let Ok(g) = generators.get(e) {
-            parts[2] = (g.component, 3);
-        }
-        parts.sort_unstable();
-        for (_, kind) in parts {
-            match kind {
-                1 => update_pump(e, id, ratio, broken, &mut net, &mut pumps, &mut hulls),
-                2 => update_vent(e, broken, now, &links, &mut vents, &mut hulls),
-                3 => {
-                    let Ok(mut g) = generators.get_mut(e) else {
-                        continue;
-                    };
-                    let Some(dev) = net.device_of(id, g.component) else {
-                        continue;
-                    };
-                    if !dev.is_active() {
-                        continue;
-                    }
-                    // Broken update: output 0, vents decay on their own.
-                    g.current_flow = 0.0;
-                    if broken || g.hull.is_none() {
-                        continue;
-                    }
-                    let pc = dev.power_consumption;
-                    if pc > 0.0 && !net.has_power(dev) {
-                        continue;
-                    }
-                    let voltage = net.voltage(dev);
-                    g.current_flow = g.output(voltage, pc, ratio);
-                    g.distribute(dt, links.of(e), &mut vents, &hulls, &gaps);
-                }
-                _ => {}
+        MachinePart::Vent => update_vent(e, broken, now, &p.links, &mut p.vents, &mut p.hulls),
+        MachinePart::OxygenGenerator => {
+            let Ok(mut g) = p.generators.get_mut(e) else {
+                return;
+            };
+            let Some(dev) = p.net.device_of(id, g.component) else {
+                return;
+            };
+            if !dev.is_active() {
+                return;
             }
+            // Broken update: output 0, vents decay on their own.
+            g.current_flow = 0.0;
+            if broken || g.hull.is_none() {
+                return;
+            }
+            let pc = dev.power_consumption;
+            if pc > 0.0 && !p.net.has_power(dev) {
+                return;
+            }
+            let voltage = p.net.voltage(dev);
+            g.current_flow = g.output(voltage, pc, ratio);
+            g.distribute(dt, p.links.of(e), &mut p.vents, &p.hulls, &p.gaps);
         }
     }
 }
@@ -466,23 +470,41 @@ pub fn receive_signal(world: &mut EcsWorld, id: EntityId, connection: &str, valu
         return false;
     }
     if world.get::<PumpState>(e).is_some() {
-        return world.resource_scope(|world, mut net: bevy_ecs::world::Mut<PowerNet>| {
-            let Some(mut p) = world.get_mut::<PumpState>(e) else {
-                return false;
-            };
-            let component = p.component;
-            p.receive_signal(connection, value, net.device_of_mut(id, component))
-        });
+        return pump_signal(world, e, id, connection, value);
     }
-    if let Some(mut v) = world.get_mut::<VentState>(e) {
-        match connection {
-            "toggle" if value != "0" => v.active = !v.active,
-            "set_active" | "set_state" => v.active = value != "0",
-            _ => return false,
-        }
-        return true;
+    vent_signal(world, e, connection, value)
+}
+
+/// A signal into a pump's connection `connection` (§3.4). Returns true
+/// when the pump took it.
+pub(crate) fn pump_signal(
+    world: &mut EcsWorld,
+    e: Entity,
+    id: EntityId,
+    connection: &str,
+    value: &str,
+) -> bool {
+    world.resource_scope(|world, mut net: bevy_ecs::world::Mut<PowerNet>| {
+        let Some(mut p) = world.get_mut::<PumpState>(e) else {
+            return false;
+        };
+        let component = p.component;
+        p.receive_signal(connection, value, net.device_of_mut(id, component))
+    })
+}
+
+/// The generic inputs of a vent (`signals.md` §7.1). Returns true when the
+/// vent took the signal.
+pub(crate) fn vent_signal(world: &mut EcsWorld, e: Entity, connection: &str, value: &str) -> bool {
+    let Some(mut v) = world.get_mut::<VentState>(e) else {
+        return false;
+    };
+    match connection {
+        "toggle" if value != "0" => v.active = !v.active,
+        "set_active" | "set_state" => v.active = value != "0",
+        _ => return false,
     }
-    false
+    true
 }
 
 /// Ballast neutralisation (§8) of submarine `sub`. Returns false when the

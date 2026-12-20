@@ -642,3 +642,984 @@ fn every_install_sub_runs_pumps_vents_and_oxygen() {
     );
     assert!(subs >= 300);
 }
+
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn every_install_sub_burns() {
+    use abyssal_sim::sim::{EntityOrder, HullFires, HullState};
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let mut files = Vec::new();
+    sub_files(&install.root, &mut files);
+    files.sort();
+    let (mut subs, mut started, mut refused) = (0, 0, 0);
+    let (mut burning, mut out, mut spread_hulls, mut widest) = (0, 0, 0, 0.0f32);
+    let (mut lone, mut lone_expected) = (0, 0);
+    for path in &files {
+        let doc = abyssal_formats::sub_file::read_submarine_file(path).expect("readable");
+        let mut world = World::new();
+        if world.load_submarine(&doc.root, &prefabs, [0.0; 2]).is_err() {
+            continue;
+        }
+        let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+        let hulls = sim.world().resource::<EntityOrder>().hulls.clone();
+        if hulls.is_empty() {
+            continue;
+        }
+        // The first, middle and last hull: 30 px above the floor, centred
+        // (the sub sits at the origin, so local = world).
+        let mut picks = vec![0, hulls.len() / 2, hulls.len() - 1];
+        picks.dedup();
+        let mut lit = Vec::new();
+        for &i in &picks {
+            let Some(h) = sim.world().get::<HullState>(hulls[i]) else {
+                continue;
+            };
+            let r = h.rect;
+            let point = [r.x as f32 + r.w as f32 / 2.0, h.bottom() + 30.0];
+            match sim.start_fire(point, None) {
+                Some(_) => {
+                    started += 1;
+                    lit.push(hulls[i]);
+                }
+                None => refused += 1,
+            }
+        }
+        for _ in 0..600 {
+            sim.tick();
+        }
+        let snapshot = sim.snapshot();
+        for h in &snapshot.hulls {
+            assert!(
+                h.water.is_finite() && h.oxygen.is_finite() && !h.lethal.is_nan(),
+                "{}: hull {:?} {h:?}",
+                path.display(),
+                h.id
+            );
+        }
+        for &e in &hulls {
+            let (Some(h), Some(f)) = (
+                sim.world().get::<HullState>(e),
+                sim.world().get::<HullFires>(e),
+            ) else {
+                continue;
+            };
+            assert!(f.real.len() <= 16, "{}", path.display());
+            let r = h.rect;
+            for fire in &f.real {
+                let [x, y] = fire.position;
+                let [w, hh] = fire.size;
+                assert!(x.is_finite() && y.is_finite() && w.is_finite() && hh.is_finite());
+                // Authority removes fires under 1 px; height stays 10…50
+                // unless the floor cuts it; the size limit keeps the fire
+                // inside the room.
+                assert!(w >= 1.0, "{}: {fire:?}", path.display());
+                assert!(hh <= 50.0, "{}: {fire:?}", path.display());
+                assert!(x >= r.x as f32 && x + w <= (r.x + r.w) as f32 + 1e-3);
+                assert!(y <= r.y as f32 && y - hh >= h.bottom() - 1e-3);
+                widest = widest.max(w);
+            }
+            // A lone fire in a dry room that kept ≥ 20 % oxygen grew at
+            // 20 px/s for 10 s: 10 + 200. Rooms narrower than 240 px slow
+            // the growth once an edge reaches a wall; merged fires from
+            // spreading are wider.
+            if lit.contains(&e)
+                && r.w >= 240
+                && f.real.len() == 1
+                && h.water == 0.0
+                && h.oxygen / h.volume() >= 0.2
+            {
+                lone += 1;
+                if (f.real[0].size[0] - 210.0).abs() < 0.5 {
+                    lone_expected += 1;
+                }
+            }
+            if !f.real.is_empty() {
+                burning += 1;
+                if !lit.contains(&e) {
+                    spread_hulls += 1;
+                }
+            } else if lit.contains(&e) {
+                out += 1;
+            }
+        }
+        subs += 1;
+    }
+    eprintln!(
+        "{subs} subs: {started} fires started ({refused} refused: no hull or under water); \
+         after 600 ticks {burning} hulls burning ({spread_hulls} reached by spreading), \
+         {out} lit hulls without fire, widest fire {widest:.1} px; \
+         {lone_expected}/{lone} lone fires in dry rooms at 10 + 20 px/s × 10 s"
+    );
+    assert!(subs >= 300);
+    assert!(burning > 0);
+}
+
+/// The install's character prefabs (vanilla and DLC packages).
+fn vanilla_characters(install: &GameInstall) -> abyssal_content::characters::CharacterPrefabs {
+    let discovery = abyssal_content::discover(install, None, &[]);
+    let mut shipped: Vec<_> = discovery
+        .packages
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.origin,
+                abyssal_content::PackageOrigin::Vanilla | abyssal_content::PackageOrigin::Dlc
+            )
+        })
+        .cloned()
+        .collect();
+    shipped.sort_by_key(|p| !p.is_core);
+    let resolver = CaseInsensitiveResolver::new();
+    let reports = abyssal_content::load_package_files(
+        &shipped,
+        &discovery.packages,
+        &install.root,
+        &resolver,
+    );
+    abyssal_content::characters::build_from_reports(
+        &shipped,
+        &reports,
+        &discovery.packages,
+        &install.root,
+        &resolver,
+    )
+}
+
+/// `ragdoll.md` §5–§7, §12: a human and three vanilla monsters spawned in
+/// Humpback's largest rooms for 10 s. Nothing may become NaN, limbs must
+/// stay near their collider (within the distance check's reset distance)
+/// and inside the hulls (characters in the sub) or in the water (outside).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn characters_stay_together_in_humpback() {
+    use abyssal_sim::sim::{CharacterEvent, HullState};
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let characters = vanilla_characters(&install);
+    assert!(characters.errors.is_empty(), "{:?}", characters.errors);
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    // Hulls by area, largest first (world = local: the sub is at the origin).
+    let mut rects: Vec<_> = sim
+        .world()
+        .iter_entities()
+        .filter_map(|e| e.get::<HullState>().map(|h| h.rect))
+        .collect();
+    rects.sort_by_key(|r| std::cmp::Reverse(r.w * r.h));
+    let species = ["Human", "Crawler", "Mudraptor", "Hammerhead"];
+    let mut ids = Vec::new();
+    for (name, rect) in species.iter().zip(&rects) {
+        let c = rect.center();
+        let id = sim
+            .spawn_character(&characters, name, c)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        ids.push((*name, id));
+    }
+    let mut impacts = 0;
+    for _ in 0..600 {
+        sim.tick();
+        impacts += sim
+            .take_character_events()
+            .iter()
+            .filter(|e| matches!(e, CharacterEvent::ImpactDamage { .. }))
+            .count();
+    }
+    let snapshot = sim.snapshot();
+    // The hulls move with the submarine: a creature pressed against its
+    // outside (the hammerhead, pushed out of a hull and pulled together by
+    // its swim animation) pushes it.
+    let sub = sim
+        .physics()
+        .submarine_world_position(0)
+        .unwrap_or([0.0; 2]);
+    let inside = |p: [f32; 2], margin: f32| {
+        let p = [p[0] - sub[0], p[1] - sub[1]];
+        rects.iter().any(|r| {
+            p[0] >= r.x as f32 - margin
+                && p[0] <= (r.x + r.w) as f32 + margin
+                && p[1] <= r.y as f32 + margin
+                && p[1] >= r.bottom() as f32 - margin
+        })
+    };
+    let mut problems = Vec::new();
+    for (name, id) in &ids {
+        let c = snapshot
+            .characters
+            .iter()
+            .find(|c| c.id == *id)
+            .expect("in snapshot");
+        let (_, rd) = sim.character(*id).expect("character");
+        let size = rd.collider().map_or(0.0, |c| c.max_size());
+        let reset = 5.0 * (2.0 * size).max(1.0) * 100.0;
+        let col = c.collider.position;
+        let mut farthest: f32 = 0.0;
+        for l in &c.limbs {
+            let p = l.body.position;
+            if !(p[0].is_finite() && p[1].is_finite() && l.body.rotation.is_finite()) {
+                problems.push(format!("{name}: limb {} is not finite", l.index));
+                continue;
+            }
+            let d = (p[0] - col[0]).hypot(p[1] - col[1]);
+            farthest = farthest.max(d);
+            if d > reset {
+                problems.push(format!(
+                    "{name}: limb {} is {d:.0} px from the collider",
+                    l.index
+                ));
+            }
+            if c.submarine.is_some() && !inside(p, 64.0) {
+                problems.push(format!(
+                    "{name}: limb {} at {p:?} is outside the hulls",
+                    l.index
+                ));
+            }
+        }
+        if c.submarine.is_none() && !c.in_water {
+            problems.push(format!("{name}: outside but not in water"));
+        }
+        eprintln!(
+            "{name} {}: sub {:?} hull {:?} collider ({:.1}, {:.1}) on ground {} in water {} \
+             stun {:.2} limbs {} farthest limb {farthest:.1} px (reset {reset:.0}) mass {:.1} kg",
+            id.0,
+            c.submarine,
+            c.hull.map(|h| h.0),
+            col[0],
+            col[1],
+            c.on_ground,
+            c.in_water,
+            c.stun,
+            c.limbs.len(),
+            rd.mass,
+        );
+    }
+    eprintln!(
+        "impact damage events: {impacts}; submarine at {:?} moving {:?} m/s",
+        sim.physics().submarine_world_position(0),
+        sim.physics().submarine_velocity(0)
+    );
+    let human = &snapshot.characters[0];
+    assert!(
+        human.on_ground,
+        "the human stands on a floor: {:?}",
+        human.collider
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+    // Animation (`animation.md`): the standing human keeps its pose, then
+    // walks right.
+    use abyssal_content::characters::LimbType;
+    use abyssal_sim::sim::characters::MovementInput;
+    let pose = |c: &abyssal_sim::sim::CharacterSnapshot| {
+        let y = |t: LimbType| {
+            c.limbs
+                .iter()
+                .filter(|l| l.limb_type == t)
+                .map(|l| l.body.position[1])
+                .next()
+                .unwrap_or(f32::NAN)
+        };
+        let feet = y(LimbType::LeftFoot).max(y(LimbType::RightFoot));
+        (
+            y(LimbType::Head),
+            y(LimbType::Torso),
+            y(LimbType::Waist),
+            feet,
+        )
+    };
+    let (head, torso, waist, feet) = pose(human);
+    // Collider r 15 px, h 55 px, 70 px above the floor (jointscale 0.5).
+    let floor_y = human.collider.position[1] - 27.5 - 15.0 - 70.0;
+    eprintln!(
+        "human standing: head {:.1} torso {:.1} waist {:.1} feet {:.1} px above the floor \
+         (collider y {:.1})",
+        head - floor_y,
+        torso - floor_y,
+        waist - floor_y,
+        feet - floor_y,
+        human.collider.position[1]
+    );
+    assert!(
+        head > torso && torso > waist && waist > feet,
+        "standing pose: head {head} torso {torso} waist {waist} feet {feet}"
+    );
+    let human_id = ids[0].1;
+    let sub_x = |sim: &Simulation| {
+        sim.physics()
+            .submarine_world_position(0)
+            .map_or(0.0, |p| p[0])
+    };
+    let x0 = human.collider.position[0] - sub_x(&sim);
+    let walk = MovementInput {
+        right: true,
+        ..MovementInput::default()
+    };
+    assert!(sim.set_character_input(human_id, Some(walk)));
+    let mut steps = 0;
+    for _ in 0..300 {
+        sim.tick();
+        steps += sim
+            .take_character_events()
+            .iter()
+            .filter(
+                |e| matches!(e, CharacterEvent::Step { character, .. } if *character == human_id),
+            )
+            .count();
+    }
+    let snapshot = sim.snapshot();
+    let human = snapshot
+        .characters
+        .iter()
+        .find(|c| c.id == human_id)
+        .expect("human");
+    let (_, rd) = sim.character(human_id).expect("human");
+    let (head, torso, waist, feet) = pose(human);
+    // Relative to the (drifting) submarine.
+    let dx = human.collider.position[0] - sub_x(&sim) - x0;
+    eprintln!(
+        "human walking 300 ticks: moved {dx:.1} px in the sub, movement {:?} m/s, walk phase {:.2}, \
+         {steps} steps, on ground {}, head {:.1} torso {:.1} waist {:.1} feet {:.1} (collider y {:.1})",
+        rd.movement,
+        rd.anim.walk_pos,
+        human.on_ground,
+        head,
+        torso,
+        waist,
+        feet,
+        human.collider.position[1]
+    );
+    assert!(dx > 100.0, "the human walked {dx} px");
+    assert!(
+        head > torso && torso > waist && waist > feet,
+        "walking pose: head {head} torso {torso} waist {waist} feet {feet}"
+    );
+    for l in &human.limbs {
+        let p = l.body.position;
+        assert!(
+            p[0].is_finite() && p[1].is_finite() && l.body.rotation.is_finite(),
+            "limb {} is not finite",
+            l.index
+        );
+        let d = (p[0] - human.collider.position[0]).hypot(p[1] - human.collider.position[1]);
+        assert!(
+            d < 200.0,
+            "limb {:?} is {d:.0} px from the collider",
+            l.limb_type
+        );
+    }
+}
+
+/// `character-health.md` §9.4 in Humpback: a human in a submarine without
+/// oxygen goes unconscious 1.4 s + 25 s after spawning (oxygen available
+/// falls below 30 at 50/s, then oxygen −5/s) and dies 75 s later of
+/// suffocation; in a flooded room the oxygen falls too and the death is a
+/// drowning. With air, breathing uses 700 oxygen per second.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn humans_suffocate_and_drown_in_humpback() {
+    use abyssal_sim::sim::HullState;
+    use abyssal_sim::sim::characters::health::{CauseOfDeathType, HealthEvent};
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let characters = vanilla_characters(&install);
+    assert!(characters.afflictions.errors.is_empty());
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let largest = |sim: &mut Simulation| {
+        let mut rects: Vec<_> = sim
+            .world_mut()
+            .query::<&HullState>()
+            .iter(sim.world())
+            .map(|h| h.rect)
+            .collect();
+        rects.sort_by_key(|r| std::cmp::Reverse(r.w * r.h));
+        rects[0]
+    };
+    let set_hulls = |sim: &mut Simulation, oxygen: Option<f32>, flood: bool| {
+        let mut q = sim.world_mut().query::<&mut HullState>();
+        for mut h in q.iter_mut(sim.world_mut()) {
+            if let Some(o) = oxygen {
+                h.set_oxygen(o);
+            }
+            if flood {
+                let v = h.volume();
+                h.set_water(v);
+            }
+        }
+    };
+    let total_oxygen = |sim: &mut Simulation| -> f32 {
+        let mut q = sim.world_mut().query::<&HullState>();
+        q.iter(sim.world()).map(|h| h.oxygen).sum()
+    };
+
+    // 1. Breathing uses hull oxygen. The sub's oxygen generators refill
+    // the hulls (`pumps-vents-oxygen.md`), so they are broken for the
+    // measurement.
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let generators: Vec<_> = sim
+        .world_mut()
+        .query::<(
+            &abyssal_sim::sim::GameId,
+            &abyssal_sim::sim::OxygenGeneratorState,
+        )>()
+        .iter(sim.world())
+        .map(|(id, _)| id.0)
+        .collect();
+    assert!(!generators.is_empty());
+    for g in generators {
+        sim.set_item_condition(g, 0.0);
+    }
+    let rect = largest(&mut sim);
+    let id = sim
+        .spawn_character(&characters, "Human", rect.center())
+        .expect("human");
+    let before = total_oxygen(&mut sim);
+    for _ in 0..600 {
+        sim.tick();
+    }
+    let used = before - total_oxygen(&mut sim);
+    eprintln!("oxygen used in 10 s: {used:.0}");
+    assert!((used - 7000.0).abs() < 200.0, "{used}");
+    let h = sim.character_health(id).expect("health");
+    assert_eq!(h.max_vitality, 100.0);
+    assert!(h.vitality > 99.0, "{}", h.vitality);
+    let snap = sim.snapshot();
+    let health = snap.characters[0].health.as_ref().expect("health snapshot");
+    assert!(health.alive && !health.unconscious);
+    assert_eq!(health.oxygen, 100.0);
+    // A fire under the human burns it (`fire.md` §9.1): about
+    // sqrt(min(w, 500)) burn per second spread over the limbs.
+    let feet = snap.characters[0]
+        .limbs
+        .iter()
+        .map(|l| l.body.position[1])
+        .fold(f32::INFINITY, f32::min);
+    let at = [snap.characters[0].collider.position[0], feet];
+    assert!(sim.start_fire(at, Some([100.0, 50.0])).is_some());
+    for _ in 0..60 {
+        sim.tick();
+    }
+    let snap = sim.snapshot();
+    let health = snap.characters[0].health.as_ref().expect("health");
+    let burn: f32 = health
+        .afflictions
+        .iter()
+        .filter(|a| a.identifier == "burn")
+        .map(|a| a.strength)
+        .sum();
+    eprintln!(
+        "burn after 1 s in a fire: {burn:.2}, vitality {:.2}",
+        health.vitality
+    );
+    assert!(burn > 5.0, "{burn}");
+
+    // 2. No oxygen anywhere: unconscious at 26.4 s, dead at 101.4 s.
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let id = sim
+        .spawn_character(&characters, "Human", rect.center())
+        .expect("human");
+    let mut unconscious = None;
+    let mut died = None;
+    for tick in 1..=7000u32 {
+        set_hulls(&mut sim, Some(0.0), false);
+        sim.tick();
+        let snap = sim.snapshot();
+        let health = snap.characters[0].health.as_ref().expect("health");
+        if unconscious.is_none() && health.unconscious {
+            unconscious = Some(tick as f32 / 60.0);
+            eprintln!("unconscious at {:.3} s: {:?}", tick as f32 / 60.0, health);
+        }
+        if !health.alive {
+            died = Some(tick as f32 / 60.0);
+            break;
+        }
+    }
+    let (unconscious, died) = (unconscious.expect("unconscious"), died.expect("dies"));
+    eprintln!("suffocation: unconscious {unconscious:.3} s, dead {died:.3} s");
+    assert!((unconscious - 26.4).abs() < 0.1, "{unconscious}");
+    assert!((died - 101.4).abs() < 0.1, "{died}");
+    let events = sim.take_health_events();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            HealthEvent::Died { character, cause: CauseOfDeathType::Suffocation, .. } if *character == id
+        )),
+        "{events:?}"
+    );
+    assert!(!sim.character(id).expect("character").0.alive);
+
+    // 3. A flooded submarine: the head is under water, oxygen falls and
+    // the death is a drowning.
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    set_hulls(&mut sim, None, true);
+    let id = sim
+        .spawn_character(&characters, "Human", rect.center())
+        .expect("human");
+    let mut low = false;
+    let mut cause = None;
+    for _ in 0..(60 * 130) {
+        set_hulls(&mut sim, None, true);
+        sim.tick();
+        let h = sim.character_health(id).expect("health");
+        low |= h.oxygen(true) < 90.0;
+        if h.dead {
+            cause = h.cause_of_death.as_ref().map(|c| c.kind);
+            break;
+        }
+    }
+    assert!(low, "oxygen falls under water");
+    assert_eq!(cause, Some(CauseOfDeathType::Drowning));
+}
+
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn every_install_sub_runs_signals() {
+    use abyssal_sim::sim::signals::logic::LogicParts;
+    use abyssal_sim::{SimOptions, Simulation};
+    const TICKS: u64 = 300;
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let mut files = Vec::new();
+    sub_files(&install.root, &mut files);
+    files.sort();
+    let (mut subs, mut components) = (0u64, 0u64);
+    let (mut sends, mut deliveries, mut deferred, mut dropped) = (0u64, 0u64, 0u64, 0u64);
+    for path in &files {
+        let doc = abyssal_formats::sub_file::read_submarine_file(path).expect("readable");
+        let mut world = World::new();
+        if world.load_submarine(&doc.root, &prefabs, [0.0; 2]).is_err() {
+            continue;
+        }
+        let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+        let count: usize = {
+            let w = sim.world_mut();
+            let mut q = w.query::<&LogicParts>();
+            q.iter(w).map(|p| p.0.len()).sum()
+        };
+        for _ in 0..TICKS {
+            sim.tick();
+        }
+        let stats = sim.signal_stats();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if ["Dugong.sub", "Humpback.sub", "Azimuth.sub", "R-29.sub"].contains(&name.as_str()) {
+            eprintln!(
+                "{name}: {count} signal components, {} walks/tick, {} deliveries/tick, \
+                 {} deferred, {} dropped",
+                stats.sends / TICKS,
+                stats.deliveries / TICKS,
+                stats.deferred,
+                stats.dropped
+            );
+        }
+        components += count as u64;
+        sends += stats.sends;
+        deliveries += stats.deliveries;
+        deferred += stats.deferred;
+        dropped += stats.dropped;
+        subs += 1;
+    }
+    eprintln!(
+        "{subs} subs × {TICKS} ticks: {components} signal components, \
+         {} walks and {} deliveries per sub and tick, {deferred} deferred, {dropped} dropped",
+        sends / (subs * TICKS).max(1),
+        deliveries / (subs * TICKS).max(1)
+    );
+    assert!(subs >= 300);
+    assert!(sends > 0);
+}
+
+/// reactor.md, engine-steering.md, sonar.md on every install sub: every
+/// reactor with fuel is switched on with automatic control (most saved
+/// subs leave the reactor off for the crew), 600 ticks run, and the
+/// reactors must warm up and supply their grids without NaN.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn every_install_sub_runs_reactors_engines_and_sonar() {
+    use abyssal_sim::sim::ItemCondition;
+    use abyssal_sim::{SimOptions, Simulation};
+    const TICKS: usize = 600;
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let mut files = Vec::new();
+    sub_files(&install.root, &mut files);
+    files.sort();
+    let mut subs = 0;
+    let (mut with_reactor, mut fuelled, mut saved_on) = (0, 0, 0);
+    let (mut producing, mut powered_grid) = (0, 0);
+    let (mut engines, mut sonars) = (0, 0);
+    let mut cold = Vec::new();
+    let mut unexplained = 0;
+    for path in &files {
+        let doc = abyssal_formats::sub_file::read_submarine_file(path).expect("readable");
+        let mut world = World::new();
+        if world.load_submarine(&doc.root, &prefabs, [0.0; 2]).is_err() {
+            continue;
+        }
+        let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+        subs += 1;
+        let snap = sim.snapshot();
+        engines += snap.engines.len();
+        sonars += world.submarines[0]
+            .entities
+            .iter()
+            .filter(|e| sim.sonar(e.id).is_some())
+            .count();
+        if snap.reactors.is_empty() {
+            continue;
+        }
+        with_reactor += 1;
+        let mut fuelled_ids = Vec::new();
+        for r in &snap.reactors {
+            let state = sim.reactor(r.id).expect("reactor");
+            let fuel: f32 = state
+                .contents
+                .iter()
+                .filter(|c| {
+                    sim.world()
+                        .get::<ItemCondition>(c.entity)
+                        .is_some_and(|k| k.value > 0.0)
+                })
+                .filter_map(|c| c.fuel)
+                .sum();
+            if fuel > 0.0 {
+                fuelled_ids.push((r.id, r.power_on && r.auto_temp));
+            }
+        }
+        if fuelled_ids.is_empty() {
+            continue;
+        }
+        fuelled += 1;
+        if fuelled_ids.iter().any(|(_, on)| *on) {
+            saved_on += 1;
+        }
+        for (id, _) in &fuelled_ids {
+            let mut r = sim.reactor_mut(*id).expect("reactor");
+            r.power_on = true;
+            r.auto_temp = true;
+        }
+        for _ in 0..TICKS {
+            sim.tick();
+        }
+        let snap = sim.snapshot();
+        for r in &snap.reactors {
+            assert!(
+                r.temperature.is_finite()
+                    && r.output.is_finite()
+                    && r.load.is_finite()
+                    && r.fission_rate.is_finite()
+                    && r.turbine_output.is_finite(),
+                "{}: {r:?}",
+                path.display()
+            );
+        }
+        for e in &snap.engines {
+            assert!(e.force.is_finite(), "{}: {e:?}", path.display());
+        }
+        for s in &snap.steering {
+            assert!(
+                s.target_velocity.iter().all(|v| v.is_finite()),
+                "{}: {s:?}",
+                path.display()
+            );
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let out: f32 = snap
+            .reactors
+            .iter()
+            .filter(|r| fuelled_ids.iter().any(|(id, _)| *id == r.id))
+            .map(|r| r.output)
+            .sum();
+        if out > 0.0 {
+            producing += 1;
+        } else {
+            let r = &snap.reactors[0];
+            let entity = sim
+                .world()
+                .resource::<abyssal_sim::sim::EntityIndex>()
+                .get(r.id)
+                .expect("reactor entity");
+            let broken = sim
+                .world()
+                .get::<ItemCondition>(entity)
+                .is_none_or(|c| c.value <= 0.0);
+            let why = if broken {
+                "broken"
+            } else if r.load <= 0.0 {
+                "no load"
+            } else {
+                unexplained += 1;
+                "?"
+            };
+            cold.push(format!(
+                "{name} ({why}: T {:.1}, F {:.1}, t {:.1}, load {:.0})",
+                r.temperature, r.fission_rate, r.turbine_output, r.load
+            ));
+        }
+        let net = sim.power();
+        let grid_on = fuelled_ids.iter().any(|(id, _)| {
+            net.connection_named(*id, "power_out")
+                .and_then(|c| net.grid_of(c))
+                .is_some_and(|g| g.voltage >= 0.5 && g.power > 0.0)
+        });
+        if grid_on {
+            powered_grid += 1;
+        }
+        if ["Dugong.sub", "Humpback.sub", "Azimuth.sub", "R-29.sub"].contains(&name.as_str()) {
+            let r = &snap.reactors[0];
+            eprintln!(
+                "{name}: T {:.2}, F {:.2}, t {:.2}, output {:.0} kW of load {:.0} kW",
+                r.temperature, r.fission_rate, r.turbine_output, r.output, r.load
+            );
+        }
+    }
+    eprintln!(
+        "{subs} subs: {with_reactor} with a reactor, {fuelled} with fuel ({saved_on} saved on with auto temp); \
+         after {TICKS} ticks {producing} produce power, {powered_grid} have a powered grid (voltage ≥ 0.5); \
+         {engines} engines, {sonars} sonars"
+    );
+    if !cold.is_empty() {
+        eprintln!("not producing: {}", cold.join(", "));
+    }
+    assert!(subs >= 300);
+    // Intact fuelled reactors with something to supply all produce power;
+    // broken (wreck) reactors and reactors without load stay at 0 output.
+    assert_eq!(unexplained, 0, "{}", cold.join(", "));
+}
+
+/// Container contents of every install sub go through the container rules
+/// (`item-containers.md` §10.2): the only items left outside are legacy
+/// slot indices beyond the capacity.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn every_install_sub_fills_containers() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let mut files = Vec::new();
+    sub_files(&install.root, &mut files);
+    files.sort();
+    let mut total = abyssal_sim::sim::inventory::load::ContainerLoadReport::default();
+    let mut refusals = Vec::new();
+    let mut legacy_subs = Vec::new();
+    for path in &files {
+        let doc = abyssal_formats::sub_file::read_submarine_file(path).expect("readable");
+        let mut world = World::new();
+        if world.load_submarine(&doc.root, &prefabs, [0.0; 2]).is_err() {
+            continue;
+        }
+        for sub in &world.submarines {
+            let r = &sub.containers;
+            total.containers += r.containers;
+            total.listed += r.listed;
+            total.inserted += r.inserted;
+            total.legacy_slots += r.legacy_slots;
+            total.refused += r.refused;
+            total.missing += r.missing;
+            if r.legacy_slots > 0 {
+                legacy_subs.push(format!(
+                    "{} ({:?}): {}",
+                    sub.name, sub.game_version, r.legacy_slots
+                ));
+            }
+            for refusal in &r.refusals {
+                refusals.push(format!("{}: {refusal}", path.display()));
+            }
+            // Records agree: every contained id points back at its container.
+            for e in &sub.entities {
+                if let EntityKind::Item(item) = &e.kind {
+                    for slots in &item.containers {
+                        for id in slots.iter().flatten() {
+                            let inner = sub.entity(*id).expect("contained entity");
+                            let EntityKind::Item(i) = &inner.kind else {
+                                panic!("contained non-item");
+                            };
+                            assert_eq!(i.container, Some(e.id));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{} files: {} containers, {} listed, {} inserted, {} legacy-slot items left outside, \
+         {} refused, {} missing",
+        files.len(),
+        total.containers,
+        total.listed,
+        total.inserted,
+        total.legacy_slots,
+        total.refused,
+        total.missing
+    );
+    for l in &legacy_subs {
+        eprintln!("legacy slots: {l}");
+    }
+    assert!(
+        refusals.is_empty(),
+        "{} refusals:\n{}",
+        refusals.len(),
+        refusals.join("\n")
+    );
+}
+
+/// `physics.md` §6.4.1 and §6.7: with the original's level-less forces
+/// (buoyancy and drag, ballast neutralised) a hammerhead pushed out of
+/// Humpback and pressing on its hull can no longer speed the sub up
+/// without limit, and the crew inside stays sane.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn a_hammerhead_against_humpback_does_not_run_it_away() {
+    use abyssal_sim::sim::HullState;
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let characters = vanilla_characters(&install);
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut options = SimOptions::default();
+    options.physics.submarine_forces = true;
+    let mut sim = Simulation::new(&world, &prefabs, options);
+    let neutralised = sim.neutralize_ballast(0);
+    let water = |sim: &Simulation| -> f32 {
+        sim.world()
+            .iter_entities()
+            .filter_map(|e| e.get::<HullState>().map(|h| h.water))
+            .sum()
+    };
+    eprintln!("neutralised {neutralised}, water {:.0}", water(&sim));
+    let mut rects: Vec<_> = sim
+        .world()
+        .iter_entities()
+        .filter_map(|e| e.get::<HullState>().map(|h| h.rect))
+        .collect();
+    rects.sort_by_key(|r| std::cmp::Reverse(r.w * r.h));
+    let human = sim
+        .spawn_character(&characters, "Human", rects[0].center())
+        .expect("human");
+    sim.spawn_character(&characters, "Hammerhead", rects[1].center())
+        .expect("hammerhead");
+    let mut top = 0.0f32;
+    for tick in 0..3600 {
+        sim.tick();
+        let v = sim.physics().submarine_velocity(0);
+        assert!(v.x.is_finite() && v.y.is_finite(), "tick {tick}");
+        top = top.max(v.length());
+        if tick % 600 == 0 {
+            eprintln!(
+                "tick {tick}: water {:.0} v ({:.3}, {:.3})",
+                water(&sim),
+                v.x,
+                v.y
+            );
+        }
+    }
+    let v = sim.physics().submarine_velocity(0);
+    let h = sim
+        .snapshot()
+        .characters
+        .into_iter()
+        .find(|c| c.id == human)
+        .expect("human");
+    eprintln!(
+        "sub velocity after 60 s ({:.3}, {:.3}) m/s, top {top:.3}; human sub {:?}",
+        v.x, v.y, h.submarine
+    );
+    // Before drag the push reached 0.6–1 m/s in 10 s and kept growing.
+    assert!(top < 2.0, "top speed {top}");
+    assert_eq!(h.submarine, Some(0));
+}
+
+/// `physics.md` §3.4.1, `ragdoll.md` §8.2 step 7: walking along the upper
+/// floor (y −72) of Humpback over the top end of `stairsleft3` (rect
+/// −617,14,254,343; the slope's high end is at (−617, −75)) neither sticks
+/// nor climbs.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn walking_over_the_top_of_humpback_stairs() {
+    use abyssal_sim::sim::characters::MovementInput;
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let characters = vanilla_characters(&install);
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let id = sim
+        .spawn_character(&characters, "Human", [-300.0, 0.0])
+        .expect("human");
+    for _ in 0..120 {
+        sim.tick();
+    }
+    let pos = |sim: &Simulation| {
+        sim.snapshot()
+            .characters
+            .into_iter()
+            .find(|c| c.id == id)
+            .map(|c| c.collider.position)
+            .expect("human")
+    };
+    let start = pos(&sim);
+    let walk = |sim: &mut Simulation, input: MovementInput, ticks: usize| {
+        sim.set_character_input(id, Some(input));
+        let mut track = Vec::new();
+        for t in 0..ticks {
+            sim.tick();
+            if t % 30 == 0 {
+                track.push(pos(sim));
+            }
+        }
+        track
+    };
+    let left = MovementInput {
+        left: true,
+        ..MovementInput::default()
+    };
+    let track = walk(&mut sim, left, 240);
+    let end = pos(&sim);
+    eprintln!("standing at {start:?}; walking left: {track:?}");
+    // The collider rides about 110 px above the floor (y −72).
+    assert!(start[1] > -72.0 && start[1] < 100.0, "not on the upper floor: {start:?}");
+    assert!(end[0] < -640.0, "stuck at the stairs: {start:?} → {end:?}");
+    assert!((end[1] - start[1]).abs() < 15.0, "left the floor: {start:?} → {end:?}");
+    let right = MovementInput {
+        right: true,
+        ..MovementInput::default()
+    };
+    walk(&mut sim, right, 240);
+    let back = pos(&sim);
+    eprintln!("back at {back:?}");
+    assert!(back[0] > -400.0, "stuck walking back: {end:?} → {back:?}");
+    assert!((back[1] - start[1]).abs() < 15.0, "left the floor: {back:?}");
+}

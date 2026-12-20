@@ -115,7 +115,11 @@ impl PowerNet {
                     }
                     if matches!(
                         kind,
-                        PoweredKind::Consumer(ConsumerKind::Pump | ConsumerKind::OxygenGenerator)
+                        PoweredKind::Consumer(
+                            ConsumerKind::Pump
+                                | ConsumerKind::OxygenGenerator
+                                | ConsumerKind::Engine
+                        )
                     ) {
                         dev.machine.repair_threshold = repair_threshold(prefab, it);
                     }
@@ -213,9 +217,15 @@ impl PowerNet {
     }
 }
 
+/// `RepairThreshold` when the `Repairable` element does not set it
+/// (`pumps-vents-oxygen.md` §3.6).
+// Matches original behaviour: Repairable's declared RepairThreshold default.
+const DEFAULT_REPAIR_THRESHOLD: f32 = 80.0;
+
 /// The item's repair threshold in percent: `RepairThreshold` of its first
-/// `Repairable` component, prefab value then saved value
-/// (`pumps-vents-oxygen.md` §3.6, §5.4). `None` without one.
+/// `Repairable` component (`pumps-vents-oxygen.md` §3.6, §5.4): the prefab
+/// value or 80, then a legacy prefab attribute, then the saved value.
+/// `None` without a `Repairable`.
 fn repair_threshold(
     prefab: &abyssal_content::prefabs::ItemPrefab,
     item: &crate::entities::Item,
@@ -225,12 +235,23 @@ fn repair_threshold(
         .iter()
         .position(|c| c.name.eq_ignore_ascii_case("repairable"))?;
     let read = |el: &Element| el.attr("repairthreshold").and_then(parse_serialized_f32);
+    let element = &prefab.components[k].element;
+    let mut threshold = read(element).unwrap_or(DEFAULT_REPAIR_THRESHOLD);
+    // Only the first legacy attribute present is consulted; an unparsable
+    // value leaves the threshold alone.
+    if let Some(legacy) = element
+        .attr("showrepairuithreshold")
+        .or_else(|| element.attr("airepairthreshold"))
+        && let Some(v) = parse_serialized_f32(legacy)
+    {
+        threshold = v;
+    }
     let saved = item
         .components
         .get(k)
         .and_then(Option::as_ref)
         .and_then(read);
-    saved.or_else(|| read(&prefab.components[k].element))
+    Some(saved.unwrap_or(threshold))
 }
 
 /// `<PowerGroup name ratio>` children matched to groups by index (§9).

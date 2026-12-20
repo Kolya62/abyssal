@@ -9,8 +9,9 @@
 //! sub), §6.1 (order), §6.4 (forces on the sub), §6.5 (world and hidden
 //! spaces); docs/specs/submarine-format.md §5 step 3 and §7.1 (hidden
 //! position); docs/specs/random.md §6.3 (item density draw);
-//! docs/specs/wall-damage.md §2 and §7.2 (no body with `DisableCollision`,
-//! bodies of damaged walls, built by `sim::walls`).
+//! docs/specs/wall-damage.md §2, §3.5, §7.2 and §7.4 (no body with
+//! `DisableCollision`; every wall body, damaged or not, and the wall's
+//! submarine-body fixture come from `sim::walls::WallGeometry`).
 //!
 //! Every submarine has one body in **world** space at its world position
 //! (walls, hulls, doors and static item bodies as fixtures). Its interior
@@ -18,9 +19,12 @@
 //! space at H + local coordinates, far away from the level, so the two never
 //! touch. The query API converts back to sub-local display units.
 //!
-//! Not done yet: level bodies, characters, item water forces and sub
-//! transitions, impacts and collision callbacks, docking joints, the
-//! out-of-bounds forces of §6.4.
+//! Character bodies are built and owned by `sim::characters` in this
+//! scene's solver; [`PhysicsScene::step_with`] runs their collision
+//! handler. Not done yet: level bodies, item water forces and sub
+//! transitions, the submarine body's own collision handler (character entry
+//! through gaps, impacts on the sub), docking joints, the out-of-bounds
+//! forces of §6.4.
 
 use std::collections::HashMap;
 
@@ -31,11 +35,12 @@ use abyssal_content::prefabs::{
 use abyssal_core::random::{GameRng, NetRandom};
 use abyssal_physics::settings::GAME_STEP;
 use abyssal_physics::{
-    BodyDef, BodyHandle, BodyType, CircleShape, Filter, FixtureDef, FixtureHandle, NoListener,
-    PhysicsError, PolygonShape, Shape, Vec2, World as Solver, WorldDef,
+    BodyDef, BodyHandle, BodyType, CircleShape, ContactListener, Filter, FixtureDef, FixtureHandle,
+    NoListener, PhysicsError, PolygonShape, Shape, Vec2, World as Solver, WorldDef,
 };
 
 use crate::entities::{EntityKind, Item, MapEntity, Rect, Structure};
+use crate::sim::walls::{self, WallGeometry};
 use crate::{EntityId, Submarine, World};
 
 /// Collision categories and the masks the game uses (physics.md §2.1, §2.3).
@@ -146,11 +151,12 @@ pub struct ItemTransform {
 /// Choices that the specs leave to the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SceneOptions {
-    /// Apply buoyancy and drag to the submarine bodies (§6.4). Off by
-    /// default: without a level and without simulated ballast pumps a sub
-    /// whose hull water is not exactly neutral would drift forever, so the
-    /// default keeps the sub body at rest (it ignores gravity and nothing
-    /// touches it in world space). Interior bodies are unaffected either way.
+    /// Apply buoyancy, drag and device forces to the submarine bodies
+    /// (§6.4). The original always does, also without a level (§6.4.1);
+    /// the viewer turns it on and neutralises the ballast like the sub
+    /// editor's test mode. Off by default so tests and tools that do not
+    /// simulate ballast keep the sub body at rest. Interior bodies are
+    /// unaffected either way.
     pub submarine_forces: bool,
     /// Height of the loaded level in display units (0 without a level);
     /// moves the hidden positions up (submarine-format.md §5 step 3).
@@ -283,7 +289,7 @@ pub fn hull_bounds(sub: &Submarine) -> Option<Rect> {
 /// `center` in body coordinates (§3.1): radius only → circle; radius and
 /// width > height → horizontal capsule; radius otherwise → vertical
 /// capsule; else a rectangle.
-fn body_shapes(w: f32, h: f32, r: f32, center: Vec2) -> Result<Vec<Shape>, String> {
+pub(crate) fn body_shapes(w: f32, h: f32, r: f32, center: Vec2) -> Result<Vec<Shape>, String> {
     let invalid = || format!("invalid body size (width {w}, height {h}, radius {r})");
     let rect = |hw: f32, hh: f32| {
         PolygonShape::new_oriented_box(hw, hh, center, 0.0)
@@ -319,45 +325,31 @@ fn body_shapes(w: f32, h: f32, r: f32, center: Vec2) -> Result<Vec<Shape>, Strin
     Err(invalid())
 }
 
-/// The body rectangle of a wall or platform in sub-local display units:
-/// centre, size and counter-clockwise angle in radians (physics.md §3.11).
-/// Light and sight shadows of structures use the same rectangle
-/// (`world-rendering.md` §4.7).
+/// The body rectangle of an undamaged wall or platform in sub-local
+/// display units: centre, size and counter-clockwise angle in radians
+/// (`wall-damage.md` §3.5, §7.2; physics.md §3.11). Light and sight
+/// shadows of structures use the same rectangle (`world-rendering.md` §4.7).
 pub fn structure_body_rect(
     e: &MapEntity,
     s: &Structure,
     p: &StructurePrefab,
 ) -> ([f32; 2], [f32; 2], f32) {
-    let g = structure_box(e, s, p);
-    (g.center, [g.half[0] * 2.0, g.half[1] * 2.0], g.angle)
+    let b = wall_geometry(e, s, p).whole_body();
+    (b.center, [b.size[0] as f32, b.size[1] as f32], b.angle)
 }
 
-/// Body rectangle of a wall or platform (physics.md §3.11).
-fn structure_box(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> BoxGeom {
-    let size = |i: usize, rect_size: i32| {
-        if p.body_size[i] > 0.0 {
-            p.body_size[i] * e.scale
-        } else {
-            rect_size as f32
-        }
-    };
-    let (w, h) = (size(0, e.rect.w), size(1, e.rect.h));
-    let mut offset = [p.body_offset[0] * e.scale, p.body_offset[1] * e.scale];
-    for (axis, flipped) in s.flipped.iter().enumerate() {
-        if *flipped {
-            offset[axis] = -offset[axis];
-        }
-    }
-    let body_rotation = if s.flipped[0] != s.flipped[1] {
-        -p.body_rotation
-    } else {
-        p.body_rotation
-    };
-    let c = e.rect.center();
+fn wall_geometry(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> WallGeometry {
+    WallGeometry::new(e.rect, p, s.flipped, s.rotation, e.scale)
+}
+
+/// The wall's fixture rectangle on the submarine body: exact float body
+/// size, centre and angle of `wall-damage.md` §3.5 (physics.md §3.3).
+fn submarine_wall_box(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> BoxGeom {
+    let (center, size, angle) = wall_geometry(e, s, p).submarine_fixture();
     BoxGeom {
-        center: [c[0] + offset[0], c[1] + offset[1]],
-        half: [w / 2.0, h / 2.0],
-        angle: -(s.rotation + body_rotation).to_radians(),
+        center,
+        half: [size[0] / 2.0, size[1] / 2.0],
+        angle,
     }
 }
 
@@ -377,18 +369,56 @@ fn wall_filter(platform: bool, repairable: bool) -> Filter {
     }
 }
 
-/// The slope rectangle of a staircase (physics.md §3.11, UNVERIFIED).
-fn stair_box(e: &MapEntity, p: &StructurePrefab) -> BoxGeom {
-    let degrees = p.stair_angle.min(MAX_STAIR_ANGLE);
-    let angle = match p.stair_direction {
-        StairDirection::Left => -degrees.to_radians(),
-        _ => degrees.to_radians(),
+/// The slope rectangle of a staircase (physics.md §3.4.1): anchored to the
+/// rect bottom (the rect top when flipped in Y), the full rect width long.
+/// The original's leaked extra stair bodies (§3.4.1 quirk) are not built.
+fn stair_box(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> BoxGeom {
+    let a = p.stair_angle.min(MAX_STAIR_ANGLE).to_radians();
+    let [flip_x, flip_y] = s.flipped;
+    // Each flip toggles the direction.
+    let mut left = matches!(p.stair_direction, StairDirection::Left);
+    if flip_x {
+        left = !left;
+    }
+    if flip_y {
+        left = !left;
+    }
+    let big_r = walls::rotation_from_degrees(s.rotation);
+    let r = if flip_x != flip_y { -big_r } else { big_r };
+    let (x, y, w, h) = (
+        e.rect.x as f32,
+        e.rect.y as f32,
+        e.rect.w as f32,
+        e.rect.h as f32,
+    );
+    let length = (f64::from(w) / f64::from(a).cos()) as f32;
+    let rise = w * a.tan();
+    let rotate = |v: [f32; 2], angle: f32| {
+        let (sn, cs) = angle.sin_cos();
+        [v[0] * cs - v[1] * sn, v[0] * sn + v[1] * cs]
     };
-    let length = e.rect.w as f32 / angle.cos();
+    let mut d = rotate([0.0, rise / 2.0 - h / 2.0], -r);
+    if flip_y {
+        d = [-d[0], -d[1]];
+    }
+    let mut o = p.body_offset;
+    if big_r != 0.0 {
+        o = rotate(o, -big_r);
+    }
+    if flip_x {
+        o[0] = -o[0];
+    }
+    if flip_y {
+        o[1] = -o[1];
+    }
+    let center = [
+        x + w / 2.0 + d[0] + o[0] * e.scale,
+        y - h / 2.0 + d[1] + o[1] * e.scale,
+    ];
     BoxGeom {
-        center: e.rect.center(),
+        center,
         half: [length / 2.0, STAIR_THICKNESS / 2.0],
-        angle,
+        angle: if left { -a } else { a } - r,
     }
 }
 
@@ -492,7 +522,7 @@ pub fn item_density(spec: &ItemBodySpec, id: EntityId) -> f32 {
 /// values, and reduces a speeding-up force so the speed along it stays at
 /// most `cap` after one step; slowing forces pass unchanged. UNVERIFIED in
 /// detail (physics.md §6.6 summarises the helper).
-fn limit_force(force: Vec2, velocity: Vec2, mass: f32, cap: f32) -> Option<Vec2> {
+pub(crate) fn limit_force(force: Vec2, velocity: Vec2, mass: f32, cap: f32) -> Option<Vec2> {
     if !force.is_valid() || force.x.abs() > MAX_FORCE || force.y.abs() > MAX_FORCE {
         return None;
     }
@@ -658,7 +688,7 @@ impl PhysicsScene {
                 group: 0,
             };
             self.static_box(
-                stair_box(e, p),
+                stair_box(e, s, p),
                 h,
                 |f| {
                     f.density(STRUCTURE_DENSITY)
@@ -670,29 +700,11 @@ impl PhysicsScene {
             )?;
         } else if p.body && !s.disable_collision {
             // wall-damage.md §2: `DisableCollision` walls own no body.
-            if let Some(bodies) = crate::sim::walls::loaded_bodies(e, s, p) {
-                // §10.1 step 4: loaded damage rebuilds the bodies, so holes
-                // exist from the start.
-                for b in &bodies {
-                    self.wall_body(e.id, b, p.platform, h)?;
-                }
-                return Ok(());
+            // §7.2 builds every wall body, damaged or not; loaded damage
+            // leaves holes from the start (§10.1 step 4).
+            for b in &walls::loaded_bodies(e, s, p) {
+                self.wall_body(e.id, b, p.platform, h)?;
             }
-            let body = self.static_box(
-                structure_box(e, s, p),
-                h,
-                |f| {
-                    f.density(STRUCTURE_DENSITY)
-                        .friction(WALL_FRICTION)
-                        .filter(wall_filter(p.platform, false))
-                },
-                e.id,
-                true,
-            )?;
-            self.solver
-                .set_body_events(body, true)
-                .map_err(|e| e.to_string())?;
-            self.wall_bodies.insert(e.id, vec![body]);
         }
         Ok(())
     }
@@ -703,7 +715,7 @@ impl PhysicsScene {
     fn wall_body(
         &mut self,
         id: EntityId,
-        b: &crate::sim::walls::WallBody,
+        b: &walls::WallBody,
         platform: bool,
         h: [f32; 2],
     ) -> Result<BodyHandle, String> {
@@ -742,7 +754,7 @@ impl PhysicsScene {
         id: EntityId,
         sub: usize,
         platform: bool,
-        bodies: &[crate::sim::walls::WallBody],
+        bodies: &[walls::WallBody],
     ) {
         let Some(h) = self.hidden_position(sub) else {
             return;
@@ -911,13 +923,17 @@ impl PhysicsScene {
             mask: category::SUBMARINE_COLLIDES_WITH,
             group: 0,
         };
-        let fixture = |shape: Shape, density: f32, filter: Filter| {
-            FixtureDef::new(shape)
+        // The fixture's user value is the entity it stands for, so collision
+        // handlers can tell hull fixtures apart (ragdoll.md §8.2).
+        let fixture = |shape: Shape, density: f32, filter: Filter, id: EntityId| {
+            let mut def = FixtureDef::new(shape)
                 .density(density)
                 .friction(SUB_FRICTION)
                 .restitution(0.0)
                 .filter(filter)
-                .events(true)
+                .events(true);
+            def.user_data = u64::from(id.0);
+            def
         };
         let rotated = |g: BoxGeom| {
             PolygonShape::new_oriented_box(
@@ -944,7 +960,7 @@ impl PhysicsScene {
                     && !p.platform
                     && !p.is_stairs()
                 {
-                    let shape = rotated(structure_box(e, s, p)).map_err(|e| e.to_string());
+                    let shape = rotated(submarine_wall_box(e, s, p)).map_err(|e| e.to_string());
                     shapes.push((shape, SUB_WALL_DENSITY, filter, e.id));
                 }
             }
@@ -1010,7 +1026,7 @@ impl PhysicsScene {
                 Ok(shape) => {
                     let fh = self
                         .solver
-                        .create_fixture(body, fixture(shape, density, filter))?;
+                        .create_fixture(body, fixture(shape, density, filter, id))?;
                     if let Some((_, solid)) = door_filters.iter().find(|(d, _)| *d == id) {
                         self.door_outside.insert(id, (fh, *solid));
                     }
@@ -1037,13 +1053,70 @@ impl PhysicsScene {
     /// physics.md §6.1): submarine bodies (forces, if enabled), then one
     /// world step of 1/60 s.
     pub fn step(&mut self) {
+        self.step_with(&mut NoListener);
+    }
+
+    /// [`Self::step`] with a contact listener for the collision handlers of
+    /// the step (physics.md §6.2; characters, ragdoll.md §8).
+    pub fn step_with<L: ContactListener + ?Sized>(&mut self, listener: &mut L) {
         if self.options.submarine_forces {
             for i in 0..self.subs.len() {
                 self.apply_submarine_forces(i);
             }
         }
-        self.solver.step(GAME_STEP, &mut NoListener);
+        self.solver.step(GAME_STEP, listener);
         self.ticks += 1;
+    }
+
+    /// Sets the summed hull water of submarine `index` (display units²),
+    /// the input of its buoyancy (§6.4).
+    pub fn set_submarine_water(&mut self, index: usize, water: f32) {
+        if let Some(state) = self.subs.get_mut(index)
+            && water.is_finite()
+        {
+            state.water = water;
+        }
+    }
+
+    /// A device force on submarine `index` (engines, `engine-steering.md`
+    /// §4.4) through the force helper of §6.6: ignored on static bodies and
+    /// when |force|² < 0.01, reduced so the speed along it stays ≤ 64 m/s.
+    /// Gated by [`SceneOptions::submarine_forces`] like buoyancy and drag,
+    /// so a level-less view does not drift. Returns true when applied.
+    pub fn apply_submarine_force(&mut self, index: usize, force: Vec2) -> bool {
+        // Matches original behaviour: forces this small are skipped.
+        const MIN_FORCE_SQUARED: f32 = 0.01;
+        if !self.options.submarine_forces || force.length_squared() < MIN_FORCE_SQUARED {
+            return false;
+        }
+        let Some(state) = self.subs.get(index) else {
+            return false;
+        };
+        let Some(handle) = state.body.filter(|_| !state.is_static) else {
+            return false;
+        };
+        let Some(body) = self.solver.body(handle) else {
+            return false;
+        };
+        if body.body_type() != BodyType::Dynamic {
+            return false;
+        }
+        let Some(f) = limit_force(
+            force,
+            body.linear_velocity(),
+            body.mass(),
+            DEFAULT_SPEED_CAP,
+        ) else {
+            tracing::warn!("device force on submarine {index} rejected (invalid value)");
+            return false;
+        };
+        match self.solver.apply_force_at_origin(handle, f) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("device force rejected: {e}");
+                false
+            }
+        }
     }
 
     /// Buoyancy and drag of §6.4 (no docked subs, no level bounds, no
@@ -1175,6 +1248,32 @@ impl PhysicsScene {
     /// The solver world (read-only).
     pub fn solver(&self) -> &Solver {
         &self.solver
+    }
+
+    /// The solver world, for game systems that own bodies of their own
+    /// (character ragdolls, `ragdoll.md` §2).
+    pub fn solver_mut(&mut self) -> &mut Solver {
+        &mut self.solver
+    }
+
+    /// Index of the submarine whose body this is.
+    pub fn submarine_of_body(&self, body: BodyHandle) -> Option<usize> {
+        self.subs.iter().position(|s| s.body == Some(body))
+    }
+
+    /// Number of submarines in the scene.
+    pub fn submarine_count(&self) -> usize {
+        self.subs.len()
+    }
+
+    /// Linear velocity of a submarine body in sim units (zero for static or
+    /// missing bodies).
+    pub fn submarine_velocity(&self, index: usize) -> Vec2 {
+        self.subs
+            .get(index)
+            .and_then(|s| s.body)
+            .and_then(|b| self.solver.body(b))
+            .map_or(Vec2::ZERO, |b| b.linear_velocity())
     }
 
     /// Ticks stepped so far.

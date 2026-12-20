@@ -51,7 +51,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CircuitBox/CircuitBoxConnection.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: bridge interface only: links handed the signal after the wire walk; box output pins send through the box item. (spec: docs/specs/signals.md §10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CircuitBox/CircuitBoxCursor.cs"

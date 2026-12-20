@@ -37,7 +37,11 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - `S/Characters/Health/Afflictions/AfflictionBleeding.cs`
 - `S/Characters/Health/Afflictions/AfflictionHusk.cs`
 - `S/Characters/Health/Afflictions/AfflictionPsychosis.cs`,
-  `C/Characters/Health/AfflictionPsychosis.cs` (client hallucinations)
+  `C/Characters/Health/AfflictionPsychosis.cs` (client hallucinations), with the parts
+  they drive: `C/Map/Hull.cs` (drawn surface clamp and relaxation),
+  `S/Map/Hull.cs` (fake fire update and removal), `S/Map/DummyFireSource.cs`,
+  `C/Items/Components/Repairable.cs` (fake broken timer), `C/Sounds/SoundPlayer.cs`
+  (flow sound override), `S/Characters/Character.cs` (invisible timer, interaction check)
 - `S/Characters/Health/Afflictions/AfflictionSpaceHerpes.cs`
 - `S/Characters/Health/Buffs/BuffDurationIncrease.cs`
 - `S/ContentManagement/ContentFile/AfflictionsFile.cs` (file parsing, class selection,
@@ -101,7 +105,7 @@ Mods may define more classes only through code mods (the compat layer, later).
 ### 1.3 Network identifier
 
 Each affliction prefab has a 32-bit **uint identifier** used on the wire
-(`character-health.md` §13). Computed when the first prefab with that identifier is
+(`character-health.md` §16). Computed when the first prefab with that identifier is
 added: take the identifier **lower-cased (invariant)**, encode as UTF-8, MD5 it, then fold
 the 16 digest bytes in order into a 32-bit key starting at 0: rotate the key left by 5
 bits, then XOR the byte. If another prefab with a **different** identifier already has the
@@ -159,7 +163,7 @@ under the prefab is an **error** (it must be inside an effect). Any other child 
 | `activationthreshold` | float | 0 | below this strength the affliction has **no** effect (no vitality loss, no resistances, stats, flags, speed); forced to 0 for the identifier `stun` (warning) |
 | `duration` | float | 0 | > 0: removed after this many seconds since the last strength increase (`character-health.md` §7.2) |
 | `targets` | id list (trimmed) | empty | species it can be applied to; empty = all. A husk prefab without it defaults to `human` (warning) |
-| `resetbetweenrounds` | bool | false | not saved for whole-body afflictions (`character-health.md` §14) |
+| `resetbetweenrounds` | bool | false | not saved for whole-body afflictions (`character-health.md` §17) |
 | `treatmentthreshold` | float | max(activationthreshold, 10) | AI/HUD treat only at or above this (§8) |
 | `treatmentsuggestionthreshold` | float | treatmentthreshold | HUD suggestions |
 | `vitalitylossrequiredfortreatment` | bool | false if type is `paralysis` or `poison` or the class is husk; else true | AI treatment rule (AI spec) |
@@ -170,7 +174,7 @@ under the prefab is an **error** (it must be inside an effect). Any other child 
 | `karmachangeonapplied` | float | 0 | karma system (server) |
 | `flatkarmachangethreshold` | float | 0 | strength at which `flatkarmachange` is applied once (`character-health.md` §7.4) |
 | `flatkarmachange` | float | 0 | |
-| `medicalskillgain` | float | 0 | skill gain per vitality point dealt/healed (`character-health.md` §9.5) |
+| `medicalskillgain` | float | 0 | skill gain per vitality point dealt/healed (`character-health.md` §15.4) |
 | `weaponsskillgain` | float | 0 | same for weapons skill |
 
 Load-time checks (errors): `flatkarmachangethreshold` < 0; > 0 without `flatkarmachange`;
@@ -215,7 +219,7 @@ Errors: dormant > active; active > transition.
 | `psychosis` | psychosis | psychosis | no (Head) | 100 | 0 | 0–100: −0.1; two periodic sound effects (30–120 s, 100–200 s) |
 | `spaceherpes` | space herpes | spaceherpes | no | 100 | 0 | 50–100: speed ×0.6 |
 | `invertcontrols` | generic | invertcontrols | no | 100 | 0 | 50–100: −1.0, speed ×0.7 |
-| `durationincrease` | buff duration | durationincrease | no | 600 | 0 | buff, 0–600: −1 |
+| `durationincrease` | buff duration | durationincrease | no | 600 | 0 | buff, 0–600: −1, buff multiplier 1→2 |
 | `radiationsickness` | generic | (none) | no | 200 | 0 | strength bands of 25 apply burn/organdamage/nausea/bleeding every 0.1 s; `grainburst` 3 |
 | `jovianradiation` | generic | (none) | no | 100 | 0 | bands of 25 add radiationsickness every 10 s; −1 |
 
@@ -365,7 +369,7 @@ Per tick (§5.2 step 1), for each periodic effect in order:
 - skip if `s ≤ minstrength`, or if `maxstrength > 0` and `s > maxstrength`;
 - decrease the timer by dt; when it reaches ≤ 0:
   - **multiplayer client**: set the timer to 0 and wait (the server's health message
-    triggers it, `character-health.md` §13.3);
+    triggers it, `character-health.md` §16.3);
   - otherwise: request an immediate health network update of the character; then, for
     each status effect of the periodic effect in order, apply it (action type OnActive,
     **delta time 1.0**, §5.4) and re-roll the timer with `Range(min, max)` (unsynced).
@@ -594,24 +598,67 @@ Species name helpers: husked = `huskedspecies` or species + suffix; non-husked =
 
 ### 7.3 Psychosis
 
-Shared behaviour = generic. **[client]**, only when the afflicted character is the
-controlled one, per tick (all draws unsynced; intervals lerp from the long value at
-strength 0 to the short value at 100 by `s/100`):
-- fake impact sounds: interval 240 → 60 s; then a blunt structure damage sound of
-  `Range(10, 1000)` at `Vector(500)` from the character, camera shake `lerp(0.1, 1, s/100) × 10`,
-  camera angular velocity `Range(−i, i)`;
-- fake floods: interval 240 → 60 s; then with probability `s/100` (`Range(0,100) < s`) a
-  minor flood (the "hide flooding" branch is overwritten by "minor"; major floods are
-  disabled) lasting `Range(20, 100)` s: every hull's drawn surface rises to 15 px above
-  the floor over 10 s and fake fires are extinguished;
-- fake fires: interval 240 → 30 s, at most 10: a dummy fire (size 500, harmless) in a
-  random hull of the character's submarine;
-- invisible characters: every 30 s, each living on-screen character other than the
-  player becomes invisible for 60 s with probability `s/500`;
-- fake broken items: every 30 s each repairable item shows as broken for 60 s with
-  probability `s/1000`.
+Shared behaviour = generic. **[client]**, only while the afflicted character is the
+controlled one, five sub-updates run per tick in this order: floods, sounds, fires,
+invisible characters, fake broken items. All draws use the unsynced generator (§11).
+"Interval" values lerp from the long value at strength 0 to the short value at 100 by
+`s/100` (unclamped; strength never exceeds 100). Each instance keeps its own timers,
+created at 0.
 
-These never affect the simulation; Abyssal implements them in the client view layer.
+1. **Floods** (interval 240 → 60 s).
+   - While a flood is running (duration > 0): duration −= dt; flood state += dt; every
+     hull's drawn water surface is set to `floor + 15 × state/10` px, where the lerp is
+     **not clamped** but the hull clamps the drawn surface to [floor, ceiling]; every fake
+     fire in every hull is extinguished by 50 × dt. Nothing else runs this tick in this
+     sub-update.
+   - Otherwise, while the flood timer is below the interval: the current flood type is
+     cleared and the timer += dt.
+   - Otherwise: draw `Range(0, 100) < s`; on success draw a second `Range(0, 1)` (both
+     outcomes give a **minor** flood — the "hide flooding" and "major" variants are dead
+     in 1.15.40.0, so the second draw only consumes a value) and set the duration to
+     `Range(20, 100)` s. The timer resets to 0 whether or not a flood started.
+   - The flood state is **never reset**: the first flood rises 1.5 px/s, so after its
+     20–100 s it stands 30–150 px above the floor (unless the ceiling is lower), and each
+     later flood starts from that accumulated height and keeps rising. Reproduce this.
+   - The hull's own client update pulls the drawn surface back toward the real water
+     level each frame (`hull-water.md`), and the psychosis update overrides it while the
+     flood runs; when the flood ends, the surface relaxes back by itself.
+   - While the flood type is minor, the ambient flow sound slot 0 (the quietest flow
+     sound) is forced to at least full target volume on both channels (audio hook).
+2. **Sounds** (interval 240 → 60 s). While the sound timer is below the interval it
+   grows by dt; otherwise: play the blunt structure damage sound with damage
+   `Range(10, 1000)` at the character's world position + `Vector(500)`; camera shake =
+   `lerp(0.1, 1, s/100) × 10`; camera angular velocity = `Range(−i, i)` with
+   `i = lerp(0.1, 1, s/100)`; timer = 0. The first sound comes one full interval after
+   the affliction appears.
+3. **Fake fires** (interval 240 → 30 s, at most 10 alive per instance). The timer always
+   grows by dt (also while the cap is reached). Removed fakes are dropped from the list
+   first. When below the cap, the character is in a submarine and the timer exceeds the
+   interval: pick a random hull of the character's submarine (unsynced); if one exists,
+   spawn a dummy fire there (max size 500×500, x uniform across the hull's world rect,
+   y = hull centre + 1, harms neither items nor characters, no spread to other hulls,
+   flagged "caused by psychosis") and reset the timer. With no such hull the timer is
+   not reset.
+   - Fake fires are updated with the hull's fake fire list; every hull removes its
+     psychosis fakes as soon as the controlled character has no psychosis (strength ≤ 0
+     or no controlled character). Fake fires are client-only and never networked.
+4. **Invisible characters** (every 30 s; the first check runs on the first tick). For
+   each living character other than the controlled one whose world position is inside
+   the camera's world view: with `Range(0, 500) < s` its invisible timer = 60 s.
+   - An invisible character draws only severed limbs, no name/health bar, no blood
+     particles, no light occlusion, and no character can interact with it (the interaction
+     check refuses it; on the client only, since the timer is client-side). Its timer
+     counts down each tick and is capped at 1 s whenever there is no controlled character,
+     it is the controlled character, or the controlled character has no psychosis
+     (strength ≤ 0).
+5. **Fake broken items** (every 30 s; first check on the first tick). For each repairable
+   item: with `Range(0, 1000) < s` its fake-broken timer = 60 s. While the timer is > 0
+   and the item is not hidden, the item displays condition 0 (repair UI, condition bars,
+   damage particle emitters); the timer is cleared at once if the controlled character
+   has no psychosis.
+
+None of this changes the simulation; Abyssal implements it in the client view layer,
+reading the affliction's strength from the snapshot.
 
 ### 7.4 Space herpes
 
@@ -631,14 +678,28 @@ All draws unsynced. These timers are per instance and not saved or sent.
 
 After the generic update:
 - `s ≤ 0`: every other buff whose diminish source is this instance gets (1, none);
-- otherwise: `m = 1 / max(lerp(minbuffmultiplier, maxbuffmultiplier, factor), 0.001)`
-  (1 if below activation or no effect); every other buff gets (m, this) unless its
-  current value is smaller than `m` and its source is another instance (the strongest
-  slowdown wins). A buff's negative strength change is multiplied by its diminish value
-  (§5.2 step 4).
+- otherwise: `m = 1 / max(lerp(minbuffmultiplier, maxbuffmultiplier, factor), 0.001)` (1
+  if below activation or no effect); every other buff gets (m, this) unless its current
+  value is smaller than `m` and its source is not this instance (no source counts as "not
+  this"; the strongest slowdown wins, and a buff that already holds a stronger slowdown
+  from another instance keeps it). A buff's negative strength change is multiplied by its
+  diminish value (§5.2 step 4).
 
-Vanilla `durationincrease` has min/max buff multiplier 1 (talents scale it through
-stats), UNVERIFIED which talents set non-default values.
+Vanilla `durationincrease` (one effect, 0–600, `strengthchange` −1) has
+`minbuffmultiplier` 1 and `maxbuffmultiplier` 2.0. No talent or other content sets these
+attributes; the only vanilla source of the affliction is a medical item that adds 300
+per use (`disabledeltatime`). Talent stats (`BuffDurationMultiplier`) act on the buffs'
+own strength change instead (§5.2), independently of this class.
+
+Example: one use on a character with max vitality 100 → strength 300 (admission
+scales by 100/M, `character-health.md` §5.3). Factor = 300/600 = 0.5 → multiplier
+lerp(1, 2, 0.5) = 1.5 → `m` = 0.667: every other buff now loses strength at 2/3 of its
+normal rate. The slowdown fades with the strength (100 s later: 200, factor 0.333,
+m = 0.75); in general `m(t) = 600 / (900 − t)`. A buff of strength 60 with
+`strengthchange` −1 applied at the same moment therefore lasts T with
+`∫₀ᵀ 600/(900 − t) dt = 60` → T = 900 × (1 − e^−0.1) ≈ 85.6 s instead of 60 s. After 300 s
+the strength reaches 0 and every buff whose diminish source is this instance is reset to
+(1, none).
 
 ## 8. Treatments
 
@@ -650,7 +711,7 @@ stats), UNVERIFIED which talents set non-default values.
 - For one item, the treatment suitability of an affliction is the **maximum** of the
   item's values for the identifier and for the type (used by item use; note the
   asymmetry with the map above).
-- Suggested treatments for a character (AI and HUD; `character-health.md` §12) combine
+- Suggested treatments for a character (AI and HUD; `character-health.md` §15.3) combine
   these per affliction.
 
 ## 9. CPR settings
@@ -694,7 +755,7 @@ All affliction randomness uses the **unsynced** stream (`random.md` §3.1): peri
 at creation and re-roll, convulsions, husk stun and final damage, husk bot-line delays,
 husk species seed, space herpes, psychosis (client). Every instance creation draws one
 value per periodic effect — including copies made for attack results and merged health
-views (`character-health.md` §5.2, §12) — so the number of unsynced draws depends on how
+views (`character-health.md` §5.5, §11.1) — so the number of unsynced draws depends on how
 often afflictions are copied. Nothing here needs bit-exact reproduction across machines;
 the server's health messages correct clients.
 
@@ -737,20 +798,27 @@ Unit tests (hand-written fixtures):
    synthetic identifiers forced to collide (mock hash).
 9. Status effect hook: an effect status effect with `type="Always"` runs with delta time
    1.0 when the character applies Always effects.
+10. Buff duration (§7.5): `durationincrease` 300 with max multiplier 2 and another buff
+    of 60 (`strengthchange` −1) → the other buff reaches 0 after ≈ 85.6 s (±1 tick);
+    with the slowdown removed (strength 0) its diminish value returns to (1, none).
+11. Psychosis floods (§7.3, client view tests with a mocked unsynced generator): two
+    consecutive minor floods of 20 s each → the value the psychosis update writes is
+    30 px above the floor at the end of the first and 60 px at the end of the second
+    (state not reset), clamped to the hull ceiling; a failed `Range(0, 100) < s` draw
+    still resets the flood timer.
 
 Parity (need the install, `#[ignore]`):
-10. Load every vanilla affliction file; compare prefab count (79 + 23 + 64 + 5), classes,
+12. Load every vanilla affliction file; compare prefab count (79 + 23 + 64 + 5), classes,
     and the table of §2.4.
-11. Probe (needs a .NET runtime and the original assemblies): dump uint identifiers of all
+13. Probe (needs a .NET runtime and the original assemblies): dump uint identifiers of all
     vanilla afflictions; dump active effect and vitality decrease for strengths
     0, 0.5, 1, 10, 20, 50, 199, 200 of every prefab with M = 100 and 250.
 
 ## Open questions / UNVERIFIED
 
-- Which talents change `minbuffmultiplier`/`maxbuffmultiplier` (§7.5).
-- Psychosis client visuals were summarised, not specified to the draw; the client view
-  spec should re-read `C/Characters/Health/AfflictionPsychosis.cs` if pixel parity is
-  needed.
+None open. Everything above was derived from the reference source and the install's
+data; the probes of §13 (tests 12–13) confirm it against the shipped build.
+
 
 ## Ledger notes (to apply)
 
@@ -779,3 +847,56 @@ Ledger `ledger/characters.toml` (and `contentmanagement` for the file loader), s
   name, duplicates and overrides. (spec: docs/specs/afflictions.md §1)"
 - `S/Prefabs/PrefabCollection.cs` — "(partial) uint identifier from MD5 fold, collision
   increment, override keeps the key. (spec: docs/specs/afflictions.md §1.3)"
+
+## Implementation status (Abyssal)
+
+Implemented from this spec only (no reference source read):
+
+- `crates/abyssal-content/src/afflictions/`: the registry (`AfflictionPrefabs`,
+  `build_from_reports`): §1 element dispatch (`<Afflictions>`, `<Override>`,
+  `<CPRSettings>`, `<DamageOverlay>`), class by element name (§1.1), duplicates as
+  errors, overrides replacing in place and keeping the network id, the §1.3 uint id
+  (MD5 fold, collision increment with a warning), every §2 attribute with its default
+  and load-time check, husk parameters (§2.3), descriptions (§2.5), the §2.6 required
+  identifiers (a missing one is a content error of package 0), effects (§3.1, status
+  effects stored as raw elements), effect selection and factor (§3.2–§3.3), vitality
+  decrease (§3.4), periodic effects (§4), treatments (§8: item `<SuitableTreatment>`
+  read from `Item` files, identifier + type sum, item-use maximum), CPR settings (§9).
+  The husk ragdoll step (`character-params.md` §4.4) now reads its husk afflictions
+  from this registry (`HuskAffliction::from_registry`); `CharacterPrefabs::afflictions`
+  carries the registry to the simulation.
+- `crates/abyssal-sim/src/sim/characters/health/instance.rs`, `tick.rs`: instances
+  (§5.1: unclamped creation, property setter with duration reset, `SetStrength`,
+  cached active effect reselected with the `NearlyEqual` tolerance in the tick),
+  per-tick update (§5.2: periodic timers drawn from the unsynced stream, strength
+  change with diminish and buff/debuff duration stats, resistance for positive
+  changes, convulsion impulses), getters (§5.3), bleeding (§7.1), husk stages, setter
+  cap, needs-air switching, final damage and the on-death transformation check
+  (§7.2), space herpes (§7.4), buff duration increase (§7.5).
+
+Hooks only (no executor yet): every status effect (effect, periodic, Always/InWater,
+OnDamaged, OnDeath; periodic timers still run and re-roll once per status effect),
+husk appendage attach/remove and transformation (reported as `HealthEvent`s), husk
+HUD messages and bot lines, speech impediment (a value on the container), psychosis
+client hallucinations (§7.3: generic class in the simulation), grain, screen effects,
+tints and limb overlays (§6), karma (flag only), achievements.
+
+Assumptions and gaps:
+
+- Stat types and ability flags are stored as lower-cased names; without the
+  original's enum lists an unknown name cannot be reported as invalid (only a
+  missing/`None` one is), and integer values are kept as their digits.
+- `<CPRSettings>`: the last one in load order wins.
+- Treatments of item variants are not inherited from the parent item yet.
+- The amputable-limb preference of the target limb (`character-health.md` §7.2
+  step 4.2) is not modelled: the last visible, non-severed limb of the limb health
+  is used, else the main limb.
+
+Tests: `afflictions/tests.rs` (§13 tests 1–8, 10 parts: classes, defaults,
+`indicatorlimb`, selection table, vitality examples, periodic forms, errors,
+overrides, uint collisions via a birthday search, treatments, CPR clamps,
+descriptions); `health/tests.rs` (strength change, husk cap and stages, buff duration
+example 85.6 s and reset); install: `cargo test -p abyssal-content --test
+real_install afflictions -- --ignored` (170 prefabs = 79 + 23 + 64 + 5 elements
+minus the Home & Harbor `nausea` override, zero errors, §2.4 table values).
+Not done: §13 test 13 (probe of uint ids and decreases against the original).

@@ -439,8 +439,9 @@ real `.sub` files contain all of them.
 - Orientation ("horizontal"): `ishorizontal` if given; else horizontal if only
   `resizehorizontal`, vertical if only `resizevertical`; else horizontal iff body width >
   body height, where the body size is `bodywidth × scale` (or the rect width if
-  `bodywidth` is 0), likewise for height. `wall-damage.md` §3.1 takes `scale` as the
-  prefab's scale at construction (UNVERIFIED there, §17).
+  `bodywidth` is 0), likewise for height. `scale` here is the **prefab's** scale: the
+  orientation is decided in the constructor, after the base constructor has set the prefab
+  scale and before the instance `Scale` attribute is read (`wall-damage.md` §3.1).
 - Sections only matter for drawing when a wall is damaged:
   - A structure with `body` is split along its orientation into sections of **96** pixels
     (the last one shorter): horizontal → columns from the rect's left edge, vertical →

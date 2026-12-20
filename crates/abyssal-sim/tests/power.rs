@@ -461,8 +461,11 @@ fn relay_passes_overvoltage() {
 fn source_priorities() {
     let mut sim = build(&[
         // Range (0, 200, P) at turbine 1, temperature 100, P = 10 000.
+        // The reactor model runs now (reactor.md): the turbine target keeps
+        // t at 1, and without fuel T falls 10/s, staying above 50 (full
+        // temperature factor) for the 30 ticks.
         Part {
-            components: r#"<Reactor MaxPowerOutput="10000" TurbineOutput="1" Temperature="100" PowerOn="True"/>"#,
+            components: r#"<Reactor MaxPowerOutput="10000" TurbineOutput="1" TargetTurbineOutput="1" Temperature="100" PowerOn="True"/>"#,
             ..part(2, "reactor", &[&[(10, 0)]])
         },
         part(3, "src", &[&[(14, 0)]]),

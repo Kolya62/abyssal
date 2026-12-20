@@ -21,7 +21,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/SerializableProperty/SerializableProperty.cs"
 status = "studying"
 source = "reference"
-notes = "DeserializeProperties (reset to defaults, then attributes), UpgradeGameVersion (* and + values, refreshrect, campaignsaveonly). (spec: docs/specs/submarine-format.md)"
+notes = "DeserializeProperties (reset to defaults, then attributes), UpgradeGameVersion (* and + values, refreshrect, campaignsaveonly). (spec: docs/specs/submarine-format.md) Signals: editable properties always written; XML attribute parsing (bool, enum case-insensitive, number failure keeps value); setter exceptions caught and reported. (spec: docs/specs/signals.md §15.1; docs/specs/signal-components.md §1.1, §1.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/StructSerialization.cs"

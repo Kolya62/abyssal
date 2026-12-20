@@ -7,7 +7,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ChatMessage.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: clients transmit received radio lines into local wifi. (spec: docs/specs/signals.md §11.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ChildServerRelay.cs"
@@ -179,7 +181,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/GameServer.cs"
 status = "studying"
 source = "reference"
-notes = "Server update after the world tick; reads client messages after simulation; writes at TickRate on wall clock; round seed. (spec: docs/specs/game-loop.md §9, §8.1)"
+notes = "Server update after the world tick; reads client messages after simulation; writes at TickRate on wall clock; round seed. (spec: docs/specs/game-loop.md §9, §8.1) Signals: server transmits accepted radio chat and radio orders into wifi. (spec: docs/specs/signals.md §11.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/KarmaManager.cs"
@@ -187,7 +189,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/NetEntityEvent/ServerEntityEventManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Mid-round joiners: one unique event per entity and payload, written at send time; structures get their current wall state. (spec: docs/specs/wall-damage.md §11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/NetworkMember.cs"
@@ -235,7 +239,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ChatMessage.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: radio text max length 200 and distance garbling used by wifi chat lines; radio selection for chat (equipped, chat-linked, can transmit, largest range). (spec: docs/specs/signals.md §11.4, §11.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ChildServerRelay.cs"

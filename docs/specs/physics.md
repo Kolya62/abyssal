@@ -39,6 +39,10 @@ Game:
 - `S/Timing.cs` (step length, accumulator)
 - `S/Screens/GameScreen.cs` (per-tick update order, the `World.Step` call)
 - `S/Map/SubmarineBody.cs` (submarine body, buoyancy, drag, impacts, character entry)
+- `S/Map/Hull.cs` (`FindHull`), `S/Map/Gap.cs` (`FindAdjacent`, room-to-room), `S/Map/MapEntity.cs` (world rect)
+- `S/CoroutineManager.cs` (deferred entry timing)
+- `S/Characters/Animation/Ragdoll.cs` (`FindHull`, limb handler, impact damage), `S/Characters/Character.cs` (`AddDamage` closest limb, knockback cooldown, `SetStun`), `S/Characters/AI/EnemyAIController.cs` (latched creatures cannot enter, active attack), `S/Characters/Attack.cs` (`SubmarineImpactMultiplier`)
+- `S/GameSession/GameSession.cs` (round start without a level, sub placement, round duration), `C/Screens/SubEditorScreen.cs` (test mode)
 - `S/Map/Submarine.cs` (hidden position, sub position, set position, docking offsets)
 - `S/Map/Structure.cs` (wall, platform, stair bodies; wall sections)
 - `S/Map/Levels/CaveGenerator.cs`, `S/Map/Levels/LevelWall.cs`, `S/Map/Levels/Level.cs`, `S/Map/Levels/DestructibleLevelWall.cs` (level bodies)
@@ -368,7 +372,83 @@ Static bodies in hidden coordinates (§6.5):
   Wall or Platform, wall collision event subscribed. With holes (or no bodies), an
   extra rectangle covering the whole structure with category RepairableWall.
 - Stairs: one static rectangle 10 px thick along the slope (angle ≤ 75°), density
-  1.5, friction 0.8, category Stairs.
+  1.5, friction 0.8, category Stairs; exact geometry in §3.4.1.
+
+#### 3.4.1 Stair body (exact)
+
+A structure whose prefab `stairdirection` is `Left` or `Right` gets one body, built
+from the structure's **current** rect (hidden coordinates once the sub is loaded),
+direction, rotation and flips. Inputs: rect X, Y (top), W, H (integers, Y up);
+a = radians(min(prefab `stairangle`, 75)) in f32 (default 45); direction D (after
+flips, below); R = instance rotation in radians, r = −R when flipped on exactly one
+axis, else R; prefab `bodyoffset` o.
+
+1. Length L = W / cos(a) (double division, cast to f32, then × 0.01 to sim);
+   thickness T = 10 px (0.1 m). Created as a centred rectangle (§3.1) of L × T,
+   density 1.5, at the origin; then made static, rotated, positioned (below);
+   category Stairs, mask All, friction 0.8 on the fixture, body user data = the
+   structure.
+2. Rise s = W × (f32) tan(a) (px, f32).
+3. d = (0, s/2 − H/2), rotated by −r; negated when flipped in Y.
+4. Centre (px) = (rect X + W/2, rect Y − H/2) + d; in sim units ×0.01, then
+   + offset × 0.01 × instance scale, where the offset is o rotated by −R when R ≠ 0,
+   then X negated if flipped in X and Y negated if flipped in Y.
+5. Angle = +a for `Right`, −a for `Left`, then − r.
+
+Consequence (unrotated, unflipped): the centre is at (rect centre x, **rect bottom +
+s/2**): the slope's centre line runs over the full rect width from the **bottom**
+corner on the low side up to height bottom + s on the high side (`Right`: from
+(X, Y − H) to (X + W, Y − H + s); `Left`: from (X, Y − H + s) to (X + W, Y − H)). It
+reaches the rect's top corner only when H = W·tan(a); taller rects (railings in the
+sprite) leave the top end **below** the rect top. The walkable top face is 5 px above
+the line (5/cos a px vertically); the box ends are cut perpendicular to the slope.
+
+Flips: flipping in X or in Y each toggles the direction (`Left` ↔ `Right`) and rebuilds
+the body; a flip in Y also negates d, which anchors the slope to the **rect top**
+instead (centre y = rect Y − s/2). Loading applies the saved `flippedx`/`flippedy` after
+construction (X first). Scale enters only through the rect (a non-resizable stair's
+rect is resized from the saved rect × scale / prefab scale when the scale changes) and
+the offset term.
+
+**Leaked bodies (quirk).** Building does not remove the previous body from the world:
+it only replaces the structure's body list. During construction the body is built once
+per assignment of `Rotation` (the property defaults pass assigns it, and again when
+the element has a `Rotation` attribute — 215 of the 216 stairs in the install have
+one), once per `Scale` assignment that changes the value (initially 1; 57 stairs in
+the install have another scale), and once more at the end of construction, in the
+order the element's attributes are applied. So a vanilla stair leaves **two or three
+extra static Stairs bodies** in the world, built from the rect at that moment (the
+file-frame rect). Moving the structure (recentring, + H at load, §6.5) and flips move or
+rebuild only the current body, so the extras stay at the file-frame position in world
+space (near the world origin, unflipped) until the world is discarded at sub unload.
+They can only touch things outside subs (limbs collide with Stairs; the ragdoll's stair
+rules compare against the structure's current rect, `ragdoll.md` §8.2 step 7). They
+add bodies, proxies and creation order that parity recordings will see; reproduce them
+for bit parity, or document the omission.
+
+Implementation status (Abyssal): implemented in `abyssal-sim/src/physics.rs`
+(`stair_box`), except the leaked extra bodies (not built; documented omission until
+bit-parity recordings need them). Install test `walking_over_the_top_of_humpback_stairs`.
+
+Worked example (Humpback `stairsleft3`: prefab 254 × 343, `stairangle` 45, `Left`;
+instance rect (−617, 14, 254, 343), not flipped, rotation 0, scale 1, no offset):
+- a = 0.7853982 (f32); L = 254 / cos(a) = 359.210 px → 3.5921 m; T = 0.1 m.
+- s = 254 × (f32) tan(a) = 254 × 1.0 = 254 px (tan of the f32 angle rounds to 1.0f).
+- d = (0, 127 − 171.5) = (0, −44.5); centre = (−617 + 127, 14 − 171.5) + d =
+  (−490, −202) px → (−4.90, −2.02) m; angle −0.7853982.
+- Centre line from (−617, −75) (high end, left) to (−363, −329) (low end, right); rect
+  bottom −329, rect top 14: the high end is **89 px below** the rect top. Top face at
+  the high end ≈ −75 + 7.07 = −67.9 px.
+- The neighbouring hulls put the upper floor at y = −72 (`roomname.centralaccesspassage`
+  bottom) and the lower floor at −328 (`roomname.engineering` bottom): the slope joins
+  floor to floor. A body centred on the rect centre (−490, −157.5) instead would run
+  from (−617, −30.5) to (−363, −284.5): its top end stands ≈ 41 px above the upper
+  floor and its low end ≈ 44 px above the lower one — a step a walking character runs
+  into.
+- Thresholds of the ragdoll's stair rules (rect edges, `ragdoll.md` §8.2 step 7,
+  §6.2): no climb below bottom + 10 = −319; no climb while not moving down with the
+  collider bottom ≥ top − 80 = −66; the floor ray accepts the stair when the collider
+  bottom ≥ bottom + 30 = −299 (or moving up).
 
 ### 3.5 Doors
 
@@ -470,17 +550,21 @@ a freshly loaded vanilla sub.
   when `bodywidth` is 0 (likewise height, as in `map-entity-prefabs.md` §3.5);
   centre = rect centre (real division) + prefab `bodyoffset` × instance scale (Y up);
   angle (counter-clockwise) = −(instance `Rotation` + prefab `bodyrotation`) in
-  radians. On a flipped axis the offset component is negated; flipped on exactly
-  one axis, `bodyrotation` is negated. UNVERIFIED: all of the combination rules in
-  this item (scale on the offset, its Y direction, flips, instance rotation).
+  radians. On a flipped axis the offset component is negated. Flipped on exactly one
+  axis, the **whole** angle is mirrored: ≡ `bodyrotation + Rotation` (mod π), not only
+  `bodyrotation` (flips never change the stored rotation). The body is built like a
+  wall-damage run covering the whole wall: length along the wall rounded half to even
+  (min 1), thickness truncated to an integer, offset rotated by the instance rotation;
+  exact rules in `wall-damage.md` §3.5 and §7.2, which supersede this item.
 - An undamaged wall or platform has one interior body covering its whole body
   rectangle. Section damage is not applied yet (only 3 `section` elements exist in
   the install).
 - **Stairs** = structures whose prefab `stairdirection` is `Left` or `Right`
-  (they have no `body` attribute). UNVERIFIED geometry: the 10-px-thick rectangle
-  is centred on the rect centre, angle = `stairangle` (default 45, at most 75°)
-  rising to the right for `Right`, to the left for `Left`, length = rect width ÷
-  cos(angle).
+  (they have no `body` attribute). Geometry resolved in §3.4.1: length = rect width ÷
+  cos(angle), 10 px thick, angle ±`stairangle` (≤ 75°), but anchored to the rect
+  **bottom** (centre y = rect bottom + width·tan(angle)/2), not the rect centre; flips
+  toggle the direction (a Y flip anchors to the top); construction leaks two extra
+  bodies.
 - **Door body size**: resolved by `doors.md` §3.1: leaf `<Sprite>` size × instance
   scale ((int) truncation), centred on the rect centre, not the item rect. Body
   enabled/disabled and outside fixture mask per `doors.md` §3.3, §4.4–§4.5; broken
@@ -834,9 +918,10 @@ world (it is locked); the game records impacts in queues and processes them in t
 next update, or defers actions (e.g. finding a character's hull) to the coroutine
 manager. Summary of the handlers (detailed behaviour in later specs):
 
-- **Submarine body**: limbs → may veto when the character is entering through a gap
-  (§6.3); otherwise queue an impact. Characters' colliders → entry check. Docking
-  port fixtures → veto. Everything else → queue an impact and collide.
+- **Submarine body**: limbs → character check (may veto when the character is
+  entering through a gap); queue an impact when it collides. Characters' colliders →
+  the same check, no impact (exact rules §6.7). Docking port fixtures → veto.
+  Everything else → queue an impact and collide.
 - **Interior wall/platform**: platforms veto limbs of characters that currently ignore
   platforms; heavy limbs (mass ≥ 100) produce wall impact effects (client sounds).
 - **Limbs** (`Ragdoll.OnLimbCollision`): veto contact with the character's own sub
@@ -853,28 +938,34 @@ manager. Summary of the handlers (detailed behaviour in later specs):
 
 ### 6.3 Submarine collisions (impact handling, summary)
 
-Processed in the sub's next update from the impact queue:
+Everything that touches characters is specified exactly in §6.7; this list is the
+overview.
+
+Processed in the sub's next update from the impact queue (§6.7.5):
 - **Level** (cave cell or other static structure): ignored in the first 10 s of the
-  round; impact = relative velocity · (−normal); below 3 ignored; × 3; applied to the
-  sub and docked subs (`ApplyImpact`); destructible cells may damage nearby walls.
+  round (§6.7.8); impact = relative velocity · (−normal); below 3 ignored; × 3;
+  applied to the sub and docked subs (`ApplyImpact`); destructible cells may damage
+  nearby walls.
 - **Other sub**: impulse = (relative velocity · normal)/2 × other mass/(both
   masses, including docked subs); extra "crushing" impacts if this sub also touches
   the level.
-- **Limb**: impact mass = limb mass (or the largest of limb, main limb and collider
-  mass during an attack, × attack multiplier); above 10 the sub gets an impact without
-  wall damage; if the limb is pinned against the level, the sub's velocity component
-  into the level is removed and the character takes impact damage.
-- `ApplyImpact`: impulse = direction × impact × 0.5, length clamped to 5; ignored
-  below 3. Every character inside gets that impulse × mass on each limb (velocity
-  capped at 10) and on its collider unless holding a ladder or controller; impacts ≥ 5
-  stun and damage. Items inside get pushed similarly (later spec). Client camera
-  shake.
-- Character entry (`CheckCharacterCollision`): characters already inside a sub never
-  collide with any sub body; creatures that cannot enter always collide; otherwise the
-  game looks for a hull just inside the contact point (three probes) and a gap within
-  200 px; with a gap (or a fully broken wall) the contact is vetoed and the character
-  is moved into the hull's space (deferred), else it collides. A breach gap counts
-  only while its wall section is a hole (`wall-damage.md` §7.3).
+- **Limb** (§6.7.6): impact mass = limb mass (or the largest of limb, main limb and
+  collider mass during an attack, × attack multiplier); above 10 the crew gets an
+  impact without wall damage; if the limb is pinned against the level, the sub is
+  slowed along its own direction of travel and the character takes impact damage.
+- `ApplyImpact` (§6.7.7): impulse = direction × impact × 0.5, length clamped to 5;
+  ignored below 3. It never pushes the sub body itself (the solver does that); every
+  character inside (5 s knockback cooldown) gets Δv = impulse on each limb (speed
+  capped at 10 m/s) and on its collider unless holding a ladder or controller;
+  impacts ≥ 5 stun (≤ 1 s) and damage. Items inside get pushed; walls near the point
+  take ranged damage. Client camera shake.
+- Character entry (`CheckCharacterCollision`, §6.7.2–§6.7.4): characters already
+  inside a sub never collide with any sub body; creatures that cannot enter always
+  collide; otherwise the game looks for a hull just inside the contact point (three
+  probes) and an open room-to-outside gap within 200 px; with a gap (or when the
+  touched wall is all holes) the contact is vetoed and the character is moved into the
+  hull's space in the coroutine stage of the same tick, else it collides. A breach gap
+  counts only while its wall section is a hole (`wall-damage.md` §7.3).
 
 ### 6.4 Forces on the submarine
 
@@ -896,6 +987,72 @@ only the position correction runs):
 - Engines and other devices add forces through the same helper (later specs).
 - Depth damage (random wall damage below crush depth) — later spec; wall side in
   `wall-damage.md` §4.5.
+
+#### 6.4.1 Order inside the sub update, and what runs without a level
+
+Per loaded sub, in sub-list order, `Submarine.Update` (game loop §6.1 step 11) does:
+refresh the connected (docked) sub set; layer movers (not in editors); wreck/turret AI;
+return if the sub has no body; **with a level only**: if the sub is below the level's
+maximum entity depth and its body is enabled (and it is not the respawn shuttle), the
+body is stopped and disabled, everyone inside is killed (pressure) and disabled, and
+the update ends; the debug locks (`lockx`/`locky` console commands, reset to off at
+every round start) zero the matching velocity component; then the body update:
+
+1. Process the whole impact queue (§6.7.5).
+2. Static body (outposts, ruins) → stop here. Multiplayer client → only the position
+   correction (network spec), stop.
+3. total force = buoyancy (zero while `locky` is on).
+4. **Level loaded only**: outside-bounds rules (above).
+5. Force-upwards bookkeeping (only when the total force points up and another sub of a
+   different team without a capable crew sits on top; needs another sub).
+6. Drag, when speed² > 0.0001.
+7. Apply the total force through the capped force helper (§6.6: 64 m/s cap, forces
+   with |F|² < 0.01 are dropped).
+8. If speed² < 0.01: dislodge check over the body's touching level contacts (needs
+   level cells).
+9. Depth damage: returns at once in the test game mode or without a level.
+10. Force-upwards timer −= dt × 0.1, clamped to [0, 30].
+
+So **without a level the original still applies buoyancy and drag** (steps 3, 6, 7);
+only the out-of-bounds push, the dislodge check (no level contacts exist), the depth
+kill and depth damage are absent. Nothing else gates the body update: there is no
+test-mode or "no level" switch for forces. The first-10-seconds rule (§6.7.8) is about
+level impacts only.
+
+**Sub editor test mode** (the editor's "test" button) starts an ordinary round in the
+test game mode with **no level data**: no level is generated and the sub is placed at
+world (0, 0) by `SetPosition` (the no-level placement branch does not touch the
+ballast). The test mode's own start then, for every loaded sub, **neutralises the
+ballast** (`pumps-vents-oxygen.md` §8) and makes outposts, outpost modules, wrecks and
+beacon stations static. Physics then runs on the game screen exactly as in a round (the
+editor screen itself never steps the world). Inputs:
+- hull water = each hull's saved `water` attribute (default 0; every vanilla sub in the
+  install saves none), then the ballast hulls are set to volume × (n − E/V) × 0.9
+  (n = the last nav terminal's `NeutralBallastLevel`, E = water outside ballast hulls,
+  V = total hull volume);
+- neutral point = 0.07 of the total hull volume of the connected dynamic subs;
+- afterwards the water changes only through the hull water simulation
+  (`hull-water.md`; pumps, leaks). With no steering input a powered nav terminal asks
+  the ballast pumps for fill level n (`engine-steering.md`, `velocity_y_out`), not
+  n × 0.9.
+
+Worked example (Humpback, test mode): V = 2 575 104 px²; ballast hulls (the two pumps
+tagged `ballast`) 736 × 256 + 1 088 × 256 = 466 944; n = 0.386, E = 0 → fill
+0.386 × 0.9 = 0.3474 → water 162 216.3 → fraction 0.062994 → b = 2 × 0.007006 =
+0.014012 → (0, 0.14012 M) N, i.e. 0.140 m/s² upward; vertical drag 0.05 × M × v²
+balances it at √(0.14012/0.05) = **1.674 m/s** if nothing changed the water. Once the
+pumps reach fill 0.386: fraction 180 240.4 / 2 575 104 = 0.069993 → b = 0.000013:
+practically neutral. A sub that is not neutralised (water 0) would get b = 0.14 →
+1.4 m/s² and a terminal 5.29 m/s upward. Horizontally there is no buoyancy; a constant
+push F (N) on a sub of mass M (kg) gives the terminal speed √(F / (0.01 M)): e.g.
+F = 3 000 N, M = 40 000 kg → 2.74 m/s. Without drag (Abyssal's current level-less view)
+the same push accelerates the sub without limit (only the 64 m/s force cap of §6.6
+stops it).
+
+For Abyssal's level-less view to match the original's test mode: neutralise the ballast
+once after loading (`pumps-vents-oxygen.md` §8, Abyssal hook), then run steps 1–3,
+5–7, 9–10 above every tick whenever the sub body is dynamic, with the hull water as the
+water simulation leaves it, and skip only the level-dependent steps.
 
 ### 6.5 Coordinate spaces (world vs hidden)
 
@@ -934,6 +1091,329 @@ Items use their own water model (buoyancy from volume = mass/density, drag at th
 item's front, angular drag). `SmoothRotate` applies a torque toward a target angle
 (or sets angular velocity for kinematic bodies). These run before the step and are
 part of later item/character specs; listed here because they decide the inputs.
+
+### 6.7 Submarine body and characters (exact)
+
+The submarine body's own side of every contact with a character body, and what the
+sub does with limb impacts. The character's side of the same contacts is
+`ragdoll.md` §8. Display px = sim m × 100 throughout.
+
+#### 6.7.1 Contacts and handlers
+
+- Sub-body fixtures (§3.3), all category Wall: **wall** fixtures (user data = the
+  structure), **hull** fixtures (user data = the hull), **door outside** fixtures (user
+  data = the door item; their mask is None while the door is open or its body is
+  disabled, `doors.md` §3.3, §4.5, §7, so an open door's outside fixture never touches
+  anything), **static item** fixtures (user data = the item; rectangles and circles).
+- Character bodies collide with Wall | Level (§2.3), so the collider and every limb can
+  touch all of these; limbs whose collisions are switched off (mask none,
+  `ragdoll.md` §5 step 5, §2.9) touch nothing.
+- On every begin event between a sub fixture and a character body (D23) two handlers
+  run: the sub body's (own fixture = the sub fixture, other = the character fixture)
+  and the character body's (`ragdoll.md` §8.2). Both always run; the contact is
+  enabled only if both say "collide".
+- The sub handler, by the other fixture's body:
+  1. a **limb** → run the character check (§6.7.2) for the limb's character; if it says
+     "collide", queue an impact (§6.7.5) — even when the ragdoll handler vetoes the same
+     contact; return the check's answer;
+  2. a **collider** (body user data = the character) → return the check's answer;
+     nothing is queued;
+  3. anything else (items, projectiles, level, other subs; docking ports veto) — §6.2.
+- A vetoed contact is "not touching", so both handlers run again in **every step**
+  while the fixtures still overlap (D23): every rule below is re-evaluated each step,
+  and impacts may be queued each step.
+
+Resulting contact, normal fixture order (§6.7.2):
+
+| Character (ragdoll `canentersubmarine`) | Body | Wall / door / static item fixture | Hull fixture |
+|---|---|---|---|
+| inside any sub | any | none | none |
+| outside, False | any | contact | contact |
+| outside, Partial | collider, or limb with limb `canentersubmarine` false | contact | contact |
+| outside, Partial | other limbs | gap search: near a gap → none, else contact (+ impact queued) | none (ragdoll veto); the sub handler still queues an impact when no gap is near |
+| outside, True | any | gap search: near a gap → none + deferred entry, else contact | same |
+
+#### 6.7.2 The character check (`CheckCharacterCollision`)
+
+The check reads the contact's own fixture order (fixture A, fixture B as the library
+created the contact), **not** the handler's (own, other) order. Order (D26, D3):
+polygon vs circle → the polygon is A; two polygons or two circles → the fixture with
+the **lower broad-phase proxy id** is A. Sub fixtures are polygons except the circle
+parts of static item bodies; character fixtures are circles (circle limbs and
+colliders, capsule ends) or polygons (rectangle limbs and colliders, capsule middle
+boxes). "Normal order" = the sub fixture is A (always for a character circle against a
+sub polygon); "reversed" = the character fixture is A (always for a character polygon
+against a sub circle; for polygon–polygon and circle–circle whenever the character's
+proxy id is lower). Abyssal's physics port reproduces proxy ids and fixture order, so
+implementing the steps literally reproduces both cases.
+
+1. The character has a submarine (it is inside any sub) → **no contact**.
+2. By the **ragdoll parameter** `canentersubmarine` (the AI's override, §6.7.4, is not
+   read here):
+   - False → **contact**;
+   - Partial → **contact** if fixture B's body is the character's collider, or fixture
+     B's body is a limb whose limb `canentersubmarine` is false; otherwise go on;
+   - True → go on.
+3. World manifold of the contact (below): n = unit normal from A to B, p = its first
+   point (world, sim).
+4. ĥ = the **collider's** linear velocity normalised, or (0, 0) when it is exactly zero.
+   Used for limb contacts too; not made relative to the sub.
+5. Hull probes, each with the general hull lookup (`hull-water.md` §4.3, last paragraph:
+   world coordinates, edges inclusive, no guess, hulls of any submarine), point
+   converted to display px:
+   a. p − 0.1·n (10 px against the normal);
+   b. if nothing found: p − n (100 px);
+   c. if nothing found: p + ĥ (100 px along the collider's heading; p itself when the
+      collider is still).
+   H = the first hull found, or none. In normal order n points from the sub fixture to
+   the character, so a and b probe **into** the sub; reversed, they probe outward. H
+   may belong to another sub (e.g. a docked one).
+6. Gap requirement. If fixture A's user data is a structure (a wall fixture) whose
+   sections are **all holes** (`wall-damage.md` §3.3: every section damage ≥ max
+   health), skip to step 7. Otherwise search for an adjacent gap (§6.7.3) at p (display
+   px) within 200 px, in the list: H's connected gaps if H exists, else every gap of
+   **this** sub in global gap-list order. No gap → **contact**. (The all-holes shortcut
+   applies only when the wall fixture is A; reversed, the gap search always runs.)
+7. Partial → **contact** if fixture B's body is the collider, else **no contact**. In
+   normal order only an enterable limb gets here, so it passes through and pokes into
+   the sub (it never switches into sub space, `ragdoll.md` §12.1 step 6). Reversed, a
+   Partial collider or a non-enterable limb also gets here (step 2 tested fixture B,
+   which was the sub fixture) and B is not the collider, so it passes through too —
+   reproduce this quirk.
+8. True → if H exists, schedule the deferred entry (§6.7.4) of this character into H.
+   **No contact**, whether or not H exists.
+
+The check has no side effects other than step 8's scheduling.
+
+World manifold (unchanged from Box2D 2.3's world-manifold initialisation; evaluated
+with the bodies' transforms at the collide phase, i.e. the end of the previous step
+plus transforms the game set since): circles — n = normalise(centre B − centre A), or
+(1, 0) when the centres are within ε; p = midpoint between A's surface point
+(centre A + r_A·n) and B's (centre B − r_B·n). Face of A — n = A's face normal in world;
+for the clip point c on B: A's surface point = c + (r_A − (c − plane point)·n)·n, B's =
+c − r_B·n, p = their midpoint. Face of B — the same with the roles swapped, then n is
+negated so that it points from A to B. r = circle radius, or the polygon skin radius
+0.01 m.
+
+#### 6.7.3 Adjacent gap (`Gap.FindAdjacent`)
+
+Inputs: a gap list, a world point q (display px), a distance d, and whether room-to-room
+gaps are allowed (the character check: d = 200, not allowed; the ragdoll's in→out wait,
+`ragdoll.md` §12.1 step 7, uses the same helper with 150 and allowed). Walk the list in
+order and return the **first** gap that passes:
+1. open amount exactly 0 → skip (a closed door's gap, a fully repaired breach);
+2. room-to-room (linked to exactly two entries; a gap linked twice to the same hull
+   counts, `hull-water.md` §4.3 step 6) and not allowed → skip;
+3. breach gap (it has a connected wall, `wall-damage.md` §6): section index of the
+   gap's **local** position (`wall-damage.md` §3.5, not clamped); a valid index whose
+   section is **not a hole** → skip; index −1 → not skipped. Door gaps and
+   designer-placed gaps have no connected wall;
+4. world rect R: X = trunc(sub position.x + rect X), Y = trunc(sub position.y + rect Y)
+   (f32 sum, truncated toward zero), W and H unchanged; a gap with no sub uses its rect;
+5. horizontal or diagonal gap: match when R.Y − R.H < q.y < R.Y (strict) and
+   |cx − q.x| < d, cx = R.X + ⌊R.W / 2⌋ (integer);
+6. vertical or diagonal gap: match when R.X < q.x < R.X + R.W (strict) and
+   |cy − q.y| < d, cy = R.Y − ⌊R.H / 2⌋ (integer).
+
+A diagonal gap matches if either test passes. Only existence matters to the character
+check.
+
+#### 6.7.4 Deferred entry ("move into the hull's space")
+
+- Scheduled through the coroutine manager with no delay, one per vetoing True contact
+  per step (several bodies touching → several calls, run in scheduling order).
+- Runs in the **coroutine stage of the same tick** (`game-loop.md` §1.6): after the
+  world step, the post-physics animation update and the network update, before the next
+  tick. Runs on every peer that steps the physics (shared code; no message of its own).
+- When it runs: nothing if the character has been removed. Otherwise the ragdoll's hull
+  detection (`ragdoll.md` §12.1) with world position = **H's world centre** (hull rect
+  centre + its sub's position), set-submarine on, set-in-water off. From §12.1:
+  - the lookup finds the hull containing H's centre (normally H itself), trying the
+    ragdoll's current hull first;
+  - same as the current hull (e.g. an earlier call of this tick already moved the
+    character in) → nothing;
+  - the **AI** says it cannot enter — an enemy AI that is latched onto a sub reports
+    False even when the ragdoll parameter is True — and the hull belongs to a sub →
+    the collider is pushed out of the hull (§12.1 step 5), the hull is not changed;
+  - Partial never schedules (step 7 returns first); False never gets past step 2;
+  - True, out → in: teleport by (−sub position, −sub velocity) (§12.2). The character
+    keeps its world position, now expressed in the sub's hidden frame, and its velocity
+    relative to the sub; it is **not** moved to H. Its hull becomes the lookup result
+    and its submarine that hull's sub.
+- From then on step 1 vetoes every sub-body contact, and the ragdoll's per-tick hull
+  detection takes over (it keeps the character inside while it is near a gap,
+  §12.1 step 7). Without the deferred call the character would still enter once its
+  collider centre lies inside a hull rect (per-tick detection, `ragdoll.md` §5 step 7);
+  the call makes entry happen as soon as the contact begins, even with the collider
+  centre still in the wall or the gap.
+
+#### 6.7.5 Impact queue and its timing
+
+- Queued record (during the step, in begin-event order): target = the character
+  fixture; v = sub body velocity − limb body velocity (both as they are at the collide
+  phase); p = the first world-manifold point; normal = the manifold normal turned to
+  point from the character toward the sub (negated when the sub fixture is A; limb
+  impacts do not use it).
+- Processed at the start of this sub's update in the **next** tick (§6.4.1 step 1),
+  first in first out, before the static-body return. Dispatch by target: fixture user
+  data a level cell → level; body user data a structure → level; another sub's body →
+  sub–sub; a **limb** → §6.7.6. Colliders are never queued.
+
+#### 6.7.6 Limb impacts
+
+Inputs: the queued record, the limb L (nothing if its body is gone or it has no
+character), its character C.
+1. m = L's body mass, k = 1. If C's AI is an enemy AI with an active attack:
+   m = max(L's mass, main limb mass, collider mass), k = that attack's
+   `submarineimpactmultiplier` (default 1; vanilla values above 1 on attacks of the
+   hammerheads, matriarch, bonethresher, moloch, endworm and cyborg worm, 3 to 5; three
+   attacks use 0).
+2. If m × k **> 10** and the sub body is not static:
+   - dir = normalise(sub body position − L position) (world, sim), or (0, 1) when the
+     squared distance is < 0.0001;
+   - impact = min(v · (−dir), 50) × min(m / 300, 1) × k;
+   - ApplyImpact(impact, dir, p, no structure damage) (§6.7.7) on this sub, then on
+     each docked sub (docked-list order) with the same arguments.
+3. Pinned against the level: L's contacts that are enabled, touching and whose other
+   body has a level cell as user data (cave walls and extra level walls; not the
+   top/bottom barriers), in L's contact-list order; N = their count. N = 0 → done.
+4. For each: n = its world normal; cell = fixture B's user data if it is a cell, else
+   fixture A's; if n · (L display position − cell centre) < 0 → n = −n (now from the
+   cell toward the limb); add n to a sum; ApplyImpact(((−v) · n) / 2 / N, n, p, no
+   structure damage) on this sub only.
+5. avg = sum / N; c = (current sub body velocity) · (−avg). If c > 0.001:
+   - Δ = normalise(sub velocity) × c; not finite → analytics event, stop;
+   - sub velocity −= Δ — along the sub's **own direction of travel**, not along the
+     normal, so motion parallel to the wall is reduced too;
+   - if c > 0.1: damage = c × sub body mass / C's mass (ragdoll mass, `ragdoll.md`
+     §2.8); C's last damage source = this sub; damage L directly (at p in display px,
+     one impact-damage affliction of that strength, stun 0, sound on, no impulse;
+     `character-health.md`); if C is now dead and this is not a multiplayer client:
+     sever every non-severed joint that has L as limb A or B, in joint order
+     (`ragdoll.md` §9.5).
+
+v comes from the tick of the touch; the sub velocity in step 5 is the current one
+(after earlier queue entries of this update and the lock zeroing).
+
+#### 6.7.7 `ApplyImpact` on the crew
+
+Inputs: impact, dir, p (world, sim), structure-damage flag. It never pushes the sub
+body (the solver does that).
+1. impact < 3 → nothing.
+2. I = dir × impact × 0.5, clamped to length 5. Not finite → analytics event, stop.
+3. Client: if the controlled character is in this sub and its knockback cooldown ≤ 0
+   (read before step 4 resets it): camera shake = max(impact × 10, current); player
+   subs (no non-player sub docked) also get a camera spin (client spec).
+4. Each character, in character-list order, whose submarine is this sub:
+   - knockback cooldown > 0 → skip; else cooldown = 5 s (counted down by dt in every
+     character update);
+   - every non-severed limb: capped impulse mass × I with cap 10 m/s — new velocity =
+     v + I, clamped to length 10 if longer (a limb already faster than 10 m/s is
+     slowed to 10);
+   - holding on = the selected secondary item is a ladder or has a controller with
+     limb positions, or else the selected item has a controller with limb positions;
+   - not holding on: the collider gets the same capped Δv = I; and if **impact ≥ 5**:
+     damage = min((impact − T) × 10, 0.1 × max vitality), T = impact tolerance
+     (variant override; **not** halved while stunned, unlike `ragdoll.md` §8.3);
+     add damage with one impact-damage affliction of that strength, stun =
+     min(|I| × 0.2, 2) (≤ 1 s, because |I| ≤ 5), sound on. The hit limb is the one
+     whose display world position is closest to **p's sim coordinates read as display
+     px** (the original passes the sim point; reproduce). Stun uses the never-lowering
+     setter (`character-health.md` §10.1). A negative strength (5 ≤ impact < T) is passed
+     on unchanged and handled by `character-health.md` §5 (dropped when the limb has no
+     instance, lowers an existing one).
+5. Items of this sub, item-list order (item spec hook): skip within the item's
+   submarine-impact cooldown; items without a dynamic body that accept submarine
+   impacts receive the impact; enabled dynamic bodies inside a hull with mass ≤ |I|
+   get the capped impulse I itself (cap 10 m/s), not mass × I.
+6. Ranged structure damage (`wall-damage.md` §4.4) at p (display), range impact × 50,
+   damage impact × 3 with the flag, else 0 (the per-section path still runs with 0).
+   Client: damage sounds.
+
+#### 6.7.8 The first-10-seconds rule
+
+Only the **level** branch of the queue: when a game session exists and its round
+duration (0 at round start, + dt in each session update, `game-loop.md` §2) is < 10 s,
+the level impact is dropped completely (no `ApplyImpact`, no destructible-wall damage,
+no client effects). Limb impacts, sub–sub impacts and the character check are never
+affected. No game session → the rule never applies; the sub editor's test mode has a
+session (but no level cells).
+
+#### 6.7.8a Implementation status (Abyssal)
+
+Implemented in `crates/abyssal-sim/src/sim/characters/sub_contact.rs` (check, adjacent
+gap, deferred entry in `TickSet::Deferred`, limb impact queue processed at the start of
+the physics stage, `ApplyImpact` on the crew) and `contact.rs` (the sub body's handler in
+the shared listener); crew damage in `health/mod.rs` (`apply_crew_hits`). §6.4.1: the
+viewer turns submarine forces on and neutralises the ballast once; hull water feeds
+buoyancy every tick (`water::sync_submarine_water`). Not yet: docked subs, enemy-AI
+attack mass and multiplier, limbs pinned against level cells (no level bodies), items
+and ranged structure damage in `ApplyImpact`, camera shake, the AI cannot-enter override
+in the deferred entry; diagonal gaps use the gap's horizontal flag only. Tests: unit
+tests for examples A, B, C, F; `tests/characters.rs` doorway entry and collisions;
+install test `a_hammerhead_against_humpback_does_not_run_it_away` (terminal speed about
+1.7 m/s, ballast water 162 216 as in the §6.4.1 example).
+
+#### 6.7.9 Worked examples
+
+Common setup: sub position (hidden → world offset) (−40 000, −15 000) px; hull local
+rect X 0, Y −20, W 200, H 200; door gap local rect X 200, Y −40, W 16, H 160,
+horizontal, linked to this hull only.
+
+A. **Entry through an open door.** Door open (gap open 1; the door's outside fixture
+has mask None). A human's circle head limb touches the hull fixture's right face from
+outside. Polygon vs circle → hull fixture is A; n = (1, 0); p ≈ world (−39 799.5,
+−15 100) px (local (200.5, −100)).
+- Steps 1–2: outside, True. Probe a: (−39 809.5, −15 100) → local (190.5, −100), inside
+  the hull (0 ≤ 190.5 ≤ 200, −220 ≤ −100 ≤ −20) → H.
+- Fixture A is a hull, so the gap search runs over H's gaps. Door gap: open 1, one
+  link, no wall; R = (−39 800, −15 040, 16, 160); horizontal: −15 200 < −15 100 <
+  −15 040 and |(−39 800 + 8) − (−39 799.5)| = 7.5 < 200 → found.
+- True → entry scheduled, no contact. (The ragdoll handler said "collide" and queued its
+  own impact; the contact stays disabled.)
+- Coroutine stage, same tick: hull detection at H's centre (−39 900, −15 120) → H;
+  teleport by (+400, +150) m and −sub velocity. Next tick the head's contacts with the
+  sub body are vetoed by step 1.
+
+B. **Closed door / intact breach.** Door closed: its gap's open amount is 0 → skipped
+→ no gap → contact (the door's outside fixture is solid anyway). A breach gap whose
+section has damage 0.6 × max health (leaking, open > 0) is skipped because the section
+is not a hole → contact; at damage = max health the same gap counts.
+
+C. **Distance.** The same door gap, but the touch point is at y = −15 230 (local
+−230, below the gap): the horizontal test needs −15 200 < y → fails → contact, however
+small the x distance. With y inside and |cx − x| = 242 → fails (≥ 200).
+
+D. **Hammerhead ram** (`canentersubmarine` False → always contact). Head box
+1.7 × 1.4 m, density 50 → 119 kg; collider capsule r 0.8, h 3.0, density 10 →
+88.2 kg (the capsule's two circles count fully, §3.1); main limb (torso)
+1.5 × 1.5 m, density 10 → 22.5 kg. Ramming during an attack (k = 3), closing speed along dir 10 m/s: m = 119, m × k = 357 > 10; impact =
+10 × (119 / 300) × 3 = 11.9; I = 5.95 → clamped to 5 along dir. A human inside
+(T 7.5, max vitality 100, not holding on, cooldown 0): every limb and the collider
+get +5 m/s along dir (capped at 10 m/s); impact ≥ 5 → damage min((11.9 − 7.5) × 10,
+10) = 10, stun min(5 × 0.2, 2) = 1.0 s; cooldown 5 s, so a second ram 1 s later moves
+nobody. Walls: ranged damage with amount 0 over 595 px. Same ram without an active
+attack: impact = 10 × 0.39667 = 3.97 → I = 1.98: knockback only (no damage, no stun).
+
+E. **Pinned limb.** Sub velocity (2, 2) m/s, a limb (velocity ≈ 0) caught between the
+sub and a cave cell, one level contact (N = 1) with oriented normal (−1, 0).
+Per-contact impact: ((−(2, 2)) · (−1, 0)) / 2 = 1 < 3 → nothing. c = (2, 2) · (1, 0) =
+2 → Δ = (0.70711, 0.70711) × 2 = (1.41421, 1.41421) → sub velocity (0.58579, 0.58579):
+the vertical motion is cut too. c > 0.1 → damage = 2 × 40 000 / 70 = 1 142.9 for a
+40 000 kg sub and a 70 kg ragdoll (the health path caps it at the affliction's
+maximum strength); if that kills the character, every joint of that limb is severed.
+
+F. **Fully broken wall.** A wall fixture (A) whose sections are all holes: no gap is
+needed. If a probe finds H → entry as in A; if all three probes miss hulls (a thick
+outer wall far from any hull, character still) → no contact and no entry: the character
+drifts into the sub's outline until its collider centre is inside a hull rect, then the
+per-tick hull detection moves it in.
+
+G. **Reversed order.** A crawler's rectangle limb (polygon) touches a wall fixture
+(polygon) and the limb's proxy id is lower: A = limb, n points from the limb into the
+sub, probes a and b look outward (no hull), probe c follows the heading. The all-holes
+shortcut cannot apply (A is not a structure); a gap within 200 px still lets the limb
+through and, if probe c found a hull, schedules entry.
 
 ## 7. Test plan
 
@@ -982,6 +1462,54 @@ fallback tolerance 1e-4 m / 1e-4 rad over 600 steps):
 7. **Docking**: two sub bodies joined by the soft weld and by the distance joint.
 8. **Space transfer**: a character leaving and entering a sub (velocity and position
    offsets, §6.5) — game-level, after the character spec exists.
+9. **Entry through a door** (install, ignored): a human swimming into an open airlock
+   door of a vanilla sub in test mode; record the tick on which the character's
+   submarine changes, its hidden position and velocity, and the sub-body contacts that
+   were vetoed (expected: the tick of the first touch, §6.7.9 A).
+10. **Hammerhead ram** (install, ignored): a hammerhead with an active attack driven
+    into a vanilla sub with a human inside; record the crew's limb/collider velocities,
+    stun, damage and knockback cooldown after each queued limb impact (§6.7.9 D).
+11. **Level-less forces** (install, ignored): Humpback in test mode, no input, 600 s;
+    compare the ballast water and body velocity per tick (neutralisation, buoyancy,
+    vertical drag, §6.4.1).
+
+Game-level unit tests for §6.4.1 and §6.7 (hand-written fixtures, no install):
+1. Character check matrix: ragdoll `canentersubmarine` False / Partial / True × body
+   (collider, enterable limb, non-enterable limb) × sub fixture (wall, hull, door
+   outside, static item) × gap near / absent × inside / outside, in normal fixture
+   order; expected contact, veto, queued impact and scheduled entry as in the
+   §6.7.1 table. The Partial rows also in reversed order (§6.7.2 step 7 quirk).
+2. Probe order: hull only reachable by probe b (10 px misses, 100 px hits); only by
+   probe c (heading); collider at rest (probe c = p); reversed order probes outward.
+3. Adjacent gap: strict bounds on both axes, integer centre (odd width), truncation of
+   negative world-rect coordinates, open exactly 0, room-to-room (including one hull
+   linked twice), breach section hole / not hole / index −1, diagonal gap passing
+   either test, first match in list order, fallback to the sub's gap list without H.
+4. All-holes shortcut: works with the wall fixture as A, not when reversed; one
+   intact section disables it.
+5. Deferred entry: character still outside after the step, inside after the
+   coroutine stage of the same tick; several touching bodies → one teleport; a
+   latched enemy (AI says False) is pushed out instead; removed character → nothing.
+6. Limb impact: example D numbers, the strict > 10 threshold (m × k = 10 → nothing),
+   v·(−dir) capped at 50, static sub skips the impact part, docked subs get the same
+   impact.
+7. Pinned limb: example E, two contacts with opposite normals (avg 0 → nothing), the
+   non-finite guard, severing only when dead and not a client.
+8. `ApplyImpact`: below 3 nothing; clamp to 5; knockback cooldown 5 s; ladder and
+   controller exceptions (collider and damage skipped, limbs still pushed); a limb at
+   15 m/s slowed to 10; stun 1.0 s at |I| = 5; damage limb chosen with p's sim
+   coordinates; negative strength dropped.
+9. First 10 s: a level impact at round duration 9.99 s dropped, at 10.0 processed; no
+   session → processed; limb impacts processed at any time.
+10. Level-less forces: §6.4.1 numbers with the water held fixed (fill 0.3474 →
+    0.140 m/s² at rest, terminal 1.674 m/s within 1e-3 after 60 s; water 0 → 1.4 m/s²,
+    5.29 m/s), horizontal terminal speed for a constant force, `locky` → no buoyancy
+    and zero vertical velocity, static sub → no forces.
+11. Stair body (§3.4.1): `stairsleft3` numbers (centre (−4.90, −2.02) m, length
+    3.5921 m, angle −a); a `Right` stair; H = W·tan(a) (slope meets both corners);
+    flipped in X (direction toggled, same anchor), flipped in Y (anchored to the top),
+    rotation ≠ 0 with a body offset; and, if reproduced, the leaked extra bodies at the
+    file-frame rect (count 2, or 3 with a non-1 scale).
 
 ## 8. Out of scope / later specs
 
@@ -1081,7 +1609,12 @@ Done:
   enabled, then moved to the sub's world position with a pair search. Static for
   outposts/ruins and subs without hulls.
 - §3.4 interior walls/platforms (density 1.5, friction 0.5) and stairs (friction
-  0.8), §3.5 door bodies (disabled when open or broken), as §3.11 describes.
+  0.8), §3.5 door bodies (disabled when open or broken), as §3.11 describes. Every
+  wall/platform body, damaged or not, comes from `sim::walls` (`wall-damage.md` §3.5,
+  §7.2: length rounded half to even, thickness truncated, offset rotated by the
+  instance rotation, one-axis flips mirror the whole angle, rotation wrapped in f32
+  radians); the §3.3 sub-body fixture uses the same centre and angle with the exact
+  float body size (`wall-damage.md` §7.4).
 - §3.11 hidden positions and which items get a free body.
 - §6.1 physics part of the tick: submarine forces, then one world step of 1/60 s.
 - §6.4 buoyancy and drag, behind `SceneOptions::submarine_forces` (off by default:
@@ -1094,12 +1627,12 @@ Done:
   `dynamic_items`); positions are computed from the body's displacement since
   creation so the large hidden offset costs no precision.
 
-Not done: level bodies, characters, items outside every hull living in world space
+Characters (ragdolls, colliders, the §8-style contact listener through `PhysicsScene::step_with`) are implemented since in `crates/abyssal-sim/src/sim/characters/` (`ragdoll.md` status); the submarine body's own collision handler for characters (§6.3) is not.
+Not done: level bodies, items outside every hull living in world space
 (all items are put in their sub's hidden space; one vanilla item starts outside the
 hulls: a railgun shell on top of `ClownSelkieHeavilyArmed`), item water forces, sub
 transitions, impacts and collision handlers (the step uses no listener), docking
-joints (linked subs are independent bodies), wall section damage and the
-repairable-wall sensor, `DisableCollision` on structures, the out-of-bounds forces
+joints (linked subs are independent bodies), the out-of-bounds forces
 and the "force upwards" timer of §6.4.
 
 Findings: Humpback has 235 items with a `<Body>`, of which 56 are attached, 33

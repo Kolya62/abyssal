@@ -66,16 +66,80 @@ struct SpriteList {
     runs: Vec<(u32, Range<u32>)>,
 }
 
-impl SpriteList {
-    fn upload(gpu: &GpuContext, label: &str, sprites: &[SceneSprite]) -> Self {
-        let mut runs: Vec<(u32, Range<u32>)> = Vec::new();
-        for (i, s) in sprites.iter().enumerate() {
-            let i = i as u32;
-            match runs.last_mut() {
-                Some((t, r)) if *t == s.texture => r.end = i + 1,
-                _ => runs.push((s.texture, i..i + 1)),
-            }
+/// Texture runs of consecutive sprites, as instance ranges from `base`.
+fn texture_runs(sprites: &[SceneSprite], base: u32) -> Vec<(u32, Range<u32>)> {
+    let mut runs: Vec<(u32, Range<u32>)> = Vec::new();
+    for (i, s) in sprites.iter().enumerate() {
+        let i = base + i as u32;
+        match runs.last_mut() {
+            Some((t, r)) if *t == s.texture => r.end = i + 1,
+            _ => runs.push((s.texture, i..i + 1)),
         }
+    }
+    runs
+}
+
+/// Particle quads of the current frame: one growable buffer and the
+/// texture runs of each [`super::ParticleLists`] list.
+#[derive(Debug, Default)]
+struct ParticleBuffer {
+    buffer: Option<wgpu::Buffer>,
+    capacity: usize,
+    runs: [Vec<(u32, Range<u32>)>; 8],
+}
+
+impl ParticleBuffer {
+    /// Uploads this frame's lists.
+    fn upload(&mut self, gpu: &GpuContext, lists: &super::ParticleLists) {
+        let all = lists.all();
+        let total: usize = all.iter().map(|l| l.len()).sum();
+        if total > self.capacity || self.buffer.is_none() {
+            self.capacity = total.next_power_of_two().max(256);
+            self.buffer = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("particles"),
+                size: (self.capacity * size_of::<WorldSprite>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let mut data: Vec<WorldSprite> = Vec::with_capacity(total);
+        for (slot, list) in all.iter().enumerate() {
+            self.runs[slot] = texture_runs(list, data.len() as u32);
+            data.extend(list.iter().map(|s| s.sprite));
+        }
+        if let Some(buffer) = &self.buffer
+            && !data.is_empty()
+        {
+            gpu.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(&data));
+        }
+    }
+
+    /// As a sprite list view for `draw_list` (list `slot`).
+    fn list(&self, slot: usize) -> SpriteListRef<'_> {
+        SpriteListRef {
+            buffer: self.buffer.as_ref(),
+            runs: &self.runs[slot],
+        }
+    }
+}
+
+/// A borrowed sprite list: buffer and texture runs.
+struct SpriteListRef<'a> {
+    buffer: Option<&'a wgpu::Buffer>,
+    runs: &'a [(u32, Range<u32>)],
+}
+
+impl SpriteList {
+    fn as_ref(&self) -> SpriteListRef<'_> {
+        SpriteListRef {
+            buffer: self.buffer.as_ref(),
+            runs: &self.runs,
+        }
+    }
+
+    fn upload(gpu: &GpuContext, label: &str, sprites: &[SceneSprite]) -> Self {
+        let runs = texture_runs(sprites, 0);
         let data: Vec<WorldSprite> = sprites.iter().map(|s| s.sprite).collect();
         let buffer = (!data.is_empty()).then(|| {
             gpu.device
@@ -120,6 +184,11 @@ struct Uploaded {
     brightness: wgpu::Buffer,
     brightness_group: wgpu::BindGroup,
     light_count: usize,
+    /// Shadow-mask tiles reserved for per-frame lights: clip and uv rects.
+    dynamic_tiles: Vec<([f32; 4], [f32; 4])>,
+    /// This frame's per-frame lights (instances) and their textures.
+    dynamic: Option<wgpu::Buffer>,
+    dynamic_textures: Vec<u32>,
     /// Moving body transforms (storage) and how many fit.
     bodies: wgpu::Buffer,
     body_capacity: usize,
@@ -196,6 +265,10 @@ pub struct WorldRenderer {
     atlas_group: wgpu::BindGroup,
     uploaded: Option<Uploaded>,
     targets: Option<Targets>,
+    /// This frame's particles (`particles.md` §8.4).
+    particles: ParticleBuffer,
+    /// This frame's characters (`character-rendering.md`).
+    characters: super::character_pass::CharacterPass,
 }
 
 fn blend(src: wgpu::BlendFactor, dst: wgpu::BlendFactor) -> wgpu::BlendState {
@@ -965,6 +1038,8 @@ impl WorldRenderer {
             atlas_group,
             uploaded: None,
             targets: None,
+            particles: ParticleBuffer::default(),
+            characters: super::character_pass::CharacterPass::new(gpu, &one_uniform, TARGET),
         }
     }
 
@@ -1079,15 +1154,21 @@ impl WorldRenderer {
             .filter(|(_, l)| l.cast_shadows && !l.behind_subs)
             .map(|(i, _)| i)
             .collect();
-        let per_row = match shadowed.len() {
+        let per_row: usize = match shadowed.len() + super::DYNAMIC_LIGHTS {
             0..=64 => 8,
             65..=256 => 16,
             _ => 32,
         };
+        let static_slots = (per_row * per_row).saturating_sub(super::DYNAMIC_LIGHTS);
         let mut tiles: Vec<Option<usize>> = vec![None; scene.lights.len()];
-        for (slot, &light) in shadowed.iter().take(per_row * per_row).enumerate() {
+        for (slot, &light) in shadowed.iter().take(static_slots).enumerate() {
             tiles[light] = Some(slot);
         }
+        let used = shadowed.len().min(static_slots);
+        let dynamic_tiles: Vec<_> = (used..per_row * per_row)
+            .take(super::DYNAMIC_LIGHTS)
+            .map(|t| tile_rects(t, per_row))
+            .collect();
         let mut instances = Vec::new();
         let mut light_textures = Vec::new();
         let mut order: Vec<usize> = (0..scene.lights.len())
@@ -1142,7 +1223,10 @@ impl WorldRenderer {
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("light brightness"),
-                contents: bytemuck::cast_slice(&vec![1.0_f32; scene.lights.len().max(1)]),
+                contents: bytemuck::cast_slice(&vec![
+                    1.0_f32;
+                    scene.lights.len() + super::DYNAMIC_LIGHTS
+                ]),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             });
         let bodies = body_buffer(gpu, 16);
@@ -1156,6 +1240,9 @@ impl WorldRenderer {
             wall_group,
             wall_damage,
             light_count: scene.lights.len(),
+            dynamic_tiles,
+            dynamic: None,
+            dynamic_textures: Vec::new(),
             generation: scene.generation,
             scene: Arc::clone(scene),
             lists,
@@ -1483,13 +1570,82 @@ impl WorldRenderer {
         pipeline: &wgpu::RenderPipeline,
         camera: &wgpu::BindGroup,
     ) {
-        let Some(buffer) = &list.buffer else { return };
+        self.draw_runs(pass, list.as_ref(), pipeline, camera);
+    }
+
+    /// The below-water list with this frame's sorted character sprites
+    /// interleaved by depth (`character-rendering.md` §3 step 1, ADR 0015).
+    fn draw_back_with_characters(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        up: &Uploaded,
+        frame: &WorldFrame,
+    ) {
+        let list = &up.lists[1];
+        let total = list.runs.last().map_or(0, |(_, r)| r.end) as usize;
+        let depths = &up.scene.lists.back_depths;
+        let sorted = &frame.characters.sorted;
+        let parts = if depths.len() == total {
+            super::characters::interleave(depths, sorted)
+        } else {
+            vec![(total, 0..sorted.len())]
+        };
+        let draw_static = |pass: &mut wgpu::RenderPass<'_>, from: usize, to: usize| {
+            if to <= from {
+                return;
+            }
+            let (from, to) = (from as u32, to as u32);
+            let runs: Vec<(u32, Range<u32>)> = list
+                .runs
+                .iter()
+                .filter_map(|(t, r)| {
+                    let (a, b) = (r.start.max(from), r.end.min(to));
+                    (a < b).then_some((*t, a..b))
+                })
+                .collect();
+            let clipped = SpriteListRef {
+                buffer: list.buffer.as_ref(),
+                runs: &runs,
+            };
+            self.draw_runs(pass, clipped, &self.sprite_alpha, &self.camera_group);
+        };
+        let mut start = 0;
+        for (k, range) in parts {
+            draw_static(pass, start, k);
+            start = start.max(k);
+            self.characters.draw_sorted(pass, &self.camera_group, range);
+        }
+        draw_static(pass, start, total);
+    }
+
+    /// Draws one particle list (`particles.md` §8.4) with `pipeline`.
+    fn draw_particles(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        slot: usize,
+        pipeline: &wgpu::RenderPipeline,
+        camera: &wgpu::BindGroup,
+    ) {
+        self.draw_runs(pass, self.particles.list(slot), pipeline, camera);
+    }
+
+    fn draw_runs(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        list: SpriteListRef<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        camera: &wgpu::BindGroup,
+    ) {
+        if list.runs.is_empty() {
+            return;
+        }
+        let Some(buffer) = list.buffer else { return };
         let Some(up) = &self.uploaded else { return };
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, camera, &[]);
         pass.set_bind_group(2, &up.brightness_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
-        for (texture, range) in &list.runs {
+        for (texture, range) in list.runs {
             // Sprites whose texture failed to load are skipped.
             if *texture != WHITE_TEXTURE
                 && self
@@ -1501,6 +1657,104 @@ impl WorldRenderer {
             }
             pass.set_bind_group(1, self.texture_bind(*texture), &[]);
             pass.draw(0..4, range.clone());
+        }
+    }
+
+    /// Uploads this frame's per-frame lights and redraws their shadow
+    /// masks against the current occluders (doors as last applied).
+    fn update_dynamic_lights(
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &WorldFrame,
+    ) {
+        let Some(up) = &mut self.uploaded else { return };
+        up.dynamic = None;
+        up.dynamic_textures.clear();
+        if frame.dynamic_lights.is_empty() {
+            return;
+        }
+        let scene = Arc::clone(&up.scene);
+        let occluders = shadow_occluders(&scene, &up.door_applied);
+        let mut instances = Vec::new();
+        let mut work: Vec<([f32; 4], Vec<EdgeInstance>)> = Vec::new();
+        let mut free = up.dynamic_tiles.iter();
+        for (k, l) in frame
+            .dynamic_lights
+            .iter()
+            .take(super::DYNAMIC_LIGHTS)
+            .enumerate()
+        {
+            let tile = (l.cast_shadows && !l.behind_subs)
+                .then(|| free.next())
+                .flatten();
+            if let Some(&(clip, uv)) = tile {
+                let mut edges = Vec::new();
+                push_edges(&mut edges, l.position, l.range, &occluders, clip);
+                work.push((uv, edges));
+            }
+            instances.push(LightInstance {
+                position: l.position,
+                range: l.range,
+                shadowed: if tile.is_some() { 1.0 } else { 0.0 },
+                color: l.color,
+                tile: tile.map_or([0.0; 4], |t| t.1),
+                index: (up.light_count + k) as f32,
+            });
+            up.dynamic_textures.push(l.texture);
+        }
+        up.dynamic = Some(
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("dynamic lights"),
+                    contents: bytemuck::cast_slice(&instances),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+        );
+        if work.is_empty() {
+            return;
+        }
+        let all: Vec<EdgeInstance> = work.iter().flat_map(|(_, e)| e.iter().copied()).collect();
+        let buffer = (!all.is_empty()).then(|| {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("dynamic shadow edges"),
+                    contents: bytemuck::cast_slice(&all),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
+        let mut pass = begin(encoder, "dynamic shadows", &self.atlas.view, None);
+        let mut first = 0u32;
+        for (uv, edges) in &work {
+            let px = |v: f32| (v * ATLAS as f32).round() as u32;
+            let (x0, y0, x1, y1) = (px(uv[0]), px(uv[1]), px(uv[2]), px(uv[3]));
+            pass.set_scissor_rect(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0));
+            pass.set_pipeline(&self.mask_clear);
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            pass.draw(0..3, 0..1);
+            if let Some(buffer) = &buffer
+                && !edges.is_empty()
+            {
+                pass.set_pipeline(&self.edge);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let n = edges.len() as u32;
+                pass.draw(0..4, first..first + n);
+                first += n;
+            }
+        }
+    }
+
+    fn draw_dynamic_lights(&self, pass: &mut wgpu::RenderPass<'_>, up: &Uploaded) {
+        let Some(buffer) = &up.dynamic else { return };
+        pass.set_pipeline(&self.light);
+        pass.set_bind_group(0, &self.light_camera_group, &[]);
+        pass.set_bind_group(2, &self.atlas_group, &[]);
+        pass.set_bind_group(3, &up.brightness_group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        for (i, &texture) in up.dynamic_textures.iter().enumerate() {
+            pass.set_bind_group(1, self.texture_bind(texture), &[]);
+            let i = i as u32;
+            pass.draw(0..4, i..i + 1);
         }
     }
 
@@ -1628,6 +1882,9 @@ impl WorldRenderer {
             }
         }
         self.update_door_shadows(gpu, encoder, frame);
+        self.update_dynamic_lights(gpu, encoder, frame);
+        self.particles.upload(gpu, &frame.particles);
+        self.characters.prepare(gpu, &frame.characters);
         let (Some(up), Some(t)) = (&self.uploaded, &self.targets) else {
             return;
         };
@@ -1643,9 +1900,11 @@ impl WorldRenderer {
                 bytemuck::cast_slice(&frame.wall_damage[..n]),
             );
         }
-        if up.light_count > 0 {
+        {
+            // Per-frame lights read brightness 1 after the scene's lights.
             let mut values = frame.brightness.clone();
             values.resize(up.light_count, 1.0);
+            values.resize(up.light_count + super::DYNAMIC_LIGHTS, 1.0);
             gpu.queue
                 .write_buffer(&up.brightness, 0, bytemuck::cast_slice(&values));
         }
@@ -1675,6 +1934,13 @@ impl WorldRenderer {
         if frame.lighting {
             let mut pass = begin(encoder, "light map", &t.lightmap.view, Some(scene.ambient));
             self.draw_lights(&mut pass, up, up.behind.clone());
+            // Additive water particles (§4.5 step 3, first additive group).
+            self.draw_particles(
+                &mut pass,
+                6,
+                &self.sprite_additive,
+                &self.light_camera_group,
+            );
             self.draw_list(
                 &mut pass,
                 &up.hull_fill,
@@ -1688,7 +1954,19 @@ impl WorldRenderer {
                 &self.sprite_additive,
                 &self.light_camera_group,
             );
+            // Character silhouettes (zoom > 0.5, `character-rendering.md`
+            // §10.1); the frame has none otherwise.
+            self.characters
+                .draw_silhouettes(&mut pass, &self.light_camera_group);
             self.draw_lights(&mut pass, up, up.normal.clone());
+            self.draw_dynamic_lights(&mut pass, up);
+            // Additive air particles (last additive group, before the halo).
+            self.draw_particles(
+                &mut pass,
+                7,
+                &self.sprite_additive,
+                &self.light_camera_group,
+            );
         }
         // 1. LOS texture (§5.2).
         if let Some(view) = &frame.los {
@@ -1723,18 +2001,19 @@ impl WorldRenderer {
                 &t.background.view,
                 Some(scene.background),
             );
+            // Water particles behind subs (`particles.md` §8.4).
+            self.draw_particles(&mut pass, 0, &self.sprite_alpha, &self.camera_group);
+            self.draw_particles(&mut pass, 1, &self.sprite_additive, &self.camera_group);
             self.screen_pass(&mut pass, &self.copy_alpha, &t.map_group);
         }
         // 6. Main scene below water.
         {
             let mut pass = begin(encoder, "scene", &t.map.view, Some([0.0; 4]));
             self.screen_pass(&mut pass, &self.copy_replace, &t.background_group);
-            self.draw_list(
-                &mut pass,
-                &up.lists[1],
-                &self.sprite_alpha,
-                &self.camera_group,
-            );
+            // Characters: the sorted batch interleaved by depth, then the
+            // deferred batch (`character-rendering.md` §3).
+            self.draw_back_with_characters(&mut pass, up, frame);
+            self.characters.draw_deferred(&mut pass, &self.camera_group);
         }
         // 7. Copy for the water shader.
         encoder.copy_texture_to_texture(
@@ -1746,6 +2025,17 @@ impl WorldRenderer {
                 depth_or_array_layers: 1,
             },
         );
+        // 7 (cont.). Alpha water particles in hulls into the water copy.
+        if !self.particles.runs[2].is_empty() {
+            let mut pass = begin(encoder, "water particles", &t.water_copy.view, None);
+            self.draw_particles(&mut pass, 2, &self.sprite_alpha, &self.camera_group);
+        }
+        // 8. Air particles into the scene (seen only through the air pass).
+        if !self.particles.runs[3].is_empty() || !self.particles.runs[4].is_empty() {
+            let mut pass = begin(encoder, "air particles", &t.map.view, None);
+            self.draw_particles(&mut pass, 3, &self.sprite_alpha, &self.camera_group);
+            self.draw_particles(&mut pass, 4, &self.sprite_additive, &self.camera_group);
+        }
         // 9–13. Water and air, walls, front entities, lighting.
         {
             let mut pass = begin(encoder, "final", &t.final_.view, Some([0.0, 0.0, 0.0, 1.0]));
@@ -1767,6 +2057,8 @@ impl WorldRenderer {
                 &self.sprite_alpha,
                 &self.camera_group,
             );
+            // 12. Additive water particles in hulls.
+            self.draw_particles(&mut pass, 5, &self.sprite_additive, &self.camera_group);
             if frame.lighting {
                 self.screen_pass(&mut pass, &self.multiply, &t.lightmap_group);
             }
@@ -1803,9 +2095,9 @@ fn los_lists(scene: &WorldScene, door_open: &[f32]) -> (Vec<[f32; 4]>, Vec<[f32;
         .los_segments
         .iter()
         .zip(&doors)
-        .filter_map(|(&s, door)| match door {
-            Some((i, d)) => d.los_segment(s, door_open.get(*i).copied().unwrap_or(d.open)),
-            None => Some(s),
+        .flat_map(|(&s, door)| match door {
+            Some((i, d)) => d.los_segments(s, door_open.get(*i).copied().unwrap_or(d.open)),
+            None => vec![s],
         })
         .collect();
     let ends = segments
@@ -1844,7 +2136,7 @@ fn shadow_occluders(scene: &WorldScene, door_open: &[f32]) -> Vec<super::Occlude
             .door_shadows
             .iter()
             .zip(door_open)
-            .filter_map(|(d, &open)| d.occluder(open)),
+            .flat_map(|(d, &open)| d.occluders(open)),
     );
     out
 }
@@ -1943,6 +2235,8 @@ mod door_shadow_tests {
             horizontal: false,
             open: 0.0,
             los: None,
+            leaf: 208.0,
+            window: None,
         };
         assert!(!door_moved(&d, 0.0, 0.0));
         assert!(!door_moved(&d, 0.0, 0.02), "4.16 units");

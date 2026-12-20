@@ -4,8 +4,8 @@ Target: game version 1.15.40.0, reference commit 0ff1b79. Describes the original
 client's audio as far as the **menus** need it now: the sound content files, sound
 categories and volume settings, UI sounds, menu music, output devices and the playback
 engine facts that decide how things sound. In-game parts (positional sounds, muffling,
-damage sounds, ambience, in-game music selection, voice chat) are listed with a short
-summary and marked **later**; they get full sections when the game screen is ported.
+damage sounds, ambience, in-game music selection) are specified in `world-audio.md`;
+voice chat is still a summary marked **later**.
 Written in our own words; no code copied.
 
 Related specs: `settings.md` §4 (audio setting names, defaults, storage), `settings.md`
@@ -148,7 +148,8 @@ float or enum prints an error, which fails the package, §2.9).
 | `minimumplayduration` | float (s) | `0` | Added to the re-evaluation delay after this clip becomes the main target (§5.3). |
 | `volume` | float | `1.0` | Fade target gain (§5.8). |
 
-Vanilla 1.15.40.0 has 53 `music` elements; exactly one has type `menu`
+Vanilla 1.15.40.0 has 51 live `music` elements (53 counting two inside XML
+comments); exactly one has type `menu`
 (`mainmenumusic`, `Content/Sounds/Music/Main Menu Music.ogg`,
 `continuefromprevioustime="true"`) and one has type `editor`
 (`continuefromprevioustime="true"`). Fifteen have type `default` (five each with
@@ -168,7 +169,7 @@ The Home & Harbor DLC's sounds file **overrides `mainmenumusic`** with its own t
 `volume` from §2.3 is the gain the sound plays with (§4.1). `range` has no audible
 effect for UI sounds (they are not positional).
 
-### 2.7 Other kinds (later, summary)
+### 2.7 Other kinds (summary; full rules in `world-audio.md` §2)
 
 - `damagesound`: `damagerange` (Vector2, default `0,0` = any damage), `damagesoundtype`
   (identifier, default `None`), `requiredtag` (identifier), `ignoremuffling` (bool).
@@ -176,7 +177,8 @@ effect for UI sounds (they are not positional).
   below every range minimum; damage randomised by ±10 and clamped 0–100, then a random
   matching entry.
 - Water ambience, flow, fire, hull creaks, random ambience: game-screen only; stopped
-  with a fade-out whenever there is no main submarine or the game screen is not active.
+  with a fade-out whenever there is no main submarine or the game screen is not active
+  (`world-audio.md` §10–§12).
 
 ### 2.8 Several packages
 
@@ -526,7 +528,7 @@ the content is stopped immediately (no fade) and its target cleared; the next
 evaluation picks again. (The original also stalls the main thread 60 ms here; not to be
 copied.)
 
-### 5.12 In-game music (later, summary)
+### 5.12 In-game music (summary; full rules in `world-audio.md` §14)
 
 Mission override types; `ruins`, `wreck`, location-type music in outposts, `endlevel`,
 monster music (by nearby enemies' music type, weighted by commonness), `deep`,
@@ -675,7 +677,7 @@ gains this produces in OpenAL Soft 1.20.1 for stereo output are UNVERIFIED (§8.
 - No priorities, no voice stealing, no limiter in the game code (OpenAL Soft's own
   output handling applies, §8.2). Loudness is managed only by the compression of §3.4.
 
-### 7.6 Muffling (later, summary)
+### 7.6 Muffling (summary; decision rules in `world-audio.md` §4.5–§4.6)
 
 A buffered sound has a normal and a low-passed copy (2nd-order Butterworth low-pass,
 corner 600 Hz, computed at load). A muffled channel plays the low-passed copy;
@@ -687,12 +689,13 @@ separating channels, so stereo files get a different, channel-mixing response (v
 when porting). No reverb or other OpenAL effects are used anywhere in the original (the
 reverb mentioned in `docs/ARCHITECTURE.md` §11 has no counterpart).
 
-### 7.7 Spatialization (later, summary)
+### 7.7 Spatialization (summary; full rules in `world-audio.md` §3–§4)
 
 Distance model: linear, clamped. Reference distance = near (0.4 × range), max distance
 = far (range), rolloff 1. Positions are world coordinates with z = 0; listener
 orientation forward (0, 0, 1), up (0, −1, 0). A positional sound farther than its range
-from the listener is not started at all. Frequency multiplier is clamped to 0.25–4
+from the listener is not started at all (range-gated play forms only,
+`world-audio.md` §4.2). Frequency multiplier is clamped to 0.25–4
 (with an error for out-of-range requests).
 
 ## 8. Notes for Abyssal
@@ -802,7 +805,7 @@ Unit tests:
 
 Install tests (`#[ignore]`, `ABYSSAL_GAME_DIR`):
 
-- Parse vanilla `sounds.xml`: 53 `music`, 17 `guisound`, 78 `damagesound`; all
+- Parse vanilla `sounds.xml`: 51 `music` (comments ignored), 17 `guisound`, 78 `damagesound`; all
   identifiers unique; every file resolves; exactly one `menu` clip (`mainmenumusic`);
   the §4.3 type → file table matches.
 - With Home & Harbor enabled, `mainmenumusic` resolves to the DLC file.

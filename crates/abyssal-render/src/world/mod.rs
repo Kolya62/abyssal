@@ -8,11 +8,14 @@
 //! holds everything static (sprites, lights, occluders, hulls) and is
 //! uploaded once; a [`WorldFrame`] adds the camera.
 
+mod character_pass;
+pub mod characters;
 mod renderer;
 
 use std::path::Path;
 use std::sync::Arc;
 
+pub use characters::CharacterFrame;
 pub use renderer::WorldRenderer;
 
 /// Texture index meaning "solid white" (filled rectangles).
@@ -143,51 +146,97 @@ pub struct DoorShadow {
     /// Index of the door's LOS segment in [`WorldScene::los_segments`]
     /// (merged as if closed); it is cut to the closed part each frame.
     pub los: Option<u32>,
+    /// Leaf length along the sliding axis (scaled sprite size).
+    pub leaf: f32,
+    /// Window along the sliding axis, measured from the fixed edge of a
+    /// closed door (top for doors, left for hatches), scaled; light and
+    /// sight pass through it (`doors.md` §11).
+    pub window: Option<[f32; 2]>,
 }
 
 impl DoorShadow {
-    /// The closed part of the door as an occluder (`world-rendering.md` §4.7):
-    /// doors keep the top part (the leaf slides up), hatches the left part;
-    /// none once fully open. Windows are not cut out yet.
-    pub fn occluder(&self, open: f32) -> Option<Occluder> {
-        let closed = (1.0 - open).clamp(0.0, 1.0);
-        let [x, top, w, h] = self.rect;
-        let (w, h) = if self.horizontal {
-            (w * closed, h)
+    /// Length of the door along its sliding axis.
+    fn length(&self) -> f32 {
+        if self.horizontal {
+            self.rect[2]
         } else {
-            (w, h * closed)
-        };
-        (w > 0.0 && h > 0.0).then_some(Occluder {
-            corners: [[x, top], [x + w, top], [x + w, top - h], [x, top - h]],
-        })
+            self.rect[3]
+        }
     }
 
-    /// The door's LOS segment cut to its closed part: from the top end
-    /// down for doors, from the left end along for hatches; none once
-    /// fully open. `segment` is the merged closed segment (x0, y0, x1, y1).
-    pub fn los_segment(&self, segment: [f32; 4], open: f32) -> Option<[f32; 4]> {
-        let closed = (1.0 - open).clamp(0.0, 1.0);
+    /// The solid parts of the closed portion along the sliding axis, as
+    /// distances from the fixed edge: the closed part (the leaf slides into
+    /// its frame) minus the window, which moves with the leaf.
+    fn solid(&self, open: f32) -> Vec<[f32; 2]> {
+        let closed = self.length() * (1.0 - open).clamp(0.0, 1.0);
         if closed <= 0.0 {
-            return None;
+            return Vec::new();
         }
+        let Some([ws, we]) = self.window else {
+            return vec![[0.0, closed]];
+        };
+        let shift = open.clamp(0.0, 1.0) * self.leaf;
+        let (a, b) = ((ws - shift).max(0.0), (we - shift).min(closed));
+        if b <= a {
+            return vec![[0.0, closed]];
+        }
+        [[0.0, a], [b, closed]]
+            .into_iter()
+            .filter(|[s, e]| e > s)
+            .collect()
+    }
+
+    /// The solid closed parts as occluders (`world-rendering.md` §4.7);
+    /// none once fully open.
+    pub fn occluders(&self, open: f32) -> Vec<Occluder> {
+        let [x, top, w, h] = self.rect;
+        self.solid(open)
+            .into_iter()
+            .map(|[s, e]| {
+                let (x0, x1, y0, y1) = if self.horizontal {
+                    (x + s, x + e, top, top - h)
+                } else {
+                    (x, x + w, top - s, top - e)
+                };
+                Occluder {
+                    corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                }
+            })
+            .collect()
+    }
+
+    /// The door's LOS segment cut to its solid closed parts: measured from
+    /// the top end for doors, from the left end for hatches, keeping the
+    /// segment's direction. `segment` is the merged closed segment.
+    pub fn los_segments(&self, segment: [f32; 4], open: f32) -> Vec<[f32; 4]> {
         let (a, b) = ([segment[0], segment[1]], [segment[2], segment[3]]);
-        // The fixed end: the top for doors, the left for hatches.
         let a_fixed = if self.horizontal {
             a[0] <= b[0]
         } else {
             a[1] >= b[1]
         };
         let (fixed, free) = if a_fixed { (a, b) } else { (b, a) };
-        let end = [
-            fixed[0] + (free[0] - fixed[0]) * closed,
-            fixed[1] + (free[1] - fixed[1]) * closed,
-        ];
-        // Keep the segment's direction: the LOS passes depend on it.
-        Some(if a_fixed {
-            [a[0], a[1], end[0], end[1]]
-        } else {
-            [end[0], end[1], b[0], b[1]]
-        })
+        let len = self.length().max(f32::EPSILON);
+        let at = |d: f32| {
+            let t = (d / len).clamp(0.0, 1.0);
+            [
+                fixed[0] + (free[0] - fixed[0]) * t,
+                fixed[1] + (free[1] - fixed[1]) * t,
+            ]
+        };
+        self.solid(open)
+            .into_iter()
+            .map(|[s, e]| {
+                // The merged (stretched) ends stay where a part touches them.
+                let p = if s <= 0.0 { fixed } else { at(s) };
+                let q = if e >= len { free } else { at(e) };
+                if a_fixed {
+                    [p[0], p[1], q[0], q[1]]
+                } else {
+                    [q[0], q[1], p[0], p[1]]
+                }
+            })
+            .collect()
     }
 }
 
@@ -216,6 +265,10 @@ pub struct SceneLists {
     pub front: Vec<SceneSprite>,
     /// Light sprites added into the light map.
     pub light_sprites: Vec<SceneSprite>,
+    /// Sprite batch depth of each [`SceneLists::back`] sprite (back to
+    /// front); characters are interleaved by it. Empty = characters go on
+    /// top of the whole list.
+    pub back_depths: Vec<f32>,
 }
 
 /// Everything static about the drawn world.
@@ -292,6 +345,46 @@ pub struct LosView {
     pub color: [f32; 4],
 }
 
+/// Particle quads of one frame, one list per draw call
+/// (`particles.md` §8.4), each in drawing order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParticleLists {
+    /// §3.2 step 5, behind subs: alpha-blended water particles outside
+    /// hulls (and foreground ones).
+    pub behind_alpha: Vec<SceneSprite>,
+    /// §3.2 step 5, behind subs: additive water particles outside hulls.
+    pub behind_additive: Vec<SceneSprite>,
+    /// §3.2 step 7, into the water copy: alpha water particles in hulls.
+    pub water_alpha: Vec<SceneSprite>,
+    /// §3.2 step 8, into the scene: alpha air particles.
+    pub air_alpha: Vec<SceneSprite>,
+    /// §3.2 step 8, into the scene: additive air particles.
+    pub air_additive: Vec<SceneSprite>,
+    /// §3.2 step 12, into the final image: additive water particles in
+    /// hulls.
+    pub sub_additive: Vec<SceneSprite>,
+    /// Light map, first additive group: additive water particles.
+    pub light_water: Vec<SceneSprite>,
+    /// Light map, last additive group: additive air particles.
+    pub light_air: Vec<SceneSprite>,
+}
+
+impl ParticleLists {
+    /// The lists in a fixed order (upload order).
+    pub fn all(&self) -> [&[SceneSprite]; 8] {
+        [
+            &self.behind_alpha,
+            &self.behind_additive,
+            &self.water_alpha,
+            &self.air_alpha,
+            &self.air_additive,
+            &self.sub_additive,
+            &self.light_water,
+            &self.light_air,
+        ]
+    }
+}
+
 /// What the world renderer draws this frame.
 #[derive(Debug, Clone)]
 pub struct WorldFrame {
@@ -319,7 +412,19 @@ pub struct WorldFrame {
     /// Damage ÷ max health of every wall section (same order as
     /// [`WorldScene::wall_sections`]); empty = undamaged.
     pub wall_damage: Vec<f32>,
+    /// Particles (textures index [`WorldScene::textures`]).
+    pub particles: ParticleLists,
+    /// Characters (`docs/specs/character-rendering.md`); their textures
+    /// come with the frame.
+    pub characters: CharacterFrame,
+    /// Lights that exist only this frame (fires, `fire.md` §14.1), drawn
+    /// after the scene's lights; at most [`DYNAMIC_LIGHTS`] are used.
+    pub dynamic_lights: Vec<WorldLight>,
 }
+
+/// How many per-frame lights a frame may carry (each shadow-casting one
+/// gets its own shadow-mask tile).
+pub const DYNAMIC_LIGHTS: usize = 32;
 
 /// Spacing of wave points along a hull (`world-rendering.md` §6.2).
 pub const WAVE_SPACING: f32 = 32.0;
@@ -390,25 +495,42 @@ mod tests {
             horizontal: false,
             open: 0.0,
             los: None,
+            leaf: 200.0,
+            window: None,
         };
-        let closed = door.occluder(0.0).expect("closed");
-        assert_eq!(closed.corners[2], [30.0, -100.0]);
-        let half = door.occluder(0.5).expect("half");
-        assert_eq!(half.corners[2], [30.0, 0.0], "the top half stays");
-        assert!(door.occluder(1.0).is_none(), "fully open casts nothing");
+        let closed = door.occluders(0.0);
+        assert_eq!(closed[0].corners[2], [30.0, -100.0]);
         assert_eq!(
-            door.los_segment([20.0, -100.0, 20.0, 100.0], 0.25),
-            Some([20.0, -50.0, 20.0, 100.0]),
+            door.occluders(0.5)[0].corners[2],
+            [30.0, 0.0],
+            "the top half stays"
+        );
+        assert!(door.occluders(1.0).is_empty(), "fully open casts nothing");
+        assert_eq!(
+            door.los_segments([20.0, -100.0, 20.0, 100.0], 0.25),
+            vec![[20.0, -50.0, 20.0, 100.0]],
             "the top three quarters, direction kept"
         );
-        assert!(door.los_segment([0.0; 4], 1.0).is_none());
         let hatch = DoorShadow {
             horizontal: true,
             ..door
         };
+        assert_eq!(hatch.occluders(0.75)[0].corners[1], [15.0, 100.0]);
+        // A window 40..80 below the top splits the closed door in two; at
+        // half open the leaf moved up 100, so the window left the frame.
+        let windowed = DoorShadow {
+            window: Some([40.0, 80.0]),
+            ..door
+        };
+        let parts = windowed.occluders(0.0);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].corners[2], [30.0, 60.0]);
+        assert_eq!(parts[1].corners[0], [10.0, 20.0]);
+        assert_eq!(windowed.occluders(0.5).len(), 1);
+        let segs = windowed.los_segments([20.0, -100.0, 20.0, 100.0], 0.0);
         assert_eq!(
-            hatch.occluder(0.75).expect("hatch").corners[1],
-            [15.0, 100.0]
+            segs,
+            vec![[20.0, 60.0, 20.0, 100.0], [20.0, -100.0, 20.0, 20.0]]
         );
     }
 
@@ -447,6 +569,7 @@ mod tests {
             ("water", renderer::WATER_SHADER),
             ("light", renderer::LIGHT_SHADER),
             ("los", renderer::LOS_SHADER),
+            ("character", character_pass::CHARACTER_SHADER),
         ] {
             let module =
                 naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {e}"));

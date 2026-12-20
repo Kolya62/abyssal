@@ -9,8 +9,8 @@ use abyssal_core::random::{GameRng, range_f32};
 use bevy_ecs::prelude::Entity;
 
 use super::device::{PoweredKind, Role};
-use super::math::{lerp, nclamp, nmax, nmin, parse_signal_f32, round_i32, trunc_i32};
-use super::{FireRequest, PowerNet, SignalOut, View};
+use super::math::{lerp, nclamp, nmax, nmin, parse_signal_f32, round_i32};
+use super::{ConnId, FireRequest, PowerNet, SignalOut, View};
 use crate::EntityId;
 use crate::sim::ItemCondition;
 
@@ -54,7 +54,9 @@ impl PowerNet {
         self.devices[d].voltage(&self.view())
     }
 
-    fn update_device(
+    /// The update of powered component `d` of item `i` (§5.2, §6.5, §7.3,
+    /// §8.5, §10.3); its signals go to the outbox.
+    pub(crate) fn update_device(
         &mut self,
         i: usize,
         d: usize,
@@ -96,20 +98,9 @@ impl PowerNet {
                     self.update_relay(i, d, writes);
                 }
             }
-            PoweredKind::Reactor => {
-                if broken {
-                    self.devices[d].curr_consumption = 0.0;
-                } else {
-                    let dev = &self.devices[d];
-                    let load = match &dev.role {
-                        Role::Reactor(r) => r.load,
-                        _ => 0.0,
-                    };
-                    let power = trunc_i32(-dev.curr_consumption);
-                    self.send(i, "power_value_out", power.to_string());
-                    self.send(i, "load_value_out", trunc_i32(load).to_string());
-                }
-            }
+            // The reactor model (`machines::reactor`, reactor.md §4, §9)
+            // runs the whole update, its signals and the broken update.
+            PoweredKind::Reactor => {}
         }
     }
 
@@ -388,7 +379,8 @@ impl PowerNet {
         }
     }
 
-    /// Delivers a signal to item `id`'s input `connection` (§6.5, §8.5, §9).
+    /// Delivers a signal to item `id`'s input `connection` (§6.5, §8.5, §9)
+    /// outside the signal system: relay forwards go to the outbox.
     /// Signals on power connections are ignored.
     pub fn receive_signal(&mut self, id: EntityId, connection: &str, value: &str) {
         let Some(i) = self.item_index(id) else {
@@ -397,63 +389,89 @@ impl PowerNet {
         let Some(conn) = self.connection_named(id, connection) else {
             return;
         };
-        if self.conns[conn.0 as usize].is_power {
-            return;
+        for k in 0..self.items[i].devices.len() {
+            let d = self.items[i].devices[k];
+            if let Some(out) = self.device_signal(d, conn, value) {
+                self.send(i, &out, value.to_owned());
+            }
         }
+    }
+
+    /// The signal handler of powered component `d` for a signal into
+    /// connection `conn` (§6.5 batteries, §8.5 relays, §9 distributors).
+    /// Returns the output a relay forwards the signal to. Junction boxes'
+    /// pass-through and lights are handled by the signal system.
+    pub(crate) fn device_signal(&mut self, d: usize, conn: ConnId, value: &str) -> Option<String> {
+        let c = self.conns.get(conn.0 as usize)?;
+        if c.is_power {
+            return None;
+        }
+        let connection = c.name.clone();
+        let i = self.devices.get(d)?.item;
         let ratio_index = self.items[i]
             .connections
             .iter()
             .filter_map(|&c| self.conns.get(c.0 as usize).map(|x| (c, x)))
             .filter(|(_, x)| !x.is_output && x.name.starts_with("set_supply_ratio"))
             .position(|(c, _)| c == conn);
-        let mut forwards = Vec::new();
-        for k in 0..self.items[i].devices.len() {
-            let d = self.items[i].devices[k];
-            let dev = &mut self.devices[d];
-            match &mut dev.role {
-                Role::Battery(b) => match connection {
-                    "set_rate" => {
-                        if let Some(v) = parse_signal_f32(value) {
-                            let max = b.max_recharge_speed();
-                            b.set_recharge_speed(nclamp(v / 100.0, 0.0, 1.0) * max);
-                        }
-                    }
-                    "disable_output" => b.output_disabled = value != "0",
-                    _ => {}
-                },
-                Role::Relay(_, r) => {
-                    match connection {
-                        "toggle" => {
-                            if value != "0" {
-                                r.is_on = !r.is_on;
-                            }
-                        }
-                        "set_state" => r.is_on = value != "0",
-                        _ => {
-                            if let Some(n) = connection.strip_prefix("signal_in")
-                                && r.is_on
-                            {
-                                forwards.push(format!("signal_out{n}"));
-                            }
-                        }
-                    }
-                    if !r.is_on {
-                        dev.curr_consumption = 0.0;
+        let broken = self.items[i].condition <= 0.0;
+        let dev = &mut self.devices[d];
+        let mut forward = None;
+        match &mut dev.role {
+            Role::Battery(b) => match connection.as_str() {
+                "set_rate" => {
+                    if let Some(v) = parse_signal_f32(value) {
+                        let max = b.max_recharge_speed();
+                        b.set_recharge_speed(nclamp(v / 100.0, 0.0, 1.0) * max);
                     }
                 }
-                Role::Distributor(_, dist) => {
-                    if let Some(k) = ratio_index
-                        && let Some(v) = parse_signal_f32(value)
-                        && let Some(g) = dist.groups.get_mut(k)
-                    {
-                        g.set_ratio(v / 100.0);
-                    }
-                }
+                "disable_output" => b.output_disabled = value != "0",
                 _ => {}
+            },
+            Role::Relay(_, r) => {
+                // signal-components.md §19: a broken relay ignores signals.
+                if broken {
+                    return None;
+                }
+                match connection.as_str() {
+                    "toggle" => {
+                        if value != "0" {
+                            r.is_on = !r.is_on;
+                        }
+                    }
+                    "set_state" => r.is_on = value != "0",
+                    _ => {
+                        if let Some(n) = connection.strip_prefix("signal_in")
+                            && r.is_on
+                        {
+                            forward = Some(format!("signal_out{n}"));
+                        }
+                    }
+                }
+                if !r.is_on {
+                    dev.curr_consumption = 0.0;
+                }
             }
+            Role::Distributor(_, dist) => {
+                if let Some(k) = ratio_index
+                    && let Some(v) = parse_signal_f32(value)
+                    && let Some(g) = dist.groups.get_mut(k)
+                {
+                    g.set_ratio(v / 100.0);
+                }
+            }
+            _ => {}
         }
-        for name in forwards {
-            self.send(i, &name, value.to_owned());
+        forward
+    }
+
+    /// Starts the item stage: clears the outboxes and refreshes the
+    /// disabled flags.
+    pub(crate) fn begin_item_stage(&mut self, mut disabled: impl FnMut(Entity) -> bool) {
+        self.signals.clear();
+        self.fires.clear();
+        for item in &mut self.items {
+            item.disabled = disabled(item.entity);
         }
     }
 

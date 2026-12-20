@@ -34,6 +34,9 @@ Path abbreviations as in `turrets.md`.
   OnUse application)
 - `S/Items/Components/Projectile.cs` (spread pool read; launch)
 - `S/Characters/Attack.cs` (penetration from the ranged weapon)
+- `S/StatusEffects/StatusEffect.cs` (`<Use/>` child, per-second property changes,
+  `disabledeltatime`; only as used by the grenade fuse)
+- `S/Items/Item.cs` (condition setter: OnBroken on reaching 0; component update gating)
 - Install data: `Content/Items/Weapons/{weapons,explosives}.xml`,
   `Content/Items/Tools/tools.xml`, `Content/Items/Jobgear/**/*.xml` (talent weapons)
 
@@ -361,11 +364,48 @@ ticks after the wind-up completes (π/2 ÷ 0.25).
 
 Body 36 × 56 px × 0.5 → 0.18 × 0.28 m, density 30 → 1.512 kg. Throw force 3.5: a
 sideways throw gives 3.5 × 3 = 10.5 m/s; straight down 10.5 × 0.3 = 3.15 m/s; 45° down
-10.5 × (1 − 0.7 × 0.7071) = 5.30 m/s. The fuse and explosion are status effects
-(OnSecondaryUse → use → condition 0 → OnBroken explosion, range 750,
-`attacks-and-explosions.md` §11). UNVERIFIED: the exact fuse delay and how the `<Use/>`
-on a non-character-usable throwable reaches the OnUse effect; belongs to the status
-effect spec.
+10.5 × (1 − 0.7 × 0.7071) = 5.30 m/s. The fuse and the explosion are status effects
+(OnBroken explosion, range 750, `attacks-and-explosions.md` §11); see §5.5.
+
+### 5.5 Grenade fuse (frag grenade data)
+
+The frag grenade has two components: the throwable (not character-usable) and a plain
+item component (character-usable, inactive at start) that is the fuse.
+
+1. **Pin pull.** Either the holder uses the item (primary use; the throwable refuses
+   because it is not character-usable, the plain component accepts), or the grenade is
+   thrown without a pulled pin: the throwable's OnSecondaryUse effect (only while the
+   fuse is inactive; `disabledeltatime`) runs a `<Use/>` child, which uses the item with
+   **no user** and the tick step as dt. Either way the plain component's OnUse effect
+   runs once (its conditions require the fuse to be inactive and the container not to be
+   a detonator, railgun shell or depth charge): it activates the item's components, adds
+   −1 to the condition **per second** (× dt, so −1/60), emits the pin and lever
+   particles and plays the pin sound.
+2. **Burning.** While active, the plain component's OnActive effect adds −24 condition
+   per second (−0.4 per tick) and emits smoke.
+3. **Explosion.** When the condition reaches 0 (clamped), the item's OnBroken effects
+   run with dt = 1: sounds, the explosion, then the item is removed.
+4. **Instant detonation.** When the grenade itself is used by an item with no character
+   user and its container has the tag `detonator`, `railgunammo` or `depthchargeammo`,
+   the throwable's OnUse effect sets the condition to 0 → immediate explosion.
+
+Float32 numbers at 60 Hz: after the pull the condition is 99.98333; 250 OnActive
+applications bring it to 0 (≈ 4.17 s). With the pull in the Characters stage and the
+first OnActive in the Items stage of the same tick, the explosion happens on the
+250th Items stage counting the pull tick (UNVERIFIED ±1 tick: whether a newly activated
+component is updated in the same tick; check by logging the tick of the pin sound and of
+the explosion in the original).
+
+Attribution (the explosion is an OnBroken effect of the **throwable** component):
+- a primary-use pull runs a condition-reducing effect with the holder as user, which
+  sets the holder as user of every component's OnBroken effects;
+- a throw sets the thrower as user of the throwable's OnBroken (and OnImpact) effects at
+  release (§5.3 step 1), whatever armed the fuse;
+- arming with no character at all (detonator, shell or depth charge container) leaves
+  the user unset unless an earlier pull or throw set it.
+So a thrown grenade's explosion is credited to the thrower; a pulled and dropped one to
+the holder (derived from the source; certain). Broken sprite: the broken sprite (pin and
+lever gone) is shown below condition 99.9, i.e. from the first OnActive tick.
 
 ## 6. Vanilla values
 
@@ -439,6 +479,10 @@ fixture with skills, a melee item with a body and an attack, a wall, a throwable
 6. **Crowbar damage range** 30.41 px.
 7. **Throw**: frag grenade velocities of §5.4; platform collisions off until rest;
    wind-up 24 ticks + 7.
+7a. **Fuse**: hand-written grenade fixture with the §5.5 effects: condition 99.98333
+   after the pull, explosion after 250 OnActive applications; a second use does not
+   re-arm; thrown without a pull → armed, explosion credited to the thrower; inside a
+   `detonator`-tagged container → immediate explosion.
 8. **Parity (install, `#[ignore]`)**: load vanilla weapon XML and compare §6; in the
    original, log the reload timer and the projectile angle of 100 revolver shots at a
    known skill and compare with the pool sequence.
@@ -447,7 +491,8 @@ fixture with skills, a melee item with a body and an attack, a wall, a throwable
 
 - Spread pool correlation between weapon and round (§3.4): derived from the read order;
   confirm with a two-machine multiplayer test (clients recompute spread).
-- Grenade fuse path (§5.4).
+- Grenade fuse: resolved from the source (§5.5) except the ±1 tick of the first
+  OnActive application.
 - Stun baton battery mechanics (attack override vs status effects) — status effect spec.
 - Hold poses and the aim source position belong to the character animation spec.
 
@@ -471,3 +516,6 @@ fixture with skills, a melee item with a body and an attack, a wall, a throwable
   docs/specs/handheld-weapons.md §2)"
 - `S/Items/Item.cs` — add to notes: "Generic Use: aim requirement, broken items, required
   contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1)"
+- `S/StatusEffects/StatusEffect.cs` — add to notes: "`<Use/>` child uses the target item
+  with no user and the raw dt; property changes are per second unless disabledeltatime
+  (grenade fuse). (spec: docs/specs/handheld-weapons.md §5.5)"

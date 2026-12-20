@@ -44,7 +44,15 @@ slower, wheel zooms about the cursor, middle mouse pans, L lighting, C chromatic
 aberration, V places/removes a debug LOS eye at the cursor (uses `losmode`), F/G hold to
 add/remove water in the hull under the cursor (the original's editwater rate), Escape
 quits, E toggles the nearest door, B damages walls at the cursor (small explosion), N
-repairs all walls (`fixwalls`). Indoor water is drawn only at zoom > 0.6. Scripted: `--step hold:F` / `release:F`.
+repairs all walls (`fixwalls`). Indoor water is drawn only at zoom > 0.6. Scripted: `--step hold:F` / `release:F`
+(scripted runs ignore the real mouse and wheel). H spawns a human under the cursor and
+takes control of it (movement bindings, Run/Crouch/Ragdoll; it faces the cursor; the camera
+follows), J spawns a crawler, Q cycles control through spawned characters and the free
+camera, R starts a fire under the cursor (flames, smoke, flickering shadowed light,
+`fire.md` §14.1–§14.2; per-frame lights in `WorldFrame::dynamic_lights`). The viewer runs
+the original's level-less sub forces (§6.4.1) and draws everything in sub 0's frame
+(`sub_drift`: simulation world positions minus the sub's drift since load; cursor points
+plus it); multi-sub drift (docking) is not drawn yet.
 
 **Phase 4 so far** (ADR 0011–0013): `abyssal-sim/src/sim/` is the ECS simulation
 (`bevy_ecs` 0.20, single-threaded schedule of `TickSet`s in the original's tick order,
@@ -63,17 +71,33 @@ leaves slide via `BodyTransform::crop`. Not yet: pushing characters, signals, dy
 door occluders for light/LOS. **Power** (`sim/power/`, `docs/specs/power.md` §16,
 written by an implementation agent from the spec only): grids, solve, batteries,
 junction boxes, relays, distributors, reactor power side; signals go to an outbox.
-Reactors of vanilla subs are cold until the reactor model exists. **Shadow fix**:
+**Reactor, engines, steering, sonar** (`sim/machines/`, status sections of `reactor.md`, `engine-steering.md`, `sonar.md`) are simulated; vanilla subs saved with PowerOn false stay cold. **Shadow fix**:
 shadow masks are now an exact per-pixel wedge test (`light.wgsl` `fs_edge`); the old
 extruded quads leaked light through floors/ceilings (straight band in Humpback's
 medbay, present since phase 3).
+**Submarine body vs characters** (`sim/characters/sub_contact.rs`, `physics.md` §6.7,
+status §6.7.8a): characters enter a sub through open gaps on contact (deferred entry),
+cannot-enter creatures collide, limb impacts knock the crew about (`ApplyImpact`).
+`play --sub` runs the original's level-less forces (buoyancy, drag, ballast neutralised
+once, §6.4.1); a creature pushing on the hull reaches a terminal speed. **Stairs** follow
+`physics.md` §3.4.1 (slope anchored to the rect bottom; the old centred slope stuck out
+41 px above Humpback's upper floor and caught walking characters).
 **Pumps, vents, oxygen generators** (`sim/machines/`, spec status section) and **wall
 damage with breach gaps** (`sim/walls.rs`, `wall-damage.md` status) were implemented by
 agents from the specs; door shadows and door LOS follow the doors (`world-rendering.md`
 §15); structure shadows use body rectangles. Ledger notes of all new specs are applied.
-Not drawn yet: wall damage (the damage shader, `world-rendering.md` §8.1) — breaches
-leak water but walls look intact.
-Specs written this session by spec sessions (not implemented yet): `fire.md`, `afflictions.md`, `character-health.md`,
+Wall damage is drawn by the damage shader (`world-rendering.md` §8.1). **Fire**
+(`sim/fire.rs`, `fire.md` §22): growth, oxygen use, water extinguishing, merging,
+spreading, fake fires; not drawn yet (needs particles and lights). **Characters**:
+params registry (`abyssal-content/src/characters`, `character-params.md`), ragdoll
+physics (`sim/characters/`, `ragdoll.md` status: spawn, limbs/joints, collider, hulls and
+sub transitions, water, flow forces, impacts as events); no animation, AI or drawing yet
+(a temporary controller stand-in; `character-rendering.md` is only a DRAFT — its session
+hit the usage limit). Door windows are cut out of door shadows and LOS.
+In progress when this was written (agents): particles + gap jets, signals + a unified
+item loop, the Humanhusk ragdoll rule (`character-params.md` §4.4).
+Specs written by spec sessions (not implemented yet unless noted above): `particles.md`,
+`gap-particles.md`, `signals.md`, `signal-components.md`, `character-rendering.md` (draft), `afflictions.md`, `character-health.md`,
 `character-params.md`, `ragdoll.md`, `animation.md`, `turrets.md`, `projectiles.md`,
 `attacks-and-explosions.md`, `handheld-weapons.md`, `level-resources.md`. Their ledger notes and cross-spec fixes are applied.
 
@@ -321,6 +345,10 @@ Phase 2 so far:
 | Broken mods | refused as a whole like the original by default; a lenient mode may exist |
 | Night of 2026-12-20 | the user let Claude work alone and decide; decisions below were made then |
 | Phase 4 decisions (night of 2026-12-20) | tick order = the original's (ADR 0011); physics = Box2D 2.3.1 port + Farseer differences (ADR 0012); submarine forces off in the level-less view; items outside hulls move to world space only with levels |
+| Inventory swap leftovers (2026-12-20) | leftovers of a whole-stack swap go back to their source slot with a log line instead of vanishing (`inventory.md` §19.1 D1) |
+| Status effects (2026-12-20) | broken spawn counts abort the application like the original + load warning (D1); `ReachCursor` unsupported with a log line (D2); `SteamTimelineEvent` ignored until a Steam layer exists (D3) (`status-effects.md` §19) |
+| Sprite-tag files (2026-12-20) | when several tagged texture files match, sort by file name case-insensitively and take the first (`character-rendering.md` §19 D1) |
+| Sub-pixel water (2026-12-20) | water thinner than one screen pixel is drawn as air (removes floor flicker; `world-rendering.md` §15) |
 | Phase 3 decisions (ADR 0010) | level-less view uses the default biome colours (no random biome); light shadows recomputed on the GPU without the original's 5-per-frame budget; match the Windows build where builds differ; sub editor lighting off by default; deterministic draw-order tie-break (texture index by first use); switched-on lights drawn as powered in the view |
 
 ## Environment
@@ -397,9 +425,11 @@ Phase 2 so far:
    order). Answer power.md §16 Q1–Q10 with a trace of the original.
    A .NET 8 probe would confirm the RNG vectors (`random.md` §9.4); no .NET runtime is
    installed.
-3. Later in phase 2's area (small): read-only Mods variant with the pause menu,
+3. Phase 5 (decided with the user 2026-12-20): talents and talent trees, disembark perks
+   (`ledger/disembarkperks.toml`), together with the campaign; specs not written yet.
+4. Later in phase 2's area (small): read-only Mods variant with the pause menu,
    icon font, layout conversion of default letter keys (`key-bindings.md` §4).
-4. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
+5. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
    original server under Wine, CoreCLR hosting, Farseer-style physics step.
 
 ## Open questions for the user

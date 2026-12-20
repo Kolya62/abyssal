@@ -19,9 +19,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/AfflictionsFile.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Element dispatch, class by element name, duplicates and overrides. (spec: docs/specs/afflictions.md §1)"
+notes = "Element dispatch, class by element name, duplicates and overrides. (spec: docs/specs/afflictions.md §1) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/BackgroundCreaturePrefabsFile.cs"
@@ -43,7 +43,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/CharacterFile.cs"
 status = "studying"
 source = "reference"
-notes = "Cache clearing on load/unload, override root, client ragdoll preload (spec: docs/specs/character-params.md §1.1)"
+notes = "Cache clearing on load/unload, override root, client ragdoll preload (spec: docs/specs/character-params.md §1.1) Abyssal: species id, variant chain and override root implemented in crates/abyssal-content/src/characters."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/ContainerTagFile.cs"

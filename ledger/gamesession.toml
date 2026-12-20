@@ -7,7 +7,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/CrewManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Signals: single-player radio chat transmitted into wifi. (spec: docs/specs/signals.md §11.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/Data/CampaignMetadata.cs"

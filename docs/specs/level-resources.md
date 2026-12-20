@@ -10,7 +10,10 @@ it, and what the network and saves carry. Mineral missions, the sonar mineral sc
 other users appear only as hooks.
 
 Written in our own words; no code copied. "Derived" = follows from reading the reference
-source; nothing here has been compared with the running game yet (§17 says how).
+source. Nothing here has been compared with the running game yet (§17 says how). Three
+points were checked against the shipped 1.15.40.0 files without running the game, as
+described in §18.1: the runtime sort (Appendix A), the numeric prefab ids (§2.6), and the
+shipped build's methods against the reference.
 
 Related: `random.md` (§2 MT generator, §3.3 helpers, §3.4 `GetRandom`, §3.5 weighted
 pick, §4.1 `StringToInt`, §6.1 reseeds and equality check values), `game-loop.md` (§8.2
@@ -61,6 +64,12 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - `S/Items/Components/Wearable.cs`, `S/Items/Components/Quality.cs` (only to confirm
   which constructions draw from the synced stream)
 - `C/Sprite/DecorativeSprite.cs` (unsynced visual randomness)
+- `S/Map/Outposts/OutpostGenerator.cs` (`PowerUpOutpost`, only to confirm it makes no
+  synced draws), `S/Map/MapEntity.cs` (`MapLoaded`, `UpdateAll` item update order)
+- `S/GameSession/GameSession.cs` (when the entity spawner is created, §15 item 19)
+- `C/Networking/ClientEntityEventManager.cs` (a failing event read is fatal, §12)
+- `S/Map/Levels/LevelData.cs` (stores no item state, §13)
+- `L/Utils/ToolBoxCore.cs` (numeric prefab id hash, checked in §2.6)
 - `L/Utils/MathUtils.cs` (`InverseLerp`, `VectorToAngle`, `WrapAnglePi`, `NearlyEqual`,
   `IsValid`, `GetLineWorldRectangleIntersection`, `GetAxisAlignedLineIntersection`),
   `L/Extensions/VectorExtensions.cs` (`NearlyEquals`)
@@ -283,8 +292,8 @@ cutter (`plasmacutter`) and the ancient weapon carry the `cuttingequipment` tag.
 island specific, not at start, not at end.
 
 **Prefab order by numeric id** (computed with `xml-reading.md` §4.8 from the vanilla
-identifiers; no collisions among the 1.15.40.0 item identifiers; UNVERIFIED against the
-game, §18): quartz, pyromorphite, brockite, fiberplant, fulgurium, yeastshroom,
+identifiers; no collisions among the 1.15.40.0 item identifiers; all 39 ids match the hash
+function of the shipped `BarotraumaCore.dll`, §18.1): quartz, pyromorphite, brockite, fiberplant, fulgurium, yeastshroom,
 physicorium, paralyxis, triphylite, cassiterite, elastinplant, polyhalite, incendium,
 titanite, slimebacteria, cryolite, langbeinite, galena, thorianite, stannite,
 chalcopyrite, graphite, ilmenite, hydroxyapatite, chamosite, diamond, aquaticpoppy,
@@ -352,9 +361,17 @@ alien ores have `C = 0` but appear through cave and abyss weights.
 3. **`GenerateItems`** (§5). Its **first action is another reseed** with the same level
    seed hash, so its whole draw sequence depends only on its inputs, not on how many
    draws earlier stages made.
-4. Every outpost submarine is "powered up" (power solve and item updates for a few steps;
-   skipped in the tutorial on clients). Belongs to the outpost spec; UNVERIFIED whether it
-   draws from the synced stream (§18).
+4. Every outpost submarine is "powered up" (skipped in the tutorial on clients). Its
+   reactors are switched on with automatic temperature control. Then 600 fixed steps run:
+   each step solves power and updates every item of that outpost that has a `Powered`
+   component. The details belong to the outpost spec. **No synced draws** in vanilla:
+   - Item component updates use only the unsynced stream.
+   - Item code draws from the synced stream in only two places: the `Wearable` variant
+     pick at construction (§7.2) and the spawn quality in the auto item placer, which the
+     power-up never calls.
+   - A synced draw could therefore only come from an update that creates an item with a
+     `Wearable`. No vanilla outpost item does that during the power-up (derived). The
+     probe still checks it (§17).
 5. Equality check value `GenerateItems` (`Int(int.MaxValue)`, 1 draw).
 6. (client) background creatures; graph edge site references cleared; **map-loaded
    initialisation of every entity outside submarines** — this includes every level
@@ -721,13 +738,31 @@ For an item outside hulls and submarines:
    cell such that the point `item position + normalize(cell centre − item position) ×
    150` lies inside the cell (`IsPointInside`, §4). (If the cell centre is within 0.01 px²
    of the item, the direction is not normalised.)
+   The lookup returns, in this order:
+   1. The cell grid buckets around the item's grid cell. The grid cell is
+      `floor(position / 2000)`. The range is ±1 bucket, clamped to the grid. Buckets are
+      taken **row by row** (y outer, x inner); this is the opposite of `GetAllCells`.
+   2. The extra walls, in list order, each with all of its cells:
+      - The sea floor is included only if its top is at or above `position.Y − 2000`.
+      - A destroyed destructible wall is skipped.
+      - Any other wall is included only if one of its cells has an edge bounding box,
+        grown by 2000 px, that contains the position.
+   3. Every abyss island whose area, grown by 2000 px, contains the position. Its cells
+      are already in the grid, so they appear twice.
 3. If that cell is **destructible**, the item subscribes to the cell's "destroyed"
    notification: when it fires and the cell is no longer solid, the item is **dropped**
    (§9.3: body restored and enabled, detached), i.e. it falls free.
 
-Candidate edges next to extra walls are excluded (§4), so resources normally sit on
-indestructible rock; UNVERIFIED whether a destructible cell can still be found by step 2
-(§18).
+Only extra-wall cells are destructible: the cells of destructible wall chunks. Grid cells
+come first in the lookup, so the host cell of the item's edge normally wins.
+- The item sits `0.7 × max extent ± RandomOffsetFromWall/2` (about 40–120 px in vanilla)
+  out from its edge.
+- The 150 px probe toward the host cell's centre therefore normally lands inside the host
+  cell.
+- Candidate edges next to extra walls are already excluded (§4).
+- So a destructible attach cell needs unusual geometry: the probe misses a thin host
+  cell, and no other grid cell in the 3×3 buckets contains its own probe point. Derived;
+  the probe dump (§17) reports the attach cell of every resource.
 
 ### 8.3 Map loaded
 
@@ -801,8 +836,8 @@ pick key = Select; light components re-checked; if it was attached, the "deattac
 event fires.
 
 Detaching does **not** restore or enable the body. A cut resource stays where it was,
-without physics, until a character picks it up (§9.4) — derived, UNVERIFIED in game
-(§18). Only a drop (§8.2 step 3, or after being picked and dropped) restores the body:
+without physics, until a character picks it up (§9.4). Derived from the reference (§18.1);
+in-game confirmation is still pending (§18.2). Only a drop (§8.2 step 3, or after being picked and dropped) restores the body:
 the original body becomes the item body and is enabled.
 
 ### 9.4 Picking
@@ -872,8 +907,16 @@ inventory and attached (or without a holdable).
   per §9.2 step 3 (change > 0.1 since the last sent value, or reaching the duration while
   attached; the value written is the timer at send time). Client read: store the timer;
   if `≥ DeattachDuration`: detach (§9.3) and disable the trigger. The client does not
-  check that the trigger exists (an event arriving before the client's first update of
-  that item would fail — UNVERIFIED, §18).
+  check that the trigger exists. The trigger is created by the item's first update while
+  it is attached.
+  - The failure case: an event with `timer ≥ DeattachDuration` is read before that
+    update. The read then fails, and a failed event read is fatal on the client
+    ("failed to read event", so it disconnects).
+  - In normal play this cannot happen. The server needs 4 s (plants 1 s) of cutting, and
+    the client updates every active item every frame; the component starts active.
+  - The only plausible path is a mid-round joiner whose first frame reads backlog events
+    before the first item update (UNVERIFIED, §18).
+  - Abyssal skips the missing trigger instead. The bytes on the wire are the same.
 - Clients never send deattach progress; their repair tool writes are ignored (§9.2).
 - Picking sends the usual holdable/inventory events (holdable spec: attach state flag and
   related data).
@@ -884,9 +927,11 @@ inventory and attached (or without a holdable).
 
 ## 13. Saves
 
-- Level resources are **not saved**: the level is not stored in the save; it is
-  regenerated from its seed whenever it is entered, so every resource (including ones cut
-  on an earlier visit) is placed again. Derived; UNVERIFIED in game (§18).
+- Level resources are **not saved**. The level is not stored in the save; it is
+  regenerated from its seed whenever it is entered. The level data kept in the campaign
+  has no item or resource state. So every resource is placed again, including ones cut
+  on an earlier visit. Derived from the reference; in-game confirmation is still pending
+  (§18).
 - A resource item carried into a submarine is saved like any item. `LevelResource`
   properties are not saved; the holdable saves `attached` (with its prefab display message
   and required items, not the current ones). A saved, detached resource loads detached.
@@ -940,8 +985,18 @@ inventory and attached (or without a holdable).
 13. **`ItemCount` reached during a cluster**: the cluster is shortened to the remainder;
     reaching it exactly ends both loops.
 14. **Outpost levels** (`ItemCount` 0): path points are still generated (draws happen),
-    no path clusters; abyss clusters use the default 10–40 range if any abyss edges exist
-    (UNVERIFIED whether outpost levels have any, §18); fixed resources still apply.
+    no path clusters, and fixed resources still apply. Vanilla outpost levels have **no
+    abyss edges**:
+    - All 12 vanilla `Outpost` parameter sets have `AbyssIslandCount` 0, so no islands.
+    - The main Voronoi graph is clipped to the level borders, so every edge centre has
+      `Y ≥ 0`.
+    - The abyss top is `−5000` for all of them. The sea floor is at −300000 (end location
+      −100000), so the fallback that moves the abyss top to the border (`Y = 0`) is never
+      taken.
+    - Result: if the abyss list is non-empty, the abyss loop makes exactly one `Weighted`
+      draw, finds no location (no draw) and stops.
+    - With a fallback abyss top of 0 (mods with a shallow sea floor), edges lying on the
+      bottom border (`Y = 0`) would qualify.
 15. **Piezocrystal**: no holdable → body rotated instead of attaching; component inactive;
     never detachable; the trigger never exists.
 16. **Negative `RandomOffsetFromWall`** (amblygonite −50): same distribution of offsets,
@@ -950,6 +1005,22 @@ inventory and attached (or without a holdable).
     inventory, so tools ignore it.
 18. **Multiplayer client**: cannot advance the timer locally; the progress bar shows the
     last server value.
+19. **Resource whose holdable has `attachas`** (mods only; no vanilla resource sets it).
+    Attaching then does something else on the server and in single player:
+    - It constructs another item of that prefab at the same position. That is a new
+      entity, and a `Wearable` on it adds a synced draw.
+    - The new item gets the spawn network event and is attached.
+    - The original item is queued for removal through the entity spawner.
+
+    Problems with this path:
+    - Clients do nothing on this path, so client and server levels diverge.
+    - During level generation the entity spawner is still the previous round's. Before
+      the first round of a session it does not exist, so the original fails.
+    - A holdable with `attachas` also turns off "attached by default", so the map-loaded
+      re-attach (§8.3) does not happen.
+
+    Abyssal reports such a resource as a content error and does not try to reproduce
+    this.
 
 ## 16. What Abyssal must reproduce exactly vs. may change
 
@@ -985,7 +1056,8 @@ Unit tests (hand-written fixtures only, made-up identifiers):
 - First cluster (§5.5) and neighbour search (§5.6) on hand-made cell graphs, including
   `NearlyEqual` endpoints ~5 px apart at large coordinates, and pass 2.
 - Cluster size (§5.7): ranges, cap by capacity and by `ItemCount`, `max == 1` without draw.
-- Appendix A sort: vectors with ties checked against the runtime (from the probe).
+- Appendix A sort: vectors with ties against a recorded runtime output (regenerate with a
+  tiny .NET 8 program as in §18.1; the expected permutations are our own data).
 - Harvest: timer clamp, threshold events, detach effects, picking refusal, instant pick
   after detaching, no progress without required items or when detached.
 
@@ -1003,7 +1075,7 @@ Parity (`crates/abyssal-parity`, `#[ignore]`, needs the install and Wine):
 - **Isolated stage test**: because `GenerateItems` starts with a reseed (§3), feed the
   dumped inputs into Abyssal's placement and compare outputs and the number of draws
   (a fresh MT seeded with the level seed hash, then the `GenerateItems` equality value
-  after the stage, provided the outpost power-up makes no synced draws — §18). This works
+  after the stage; the outpost power-up makes no synced draws, §3 step 4). This works
   before the full level generator exists.
 - **Full test** (phase 5): Abyssal's own level generator + placement against the same
   dumps.
@@ -1012,27 +1084,68 @@ Parity (`crates/abyssal-parity`, `#[ignore]`, needs the install and Wine):
 
 ## 18. Open questions / UNVERIFIED
 
-- Appendix A is the .NET 8 `List<T>.Sort(Comparison)` algorithm as understood; confirm
-  against the MIT-licensed runtime source or the probe (sort vectors with ties).
-- Whether the outpost power-up between `GenerateItems` and its equality check value, or
-  the map-loaded hooks, draw from the synced stream (affects the oracle, not placement).
-- Whether the shipped 1.15.40.0 build matches commit 0ff1b79 in `Level.cs`
-  (`GenerateItems`, `PlaceResources`), `ItemPrefab.cs`, `LevelResource.cs`,
-  `Holdable.cs` (probe + equality check values).
-- Numeric id order of §2.6 (computed from `xml-reading.md` §4.8, not from the game).
-- Exact contents and order of `GetAllCells` (whether cave and abyss island cells are in
-  the grid) and the "cells near a position" lookup — owned by `level-generation.md`.
-- Whether outpost levels have abyss edges (abyss clusters with default 10–40).
-- Whether a resource can end up attached to a destructible cell (§8.2).
-- In-game observation: a cut mineral stays in place without physics until picked (§9.3);
-  resources reappear on revisiting a level (§13).
-- Client crash risk when a deattach event arrives before the item's first update (§12).
-- Visual rotation sign (§6.2 step 5): check one attached mineral's sprite orientation
-  against its wall in a screenshot.
+### 18.1 Resolved without running the game
+
+- **Appendix A sort**: checked against the real runtime.
+  - A throwaway .NET 8 console program (runtime 8.0.34; the game ships 8.0.0) sorted
+    4009 float vectors with heavy ties (sizes 0–3000) using `List<T>.Sort` with a
+    comparison, keeping the original index of every element.
+  - An independent implementation of Appendix A produced the same permutation in all
+    4009 cases. The heapsort fallback was reached 16 times.
+  - Residual risk: a servicing release changing the sort. None is known.
+- **Numeric ids (§2.6)**: the shipped `BarotraumaCore.dll` hash function, called through
+  reflection on the 39 lowercase identifiers, gives exactly the ids computed from
+  `xml-reading.md` §4.8.
+- **Shipped build vs commit 0ff1b79**: the call sequence in the IL was listed from the
+  shipped `Barotrauma.dll` and `DedicatedServer.dll` for these methods:
+  - `Level.GenerateItems` (2684 bytes in both builds) and its local functions (path walk,
+    first cluster, additional cluster);
+  - `Level.PlaceResources`, `Level.GetAllValidClusterLocations`;
+  - `LevelResource` (deattach timer setter on client and server, update, item loaded,
+    event read and write);
+  - `Holdable.AttachToWall`, `Holdable.GetAttachTargetCell`.
+
+  It matches the reference in call order, `Rand` calls and float constants (0.4, 0,
+  ±0.5, 0.7, 3.0, 0.1, 0.01, 1e-4). Only the call sequence was compared, not full bodies.
+  Ledger: `source = "decompiled"`, reason "confirm shipped build equals the public
+  source".
+- **Outpost power-up**: makes no synced draws in vanilla (§3 step 4).
+- **Map-loaded hooks**: they run after the `GenerateItems` equality check value, so they
+  cannot change it; they affect only `Finish`.
+- **`GetAllCells` contents**: every cell of the level's cell list at the time the grid is
+  filled.
+  - That is the main Voronoi cells (caves are carved from them) plus the abyss island
+    cells, minus island cells of type Path. Each cell is bucketed by
+    `floor(site / 2000)`, clamped to the grid, in list order.
+  - Cells later turned into Removed by the connecting paths to caves and ruins are taken
+    out of the grid.
+  - Extra walls (destructible chunks, ice spires, sea floor) are **not** in the grid.
+  - Iteration: x outer, y inner (§3).
+  - The "cells near a position" lookup is in §8.2.
+- **Abyss edges in outpost levels**: none in vanilla (§15 item 14).
+- **Destructible attach cell**: possible only in unusual geometry (§8.2). The probe
+  reports it if it happens.
+- **Detaching keeps the item in place**: confirmed in the reference (§9.3); picking or
+  dropping are the only ways the body comes back.
+- **Revisits**: the campaign's level data stores no item state (§13).
+
+### 18.2 Still open (need the game or the probe)
+
+- In-game confirmation:
+  - a cut mineral visibly stays on its wall until picked (§9.3);
+  - resources are back after leaving and re-entering a level (§13);
+  - the sprite rotation sign (§6.2 step 5): compare one attached mineral's orientation
+    with its wall in a screenshot.
+- Mid-round join: can a backlog deattach event be read before the client's first item
+  update (§12)? Test: cut a mineral, then join a second client and watch for "failed to
+  read event".
+- Vanilla outpost items creating a `Wearable` item during the power-up: none found
+  (§3 step 4). The probe's `GenerateItems` equality value confirms it per outpost.
 
 ## Appendix A. The runtime's unstable list sort
 
-`List<T>.Sort` with a comparison (used in §5.5 and §10) is the .NET 8 introspective sort.
+`List<T>.Sort` with a comparison (used in §5.5 and §10) is the .NET 8 introspective sort. The
+description below was checked against the real runtime (§18.1).
 Comparison: `a.CompareTo(b)` on floats (−1/0/+1; no NaN here). On the array `k[0..n)`:
 
 1. `n ≤ 1`: nothing. Otherwise run *intro*(whole range, depth limit
@@ -1138,3 +1251,10 @@ the position `B`.
 - `C/Sprite/DecorativeSprite.cs` — unsynced random factors (§7.2, §11).
 - `L/Utils/MathUtils.cs`, `L/Extensions/VectorExtensions.cs` — `InverseLerp`, `NearlyEqual`, rect/line intersection, `WrapAnglePi` semantics (§1, §4).
 - `X/Vector2.cs`, `X/MathHelper.cs`, `X/Rectangle.cs` (MIT) — arithmetic semantics only (§1).
+- `S/Map/Outposts/OutpostGenerator.cs` — `PowerUpOutpost` studied only for synced draws (§3 step 4); outpost spec todo.
+- `S/Map/MapEntity.cs` — `MapLoaded` timing and `UpdateAll` item update order (§3, §12).
+- `S/GameSession/GameSession.cs` — entity spawner creation after level generation (§15 item 19).
+- `C/Networking/ClientEntityEventManager.cs` — a failing event read throws (§12); network spec todo.
+- `S/Map/Levels/LevelData.cs` — no item state kept (§13).
+- `L/Utils/ToolBoxCore.cs` — numeric id hash; matches the shipped `BarotraumaCore.dll` for all vanilla resource ids (§2.6, §18.1).
+- Shipped `Barotrauma.dll` / `DedicatedServer.dll` 1.15.40.0 — IL call sequences of `Level.GenerateItems`, `PlaceResources`, `GetAllValidClusterLocations`, `LevelResource`, `Holdable.AttachToWall`/`GetAttachTargetCell` compared with the reference: they match (`source = "decompiled"`, reason: confirm the shipped build equals the public source; nothing new learned from it, §18.1).

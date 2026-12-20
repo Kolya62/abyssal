@@ -340,7 +340,9 @@ impl PowerNet {
         seen
     }
 
-    fn passes_signals(&self, item: usize) -> bool {
+    /// The item can forward signals through junction-box chains: condition
+    /// above 0 and an active junction-box-like component (§7.5).
+    pub(crate) fn passes_signals(&self, item: usize) -> bool {
         let Some(it) = self.items.get(item) else {
             return false;
         };

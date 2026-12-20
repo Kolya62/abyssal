@@ -141,6 +141,13 @@ rects), followed recursively, each added once, in depth-first order; **hidden** 
 itself can appear in the set (a link back to it); the pump skips it explicitly (§3.3).
 Install data: 156 of the 420 hulls in `Content/Submarines` carry `linked`.
 
+Links are used **as stored**: loading a submarine fills each entity's link list from its
+own `linked` attribute only, so a link written on one hull alone is one-directional
+(the walk from the other hull does not see it). Only links that had to be resolved
+through an id remap of a linked (docked) submarine are made mutual, and only toward
+linkable entities. The editor normally writes the link on both hulls, so saved rooms
+are usually symmetric anyway.
+
 ### 2.3 Connected hulls (generator vent shares)
 
 `connected(H, budget = 3, skip closed)`: the hulls reached from H through **gaps**.
@@ -205,7 +212,11 @@ its active sounds **[client]** — timers stop, and the current flow keeps its l
 **Initial on/off.** Property defaults are applied first, then the element's attributes in
 element order (`SerializableProperty`). `IsOn` (default true) and the powered `IsActive`
 (default false) write the same field, so a prefab with neither attribute starts in the
-state of whichever default is applied **last** (reflection order; UNVERIFIED, §14). Vanilla
+state of whichever default is applied **last**. Defaults are applied in the order the
+runtime lists the component's public properties: those declared on the most derived
+type (the pump's `IsOn`) come before inherited ones (the powered `IsActive` override),
+and the property table keeps that order. So such a pump starts **off** (derived from
+runtime behaviour that is consistent but not a documented contract; §15). Vanilla
 prefabs set `IsOn` explicitly except `alienpump` and the legacy pumps; saved instances
 carry both `IsOn` and `IsActive` (same value; the later attribute wins).
 
@@ -304,8 +315,12 @@ leading or trailing sign, parentheses for negative, decimal point `.`, group sep
 symbols `NaN`, `Infinity`, `-Infinity` (case-insensitive in current .NET). Values out of
 range saturate to ±infinity (then clamp to ±100). The exact accepted set belongs to the
 signal spec; UNVERIFIED in detail (§14). Consequences here: "NaN" on `set_speed` makes
-the flow NaN (water setter ignores the NaN amount, power draw becomes NaN —
-`power.md` §4.6), "NaN" on `set_targetlevel` sets a NaN target, which the setter then
+the flow NaN: the water setter ignores the NaN amount, and the draw rule (§3.6) stores a
+NaN current consumption; NaN is not ≥ 0, so the classification pass (`power.md` §4.3)
+registers the pump's power-in as a source of its grid (output 0) instead of adding a
+load, and leaves the stored NaN in place. Without other loads the grid then reads
+voltage 1000 (`power.md` §4.6; the pump's own factor still caps at 2). "NaN" on
+`set_targetlevel` sets a NaN target, which the setter then
 ignores every tick (flow stays where it was).
 
 ### 3.6 Power draw
@@ -313,8 +328,23 @@ ignores every tick (flow stays where it was).
 Replaces the default rule of `power.md` §5.1. For the pump's power-in connection: 0 if
 inactive or disabled; otherwise `power consumption × |flow %| / 100`, then × the repair
 adjustment `lerp(1.5, 1, condition / max condition)` while the item is below its repair
-threshold (`power.md` §11; vanilla threshold 80 % for `pump`, `smallpump`). The result
-is stored as the current power consumption. For any other connection: 0. Tinkering makes
+threshold (`power.md` §11; vanilla threshold 80 % for `pump`, `smallpump`). The rule
+itself stores the result as the current power consumption before returning it (so the
+store happens whatever the classification does next: a NaN stays, §3.5; tinkering
+overwrites it with 0 afterwards). For any other connection, or while inactive or
+disabled: 0, and nothing is stored by the rule.
+
+**Repair threshold** (shared by §3.6 and §5.4): the item's **first** `Repairable`
+component decides. Its `RepairThreshold` defaults to **80** when the prefab element lacks
+the attribute; a legacy `showrepairuithreshold` attribute (or, failing that,
+`airepairthreshold`) on the prefab element overrides it; a saved instance's
+`RepairThreshold` overrides both. "Below" is strict: condition percentage **relative to
+the default max condition** < threshold, where that percentage is condition ÷
+(max condition ÷ the item's `MaxRepairConditionMultiplier`) × 100 (multiplier default
+1, raised by talents; a repaired-beyond-maximum item can read above 100 %). The lerp
+itself uses condition ÷ max condition. No `Repairable` → no adjustment. Install data: no
+install sub saves `MaxRepairConditionMultiplier` or a legacy threshold attribute; 49
+`Repairable` elements in `Content/Items` omit `RepairThreshold` (default 80). Tinkering makes
 the input load 0 and the voltage 1 (`power.md` §11). A broken pump has no grid
 (`power.md` §4.9), so its draw is not counted and its voltage decays.
 
@@ -343,8 +373,8 @@ the hull is empty or full, or because the voltage is low), while the flow follow
 Saved instances in the 301 install subs override MaxFlow freely: `smallpump` 100 (490
 instances), 200 (39), 150, 250, 300, 500, 50, 0.1, up to 2000; `pump` 600 (39), 300 (18,
 e.g. Humpback), 450 (15), 400, 375, 200; weak points 300/500. `FlowPercentage` is saved on
-477 of 777 pumps: −100 on 442 (bilge and airlock pump assemblies), 100 on 27, 10 on 8.
-Every saved pump carries `IsOn`; 581 also `IsActive`; 251 a `Voltage`. 47 pumps in
+477 of 779 pumps: −100 on 442 (bilge and airlock pump assemblies), 100 on 27, 10 on 8.
+Every saved pump carries `IsOn`; 582 also `IsActive`; 251 a `Voltage`. 47 pumps in
 `Content/Submarines` carry the `ballast` tag (36 `pump`, 11 `smallpump`).
 
 ## 4. Vent
@@ -528,7 +558,7 @@ first if it does not exist.
 
 Replaces `power.md` §5.1 for the generator's power-in: 0 if inactive; otherwise power
 consumption × the repair adjustment (`lerp(1.5, 1, condition / max condition)` below the
-repair threshold, vanilla 80 %). It does **not** depend on the output, the voltage or the
+repair threshold, §3.6; vanilla 80 %). It does **not** depend on the output, the voltage or the
 vents. Other connections: 0.
 
 ### 5.5 Vanilla data
@@ -892,10 +922,10 @@ console; sub editor **test mode**):
 
 - **UNVERIFIED** pumps work below their min voltage (§3.3 step 8): derived from the
   absence of a power check in the update; verify as in §14 (low-voltage parity run).
-- **UNVERIFIED** initial on/off of a pump prefab without `IsOn`/`IsActive` (legacy pumps,
-  `alienpump`): depends on the order in which property defaults are applied (reflection
-  order of `IsOn` vs the inherited `IsActive`); verify by spawning a legacy `pump` in the
-  editor and reading `IsOn`, or with a probe.
+- Initial on/off of a pump prefab without `IsOn`/`IsActive` (legacy pumps, `alienpump`):
+  **off**, derived from the order in which the runtime lists properties (derived type
+  first) and the property table keeps (§3.1). Both are consistent runtime behaviour, not
+  documented guarantees; confirm once by spawning a legacy `pump` in the editor.
 - **UNVERIFIED** exact set of strings accepted by the signal number parse (§3.5): .NET
   invariant "any" style; verify against the .NET runtime documentation for
   `float.TryParse` and with signal tests in game ("1,5", " 10 ", "(5)", "1e2").
@@ -1005,8 +1035,7 @@ warnings, saving.
 
 Assumptions (Abyssal choices where the spec is silent or UNVERIFIED):
 
-1. A pump prefab without `IsOn`/`IsActive` starts **off** (the powered default; §3.1
-   UNVERIFIED).
+1. A pump prefab without `IsOn`/`IsActive` starts **off** (§3.1).
 2. Pumps whose prefab `Pump` element has `IsActiveConditional` children are kept off,
    because conditionals are not evaluated yet. Vanilla weak points are off at full
    condition, so this matches them until items take damage.
@@ -1014,8 +1043,9 @@ Assumptions (Abyssal choices where the spec is silent or UNVERIFIED):
    or static ones), or the centre of its outermost container; the first hull of the
    **same submarine** in hull-list order containing it (edges inclusive). The original's
    entity-grid order only differs for overlapping hulls.
-4. Repair threshold: `RepairThreshold` of the item's first `Repairable` component (saved
-   value over prefab value); none → no adjustment. "Below" = condition % < threshold.
+4. Repair threshold as in §3.6 (first `Repairable`, default 80, legacy prefab
+   attributes, saved value last, strict comparison). `MaxRepairConditionMultiplier` is
+   not modelled yet (taken as 1; no install sub saves another value).
 5. Auto-link: the spec is split at commas, trimmed, empty entries dropped; identifiers
    and tags compare case-insensitively; only the vent's own submarine is searched.
 6. Machine signals need an input of that exact name on the item's connection panel.
@@ -1028,15 +1058,16 @@ Assumptions (Abyssal choices where the spec is silent or UNVERIFIED):
 10. Vent oxygen-flow setter: NaN → 0. Steering `NeutralBallastLevel`: NaN ignored.
 11. Ballast neutralisation: an item belongs to the submarine it was loaded with.
 
-Questions found while implementing:
+Questions found while implementing (answered from the reference, spec updated):
 
-- Q1 (§3.5, `power.md` §4.3): a NaN pump draw is neither ≥ 0 nor < 0. Abyssal's
-  classification treats it as negative (registers the power-in as a source, which then
-  outputs 0) and keeps the previous current consumption, so the "draw becomes NaN" of
-  §3.5 is not observable. Which branch does the original take?
-- Q2 (§3.6, §5.4): the default `RepairThreshold` when a `Repairable` lacks it, and
-  whether "below" is strict and compares the condition percentage (assumption 4).
-- Q3 (§2.2): hull `linked` lists are one-directional as stored (`submarine-format.md`
-  §6.1); the walk uses them as stored. Does the original make hull links mutual?
-- Q4 (§3.7): the spec counts 777 saved pumps; Abyssal finds 779 pump components over the
-  301 install subs (counting method may differ).
+- Q1 (§3.5, `power.md` §4.3): a NaN pump draw takes the "negative" branch (not ≥ 0): the
+  power-in is registered as a source with output 0. The pump's draw rule has already
+  stored NaN as its current consumption, and the classification does not overwrite it
+  (§3.5, §3.6). Abyssal now stores it the same way.
+- Q2 (§3.6, §5.4): default `RepairThreshold` 80; legacy `showrepairuithreshold` /
+  `airepairthreshold` prefab attributes; strict "<" on the condition percentage relative
+  to the default max condition (§3.6).
+- Q3 (§2.2): no; links are used as stored, one-directional unless written on both hulls
+  (only linked-submarine id remapping makes them mutual).
+- Q4 (§3.7): the spec's count was wrong; the install has 779 saved pumps (582 with
+  `IsActive`), as Abyssal found.

@@ -331,7 +331,7 @@ Observed: every vanilla campaign sub has at least one `hidden` item; only
 |---|---|---|
 | `Door` | `IsOpen` (bool) | Open state 1 or 0 at load (no animation). The door's gap gets `Open` = open state (1 if the door is broken, condition ≤ 0). Broken doors disable their body. Window rect, sprite sizes from the prefab. |
 | `LightComponent` | `LightColor` (RGBA; alpha = brightness), `Range`, `IsOn`, `CastShadows`, `DrawBehindSubs`, `Flicker`, `FlickerSpeed`, `PulseFrequency`, `PulseAmount`, `BlinkFrequency`, `PlantLight` | Light source parameters. `Range`, `IsOn`, `LightColor` always use the file values. Old-sub halving: §8.3. |
-| `ItemContainer` | `contained`: slots separated by `,`, items stacked in one slot separated by `;`, each a source id (remapped §4.2; non-numbers skipped). `ExtraStackSize`, `AlwaysContainedItemsSpawned` (only for containers that spawn once). | Items are put into slots after all entities exist (§6.3); a slot index beyond the capacity (legacy) puts the item anywhere it fits. Contained items are separate top-level `Item` elements; their own `rect` is overridden by the container's item positions. |
+| `ItemContainer` | `contained`: slots separated by `,`, items stacked in one slot separated by `;`, each a source id (remapped §4.2; non-numbers skipped). `ExtraStackSize`, `AlwaysContainedItemsSpawned` (only for containers that spawn once). | Items are put into slots after all entities exist (§6.3); a slot index beyond the capacity (legacy) is not filled: those items stay loose (`item-containers.md` §10.2). Contained items are separate top-level `Item` elements; their own `rect` is overridden by the container's item positions. |
 | `ConnectionPanel` | Child `input`/`output` elements (`name` attribute) each with `link w="<wire source id>" i="<0|1>"` children; `disconnectedwires` (comma list of wire ids). | Saved connections are matched to the prefab's connections **by index** among `input`/`output` elements, not by name. `w` is remapped; `i` = which end of the wire (0 = first) this connection is; missing `i` → the wire picks a free end. A connection keeps at most max(prefab `maxwires` (default 5), number of `link` children) wires. Wiring is initialised after load (§6.2). |
 | `Wire` | `nodes="x1;y1;x2;y2;…"` (floats, sub-local, `;`-separated, odd trailing value ignored, bad numbers → 0), `Width`, `Hidden`/`HiddenInGame`, `NoAutoLock`, `UseSpriteDepth` | Drawn as straight segments between consecutive nodes, coloured with the wire item's colour; a wire with nodes but an unconnected end draws a hanging end. Draw depth depends on the item id (`id mod 100`) — another id dependency. A wire with no nodes and not active is not drawn. |
 | `Holdable` | `Attached` (bool) | Attachable items: attached → fixed to the wall at the rect, no free body; not attached → free physics body at the rect centre. An attachable item whose `Holdable` element is missing (mod made it attachable later) uses the prefab's "attached by default". `Attached` is read even when prefab values are used. |
@@ -651,7 +651,10 @@ A load that throws (duplicate id, missing `name` on a structure, bad cross-link,
 ### 6.3 Containers
 
 Contained items are inserted into their slots (no swapping or combining, condition
-ignored). Default contents may spawn (§4.4). Contained item positions are updated.
+ignored) with the container rules; items the rules refuse, and items listed at a slot
+index beyond the capacity (legacy saves), stay loose where the file put them
+(`item-containers.md` §10.2). Default contents may spawn (§4.4). Contained item
+positions are updated.
 
 ### 6.4 Outposts
 
@@ -883,6 +886,12 @@ Implemented (`crates/abyssal-formats/src/sub_file.rs`, `crates/abyssal-sim/src/i
   override the prefab's. Wiring itself is done by the power net (`power.md` §16).
 - All 301 install subs load; the only reports are the 19 expected structure → item
   conversion warnings.
+- §6.3 container contents go through the container rules at load
+  (`crates/abyssal-sim/src/sim/inventory/load.rs`, `item-containers.md` §10.2); every
+  container's `contained` is read, `Item::containers` keeps all of them and
+  `Item::contained` the first; `Submarine::containers` reports what happened. Install:
+  5065 containers, 2846 contained items, all inserted (no legacy slots, no refusals).
+  Legacy container upgrades (`maxstacksize`, containables) apply by `gameversion`.
 
 Not yet: hidden position H (§5 step 3, physics), cross-sub link resolution (§4.5 step
 3), docking placement of linked subs (placed at their `pos`), vent conversion (§3.3.1),

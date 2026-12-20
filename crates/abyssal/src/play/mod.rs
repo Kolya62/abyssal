@@ -70,6 +70,10 @@ pub struct Content {
     pub sounds: sound::SoundContent,
     /// Structure and item prefabs (`map-entity-prefabs.md`).
     pub prefabs: abyssal_content::prefabs::MapPrefabs,
+    /// Particle prefabs (`particles.md` §2).
+    pub particles: abyssal_content::prefabs::particles::ParticlePrefabs,
+    /// Character prefabs (`character-params.md`).
+    pub characters: abyssal_content::characters::CharacterPrefabs,
 }
 
 /// Every installed package, the applied enabled set and what is known about
@@ -673,6 +677,28 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         prefabs.structures.len(),
         prefabs.items.len()
     );
+    let particles = abyssal_content::prefabs::particles::build_from_reports(
+        &selected,
+        &loaded,
+        packages,
+        &install.root,
+        &resolver,
+    );
+    for (package, error) in &particles.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!("{} particle prefabs", particles.prefabs.len());
+    let characters = abyssal_content::characters::build_from_reports(
+        &selected,
+        &loaded,
+        packages,
+        &install.root,
+        &resolver,
+    );
+    for (package, error) in &characters.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!("{} character prefabs", characters.species.len());
 
     Ok(Content {
         install_root: install.root.clone(),
@@ -690,6 +716,8 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         mods,
         sounds,
         prefabs,
+        particles,
+        characters,
     })
 }
 
@@ -908,11 +936,15 @@ impl App {
             || !self.script.steps.is_empty()
             || self.script.hover.is_some();
         let input = match event {
-            // A scripted test ignores the real mouse.
+            // A scripted test ignores the real mouse, in the menus and in
+            // the submarine view alike: a pointer resting over the window
+            // would otherwise move the scripted cursor, and the wheel the
+            // zoom.
             WindowEvent::CursorMoved { .. }
             | WindowEvent::CursorLeft { .. }
             | WindowEvent::MouseInput { .. }
-                if scripted && self.script.sub.is_none() =>
+            | WindowEvent::MouseWheel { .. }
+                if scripted =>
             {
                 return;
             }
