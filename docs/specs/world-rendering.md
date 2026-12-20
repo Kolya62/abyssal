@@ -37,6 +37,13 @@ multiplication with channels in 0..1.
   `S/Items/Components/DockingPort.cs` (other convex hull owners)
 - `C/Items/Components/LightComponent.cs`, `S/Items/Components/Signal/LightComponent.cs`
   (item lights: colour × brightness, `castshadows`, `drawbehindsubs`)
+- `S/Items/Components/Turret.cs` (child light components, barrel rotation)
+- `C/CameraTransition.cs`, `C/GameSession/GameModes/SinglePlayerCampaign.cs`,
+  `C/GameSession/GameModes/MultiPlayerCampaign.cs`, `S/GameSession/GameSession.cs`
+  (round-start LOS fade-in, LOS enable at round start)
+- `S/Extensions/IEnumerableExtensions.cs`, `S/Utils/Rand.cs` (test-mode biome pick)
+- Install (read only, measured): `Content/Map/Biomes/**/*.xml` (biome colours),
+  `Content/Effects/losshader*.xnb` (shipped LOS shader, same maths as the source)
 - `C/GameSession/GameModes/TestGameMode.cs`, `C/Map/Levels/LevelGenerationParameters.cs`,
   `S/Map/Levels/LevelGenerationParams.cs` (level-less background, ambient, water particles)
 - `C/Map/Levels/Level.cs`, `C/Map/Levels/LevelRenderer.cs` (level background path, depth
@@ -55,7 +62,10 @@ multiplication with channels in 0..1.
   (highlights only)
 - Install (read only, measured): `Content/Lights/pointlight_bright.png`,
   `Content/Lights/penumbra.png`, `Content/Lights/visioncircle.png`,
-  `Content/Lights/pointlight_rays.png`, `Content/Map/walldamage.png`,
+  `Content/Lights/pointlight_rays.png`, `Content/Lights/lightcone.png`,
+  `Content/Lights/alphaOne.png`, `Content/Items/Weapons/coilgun.xml` and
+  `turrethardpoint.xml` (turret beam lights), the Humpback `.sub` (saved turret lights),
+  `Content/Map/walldamage.png`,
   `Content/Effects/waterbump.png`, `Content/Effects/distortnormals.png`,
   `Content/UI/HighlightRaster.png`
 
@@ -103,6 +113,10 @@ Game logic (camera movement, hull water, light brightness timers) runs at a fixe
 last two updates by the accumulator fraction.
 
 ## 2. Camera
+
+Gameplay behaviour in detail (free and follow modes, offset amount, zoom, shake, spin,
+transitions): `camera.md`. This section keeps the transforms and zoom limits; §2.3–§2.5
+are summaries.
 
 ### 2.1 Transforms
 
@@ -165,8 +179,9 @@ Per fixed update:
   open, or 40 % of the height in conversations.
 - Mouse-look offset: cursor offset from screen centre normalised by `(0.4·W, 0.3·H)`,
   clamped to length 1, times `OffsetAmount` (250 for humans; mass-based 250..1500 for
-  non-humanoids; aim offsets of held items; 0 when mouse look is off), eased by 0.05 per
-  update. Gameplay detail.
+  non-humanoids; aim offsets of held items; 0 when mouse look is off); the amount is
+  reset to its base every tick and then moved 5 % toward its target once (not eased
+  over ticks, `camera.md` §4.2).
 - Zoom: `zoomOut = min(|offset|/1000, 1)`; `scaled = lerp(DefaultZoom, MinZoom,
   zoomOut)·g`; then multiplied by `1 + lerp(0.3·(1 − min(g, 1)), 0, k)` where
   `k = sqrt(unscaled offset length)` with mouse look on, else 0.3 (zooms in a bit on
@@ -207,8 +222,11 @@ visibility checks, submarine and particle transforms.
 1. **LOS texture** (§5), if LOS or vision obstruction is active.
 2. **Back structures** → `scene` (cleared transparent): structures whose sprite depth is
    ≥ 0.9 or that have a background sprite, excluding outposts flagged "draw behind
-   subs". Back-to-front, NonPremultiplied. Includes wall background sprites and their
-   drop shadows (§8.2).
+   subs" and structures on hidden layers. Back-to-front, NonPremultiplied. Each such
+   structure draws its background sprite (tinted with its colour) and drop shadow
+   (§8.2) if it has one, and its **main sprite only when its depth is > 0.5**: a wall
+   (depth ≤ 0.5) contributes only its background sprite here, never its front plating.
+   This target is the only scene content that stays visible in LOS-hidden areas (§5.4).
 3. **Damageable walls** → `damageable` (cleared transparent): structures with a physics
    body that are not platforms, depth-sorted (back first), through the damage shader
    (§8.1), linear wrap sampling.
@@ -250,7 +268,8 @@ visibility checks, submarine and particle transforms.
     NonPremultiplied, new random seed per frame.
 17. **Post-process** → backbuffer (§7): positional distortions (gameplay), then one
     full-screen pass selecting blur / chromatic aberration / distortion, or a plain copy.
-18. Speech bubbles, fade-to-black rectangle (`lerp(transparent, black, fade)`), debug LOS.
+18. Speech bubbles (`chat.md` §10.3), fade-to-black rectangle (`lerp(transparent, black,
+    fade)`), debug LOS.
 19. HUD and GUI (separate batch with the GUI sampler state).
 
 ### 3.3 What a resting submarine needs
@@ -294,8 +313,57 @@ allowed in the end zone) and uses:
   wrapped into one texture size. `scroll` advances by `WaterParticleVelocity` (Y
   flipped) × scale × dt and wraps at the texture size.
 
-Abyssal's level-less view should follow this path with a chosen biome (open question
-Q1).
+Abyssal's level-less view follows this path (Q1 decided, ADR 0017): the same uniform
+random pick, or the entry named by `--biome <identifier>`.
+
+Data read from each entry (element children of a `LevelGenerationParameters` file other
+than `<Biomes>`; `<Override>` children replace entries of other packages; identifier =
+`identifier`, else the element name; `biomes` = comma list): `AmbientLightColor`,
+`BackgroundColor`, `BackgroundTextureColor` (defaults above), `WaterParticleColor`
+(default white), `WaterParticleScale` (default 1), `WaterParticleVelocity` (default
+`0,10`: **UNVERIFIED**, chosen because every vanilla entry that writes it, except the
+hydrothermal and end-zone ones, writes `0,10`; check the default in the running game by a
+test-mode screenshot sequence of a Great Sea entry, or in the data-format documentation),
+and the sprites `<Background>`, `<BackgroundTop>`, `<WaterParticles>` (texture paths
+relative to the install, whole texture when no `sourcerect`).
+
+**Biome pick** (`C/GameSession/GameModes/TestGameMode.cs` start, only when no level is
+loaded; the editor's Test button and every other test-mode start take this path): the
+candidates are all loaded level generation entries whose `biomes` list does not contain
+`endzone` (an entry with `biomes="any"` qualifies); they are ordered by their numeric
+identifier hash and one is taken **uniformly at random** with the client's *unsynced*
+RNG (a process-local, time-seeded generator, not the round seed). The pick is not
+reproducible and need not be: Abyssal may use any local RNG with a uniform choice. The
+chosen entry is kept for the round. Then the light manager's ambient is set to the
+entry's `AmbientLightColor` **once** (no depth darkening, no flash, unlike §3.4), and the
+background pass (§3.2 step 5) clears to its `BackgroundColor`, draws its `Background` /
+`BackgroundTop` sprites tinted `BackgroundTextureColor` (only entries that have them)
+and its water particles.
+
+Vanilla entries in 1.15.40.0 (measured; `waterparticlecolor` is `255,255,255` and scale 1
+unless noted; the particle textures are nearly transparent, mean alpha 0.1/255, so they
+hardly change brightness). 34 candidates:
+
+| Entries (count) | `AmbientLightColor` | `BackgroundColor` | `BackgroundTextureColor` | Background sprites |
+|---|---|---|---|---|
+| outpost test entry `outpostlevel` (biomes any) (1) | `4,6,8` | `2,4,5` | `8,16,20` | none |
+| The Great Sea: basic, vertical, open, outpost, 2 PvP (6) | `4,6,8` | `2,4,5` | `8,16,20` | none |
+| The Great Sea: `plateautransition` (1) | `7,8,4` | `3,3,3` | `34,38,10` | none |
+| Cold Caverns: tutorial, basic, advanced, maze, outpost, 2 PvP (7) | `4,6,8` | `0,0,5` | `0,25,40` | background + top |
+| Europan Ridge: basic, advanced, outpost, 2 PvP (5) | `4,16,4` | `0,20,15` | `4,16,4` | none |
+| Europan Ridge: `coldcavernstransition` (1) | `4,6,8` | `0,10,10` | `2,22,22` | background + top |
+| Aphotic Plateau: basic, advanced, garden, outpost, 2 PvP (6) | `10,10,0` | `4,2,1` | `60,60,0` | none |
+| Aphotic Plateau: `ridgetransition` (1) | `7,13,7` | `2,11,8` | `32,38,2` | none |
+| Hydrothermal Wastes: basic, abyss, outpost, 2 PvP (5; particle scale 2, velocity `0,25`) | `32,8,0` | `16,8,0` | `128,64,0` | none |
+| Hydrothermal Wastes: `greatseatransition` (1) | `18,7,4` | `12,7,2` | `64,40,10` | none |
+
+The defaults `27,30,36` / `20,40,50` / `20,40,50` are never used by vanilla content.
+Consequences: the ocean in the original test mode is near black (`0..16` per channel
+before lighting, ×`2·ambient` ≈ 0.03–0.25 where visible, ≈ 0 where LOS-hidden), and the
+LOS-hidden areas (§5.4: background target × ambient) are 4–7 times darker than Abyssal's
+level-less view with the default colours (ADR 0010), i.e. practically black. Odds per start: blue-grey `4,6,8`
+15/34 (44 %), green `4,16,4` 5/34 (15 %), olive/yellow (`10,10,0`, `7,13,7`, `7,8,4`)
+8/34 (24 %), dark red-brown hydrothermal (blue = 0) 6/34 (18 %).
 
 ### 3.6 Sub editor draw path
 
@@ -466,6 +534,65 @@ Consequences for a resting sub (derived): with all lamps off, hull interiors and
 are black except the halo; outside hulls the scene is multiplied by `2·ambient`
 (≈ 0.21..0.28 for the default biome ambient).
 
+**Outside the hulls (exterior of the submarine).** No rule brightens the exterior. Pixel by
+pixel, the light-map value there is built only from the steps above:
+
+| Pixel | Light-map value before the multiply |
+|---|---|
+| open water, background, items and turrets not over a hull or wall | ambient + background lights (+ volumes, light sprites, additive particles, halo) |
+| inside a hull rectangle | hull ambient (`rgb·α`, black by default) + the after-blackout additions |
+| on a wall (any pixel where `damageable` has alpha: exterior shell, inner walls) | **black** + only the after-blackout additions |
+
+"After-blackout additions" are the light sprites of normal lights, the highlight map, the
+limb light map, electrical discharges, normal light volumes (which stop at the wall face
+and reach ~25 units into it through their rim, §4.4), additive non-water particles and the
+halo. Background lights (`drawbehindsubs`), including all turret and searchlight beams,
+come before the hull fill and the blackout, so they never light a hull interior or a wall.
+
+So, for the four common cases:
+1. **Exterior shell** (the outer walls): treated like every other wall. It is black in the
+   light map along its whole thickness, outside face included. It gets only the ~25-unit
+   rim of interior lamps on its inner face, light sprites, and the halo when a character
+   is close. The ambient never reaches it.
+2. **Items outside the hull** (turrets, hardpoints, searchlights, exterior decorations):
+   each pixel follows the table. Over open water the pixel is `2·ambient·colour` plus
+   background beams. Over a wall it is black. Turret sprites have depth 0.01, so they are
+   drawn over the walls in step 11, but the light map is still black where a wall lies
+   under them. Over a hull rectangle the hull ambient applies.
+3. **Turret beams**: vanilla turrets (`coilgun`, `railgun`, the double coilgun, `searchlight`,
+   …) carry a child `LightComponent` with `drawbehindsubs="true"`, `directional="true"`,
+   texture `Content/Lights/lightcone.png` (origin `0,0.5`) and colour `1,0.8,0.8`. They
+   are lit with no power, because their power consumption is 0 (`turrets.md` §13 for
+   rotation). Sub files save their own `Range`/`IsOn`/`LightColor`; the Humpback saves
+   range 2048, colour `255,204,204,255`, on. The cone is 0 at its apex column and ≥ 0.98
+   from 5 % of its length on. Along its axis it stays near 1 to the middle of the texture.
+   Its half-width is about 19° at half length. Inside the beam the light map saturates at
+   1, so the scene there is **2× its unlit colour**, clamped. The turret base sits at the
+   apex and stays dark; the barrel lies along the axis and is lit. The turret hardpoint
+   light uses `alphaOne.png`, which is opaque **black** (16×16), so it adds nothing; it
+   exists for AI sight range only.
+4. **Level present**: the same rules with the level ambient of §3.4 (HLS lightness scaled
+   by the depth factor, plus flash). Background creature lights and level lights are also
+   added. Level walls are lit as described in §3.4.
+
+Worked numbers (test mode, no lamp nearby, unlit colour 128):
+
+| Biome entry (§3.5) | Ambient | Exterior pixel | Wall pixel | In a turret beam |
+|---|---|---|---|---|
+| Cold Caverns / Great Sea / outposts | 4,6,8 | 4,6,8 | 0,0,0 | ≈ 255,211,213 |
+| Europan Ridge | 4,16,4 | 4,16,4 | 0,0,0 | ≈ 255,221,209 |
+| Aphotic Plateau | 10,10,0 | 10,10,0 | 0,0,0 | ≈ 255,215,205 |
+| Hydrothermal Wastes | 32,8,0 | 32,8,0 | 0,0,0 | ≈ 255,213,205 |
+
+These follow from `2·ambient/255·128 = ambient`; in the beam the 8-bit light map holds
+`min(255, ambient + (255,204,204))` and the scene gets `2·that/255·128`, clamped. A sub exterior that is almost black,
+apart from turret beams, lamps seen through windows and the halo, is therefore the
+original's look in every vanilla biome. The original screenshot `original_window_view`
+matches it: outside the lit cones the level reads (1,2,2), the cave lit through the door
+window reads ≈ (20,25,19) on average with a falloff from the window, and a lamp glow
+outside the station's left side reads ≈ (48,47,52). Of the vanilla entries, only the
+Hydrothermal Wastes leave a visible (dark red) tint on the exterior.
+
 ### 4.6 Ambient light sources
 
 | Situation | Ambient |
@@ -509,7 +636,13 @@ LOS is drawn only when all hold: LOS enabled (cheats, camera transitions and dea
 turn it off), mode ≠ None, and a **view target** exists (the controlled character, or the
 item it views through). Without a controlled character (editor, spectator, free camera)
 there is no LOS. Mode comes from the `losmode` setting in single player/editor and from
-the server in multiplayer. `LosAlpha` is 1 except during camera transitions.
+the server in multiplayer. `LosAlpha` is 1 except during camera transitions (§5.5).
+
+At round initialisation (`S/GameSession/GameSession.cs`, level initialisation) LOS is
+enabled unless the game runs in dev mode (or, in multiplayer, the client has no
+character), `LosAlpha` is set to 1, and in single player the mode is read from the
+`losmode` setting. Test mode starts no camera transition, so LOS is fully on from the
+first frame the character is controlled.
 
 ### 5.2 LOS texture
 
@@ -553,6 +686,142 @@ Full-screen pass over `final` (NonPremultiplied, point clamp sampling):
 - `losColour`: mode Opaque → black. Mode Transparent ("Translucent") → the ambient
   colour blended toward red by `r = min(damageOverlayTimer·0.5, 0.5)` (red flash when the
   character is hurt), then its HLS luminance replaced with the ambient's luminance.
+  The result is stored as bytes (truncated). With `r = 0` the round trip returns the
+  ambient unchanged (checked for `27,30,36`, `4,6,8`, `32,8,0`, `10,10,0`).
+
+Exact rules (re-derived 2026-12-20 from `C/Screens/GameScreen.cs`,
+`C/Map/Structure.cs`, `S/Map/Structure.cs`, `S/Map/MapEntity.cs`, `SH/losshader.fx`;
+the shipped `Content/Effects/losshader*.xnb` contain the same maths and parameter set):
+
+1. **Order**: after the light-map multiply (step 13) and the character front overlays
+   (step 14), before grain and post-processing. Nothing drawn earlier shows through a
+   fully hidden pixel; name tags and health bars of characters in hidden areas are
+   covered too. Grain, post-process, speech bubbles and the HUD are drawn over it.
+2. **Blend**: NonPremultiplied, so `result = bg × losColour × a + final × (1 − a)` with
+   `a = obscure × LosAlpha`. In a fully hidden pixel (`a = 1`) the lit scene contributes
+   nothing; only penumbra edges (and the 0.005-UV blur band along shadow borders) mix the
+   two.
+3. **No other term**: no minimum brightness, no extra scaling, no light-map factor.
+   Hidden areas are unlit; lamps, light volumes, the halo and hull ambient light have no
+   effect there. Brightness of a hidden pixel is exactly
+   `backgroundTarget × ambient` (Transparent) or 0 (Opaque).
+4. **What the background target holds** (and therefore what is visible in hidden
+   areas), in drawing order: the level or test-mode background (clear colour, biome
+   background sprites, water particles; with a level also background level objects,
+   background particles, level walls and mid objects, §3.4), back structures of
+   "draw behind subs" outposts, in-water particles behind subs, then step 2's back
+   structures: structures with depth ≥ 0.9 (background walls, panels, labels,
+   decorative pipes), every structure's **background sprite** with its colour tint and
+   50 % black drop shadow, and the main sprite of structures that have a background
+   sprite and depth in 0.5..0.9.
+5. **Not in it** (never visible in hidden areas): wall plating (front sprites of
+   damageable walls), structures with depth < 0.9 and no background sprite, every item
+   (including doors, hatches, lamps, devices, turrets, wires), characters and their
+   items, hull decals, painted hull colours, platforms' front sprites, in-hull water
+   (the water quad samples a different target), lights and their sprites, and particles
+   not behind subs.
+6. Consequence for walls: a hidden wall shows its **background sprite**, which for
+   vanilla walls looks different from the plating: exterior shells use the separate
+   rusty `ExteriorWallsABack.png`; inner walls reuse their plating texture tinted
+   `60,60,60`, so hidden inner walls and floors are almost black. A gap between rooms
+   therefore reads as a dark band in hidden areas.
+
+**Worked example A** (Abyssal, Humpback, level-less view with default colours
+`ambient 27,30,36`, `background 20,40,50`, LOS Transparent, zoom ≈ 0.64, 1920×1080,
+character in the medbay; measured on `abyssal_humpback_los.webp`, which follows this
+section): expected `losColour = (0.106, 0.118, 0.141)`. This is Abyssal's own render,
+kept as a check of the formula: hidden rooms there look "dim grey with walls" **only
+because** the default ambient is 4–7 times brighter than any vanilla biome's; the pass
+order and target contents are right. With a vanilla biome ambient the same frame
+becomes the near-black image of example B.
+
+| Hidden element | Source in the background target | Expected | Measured |
+|---|---|---|---|
+| Ocean around the sub | clear colour `20,40,50` (+ water particles) | `(2, 5, 7)` | `(3, 5, 7)` uniform |
+| Exterior shell (top) | `ExteriorWallsABack.png`, opaque texel mean `84,79,74`, median `70,65,62` | mean ≈ `(9, 9, 10)`, median ≈ `(7, 8, 9)`, highlights up to ≈ `(27, 30, 36)` | mean `(9.4, 9.7, 10.1)`, median `(8, 8, 8)`, 95th pct `(21, 22, 23)`; ratio to texture `(0.111, 0.123, 0.138)` |
+| Floors / inner walls between rooms | plating texture × `60,60,60` (mean ≈ 12) | ≈ `(1, 1, 2)` | `(1, 1, 1)` |
+| Background walls in hidden rooms | depth-0.98 panels, texel 30–110 | ≈ `(3..12)` | room means `(4..8)`, max ≈ 19 |
+| Stripes, labels, deco pipes (depth ≥ 0.9) | their texture × `losColour` | dim, hue kept | red stripe `(9, 4, 6)`, blue stripe `(4, 5, 12)` |
+| Items, characters, lamps, doors in hidden rooms | not in the target | absent | absent |
+
+Ratio checks: hidden ÷ texture equals `losColour` within webp noise, and there is no
+offset (a black texel stays black), so the rule above is the whole story.
+
+**Worked example B** (original, campaign outpost with a level; the user's
+`original_outpost_los.webp`): the level ambient is a biome ambient after depth darkening
+(§3.4), a few units per channel, so hidden rooms above the corridor measure
+mean `(1, 1, 1)`, 99th percentile `(2, 2, 2)`: background walls are only just
+distinguishable, as predicted. No item, machine or character of a hidden room is drawn
+at any brightness; what a player calls "seeing the next room" is always LOS-visible
+area.
+
+**Worked example C** (original, outpost, `original_shadows.webp`): the character stands
+in the upper corridor.
+- The lower-left room (machines, cabinet, stairs; mean `(13, 16, 20)`) shows items, so
+  it is **visible**, not hidden: sight reaches it through the stair opening, because
+  platforms and stairs cast no LOS shadow and no wall lies between. It is dim only
+  because it is poorly lit (`2·lightMap·scene`, §4.5); the overlay plays no part.
+- The red area below the ladder shaft is a visibility wedge through the open hatch:
+  items lit by a red lamp are drawn inside the wedge, and its sides fade over the
+  penumbra wedges (§5.2 step 4) plus the 4-tap blur.
+- The area to the right of the wedge (mean `(3, 1, 1)`, dark red) is hidden: background
+  target × level ambient, nothing else.
+- Soft LOS borders: the penumbra ramps the LOS texture over an angle equivalent to a
+  ~20-unit eye; the overlay then averages four point-sampled taps ±0.005 UV
+  (±9.6 px horizontally, ±5.4 px vertically at 1920×1080), so a hard LOS edge becomes
+  a band about 19 × 11 px wide made of 0, 25, 50, 75, 100 % steps (UNVERIFIED on
+  screen: needs a zoomed crop of a hard edge).
+
+**Worked example D** (original, `original_window_view.webp`): the character stands in
+a vertical shaft next to doors with windows. Two visibility cones leave through the
+door windows (the window rectangle is cut out of the door's LOS segment, `doors.md`
+§11, §4.7 here). Inside a cone the level outside is fully drawn and lit: level
+background, level walls (with a level these are part of the background target, already
+tinted by the ambient when lighting is on, `C/Map/Levels/LevelRenderer.cs`), then
+`2·lightMap` from lights and ambient. Outside the cones the level shows only as
+background target × ambient, i.e. black (`(1, 1, 1)` measured below the shaft).
+
+**Expected original test mode** (UNVERIFIED, no screenshot yet): with a random vanilla
+biome (§3.5), e.g. The Great Sea (`ambient 4,6,8`, `background 2,4,5`), the Humpback
+of example A would show the hidden ocean as `(0, 0, 0)`, the exterior shell at mean
+≈ `(1, 2, 2)` with highlights ≤ `(4, 6, 8)`, inner walls `0`; Hydrothermal Wastes would
+tint everything dark red with blue = 0. Verify by testing Humpback in the original's
+editor test mode a few times (the biome is random) and measuring the same regions.
+
+### 5.5 LOS fade-in at round start (camera transition)
+
+Source: `C/CameraTransition.cs`, `C/GameSession/GameModes/SinglePlayerCampaign.cs`,
+`C/GameSession/GameModes/MultiPlayerCampaign.cs`, `C/Characters/Character.cs`.
+
+Why "all rooms are visible while loading": during the round-start camera transition
+the controlled character is taken away (`Character.Controlled = null`), which also
+clears the LOS view target, so §5.1 draws no LOS at all: the whole sub and outpost are
+shown lit, as in the free camera.
+
+Single-player campaign, after the loading screen closes:
+- **First round** (or after a campaign reset): camera centred on the start outpost (or
+  the main sub) with zoom `0.8 / (max(border width, height) / camera width)` (also
+  lowering the minimum zoom to that), waits until the intro slideshow's last text is
+  shown, then a transition with a **1 s wait** and a **5 s pan**.
+- **Later rounds**: a transition with no wait and a 5 s pan from zoom 0.5, toward the
+  controlled character (or the main sub when there is none; then LOS is not faded in).
+- Both: end zoom 1.0, no fade to black, Escape interrupts, the character keeps its
+  inputs cleared and its AI off during the transition.
+
+Transition timeline (`t` counts from `−wait` to the pan duration `P`; `p = max(t,0)/P`):
+- camera position `smoothstep(start, end, p)`, zoom `smoothstep(startZoom, endZoom, p)`
+  (the end position follows the character as it moves);
+- while `p > 0.8` (the last 20 % of the pan, 1 s for `P = 5`): LOS is enabled, the view
+  target becomes the character, and **`LosAlpha = (p − 0.8) · 5`**, a linear ramp from 0
+  to 1, written each frame; the overlay alpha is `obscure × LosAlpha` (§5.4), so hidden
+  areas fade from fully shown to fully covered;
+- after the pan: an end wait of 0.1 s holding the end position and zoom, then LOS on,
+  `LosAlpha = 1`, control returned to the character.
+- Dev mode skips the LOS parts (LOS stays off).
+
+Multiplayer campaign uses the same transitions; for the first round the client also
+sets `LosAlpha = 0` before starting it. Test mode, sub editor test and plain single-player missions start no
+transition: LOS is on with `LosAlpha = 1` from the first controlled frame (§5.1).
 
 ## 6. Water
 
@@ -744,7 +1013,7 @@ or disables their limb lights.
 
 | Work | Original | Caching / budget | Abyssal plan |
 |---|---|---|---|
-| Light volumes (visibility polygons) | CPU ray casts on a background thread (polled every 10 ms) plus CPU mesh building | Recalculated only when needed; at most **5** recalculations started per frame, stalest lights first; results arrive ≥ 1 frame later | GPU compute (visibility from hull edges) every frame, or keep the dirty rules for parity (Q2) |
+| Light volumes (visibility polygons) | CPU ray casts on a background thread (polled every 10 ms) plus CPU mesh building | Recalculated only when needed; at most **5** recalculations started per frame, stalest lights first; results arrive ≥ 1 frame later | CPU polygons as in the original, cached per light and rebuilt when a door reaching the light moves; per-frame lights every frame; no budget or delay (ADR 0016, Q2); meshes rasterised on the GPU |
 | Recalc triggers | light moved ≥ 10 units (smaller moves translate the old mesh), rotated ≥ 0.02 rad, range changed ≥ 10, target size changed, a hull in range changed after the last calculation (only hulls that were visible to the light, or became visible), another sub moved > 5 units relative to the light's sub, hull lists of subs refreshed; flashlights always | per light | same rules decide when cached GPU data is stale |
 | LOS shadows | CPU per frame: 2 quads + 2 penumbra wedges per hull in range | none | GPU: extrude segments in a vertex/compute shader |
 | LOS merge offsets | CPU on hull add/move/remove | cached on the hull | precompute on load and on change |
@@ -784,6 +1053,13 @@ changes the image; reproduce).
    build).
 8. Wheel delta per notch (assumed 120, as MonoGame reports on Windows). Verify on the
    SDL backend by logging one notch.
+9. Hidden-area brightness in the original's test mode (§5.4, "Expected original test
+   mode"). Verify with a Humpback LOS screenshot from the original's editor test mode
+   and the region ratios of §5.4 worked example A.
+10. Exterior lighting in test mode (§4.5 "Outside the hulls"): the exterior shell black,
+    turrets ≈ `2·ambient·colour` off-beam, ≈ 2× inside their beam. Verify with an original
+    editor test-mode screenshot of the Humpback (a known biome, read from the background
+    colour) by sampling a turret base, its barrel and the outer shell face.
 
 ## 13. Test plan
 
@@ -808,6 +1084,13 @@ Install-dependent checks are `#[ignore]` and read `ABYSSAL_GAME_DIR`.
   merge rule; zoom 0.6 threshold.
 - **Damage shader**: cutoff → discard/alpha/colour values for chosen stencil alphas;
   undamaged wall identical to the plain sprite.
+- **LOS content** (§5.4): fixture sub with one wall that has a background sprite
+  (tinted), one depth-0.95 structure, one depth-0.6 structure with a background sprite,
+  one depth-0.6 structure without, one item and one character, all behind a LOS wall:
+  the hidden pixels equal `backgroundTarget × losColour` and contain exactly the
+  background sprite (plus drop shadow), the depth-0.95 sprite and the depth-0.6 sprite
+  with a background sprite; the wall plating, the plain depth-0.6 structure, the item and
+  the character are absent; lamps lighting the area change nothing.
 - **Screenshot parity** (manual first, then automated): original in test mode (fixed biome
   once Q1 is decided) vs. Abyssal at 1920×1080, zoom 1: (a) sub with lights on, empty
   hulls; (b) lights off; (c) half-flooded hull at zoom 1 and 0.5; (d) LOS Transparent and
@@ -818,6 +1101,9 @@ Install-dependent checks are `#[ignore]` and read `ABYSSAL_GAME_DIR`.
 
 - **Q1**: The original picks a random biome for the level-less test view. Should Abyssal
   use a fixed biome by default (which one), a user choice, or random like the original?
+  **Decided 2026-12-20 (ADR 0017, replacing ADR 0010's "default colours")**: random like
+  the original, uniform over the candidates of §3.5, with a `--biome <identifier>`
+  override for reproducible screenshots.
 - **Q2**: Light volumes: recompute everything on the GPU every frame (smoother, may
   differ slightly from the original's lagging updates) or reproduce the 5-per-frame
   budget and asynchronous delay for exact parity?
@@ -830,27 +1116,40 @@ Install-dependent checks are `#[ignore]` and read `ABYSSAL_GAME_DIR`.
 Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.wgsl`,
 `light.wgsl`, `water.wgsl`, `los.wgsl`; `abyssal play --sub <name>`):
 
-- §2 camera transform, zoom scale and limits, free camera (keys from the bindings,
-  Shift/Ctrl speed, wheel zoom about the cursor, middle-mouse pan).
+- §2 camera transform, zoom scale and limits; the gameplay camera (free and follow
+  modes, computed zoom, offset, shake) as in `camera.md` (status there). Middle-mouse pan
+  of the free camera only with `play --dev` (the game screen has none).
 - §3.2 passes 1–13 and 15–17 for a level-less view: back structures, walls, light
   map, background, main scene, water copy, water and air, walls, front entities, light
   multiply, LOS overlay, grain, post-process (blur, chromatic aberration, distortion;
   status in §7).
 - §4: ambient clear, background lights, hull ambient fill, walls blacked out, light
-  sprites, light volumes; shadows on the GPU with cached masks (ADR 0010).
-  Each shadow-casting edge is drawn over its light's whole mask tile and the fragment
-  tests the shadow wedge exactly (behind the edge, between the rays through its ends).
-  An extruded quad left holes when a light sat nearly level with a long edge (light
-  leaked through floors and ceilings and drew a straight band in the room next to it).
+  sprites, light volumes (ADR 0016, `world/light_volume.rs`, `light.wgsl`
+  `vs_volume`): the §4.4 visibility polygon and its fan + mitred 25-unit rim are built
+  on the CPU and drawn additively into the light map at light-map resolution, so
+  shadow edges are smooth at any zoom and every boundary fades over the rim (the
+  earlier per-light shadow-mask atlas, which showed stair steps when zoomed, is gone).
+  Readings of §4.4 the code makes (to confirm against the reference): an edge is
+  split at a crossing unless the crossing is within 2.2 units of that edge's own end
+  (the other edge may still split); in the "different edges" case the far hit is the
+  farther of the two ray hits and the point is added when the nearer hit is at least
+  0.8 × the point's squared distance; "neither ray near the point, different edges"
+  adds both hits; merging keeps the point with the smaller x. The light square is
+  `range` (no override textures, so no origin offset or rotation; directional lights
+  not done). Lights inside a hull see none of its edges (none face the light).
+  Regression test: a light 0.01–100 units above a long split floor lights nothing
+  below it (the extruded-quad shadows of an earlier version leaked there).
   Structure shadows use the physics body rectangle (`bodywidth`/`bodyheight`/
   `bodyoffset`/`bodyrotation`, the same rectangle as `physics.md` §3.11); structures
   without a body keep their sprite rectangle (UNVERIFIED). Doors cast shadows from
   their closed part (top part for doors, left part for hatches, none when fully open;
   the window, scaled from the leaf sprite pixels and moving with the leaf, is cut out
-  of both the shadow and the LOS segment, `doors.md` §11); a door that moved more than 5 units or reached 0/1 redraws
-  only the mask tiles of the lights it reaches and re-uploads the LOS segments: every
-  door has a LOS segment (merged at build as if closed) cut to its closed part, none
-  when fully open. Merged ends are not recomputed while doors move (the original does).
+  of both the shadow and the LOS segment, `doors.md` §11); a door that moved more than
+  5 units or reached 0/1 rebuilds the volumes of the lights it reaches and re-uploads
+  the LOS segments: every door has a LOS segment (merged at build as if closed) cut to
+  its closed part, none when fully open. Merged ends are not recomputed while doors
+  move (the original does). Per-frame lights (`WorldFrame::dynamic_lights`, fires)
+  get their volumes rebuilt every frame.
 - §4.2 brightness animation (blink, pulse, flicker with Perlin noise at (u, u/2),
   UNVERIFIED noise); light sprites follow their light's brightness.
 - §4.7 LOS segment merging (intersection or nearest point within the stretch limits;
@@ -859,7 +1158,8 @@ Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.w
   is the controlled character's head (interpolated draw position; the head-through-a-
   wall fallback to the collider of §5.2 step 2 is not done), else the debug point
   (key V). Translucent mode flashes red with the damage overlay timer (§5.4). Vision
-  obstruction (`visioncircle.png`) is not done.
+  obstruction (`visioncircle.png`) is not done. Hidden-area content and brightness
+  match §5.4 worked example A (measured 2026-12-20, ratios within webp noise).
 - §6.3–6.4: full-view water quad, indoor water body and surface band (zoom > 0.6), air.
 - §8.1 damage shader: walls of the damage pass carry a wall tag; the fragment finds its
   section along the wall's unrotated axis (sections from `wall-damage.md` §3) and applies
@@ -876,15 +1176,90 @@ air and the strongly distorted surface band every tick, a visible flicker while 
 out. The original most likely shows the same flicker (same per-pixel rule, UNVERIFIED);
 screenshot parity may differ in that one row.
 
-Decisions (ADR 0010): default biome colours instead of a random biome (Q1); light
-masks always current, no recalculation budget (Q2); Windows behaviour where builds
+Decisions (ADR 0010, ADR 0017): random vanilla biome with a `--biome` override (Q1, ADR
+0017; it replaced the earlier default colours); light
+volumes always current, no recalculation budget (Q2, ADR 0016); Windows behaviour where builds
 differ (Q3); editor lighting off by default when the editor exists (Q4).
 
-Not yet: biome background sprites and water particles (§3.5), merge propagation when
-hulls move (§4.7, static scenes only), halo, positional
+Implementation impact of the 2026-12-20 LOS review (§3.5, §5.4, §5.5):
+1. LOS pass order, blend, colour and background-target contents are correct; hidden
+   rooms showing walls and panels is the expected result of the default ambient, not a
+   pass bug. No change to `los.wgsl` or the step 2/5 targets.
+2. Level-less view colours: take ambient, clear colour, background texture colour, the
+   `Background`/`BackgroundTop` sprites and water particles (texture, colour, scale,
+   velocity) from a vanilla level generation entry picked as in §3.5 instead of the
+   built-in defaults (ADR 0017: uniform random pick, `--biome <identifier>` override,
+   chosen identifier logged, unknown identifier → i18n error listing valid ones). This
+   darkens the ocean, the ambient-lit areas and the LOS-hidden areas together.
+3. Round-start camera transition with the `LosAlpha` ramp (§5.5) when campaigns exist;
+   test mode needs none.
+4. Optional parity check: the 4-tap blur band (§5.4, example C) and a test-mode
+   screenshot of the original (§12 item 9).
+
+Implementation impact of the 2026-12-20 exterior-lighting review (§4.5 "Outside the
+hulls"):
+1. A nearly black sub exterior (shell, turret bases, hardpoints) is the original's result
+   for every vanilla biome. The rules are: ambient clear, hull fill, wall blackout before
+   normal lights, and background lights before both. The light map pass in
+   `renderer.rs` (step 4) already follows them, so no change is needed there, nor to the
+   ambient, nor to ADR 0017.
+2. **Change: turret child lights must use the sub's saved values.** `view/turrets.rs`
+   builds each beam from the prefab's `TurretDef::lights` (`is_on`, `range`, `color`,
+   `cast_shadows`, `draw_behind_subs`). The item's saved `LightComponent` element is
+   ignored. `abyssal-sim/src/submarine.rs` builds `LightState` from the saved element,
+   but only for top-level `prefab.lights`. Apply the same per-instance reading (saved
+   `range` clamped 0..4096, `lightcolor`, `ison`, `castshadows`, `drawbehindsubs`, the
+   prefab-upgrade colour rule) to turret child lights. For example, the Humpback saves
+   range 2048, but Abyssal now draws the prefab's 2500, and a beam switched off in a
+   save stays lit. Test: a fixture sub whose turret light is saved with `IsOn="False"`
+   and `Range="1000"` gives no beam, and with `IsOn="True"` a beam of range 1000.
+3. Halo (§4.5 step 4), already listed under "not yet". It is the only light that reaches
+   the exterior shell near a controlled character. It is drawn after the blackout and
+   casts no shadows. At ambient 4,6,8 it adds up to ≈ 0.076 (≈ 19/255) at the
+   character, so a wall there shows ≈ 15 % of its unlit colour.
+4. Gap glow (§8.3) at open breaches, not done. It is the only ambient-coloured light that
+   reaches into a hull.
+5. Optional check: sample a test-mode screenshot (§12 item 10).
+
+- §3.5 level-less biome (ADR 0017, 2026-12-20; `crates/abyssal-content/src/levels.rs`,
+  `crates/abyssal/src/view/biome.rs`): uniform random pick over the non-end-zone entries
+  ordered by identifier hash (process-local RNG), `play --biome <identifier>` (any entry,
+  letter case ignored; unknown → error `view-biome-unknown` listing the identifiers), the
+  chosen identifier logged at `info`; ambient and clear colour from the entry, default
+  colours only when no entry is loaded. Background sprites: `b = (camX, −camY) × 0.05`,
+  the top sprite over the first `−b.y` rows (source from `b`, wrapping), then the
+  background sprite from texel row `max(b.y, 0)` down to its bottom edge (one texture
+  height at most; nothing once `b.y` passes its height; reading of "at most one texture
+  height", to confirm), tinted `BackgroundTextureColor`. Water particles: four layers as
+  above, the tile period is the texture size × `s` × `WaterParticleScale`, the scroll
+  advances by the velocity × `WaterParticleScale` per second and wraps at the texture
+  size. Both are drawn first in the background pass (`ParticleLists::backdrop`).
+  Positions follow the real world (sub drift added back), quads are placed in the drawn
+  frame.
+
+- §4.5 highlight map (2026-12-20, `item-sprites.md` §17): a screen-sized target cleared
+  to opaque black, the focused item's silhouettes, blurred black copy and scanlines
+  (`highlight.wgsl`, drawn by the character pass with frame textures), added to the light
+  map after the light sprites and before the character silhouettes. Items drawn per frame
+  (`item-sprites.md` status) interleave with the front list by depth
+  (`SceneLists::front_depths`) and join the characters' sorted batch below water.
+
+Not yet: merge propagation when
+hulls move (§4.7, static scenes only), halo, gap glow (§8.3), positional
 distortions, `lightmapscale` and `visiblelightlimit`, culling (the whole scene is
 drawn every frame), screenshot parity with the original.
 
 Measured (RTX 3050 Laptop, 1920×1080, everything on, vsync off): Humpback (2,050
 sprites, 39 lights) ≈ 550 frames/s, Typhon (3,075 sprites, 66 lights) ≈ 440 frames/s;
-the scene is built in 14–20 ms.
+the scene is built in 14–20 ms. Light volumes (2026-12-20, same machine, 1920×1022 window,
+other builds running): Humpback's 14 volumes are built in 0.4–0.6 ms at upload, a
+moving door rebuilds 3–10 of them in 0.2–0.5 ms; frame rate 490–800 frames/s against
+340–640 with the mask atlas (noisy, not slower).
+
+Lights without shadows (2026-12-20): drawn at their texture origin and rotated (§4.4;
+`WorldLight::origin`, `WorldLight::rotation`, `light.wgsl`); scene lights still use the
+centred, unrotated default, turret searchlights use both (`turrets.md` §13). Per-frame
+background lights ("draw behind subs") are drawn with the scene's background lights, before
+the hulls are filled (§4.5); the other per-frame lights after the scene's. Shadowed volumes
+ignore origin and rotation. The character pass accepts client-made textures
+(`CharacterFrame::generated`, glyph atlas pages of `ItemLabel` text).

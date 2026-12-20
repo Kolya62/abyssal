@@ -102,6 +102,9 @@ impl Inventories {
 
     fn equip(&mut self, f: &dyn Facts, item: EntityId, character: EntityId, disable: bool) {
         self.link_mut(item).picker = Some(character);
+        let order = self.equip_order.entry(character).or_default();
+        order.retain(|&i| i != item);
+        order.push(item);
         self.push(InventoryEvent::Equipped {
             item,
             character,
@@ -449,6 +452,61 @@ impl Inventories {
         out
     }
 
+    /// Items worn as wearables (§6.9 `Wearable` equip rule: for every
+    /// non-`Any` slot combination of one of the item's wearables, the item
+    /// is in a slot of each type in it), in equip order, with the type of
+    /// the first non-`Any` slot holding each (`character-rendering.md`
+    /// §5.6 depth rules for outer clothes and bags).
+    pub fn worn_items(&self, f: &dyn Facts, character: EntityId) -> Vec<(EntityId, u32)> {
+        let Some(inv) = self.character_inventory(character) else {
+            return Vec::new();
+        };
+        let i = self.inv(inv);
+        let types = self.slot_types(inv);
+        let slot_types_of = |item: EntityId| -> u32 {
+            i.slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.contains(&item))
+                .fold(0, |acc, (k, _)| acc | types.get(k).copied().unwrap_or(0))
+        };
+        let Some(order) = self.equip_order.get(&character) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for &item in order {
+            if out.iter().any(|&(o, _)| o == item) {
+                continue;
+            }
+            let held = slot_types_of(item);
+            if held & !slot::ANY == 0 {
+                continue;
+            }
+            let Some(def) = f.def(item) else { continue };
+            let worn = def.pickables.iter().any(|p| {
+                p.kind == PickableKind::Wearable
+                    && p.error.is_none()
+                    && p.combinations
+                        .iter()
+                        .filter(|&&c| c != slot::ANY)
+                        .all(|&c| held & c == c)
+                    && p.combinations.iter().any(|&c| c != slot::ANY)
+            });
+            if !worn {
+                continue;
+            }
+            let first = i
+                .slots
+                .iter()
+                .enumerate()
+                .find(|(k, s)| s.contains(&item) && types.get(*k).is_some_and(|&t| t != slot::ANY))
+                .and_then(|(k, _)| types.get(k).copied())
+                .unwrap_or(0);
+            out.push((item, first));
+        }
+        out
+    }
+
     /// Has equipped (§6.9): the item is the first item of a slot whose type
     /// is in `types` (`None` = any non-`Any` slot).
     pub fn has_equipped(&self, character: EntityId, item: EntityId, types: Option<u32>) -> bool {
@@ -543,5 +601,8 @@ impl Inventories {
                 self.drop_item(f, contained, None, true, false);
             }
         }
+        // The removed item's own inventories are retired: its id may be
+        // reused by a new item, which must get fresh containers.
+        self.retire_owned(item);
     }
 }

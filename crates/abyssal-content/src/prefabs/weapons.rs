@@ -294,7 +294,8 @@ impl ExplosionDef {
     }
 }
 
-/// The holdable part of a component (§2): hold and aim poses, swing noise.
+/// The holdable part of a component (`holdable.md` §2.1): hold and aim
+/// poses, handles, swing noise, equip rotation and wall attaching.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HoldableDef {
     /// Component index.
@@ -315,16 +316,116 @@ pub struct HoldableDef {
     pub swing_speed: f32,
     /// `swingwhenholding`, `swingwhenaiming`, `swingwhenusing`.
     pub swing_when: [bool; 3],
-    /// `handle1` (px from the item centre).
+    /// `handle1` (px from the item centre; right hand).
     pub handle1: [f32; 2],
+    /// `handle2` (px; left hand); `None` = a copy of `handle1` (§2.3).
+    pub handle2: Option<[f32; 2]>,
     /// `aimable` (true).
     pub aimable: bool,
+    /// `controlpose`.
+    pub control_pose: bool,
+    /// `usehandrotationforholdangle`.
+    pub use_hand_rotation_for_hold_angle: bool,
     /// `DisableWhenRangedWeaponEquipped`.
     pub disable_when_ranged_weapon_equipped: bool,
-    /// `EquipRotation` (degrees, 90).
+    /// `equiprotationdegrees` (90).
     pub equip_rotation: f32,
-    /// `EquipRotationDuration` (0.15 s).
+    /// `equiprotationduration` (0.15 s).
     pub equip_rotation_duration: f32,
+    /// `cameraaimoffset`.
+    pub camera_aim_offset: f32,
+    /// `canbeunheld` (true).
+    pub can_be_unheld: bool,
+    /// `canpush` (true).
+    pub can_push: bool,
+    /// `blocksplayers`.
+    pub blocks_players: bool,
+    /// Wall attaching (`holdable.md` §8).
+    pub attach: AttachDef,
+}
+
+/// The wall-attaching attributes of a holdable (`holdable.md` §2.1, §8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttachDef {
+    /// `attachable`.
+    pub attachable: bool,
+    /// `attached` (the prefab's value).
+    pub attached: bool,
+    /// `attachedbydefault` (true; false with `attachasidentifier`).
+    pub attached_by_default: bool,
+    /// `reattachable` (true).
+    pub reattachable: bool,
+    /// `attachestofloor`.
+    pub attaches_to_floor: bool,
+    /// `limitedattachable`.
+    pub limited_attachable: bool,
+    /// `maxattachedpersub` (−1 = none).
+    pub max_per_sub: i32,
+    /// `maxattachedperhull`.
+    pub max_per_hull: i32,
+    /// `maxattachedperoutpostmodule`.
+    pub max_per_outpost_module: i32,
+    /// `maxattachedperoutpost`.
+    pub max_per_outpost: i32,
+    /// `allowattachinsidedoors` (true).
+    pub allow_inside_doors: bool,
+    /// `allowattachinginotherteamssubs` (true).
+    pub allow_in_other_teams_subs: bool,
+    /// `disallowattachingovertags` (lower-case tags or identifiers).
+    pub disallow_over_tags: Vec<String>,
+    /// `disallowattachingoversize` (px).
+    pub disallow_over_size: [f32; 2],
+    /// `allowingamespritedepthediting`.
+    pub depth_editing: bool,
+    /// `allowingameflipping`.
+    pub flipping: bool,
+    /// `minspritedepth` (0.6).
+    pub min_sprite_depth: f32,
+    /// `maxspritedepth` (0.9).
+    pub max_sprite_depth: f32,
+    /// `spritedepthwhendropped` (0.55).
+    pub sprite_depth_when_dropped: f32,
+    /// `msgwhendropped` (as written).
+    pub msg_when_dropped: String,
+    /// `attachasidentifier` (lower-case; empty = none).
+    pub attach_as: String,
+    /// `attachtags` (lower-case).
+    pub attach_tags: Vec<String>,
+}
+
+impl AttachDef {
+    fn parse(el: &Element) -> Self {
+        let attach_as = str_or(el, "attachasidentifier").trim().to_lowercase();
+        let list = |name: &str| -> Vec<String> {
+            identifier_list(str_or(el, name))
+                .map(str::to_lowercase)
+                .collect()
+        };
+        Self {
+            attachable: bool_or(el, "attachable", false),
+            attached: bool_or(el, "attached", false),
+            attached_by_default: bool_or(el, "attachedbydefault", true) && attach_as.is_empty(),
+            reattachable: bool_or(el, "reattachable", true),
+            attaches_to_floor: bool_or(el, "attachestofloor", false),
+            limited_attachable: bool_or(el, "limitedattachable", false),
+            max_per_sub: i32_or(el, "maxattachedpersub", -1),
+            max_per_hull: i32_or(el, "maxattachedperhull", -1),
+            max_per_outpost_module: i32_or(el, "maxattachedperoutpostmodule", -1),
+            max_per_outpost: i32_or(el, "maxattachedperoutpost", -1),
+            allow_inside_doors: bool_or(el, "allowattachinsidedoors", true),
+            allow_in_other_teams_subs: bool_or(el, "allowattachinginotherteamssubs", true),
+            disallow_over_tags: list("disallowattachingovertags"),
+            disallow_over_size: vec2_or(el, "disallowattachingoversize", [0.0; 2]),
+            depth_editing: bool_or(el, "allowingamespritedepthediting", false),
+            flipping: bool_or(el, "allowingameflipping", false),
+            min_sprite_depth: f32_or(el, "minspritedepth", 0.6),
+            max_sprite_depth: f32_or(el, "maxspritedepth", 0.9),
+            sprite_depth_when_dropped: f32_or(el, "spritedepthwhendropped", 0.55),
+            msg_when_dropped: str_or(el, "msgwhendropped").to_owned(),
+            attach_as,
+            attach_tags: list("attachtags"),
+        }
+    }
 }
 
 impl HoldableDef {
@@ -344,15 +445,31 @@ impl HoldableDef {
                 bool_or(el, "swingwhenusing", false),
             ],
             handle1: vec2_or(el, "handle1", [0.0; 2]),
+            handle2: el
+                .attr("handle2")
+                .is_some()
+                .then(|| vec2_or(el, "handle2", [0.0; 2])),
             aimable: bool_or(el, "aimable", true),
+            control_pose: bool_or(el, "controlpose", false),
+            use_hand_rotation_for_hold_angle: bool_or(el, "usehandrotationforholdangle", false),
             disable_when_ranged_weapon_equipped: bool_or(
                 el,
                 "disablewhenrangedweaponequipped",
                 false,
             ),
-            equip_rotation: f32_or(el, "equiprotation", 90.0),
+            equip_rotation: f32_or(el, "equiprotationdegrees", 90.0),
             equip_rotation_duration: f32_or(el, "equiprotationduration", 0.15),
+            camera_aim_offset: f32_or(el, "cameraaimoffset", 0.0),
+            can_be_unheld: bool_or(el, "canbeunheld", true),
+            can_push: bool_or(el, "canpush", true),
+            blocks_players: bool_or(el, "blocksplayers", false),
+            attach: AttachDef::parse(el),
         }
+    }
+
+    /// The left hand's handle (px): `handle2`, else `handle1` (§2.3).
+    pub fn handle2_or_1(&self) -> [f32; 2] {
+        self.handle2.unwrap_or(self.handle1)
     }
 }
 
@@ -599,8 +716,8 @@ impl Default for TurretAmmoDef {
 /// The weapon components of one item prefab.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WeaponDefs {
-    /// Holdable-family components (`Holdable`, `MeleeWeapon`,
-    /// `RangedWeapon`, `Throwable`, `RepairTool`, …) in component order.
+    /// Holdable components (`Holdable`, `MeleeWeapon`, `Throwable`) in
+    /// component order.
     pub holdables: Vec<HoldableDef>,
     /// The first `RangedWeapon`.
     pub ranged: Option<RangedWeaponDef>,
@@ -618,18 +735,10 @@ pub struct WeaponDefs {
     pub errors: Vec<String>,
 }
 
-/// Components that are holdables in the original's class hierarchy.
-const HOLDABLE_FAMILY: &[&str] = &[
-    "holdable",
-    "meleeweapon",
-    "rangedweapon",
-    "throwable",
-    "repairtool",
-    "sprayer",
-    "levelresource",
-    "idcard",
-    "rope",
-];
+/// Components that are holdables (`holdable.md` §2.2). `RangedWeapon`,
+/// `RepairTool`, `Sprayer`, … are not: their items carry a separate
+/// `<Holdable>`.
+const HOLDABLE_FAMILY: &[&str] = &["holdable", "meleeweapon", "throwable"];
 
 impl WeaponDefs {
     /// Reads the weapon components of a parsed item prefab.
@@ -669,7 +778,9 @@ impl WeaponDefs {
                     defs.throwable = Some(ThrowableDef {
                         component: k,
                         throw_force: f32_or(el, "throwforce", 1.0),
-                        character_usable: bool_or(el, "characterusable", false),
+                        // A holdable: character-usable by default
+                        // (`holdable.md` §2.1).
+                        character_usable: bool_or(el, "characterusable", true),
                     });
                 }
                 "projectile" if defs.projectile.is_none() => {
@@ -716,13 +827,16 @@ impl WeaponDefs {
             && self.turret_ammo.is_none()
     }
 
-    /// The holdable whose aim pose is used: the first one with a non-zero
-    /// aim position, else the first one (§2).
+    /// The item's holdable (`holdable.md` §2.2): the first `Holdable`,
+    /// `MeleeWeapon` or `Throwable` in component order; the hold data comes
+    /// only from it.
+    pub fn holdable(&self) -> Option<&HoldableDef> {
+        self.holdables.first()
+    }
+
+    /// The holdable whose aim pose is used: the item's holdable (§2.2).
     pub fn aim_holdable(&self) -> Option<&HoldableDef> {
-        self.holdables
-            .iter()
-            .find(|h| h.aim_pos != [0.0; 2])
-            .or_else(|| self.holdables.first())
+        self.holdable()
     }
 
     /// Every attack of the prefab (projectile, melee weapon).
@@ -893,9 +1007,38 @@ mod tests {
         assert_eq!((r.reload, r.spread, r.unskilled_spread), (0.5, 0.1, 6.0));
         assert_eq!(r.dual_wield_reload_penalty, 1.75);
         assert_eq!(r.projectile_count, 1);
-        assert_eq!(d.holdables.len(), 2);
+        // `holdable.md` §2.2: the `RangedWeapon` is not a holdable.
+        assert_eq!(d.holdables.len(), 1);
         assert_eq!(d.aim_holdable().map(|h| h.aim_pos), Some([70.0, 5.0]));
         assert!(d.errors.is_empty());
+    }
+
+    #[test]
+    fn holdable_family_is_three_components() {
+        // `holdable.md` §16 15c: a `<RangedWeapon>` before the `<Holdable>`
+        // does not provide hold data; items with only non-holdable
+        // components have no holdable.
+        let p = item(
+            r#"<Item identifier="g"><RangedWeapon aimpos="1,1" holdpos="2,2"/>
+              <Holdable aimpos="70,5" handle1="-25,-7"/></Item>"#,
+        );
+        let d = WeaponDefs::parse(&p);
+        let h = d.holdable().expect("holdable");
+        assert_eq!((h.name.as_str(), h.component), ("holdable", 1));
+        assert_eq!(h.aim_pos, [70.0, 5.0]);
+        for c in [
+            "RangedWeapon",
+            "RepairTool",
+            "IdCard",
+            "Rope",
+            "Sprayer",
+            "LevelResource",
+        ] {
+            let p = item(&format!(
+                r#"<Item identifier="x"><{c} aimpos="5,5"/></Item>"#
+            ));
+            assert!(WeaponDefs::parse(&p).holdable().is_none(), "{c}");
+        }
     }
 
     #[test]

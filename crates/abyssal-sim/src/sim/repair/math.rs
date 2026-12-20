@@ -15,6 +15,12 @@ pub const QTE_COOLDOWN: f32 = 0.5;
 /// Condition added per successful press, × degree of success.
 pub const QTE_BOOST: f32 = 3.0;
 
+/// The condition one repair tick adds (or sabotage removes): dt ÷ (F ÷ H),
+/// in this f32 order (`repair.md` §7.4 step 6, §7.10).
+pub fn repair_increment(dt: f32, fix_duration: f32, health: f32) -> f32 {
+    dt / (fix_duration / health)
+}
+
 /// Max condition `M` (§1.1): prefab health (capped) × health multiplier ×
 /// max repair condition multiplier. The campaign multiplier and the quality
 /// factor are 1 until campaigns and `Quality` exist.
@@ -167,13 +173,22 @@ mod tests {
         let mut c = start;
         let mut n = 0;
         loop {
-            c = (c + dt * 100.0 / f).min(100.0);
+            c = (c + repair_increment(dt, f, 100.0)).min(100.0);
             n += 1;
             let full = crate::sim::components::nearly_equal(c, 100.0, 1e-4);
             if full {
                 return n;
             }
         }
+    }
+
+    #[test]
+    fn repair_increment_f32_order() {
+        let dt = (1.0f64 / 60.0) as f32;
+        // F 10.5, H 100: dt ÷ (F ÷ H) = 0.15873018; the other order,
+        // dt × H ÷ F, gives 0.15873016.
+        assert_eq!(repair_increment(dt, 10.5, 100.0), 0.158_730_18);
+        assert_ne!(repair_increment(dt, 10.5, 100.0), dt * 100.0 / 10.5);
     }
 
     #[test]

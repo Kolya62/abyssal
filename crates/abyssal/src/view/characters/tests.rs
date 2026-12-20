@@ -242,13 +242,17 @@ const CHARACTER: &str = r##"<Character humanoid="true" skincolors="(#ffd7c8, 1)"
 </Character>"##;
 
 fn human_art() -> Arc<Art> {
+    human_art_with(CHARACTER)
+}
+
+fn human_art_with(character_xml: &str) -> Arc<Art> {
     let mut errors = Vec::new();
     let ragdoll = RagdollParams::read(
         &Document::parse(&human_ragdoll()).unwrap().root,
         &mut errors,
     );
     assert!(errors.is_empty(), "{errors:?}");
-    let character = Document::parse(CHARACTER).unwrap().root;
+    let character = Document::parse(character_xml).unwrap().root;
     let looks = RagdollAppearance::read(&character, &ragdoll, None);
     let head = HeadLooks::read(&character);
     let extents = vec![20.0; ragdoll.limbs.len()];
@@ -305,6 +309,9 @@ fn snapshot(id: u16, art: &Art, dir: f32, hull: Option<EntityId>) -> CharacterSn
             })
             .collect(),
         health: None,
+        info: None,
+        worn: Vec::new(),
+        held: Vec::new(),
     }
 }
 
@@ -446,6 +453,7 @@ fn frame_passes_silhouettes_and_culling() {
                 view,
                 zoom,
                 hull_ambient: &ambient,
+                items: &[],
             },
         )
     };
@@ -549,6 +557,7 @@ fn deformable_characters_use_the_deferred_batch() {
             },
             zoom: 1.0,
             hull_ambient: &ambient,
+            items: &[],
         },
     );
     assert!(frame.sorted.is_empty());
@@ -580,4 +589,261 @@ fn deformable_characters_use_the_deferred_batch() {
         frame.silhouettes.meshes[0].instance.color,
         [0.0, 0.0, 0.0, 1.0]
     );
+}
+
+// ---------------------------------------------------------------------
+// Worn and held items (§4.4, §5.5 step 4, §5.6, §5.7)
+// ---------------------------------------------------------------------
+
+/// Captain-like job gear (hand-written, shaped like vanilla job items).
+const GEAR: &str = r#"<Items>
+  <Item identifier="cap"><Sprite texture="hats.png" sourcerect="0,0,10,10"/>
+    <Wearable slots="Any,Head">
+      <sprite texture="hats.png" limb="Head" hidewearablesoftype="Hair" inheritlimbdepth="true"
+        inheritscale="true" ignorelimbscale="true" scale="0.7" sourcerect="12,130,89,50"
+        origin="0.5,1.0"/>
+    </Wearable>
+  </Item>
+  <Item identifier="uniform"><Sprite texture="u.png" sourcerect="0,0,10,10"/>
+    <Wearable slots="Any,InnerClothes">
+      <sprite texture="uniform.png" limb="Torso" inherittexturescale="true" inheritorigin="true"
+        inheritsourcerect="true"/>
+      <sprite texture="uniform.png" limb="RightHand" hidelimb="true" inherittexturescale="true"
+        inheritorigin="true" inheritsourcerect="true"/>
+    </Wearable>
+  </Item>
+  <Item identifier="headset"><Sprite texture="h.png" sourcerect="0,0,10,10"/>
+    <Wearable slots="Any,Headset">
+      <sprite texture="headgears.png" limb="Head" inheritlimbdepth="true" inheritscale="true"
+        ignorelimbscale="true" scale="0.7" sourcerect="26,317,51,64" origin="0.5,0.6"/>
+    </Wearable>
+  </Item>
+  <Item identifier="coat"><Sprite texture="c.png" sourcerect="0,0,10,10"/>
+    <Wearable slots="OuterClothes">
+      <sprite texture="coat.png" limb="Torso" inheritsourcerect="true" inheritorigin="true"/>
+    </Wearable>
+  </Item>
+  <Item identifier="revolver" scale="0.5"><Sprite texture="revolver.png" sourcerect="0,0,60,30"
+    origin="0.25,0.5"/></Item>
+</Items>"#;
+
+fn gear() -> Vec<ItemPrefab> {
+    let doc = Document::parse(GEAR).unwrap();
+    let resolve = |p: &str| -> Option<PathBuf> { Some(PathBuf::from(p)) };
+    let ctx = abyssal_content::prefabs::sprite::TextureContext {
+        folder: "Content/Items/Jobgear",
+        resolve: &resolve,
+    };
+    doc.root
+        .children
+        .iter()
+        .map(|el| {
+            let id = el.attr("identifier").unwrap_or("").to_owned();
+            abyssal_content::prefabs::item::parse_item(el, id, ctx)
+        })
+        .collect()
+}
+
+fn worn(prefab: usize, slot: u32) -> abyssal_sim::sim::weapons::hold::WornItemSnapshot {
+    abyssal_sim::sim::weapons::hold::WornItemSnapshot {
+        id: EntityId(100 + prefab as u16),
+        prefab,
+        slot,
+    }
+}
+
+/// The fixture character with a second, short hair that the first one
+/// switches to under a hat (`replacewhenwearinghat`, §13.3).
+const CHARACTER_HAT: &str = r##"<Character humanoid="true" skincolors="(#ffd7c8, 1)">
+  <Heads>
+    <Head tags="head1,male" sheetindex="0,0"/>
+    <Head tags="head6,male" sheetindex="1,1"/>
+  </Heads>
+  <Vars><Var var="GENDER" tags="female,male"/></Vars>
+  <HeadAttachments>
+    <Wearable type="Hair" tags="male" replacewhenwearinghat="2"><sprite texture="hair.png" sheetindex="2,0"/></Wearable>
+    <Wearable type="Beard" tags="male"><sprite texture="beards.png" sheetindex="1,0"/></Wearable>
+    <Wearable type="Hair" tags="male"><sprite texture="hair.png" sheetindex="0,3"/></Wearable>
+  </HeadAttachments>
+</Character>"##;
+
+#[test]
+fn captain_gear_draw_list() {
+    use abyssal_content::prefabs::inventory::slot;
+    let art = human_art_with(CHARACTER_HAT);
+    let items = gear();
+    let mut views = views();
+    let visual = views.create_with(Arc::clone(&art), EntityId(1), 0, Some(head_choice()));
+    let mut c = snapshot(1, &art, 1.0, None);
+    // Equip order: cap, uniform, headset (job item order), then a coat.
+    c.worn = vec![
+        worn(0, slot::HEAD),
+        worn(1, slot::INNER_CLOTHES),
+        worn(2, slot::HEADSET),
+        worn(3, slot::OUTER_CLOTHES),
+    ];
+    let w = views.worn(&art, &c, &items);
+    let frame = CharacterFrame {
+        textures: views.textures.clone(),
+        ..CharacterFrame::default()
+    };
+    let mut grids = Vec::new();
+    // Head: base, beard, the hair-with-hat sprite instead of the hidden
+    // hair, then the cap and the headset in equip order, one step each.
+    let head = limb_parts_worn(&visual, &c, 1, 1.0, None, &w, &mut grids);
+    let [base, beard, hat_hair, cap, headset] = head.sprites.as_slice() else {
+        panic!("5 head sprites expected, got {}", head.sprites.len());
+    };
+    assert!(close(base.depth, 0.10015));
+    assert!(close(beard.depth, 0.10015 - STEP));
+    assert_eq!(
+        hat_hair.sprite.src,
+        [0.0, 384.0, 128.0, 128.0],
+        "short hair"
+    );
+    assert!(close(hat_hair.depth, 0.10015 - 2.0 * STEP));
+    assert!(close(cap.depth, 0.10015 - 3.0 * STEP));
+    assert!(close(headset.depth, 0.10015 - 4.0 * STEP));
+    assert_eq!(
+        texture_path(&frame, cap.texture),
+        "Content/Items/Jobgear/hats.png"
+    );
+    // Own rect and origin (not inherited for items), scale 0.7 × texture
+    // scale 1 × ragdoll limb scale 0.5 (limb scale ignored).
+    assert_eq!(cap.sprite.src, [12.0, 130.0, 89.0, 50.0]);
+    assert!(close(cap.sprite.size[0], 89.0 * 0.35));
+    assert!(close(cap.sprite.offset[0], -44.5 * 0.35));
+    assert!(close(cap.sprite.offset[1], -50.0 * 0.35));
+    assert_eq!(cap.sprite.color, [1.0, 1.0, 1.0, 1.0], "blank × white");
+    assert_eq!(head.worn_depths.len(), 2);
+    // Torso: the uniform inherits the torso's rect and origin; the coat in
+    // the outer clothes slot is one more step forward.
+    let torso = limb_parts_worn(&visual, &c, 0, 1.0, None, &w, &mut grids);
+    let [_, uniform, coat] = torso.sprites.as_slice() else {
+        panic!("3 torso sprites expected, got {}", torso.sprites.len());
+    };
+    assert_eq!(
+        texture_path(&frame, uniform.texture),
+        "Content/Items/Jobgear/uniform.png"
+    );
+    assert_eq!(uniform.sprite.src, [0.0, 0.0, 64.0, 96.0]);
+    assert_eq!(uniform.sprite.size, [32.0, 48.0], "inherited scale 0.5");
+    assert!(close(uniform.depth, 0.10020 - STEP));
+    assert!(close(coat.depth, 0.10020 - 2.0 * STEP - STEP));
+    assert_eq!(coat.sprite.size, [64.0, 96.0], "no inherited scale");
+    // Right hand: hidden by the uniform; only the uniform's hand is drawn.
+    let hand = limb_parts_worn(&visual, &c, 3, 1.0, None, &w, &mut grids);
+    assert_eq!(hand.sprites.len(), 1);
+    assert_eq!(hand.sprites[0].sprite.src, [272.0, 160.0, 64.0, 48.0]);
+    assert!(close(hand.sprites[0].depth, 0.10005 - STEP));
+    // Without the cap the normal hair is back.
+    c.worn.remove(0);
+    let w = views.worn(&art, &c, &items);
+    let head = limb_parts_worn(&visual, &c, 1, 1.0, None, &w, &mut grids);
+    assert_eq!(head.sprites[2].sprite.src, [256.0, 0.0, 128.0, 128.0]);
+}
+
+#[test]
+fn hide_other_wearables_and_hidden_by_item() {
+    use abyssal_content::prefabs::inventory::slot;
+    let art = human_art();
+    let xml = r#"<Items>
+      <Item identifier="suit" tags="deepdiving"><Sprite texture="s.png" sourcerect="0,0,1,1"/>
+        <Wearable slots="OuterClothes">
+          <sprite texture="suit.png" limb="Torso" hideotherwearables="true" inheritsourcerect="true"/>
+        </Wearable></Item>
+      <Item identifier="shirt"><Sprite texture="t.png" sourcerect="0,0,1,1"/>
+        <Wearable slots="InnerClothes">
+          <sprite texture="shirt.png" limb="Torso" inheritsourcerect="true"/>
+          <sprite texture="badge.png" limb="Torso" canbehiddenbyotherwearables="false"
+            inheritsourcerect="true"/>
+          <sprite texture="tie.png" limb="Torso" canbehiddenbyitem="deepdiving"
+            hideotherwearables="true" inheritsourcerect="true"/>
+        </Wearable></Item>
+    </Items>"#;
+    let doc = Document::parse(xml).unwrap();
+    let resolve = |p: &str| -> Option<PathBuf> { Some(PathBuf::from(p)) };
+    let ctx = abyssal_content::prefabs::sprite::TextureContext {
+        folder: "x",
+        resolve: &resolve,
+    };
+    let items: Vec<ItemPrefab> = doc
+        .root
+        .children
+        .iter()
+        .map(|el| abyssal_content::prefabs::item::parse_item(el, String::new(), ctx))
+        .collect();
+    let mut views = views();
+    let visual = views.create_with(Arc::clone(&art), EntityId(1), 0, None);
+    let mut c = snapshot(1, &art, 1.0, None);
+    c.worn = vec![worn(1, slot::INNER_CLOTHES), worn(0, slot::OUTER_CLOTHES)];
+    let w = views.worn(&art, &c, &items);
+    let frame = CharacterFrame {
+        textures: views.textures.clone(),
+        ..CharacterFrame::default()
+    };
+    let mut grids = Vec::new();
+    let torso = limb_parts_worn(&visual, &c, 0, 1.0, None, &w, &mut grids);
+    let names: Vec<String> = torso
+        .sprites
+        .iter()
+        .map(|s| texture_path(&frame, s.texture))
+        .collect();
+    // The shirt is hidden by the suit, the badge cannot be, the tie is
+    // hidden by the deep diving item.
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert_eq!(&names[1..], ["x/badge.png", "x/suit.png"]);
+}
+
+#[test]
+fn held_revolver_follows_the_pose_behind_the_right_arm() {
+    use abyssal_sim::sim::weapons::hold::{HeldDrawPose, HeldItemSnapshot};
+    let art = human_art();
+    let items = gear();
+    let mut views = views();
+    views.art.insert("human".to_owned(), Some(Arc::clone(&art)));
+    let mut c = snapshot(1, &art, -1.0, None);
+    c.held = vec![HeldItemSnapshot {
+        id: EntityId(50),
+        prefab: 4,
+        right_hand: true,
+        scale: 0.5,
+        pose: Some(HeldDrawPose {
+            position: [120.0, 60.0],
+            angle: 0.3,
+            dir: -1.0,
+        }),
+    }];
+    let chars = [c];
+    let ambient = |_: EntityId| None;
+    let frame = views.frame(
+        &CharacterPrefabs::default(),
+        &FrameInputs {
+            characters: &chars,
+            alpha: 1.0,
+            ticks: 1,
+            dt: 1.0 / 60.0,
+            view: ViewRect {
+                left: 0.0,
+                right: 200.0,
+                top: 100.0,
+                height: 100.0,
+            },
+            zoom: 1.0,
+            hull_ambient: &ambient,
+            items: &items,
+        },
+    );
+    let gun = frame
+        .sorted
+        .iter()
+        .find(|s| texture_path(&frame, s.texture) == "Content/Items/Jobgear/revolver.png")
+        .expect("the held revolver is drawn");
+    assert_eq!(gun.sprite.pivot, [120.0, 60.0]);
+    assert!(close(gun.sprite.rotation, -0.3));
+    // Facing left: mirrored rect and origin (0.25 × 60 = 15 → 45 px).
+    assert_eq!(gun.sprite.src, [60.0, 0.0, -60.0, 30.0]);
+    assert!(close(gun.sprite.offset[0], -45.0 * 0.5));
+    // §4.4: right upper arm depth + 2 s.
+    assert!(close(gun.depth, 0.10010 + 2.0 * STEP));
 }

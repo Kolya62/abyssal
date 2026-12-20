@@ -78,10 +78,10 @@ impl ConditionalEnv for WorldEnv<'_> {
         }
     }
 
-    fn skill_level(&self, _: Target, _: &str) -> f32 {
-        // Skills arrive with jobs and talents (`character-health.md` hook);
-        // characters have none yet.
-        0.0
+    fn skill_level(&self, t: Target, skill: &str) -> f32 {
+        // The effective skill level (`character-info.md` §4.5).
+        t.character()
+            .map_or(0.0, |c| crate::sim::info::skill_level(self.world, c, skill))
     }
 
     fn species_has_tag(&self, character: Target, tag: &str) -> bool {

@@ -65,10 +65,10 @@ Weapon-relevant attributes (all saved as serialisable properties of the attack):
 
 | Attribute | Default | Meaning |
 |---|---|---|
-| `StructureDamage` | 0 | Damage to each wall section in range (§7.3). Read × damage multiplier. |
+| `StructureDamage` | 0 | Damage to each wall section in range (§6.3; explosions §9.5). Read × damage multiplier. |
 | `LevelWallDamage` | = structure damage when absent | Damage to destructible level walls and level objects. × damage multiplier. |
 | `ItemDamage` | 0 | Condition loss of items. × damage multiplier. |
-| `Penetration` | 0 | Fraction of armour mitigation ignored (0…1), passed to limb damage. |
+| `Penetration` | 0 | Armour penetration, passed to limb damage on direct limb hits only (§5.2 step 3; explosions ignore it, §9.3). It only affects damage modifiers that **deflect projectiles** and are < 1 (`character-health.md` §5.5 step 3). Not clamped at use. |
 | `DamageRange` | 0 | Pixels; radius for structure sections; × range multiplier. Projectiles and melee weapons fill a default (§3). |
 | `Range` | 0 | Pixels; AI attack range; × range multiplier. |
 | `Duration` | 0.25 | Seconds; AI attack window; also selects per-dt damage (§3.3). |
@@ -88,9 +88,11 @@ Weapon-relevant attributes (all saved as serialisable properties of the attack):
 
 Children:
 - `<Affliction identifier=… strength=… probability=… dividebylimbcount=…>`: a template
-  affliction (`afflictions.md` §10; divide-by-limb-count defaults to **true** here). An
+  affliction (`afflictions.md` §10; divide-by-limb-count defaults to **true** here, but
+  only explosions read it, §9.3 step 4; a direct hit always applies the full strength). An
   identifier that does not exist is a content error (reported, skipped). A legacy `name`
-  attribute is an error but still looked up by name.
+  attribute is an error but still looked up by name. `probability` (default 1) is rolled
+  per hit on the limb (`character-health.md` §5.5 step 3), not here.
 - `<StatusEffect>`: effects applied on hits (§5.3).
 - `<Conditional>`: property conditionals (melee weapons check them, `handheld-weapons.md`).
 - Legacy attack attributes `damage`, `bluntdamage`, `burndamage`, `bleedingdamage` are
@@ -108,7 +110,14 @@ level wall damage are always read multiplied by it. Afflictions are multiplied b
 application time when the affliction prefab is affected by attack multipliers
 (`afflictions.md` §2.2). Who sets it: turrets (§`turrets.md` §8: turret multiplier + 0.2 ×
 tinkering), handheld weapons (`handheld-weapons.md`: quality, talents, weapon modifier),
-melee weapons, explosions (reset to 1 at every explosion, §9.2).
+melee weapons, explosions (reset to 1 at every explosion, §9.2). The multiplier never
+scales impulses, ranges, severance probability or penetration.
+
+Worked example (f32): crowbar (structure 8, item 8, blunt trauma 10) of quality 2 (striking
+power 0.1 per level) with no talents: multiplier (1 + 0) × (1 + 0.2) = 1.2 → structure
+8 × 1.2 = **9.6**, item **9.6**; blunt trauma enters the limb with k = 1.2 × the limb's
+modifiers (§4 example). SMG round (structure 4, gunshot wound 12.5) from a quality-1 SMG:
+(1 + 0.1 + 0) × 1.3 = **1.43** → structure **5.72**.
 
 ### 3.2 Range multiplier and impact multiplier
 
@@ -120,12 +129,23 @@ impact multiplier scales impulses (1 by default).
 Structure, level wall and item damage of one application = the value when `Duration` is
 exactly 0, else value × dt. Weapons always apply with dt = 1, so the default duration
 (0.25) has no effect for them; monster attacks with contact hit detection apply every
-tick with the step as dt (AI spec).
+tick with the step as dt (AI spec). Exceptions that ignore the rule: a destructible level
+wall always takes the full level wall damage (§6.4), and a level object's direct-hit
+damage is raised to its health anyway (§6.4).
+
+Worked example: attack with structure damage 30, item damage 12 (multiplier 1). Duration
+0.25, dt 1 → 30 / 12; duration 0.25, dt = 1/60 (f32 0.016666668) → 0.5 / 0.20000002; duration 0,
+dt 1/60 → 30 / 12.
 
 ### 3.4 Nominal character damage
 
-Sum over the template afflictions of their vitality decrease (with no character),
-× damage multiplier for those affected by attack multipliers. Used by AI and UI.
+Sum over the template afflictions of their vitality decrease (with no character, so
+"× max vitality" effects use 100), × damage multiplier for those affected by attack
+multipliers (default: every non-buff affliction). Used by AI and UI.
+
+Worked example: crowbar (blunt trauma 10: effect 0…200 → vitality decrease 0…2 × max
+vitality; stun 0.5: no vitality decrease) → 10 × 2 ÷ 200 × 100 = **10**; with a
++25 % melee damage talent (multiplier 1.25) → **12.5**.
 
 ## 4. Attack result
 
@@ -133,7 +153,13 @@ Damage = sum of vitality decreases of the afflictions actually applied (copied),
 plain number for items and structures; plus the hit limb and the damage modifiers that
 were applied (armour; a modifier may **deflect projectiles**, `projectiles.md` §8.4).
 Karma: total = damage + flat penalty − Σ (affliction karma change on applied × strength)
-(campaign/karma spec).
+(campaign/karma spec). The result's damage decides OnSuccess (> 0) vs OnFailure of the
+attack's own effects (§5.1 step 6).
+
+Worked example: crowbar (multiplier 1) on a human arm (own modifier blunt trauma × 0.5,
+`character-health.md` §5.5.1): blunt trauma 10 × 0.5 = 5 → vitality decrease 5 × 2 ÷ 200 ×
+100 = **5**; stun 0.5 (no modifier) → 0. Damage **5** → OnSuccess. A crowbar hit on a
+wall: damage = 8 (structure result).
 
 ## 5. Applying an attack
 
@@ -170,7 +196,19 @@ Karma: total = damage + flat penalty − Σ (affliction karma change on applied 
 2. Set user; **[client]** particles.
 3. **Penetration** := attack penetration + the `Penetration` of the ranged weapon that is
    the source item, or the launcher of the source projectile (if it has a ranged weapon
-   component). Turrets add nothing.
+   component). Turrets and melee weapons add nothing; talents may add more (§6.1). The sum
+   is **not clamped**. On the limb, each collected modifier with "deflect projectiles" and
+   multiplier m < 1 becomes m + (1 − m) × penetration (f32 lerp); other modifiers are
+   untouched (`character-health.md` §5.5 step 3). A sum above 1 therefore turns such a
+   modifier into an amplifier (e.g. m 0.3, p 1.3 → 1.21; derived; no vanilla weapon + round
+   pair exceeds 1: the 40 mm grenade's 1 with the grenade launcher's 0 gives exactly 1).
+   Worked examples (f32, unwounded human torso, own modifier gunshot wound × 0.5 not
+   deflecting, body armour gunshot wound × 0.3 deflecting):
+   - revolver round (gunshot wound 24, penetration 0.1; revolver adds 0): armour 0.3 +
+     0.7 × 0.1 = 0.37; k = 1 × 0.5 × 0.37 = 0.185 → **4.44** gunshot wound;
+   - SMG round (12.5, penetration 0; SMG adds 0.15, multiplier 1.3): armour 0.405;
+     k = 1.3 × 0.5 × 0.405 = 0.26325002 → **3.2906253**;
+   - same hits without armour: 24 × 0.5 = **12**, 12.5 × 0.65 = **8.125**.
 4. Impulse direction as §5.1 (target = the limb).
 5. The limb's character applies the attack to that limb (§6.1) with the penetration.
 6. Status effects: as the table above with OnUse as the additional type (never
@@ -184,7 +222,14 @@ Karma: total = damage + flat penalty − Σ (affliction karma change on applied 
 - A removed character → error logged, empty result.
 - Impulse magnitude := (target impulse + target force) × impact multiplier × dt (target
   force is **not** treated as a force; it is part of the same impulse); if non-zero, the
-  impulse vector := direction (unit x when the direction is zero) × magnitude.
+  impulse vector := direction (normalized when longer than 0.01, else unit x) × magnitude.
+  The limb damage step applies it to the hit limb (speed capped at 32 m/s) and, if
+  different, to the main limb (cap 64 m/s), both at the hit point mirrored through the
+  hit limb's centre (`character-health.md` §5.5 step 2). Neither the damage multiplier
+  nor the limb's damage modifiers scale it. Worked example: revolver round (target force
+  10, dt 1) → impulse 10 N·s along the ray direction; spear (target force 20) → 20 N·s
+  along the spear's velocity, plus the projectile's own momentum push
+  (`projectiles.md` §8.4 step 8).
 - Talents may add afflictions, a damage multiplier, penetration and "should implode"
   (ability spec). Damage multiplier := attack multiplier × talent multiplier.
 - No target limb: the character picks the limb closest to the hit position and damages
@@ -195,19 +240,32 @@ Karma: total = damage + flat penalty − Σ (affliction karma change on applied 
   attacker's facing direction, × dt, applied to the hit limb and, if different, to the
   main limb, each capped at 64 m/s.
 - **[server]** attack log line for player attackers.
-- **Severance attempt** with the attack's sever probability (beheading allowed unless the
-  attacker is a non-human non-player): only when the result did damage that survives
-  resistances and is at least the limb's minimum severance damage; probability per joint
-  (× the joint's severance modifier while alive); one random value per attempt compared
-  with every joint's probability; severed limbs push the other side; authority only
-  (`character-health.md`/ragdoll spec).
+- **Severance attempt** (authority only; rules owned by `prosthetics.md` §2.1, route table
+  §2.2): only when the result's damage > 0; the damage is recomputed **after
+  resistances** (Σ over the result's afflictions of the vitality decrease at strength ×
+  (1 − the target's resistance to it on the hit limb's type), M = 100); 0 → no attempt.
+  Then the attempt on the hit limb with p = the attack's `SeverLimbsProbability` (not
+  clamped; railgun shells use 4–5), d = that damage, beheading allowed unless the attacker
+  is a non-human non-player character (a monster's hit on a **living** target's head then
+  severs nothing at all, not even a jaw; dead targets can be beheaded by anyone), caused
+  by damage. In short: d below the
+  limb's `minseverancedamage` (or `minseverancedamagebelowzerovitality` while vitality < 0,
+  when set) → nothing; a **single** unsynced draw r per attempt; each joint linking the hit
+  limb to its parent (limb B of the joint; limb A for a head with limb id 0) breaks when
+  r ≤ p (× the joint's `severanceprobabilitymodifier` while alive, with the alive
+  restrictions of `prosthetics.md` §2.1); a broken joint pushes the other limb with the hit
+  limb's momentum (cap 32 m/s); mechanics `ragdoll.md` §9.5.
 
 ### 6.2 Items
 
 Indestructible or invulnerable items take nothing (result 0). Otherwise condition −=
-item damage × the prefab's `ItemDamageMultiplier` (per-dt rule §3.3); if that amount ≥
-the prefab's on-damaged threshold, the item's **OnDamaged** effects run. Doors that are
-welded shut lose weld first (condition setter; `doors.md`). Result = the amount.
+item damage (× damage multiplier, §3.1) × the prefab's `ItemDamageMultiplier` (per-dt
+rule §3.3); if that amount ≥ the prefab's on-damaged threshold, the item's **OnDamaged**
+effects run. Doors that are welded shut lose weld first (condition setter; `doors.md`).
+Result = the amount (even when the condition had less left). No impulse is applied to
+items by an attack. Worked example: coilgun bolt (item damage 10, multiplier 1) on an
+item with `ItemDamageMultiplier` 1 → condition −10, result 10; the same bolt on an item
+with multiplier 0.5 → −5.
 
 ### 6.3 Structures
 
@@ -219,13 +277,18 @@ structure damage (per-dt rule) through the structure's section damage (`wall-dam
 with "create wall damage projectiles" from the attack). **[client]** a dust cloud per hit
 section when particles are on; the damage sound once (the structure's own sound or the
 attack's sound type). Talent hook "after submarine attacked" for every character when
-damage > 0 with an attacker. Result = the last section's damage.
+damage > 0 with an attacker. Result = the structure damage amount when at least one
+section was hit (the same amount for each), else 0. Section rectangles are taken with
+their top edge at the stored y (the rectangle extends downwards). Worked example: §8.5 of
+`projectiles.md` (coilgun bolt, damage range 42.57 px, 20 per section).
 
 ### 6.4 Level walls and level objects
 
-- Destructible level wall: adds the attack's **level wall damage** to its damage
-  (authority; network update flagged when non-zero); destroyed with fragments when the
-  damage reaches max health. Result = structure damage (not the level wall damage).
+- Destructible level wall: adds the attack's **level wall damage** (× damage multiplier,
+  **no** per-dt rule) to its damage (authority; network update flagged when non-zero);
+  destroyed with fragments when the damage reaches max health. Result = structure damage
+  (not the level wall damage). Worked example: flak bolt (structure 30, level walls 100)
+  → wall damage +100, result 30.
 - Level object (direct attack): contribution := the attack's level wall damage when the
   object takes level wall damage, else 0; damage := **max(health, contribution)** — the
   max is applied in both cases, so any direct attack that reaches a level object
@@ -250,7 +313,7 @@ The element is also an attack (`<Attack>` attributes and children on the same el
 | `flashrange` | (absent → 2 × range) | |
 | `flashcolor` | light yellow | |
 | `playtinnitus` | show effects | Client tinnitus for the controlled character. |
-| `applyfireeffects` | flames and show effects | Run items' OnFire effects within half range (§9.5). |
+| `applyfireeffects` | flames and show effects | Run items' OnFire effects within half range (§9.4). |
 | `ignorefireeffectsfortags` | — | Items with these tags are spared. |
 | `ignorecover` | false | No cover reduction for characters. |
 | `onlyinside` / `onlyoutside` | false | Characters inside/outside subs only. |
@@ -268,8 +331,12 @@ The element is also an attack (`<Attack>` attributes and children on the same el
 | `screencolorduration` | 0.1 s | |
 
 Code-built explosions (legacy constructor: range, force, damage, structure damage, item
-damage, EMP, ballast flora): internal damage affliction of the given strength, structure
-= level wall damage, range = min(range, 1 000 000), sever probability 1, all particles on.
+damage, EMP, ballast flora; used by the `explosion` console command and by structures that
+explode when broken): internal damage affliction of the given strength (only when > 0),
+structure = level wall damage, range = damage range = min(range, 1 000 000), sever
+probability 1, attack duration 0 (not the XML default 0.25; irrelevant at dt 1). Sparks,
+shockwave, flames, smoke, underwater bubbles **and debris** on; **flash, tinnitus and fire
+effects off**; camera shake and screen colour 0; no decal; falloff on; cover on.
 
 ## 8. Where explosions come from
 
@@ -309,9 +376,22 @@ effective range := range × (1 + source item quality "explosion radius" + its la
 (if a projectile) quality modifier), damage multiplier × (1 + the two items'
 "explosion damage" quality modifiers), and the attack's source item := the damage source
 if not set. With an attacker: range × (1 + `ExplosionRadiusMultiplier` stat), damage
-multiplier × (1 + `ExplosionDamageMultiplier` stat). The effective range applies to
-everything below except the client particles and default flash range, which use the
-plain range.
+multiplier × (1 + `ExplosionDamageMultiplier` stat). A quality modifier is the stat's
+value × the item's quality level. The effective range applies to everything below except
+the client particles, the default flash range and the camera shake defaults, which use
+the plain range.
+
+The damage multiplier scales afflictions (those affected by attack multipliers),
+structure, level wall and item damage. It does **not** scale force, stun of the legacy
+attribute, EMP strength, item repair strength or ballast flora damage (those are plain
+explosion fields), nor the severance probability.
+
+Worked example (f32): frag grenade of quality 1 (explosion radius 0.1, explosion damage
+0.1 per level), no attacker stats, thrown by hand (no launcher): range 750 × 1.1 =
+**825**, multiplier **1.1**. Section damage base 20 × 1.1 = 22; item damage base
+500 × 1.1 = 550. A human limb 300 px away (after extent, no cover, 10 limbs kept):
+factor 1 − 300 ÷ 825 = 0.6363636 → explosiondamage copy 150 × (0.6363636 ÷ 10) =
+9.545454, then × 1.1 on the limb → **10.5**. Ballast flora damage stays 100 (× factor).
 
 ### 9.3 Characters
 
@@ -330,78 +410,160 @@ For each character in the character list:
    px); skip if > range; factor := 1 − distance ÷ range (1 without falloff); unless
    ignoring cover, × the obstacle multiplier from the limb to the explosion (§9.8); keep
    limbs with factor > 0 and remember the closest (highest factor).
-4. Per kept limb:
-   - each template affliction × factor, ÷ the number of kept limbs when it divides by
-     limb count (the count is capped at **15** when the affliction is limb-specific and of
-     the damage type);
-   - talent afflictions are added; if the attack has afflictions or stun (and the human
-     rule passes): damage the character at a point 0.01 px from the limb towards the
-     centre (random direction when they coincide), stun × factor, damage sound only on
-     the closest limb when enabled, damage multiplier × talent multiplier; remember the
-     result per limb. Note: this character damage call has no penetration input, so
+4. Per kept limb (in the order the limbs were kept, i.e. limb array order):
+   - each template affliction: multiplier := factor, then ÷ the number of kept limbs when
+     it divides by limb count (the count is capped at **15** when the affliction is
+     limb-specific and of the damage type); copy := non-clamped strength × multiplier
+     (f32 order: the factor is divided first, then multiplied into the strength). The
+     divisor counts every kept limb, including limbs where the copy later fails its
+     probability roll;
+   - talent afflictions are appended **unscaled**; if the attack has afflictions or stun
+     (and the human rule passes): damage the character at a point 0.01 px from the limb
+     towards the centre (random unit direction when the squared distance ≤ 0.001 px²) — the
+     closest-limb rule then normally picks this limb — with no attack impulse, stun ×
+     factor, damage sound only on the closest limb when enabled, damage multiplier :=
+     attack multiplier (§9.2) × talent multiplier (applied on the limb only to
+     afflictions affected by attack multipliers, `character-health.md` §5.5 step 3);
+     remember the result per limb. Note: this character damage call has no penetration input, so
      `penetration` on explosions has no effect on characters (derived from the source;
      certain);
+   - **armour sectors** (`character-health.md` §5.5.1): this point is the hit point. With
+     n = the unit vector from the limb towards the explosion centre, the hit point is
+     H = limb (world px) + 0.01·n; the closest-limb pick and `DamageLimb` then mirror it
+     (`character-health.md` §5.5 step 2), so the sector test vector w points from the limb
+     **towards the explosion**: sectored modifiers apply exactly when the explosion lies
+     inside the limb's armour sector, the same rule as a bullet coming from that side.
+     Full-circle sectors (|b − a| ≥ 2π) apply whatever the direction. All of this is f32
+     arithmetic on **world** pixel coordinates: H is rounded to the f32 grid, and w is
+     recomputed as (H − limb) from those rounded values, so at large world coordinates the
+     0.01 px offset is quantised (grid 2^(⌊log₂|x|⌋ − 23) px per axis: 0.0078 px from 65 536
+     px, 0.0156 px from 131 072 px). A component smaller than half a grid step becomes 0,
+     so the direction snaps towards the axes, and if both components vanish w = 0 and **no
+     sectored modifier applies** (NaN angle). The mirrored point is then formed in sim
+     units (limb sim position + w/100), which quantises w once more where the limb's sim
+     coordinates are large (outside a submarine they are world px / 100). Reproduce it by
+     doing the same f32 operations in the same frames, not in sub-local units throughout.
+     Example (limb of `character-health.md` §5.6 E: body angle 0, facing right,
+     `armorsector="0,180"`, × 0.1): explosion centre 100 px to the right of the limb → n =
+     (1, 0), angle 0 < π/2 → armoured; 100 px to the left → angle π → not armoured;
+     straight above → angle π/2, not < π/2 → not armoured. Facing left the first two swap;
    - attack status effects (with the attacker as user): targets the character
      (Character) and/or the limb (Limb); applied as OnUse, Always and InWater or
-     NotInWater (by the underwater test), damage source as the entity;
-   - force: if the limb is not exactly at the centre, impulse := unit(limb − centre)
-     (random unit when invalid) × factor × force at the limb's surface point towards the
-     centre, capped at 0.2 × 64 = 12.8 m/s.
+     NotInWater (by the underwater test), damage source as the entity. This runs **once
+     per kept limb**, so a Character-targeted effect hits the same character N times;
+   - force (independent of afflictions): if the limb is not exactly at the centre and
+     force ≠ 0, impulse := unit(limb − centre) (random unit when invalid) × factor × force
+     at the point limb centre − unit × the limb's max extent (sim), velocity capped at
+     0.2 × 64 = 12.8 m/s. The factor here **includes cover**, so walls also shield
+     characters from the push (items are pushed without cover, §9.4).
 5. **[client]** tinnitus when this is the controlled character, alive, tinnitus on, and
    its head took damage: volume = the head's factor.
-6. Severance: if sever probability > 0, for each non-severed limb (alive characters:
-   only limbs severable alive) with a factor and a result: attempt with probability ×
-   factor, beheading allowed (§6.1).
+6. Severance (only when the attack's sever probability > 0): for each limb in limb array
+   order (ids ascending): skip removed limbs, limbs **already severed** (also those cut off
+   by an earlier limb of this loop), and — while the character is alive — limbs that cannot
+   be severed alive (`prosthetics.md` §1.2, without the amputable override); skip limbs
+   without a factor or without a result from step 4. Otherwise the damage-route attempt of
+   §6.1 on that limb with p = sever probability × the limb's factor, d = the damage after
+   resistances of **that limb's** result, beheading allowed, the attacker. Each attempt
+   that passes its threshold checks draws its own unsynced value. A beheading that kills
+   the character makes it dead for the remaining limbs of the loop (dead rules apply to
+   them). Worked examples: §11 items 7–8.
 
 ### 9.4 Items (forces and damage), authority only
 
 For each item with condition > 0:
 1. Distance := max(0, |item − centre| − body max extent in px (0 without body)); skip if
-   > range.
+   > range. A held or contained item still has its (disabled) body, so its extent is
+   still subtracted.
 2. Distance < range ÷ 2, fire effects on, item not fireproof and not tagged with an
    ignored tag, and no container up its chain is fireproof: run the item's **OnFire**
    effects (dt 1); **[server]** an event if that broke the item.
 3. Not indestructible: factor := 1 − distance ÷ range (1 without falloff).
    - Damage when the prefab is damaged by explosions, or by contained-item explosions and
-     the damage source is directly inside it: item damage × the prefab's
-     `ExplosionDamageMultiplier` (per-dt rule, dt 1) × obstacle multiplier (explosion
-     position in the item's sub space, §9.8; cover is applied to items **even** with
-     `ignorecover` — derived) × factor, subtracted from condition.
+     the damage source is directly inside it: item damage (× damage multiplier) × the
+     prefab's `ExplosionDamageMultiplier` (per-dt rule, dt 1) × obstacle multiplier
+     (explosion position in the item's sub space, §9.8; cover is applied to items **even**
+     with `ignorecover` — derived) × factor, subtracted from condition through the
+     condition setter. Unlike a direct hit (§6.2), the prefab's `ItemDamageMultiplier` and
+     the OnDamaged effects are **not** used.
    - Active projectiles get no force (the recoil explosions of weapons would otherwise
      knock their own shots off course).
-   - Force when the body is enabled and force ≠ 0: impulse := unit(item − centre) ×
-     factor × force at the body's surface towards the centre, capped at 12.8 m/s.
+   - Force when the body has physics enabled and force ≠ 0: impulse := unit(item −
+     centre) (random unit when invalid) × factor × force at the point item centre − unit ×
+     body max extent, velocity capped at 12.8 m/s. The factor here is distance only: cover
+     does **not** reduce item pushes.
+   - Worked example (f32): harpoon gun recoil explosion (`OnUse`, range 150, force 5, no
+     afflictions): a loose item whose surface is 50 px from the barrel gets factor
+     1 − 50 ÷ 150 = 0.6666666 → impulse 3.333333 N·s; the spear just launched is active →
+     no push. The same explosion pushes the shooter's own limbs (step 4 of §9.3) unless
+     the explosion ignores the user (it does not).
 
 ### 9.5 Structures and level walls (ranged structure damage)
 
 For every wall structure (skipping ignored submarines) with a body, not a platform, whose
-centre is within 3 × range: every section gets damage × (1 − |section centre − centre|
-÷ range) (1 without falloff) when that factor is > 0, through the section damage
-(particles and wall shrapnel flags passed on). No cover reduction. The total per
-structure is returned (used by callers such as wall damage projectiles).
+centre is closer than 3 × range (strict): every section gets damage × (1 − |section
+centre − centre| ÷ range) (1 without falloff) when that factor is > 0, through the
+section damage (particles and wall shrapnel flags passed on). No cover reduction, no
+section extent (centre distance only), no per-dt rule (dt 1). The total per structure is
+returned (used by callers such as wall damage projectiles). Consequence of the broad
+check (derived; certain): **without falloff**, every section of a structure whose centre
+is within 3 × range takes the full damage, even sections farther than the range.
+
+Worked example: frag grenade (structure 20): sections whose centres are 200, 600 and
+800 px away take 20 × (1 − 200 ÷ 750) = 14.666667, 20 × 0.19999999 = 3.9999998, and
+nothing (factor < 0). Its level wall damage 140: a level object (taking level wall
+damage) 300 px away loses 140 × 0.6 = 84 health; a destructible level wall with an edge
+within 750 px loses the full 140.
 
 If there is a level and the level wall damage ≠ 0:
 - level objects within the range that take level wall damage: damage × (1 − distance ÷
   range) (falloff **always** on here), dt 1, no attacker;
 - destructible level walls (iterated from last to first): in range when the centre lies
-  inside one of its cells or within range of any cell edge; then the **full** level wall
-  damage (no falloff).
+  inside one of its cells or the squared distance from the centre to any cell edge
+  (edge points + cell translation) is < range²; that distance test truncates the edge
+  end points and the centre to whole pixels (toward zero) and is computed in double
+  precision; then the **full** level wall damage (no falloff).
 
 ### 9.6 EMP
 
-For each item within range (centre distance, no extent): factor := 1 − distance ÷ range
-(1 without falloff); only items with a powered component vulnerable to EMP:
-- if the item has any repairable component: condition −= max condition × EMP strength ×
-  factor;
-- light components: temporary flicker timer := min(EMP × factor × 10, 10) s;
-- batteries: charge −= effective capacity × EMP × factor.
+For each item within range (centre distance ≤ range, no extent, no cover, any
+condition): factor := 1 − distance ÷ range (1 without falloff; distance = √ of the f32
+squared distance); EMP strength is not scaled by the damage multiplier (§9.2). Only the
+item's **first** powered component (component order) is asked: if the item has none, or
+that one has `VulnerableToEMP` false, the item gets nothing at all (vanilla `reactor1`,
+whose `Reactor` comes first with `vulnerabletoemp="false"`, and `relaycomponent` are
+immune; a battery is decided by its `PowerContainer`, a nav terminal by its first light).
+Otherwise, in this order:
+- if the item has any repairable component: condition −= (max condition × EMP strength)
+  × factor, through the condition setter (no authority gate in the explosion, but the
+  setter ignores the write on multiplayer clients; no OnDamaged; OnBroken at 0);
+- its **first** light component: temporary flicker timer := min(EMP × factor × 10, 10) s;
+- its **first** power container: charge −= (effective capacity × EMP) × factor (the
+  charge setter clamps at 0).
+Examples (f32): strength 0.5, range 500, junction box 250 px away → factor 0.5, −25.0
+(100 → 75); same EMP 100 px from a `relaycomponent` → nothing; a full Humpback battery
+(capacity 500) at 400 px → factor 0.19999999, charge −49.999996 and, the battery having a
+`Repairable`, condition −9.999999.
+
+Worked example: §11 item 4. Nuclear depth charge / nuclear railgun shell EMP (strength 2.5,
+range 2000, ignore cover): a powered repairable item 1500 px away → factor 0.25 →
+condition −0.625 × max (broken).
+
+**Item repair** (step 7 of §9.1) uses the same distance test and factor: every item with a
+repairable component gets condition += `itemrepairstrength` × factor (no power or cover
+test, not scaled by the damage multiplier). Example: strength 50, item 250 px from a
+range-500 explosion → +25.
 
 ### 9.7 Ballast flora
 
-For each hull's ballast flora, each branch within range (centre distance): factor := 1 −
-distance ÷ range (or 1) × obstacle multiplier (both positions in the flora's sub space) ×
-(1 if the flora has broken through, else 1 − its explosion resistance); damage the branch
-with the explosives attack type and the attacker (ballast flora spec).
+For each hull's ballast flora, each branch closer than the range (centre distance,
+strict): factor := 1 − distance ÷ range (or 1) × obstacle multiplier (both positions in
+the flora's sub space; no ignored-cover list) × (1 if the flora has broken through, else
+1 − its explosion resistance); damage the branch by ballast flora damage × that (not
+scaled by the damage multiplier, §9.2) with the explosives attack type and the attacker
+(ballast flora spec). Worked example: frag grenade (ballast flora damage 100), branch
+375 px away, no cover, vanilla flora (explosion resistance 0.8, not broken through) →
+100 × 0.5 × 0.2 = 9.999999 (f32: 1 − 0.8 = 0.19999999).
 
 ### 9.8 Obstacle (cover) multiplier
 
@@ -417,6 +579,11 @@ explosion (same space) multiply the effect:
 | Intact wall section | 0.01 |
 | Structure in the ignored cover list | 1 |
 | Any other body (not item, not structure) | 0.1 |
+
+Worked example: a limb at factor 0.6 (distance only) behind a closed door and then one
+leaking wall section → 0.6 × 0.01 × 0.1 = 0.0006 (f32: 0.01 × 0.1 multiplied into the
+running multiplier from 1, then × 0.6). Bodies are multiplied in the order the segment
+query returns them (order does not change the product beyond f32 rounding).
 
 The section tested is the one containing the **explosion position** (clamped to the
 structure), not the point where the segment crosses the wall (derived from the source;
@@ -448,23 +615,69 @@ certain). Consequence: a long wall with one breached section near the blast coun
    (shockwave stays on). Camera 400 px away: distance 200 → shake 5 × (1000 − 200) ÷ 1000 =
    4.
 2. **Frag grenade** (range 750, structure 20, level walls 140, items 500, force 5,
-   explosiondamage 150 divided, bleeding 100 divided, bleeding 50 p 0.1 not divided,
-   stun 7 divided): a human with 10 limbs in range, a limb at 300 px after its extent,
-   no cover: factor 0.6 → explosiondamage 150 × 0.6 ÷ 10 = 9 on that limb, bleeding 6,
-   the undivided bleeding 30 (when its probability passes), stun affliction 0.42;
-   impulse 0.6 × 5 = 3 at the limb (≤ 12.8 m/s cap). A wall section centre 200 px away
-   takes 20 × (1 − 200 ÷ 750) = 14.67. The same limb behind an intact wall: factor 0.006
-   → 0.09 explosiondamage.
+   ballast flora 100, sever 0.5, explosiondamage 150 divided, bleeding 100 divided,
+   bleeding 50 p 0.1 not divided, stun affliction 7 divided; no legacy `stun`, no
+   penetration): a human with 10 limbs in range, a limb at 300 px after its extent,
+   no cover (all f32): factor 0.6, per-limb multiplier 0.060000002 → explosiondamage
+   **9.0** on that limb (no human modifier), bleeding 6.0 × 0.75 = **4.5** (the human
+   limb's own modifier, `character-health.md` §5.5.1), the undivided bleeding 30.000002 ×
+   0.75 = **22.500002** (when its probability passes: u ≤ 0.1 × 1), stun affliction
+   **0.42000002**; impulse 0.6 × 5 = **3.0** N·s at the limb (≤ 12.8 m/s cap). A wall
+   section centre 200 px away takes **14.666667**. The same limb behind an intact wall:
+   factor 0.006 → **0.09** explosiondamage, impulse **0.030000001** N·s.
 3. **Item damage**: frag grenade on a coilgun loader (explosion damage multiplier 0.2) at
-   300 px after extent, no cover: 500 × 0.2 × 0.6 = 60 condition.
+   300 px after extent, no cover: (500 × 1) × 0.2 = 100, × cover 1, × factor 0.6 →
+   **60.000004** condition (f32). The loader's `ItemDamageMultiplier` is not used.
 4. **EMP grenade** (empstrength 10, range 500): powered repairable item at 250 px →
    factor 0.5 → condition −5 × max (broken); a battery loses 5 × capacity (empty); lights
    flicker min(50, 10) = 10 s.
 5. **Railgun shell impact** (`OnImpact` with condition ≥ 99): explosion range 150,
    structure 400 → a section centre 75 px away takes 400 × 0.5 = 200.
-6. **Depth charge**: impact sets the shell's condition to 0 → OnBroken → the contained
-   explosive's explosion (vanilla shell: range 700, structure 175, items 500, force 17.5,
-   explosiondamage 150 divided) at the shell position.
+6. **Depth charge**: impact sets the shell's condition to 0 → OnBroken. The range-700
+   explosion (structure 175, items 500, force 17.5, ballast flora 150, sever 0.5,
+   explosiondamage 150 divided, burn 15 p 0.2 and bleeding 40 p 0.05 undivided, stun 7
+   divided; its `penetration` 0.5 has no effect, §9.3) belongs to the **shell's own**
+   OnBroken effect (target Contained; it runs even when nothing is contained, because an
+   effect with no valid targets still executes), and its `<Use/>` additionally uses the
+   contained explosive, which then explodes by its own rules. Numbers: a human with all
+   15 limbs in range, a limb 350 px away (after extent), no cover → factor 0.5 →
+   explosiondamage 150 × (0.5 ÷ 15) = **5.0000005** (f32); a section centre 350 px away →
+   175 × 0.5 = **87.5**; a limb impulse 0.5 × 17.5 = **8.75** N·s.
+
+7. **Explosion severing a dead human's arm** (frag grenade: explosiondamage 150, bleeding
+   100 and stun 7 divided, bleeding 50 p 0.1 undivided, `severlimbsprobability` 0.5). Dead
+   human at vitality −120 (threshold `minseverancedamagebelowzerovitality` 10), all 15
+   limbs in range (divisor 15), no armour, no resistances; the undivided bleeding draw fails
+   (u > 0.1). Right forearm (id 14):
+   - factor 0.95: explosiondamage 9.5 (no human modifier matches it); bleeding 100 × 0.95 ÷
+     15 = 6.333 × 0.75 = 4.75 → nominal 0.475; stun → 0. Damage after resistances 9.975 <
+     10 → **no attempt, no draw**.
+   - factor 1.0 (limb surface at the centre): explosiondamage 10, bleeding 5 → 0.5; 10.5 ≥
+     10 → attempt with p = 0.5 × 1.0 = 0.5. Joints touching the forearm: RightElbow (arm →
+     forearm, limb B = forearm) qualifies; RightWrist (forearm → hand) does not (its limb B
+     is the hand). Dead: no alive checks, no modifier. One draw r: r ≤ 0.5 → the elbow
+     breaks; forearm and hand are severed, the right-hand item drops, OnSevered effects run,
+     the upper arm gets forearm velocity × forearm mass (≤ 32 m/s). r > 0.5 → nothing.
+     Limbs 0–13 were tried earlier in the loop with their own factors and draws; if the
+     upper arm (id 2, joint RightShoulder) had broken first, the forearm is already severed
+     and is skipped.
+   - The same blast on a **living** human: threshold 30 (vitality ≥ 0) > 10.5 → never; a
+     frag grenade with all 15 limbs in range cannot sever a living human's limb (max 10 per
+     limb from the divided damage). Alive but below zero vitality: threshold 10, elbow p ×
+     0.1 = 0.05.
+8. **Explosion severing a crawler's leg** (same grenade). Crawler (`allowseveringlegs`
+   false, `canwalk` true): 14 limbs collide (jaw and the three attack limbs ignore
+   collisions and are not kept), so the divisor is 14; no armour; `minseverancedamage` 3 on
+   the legs, no below-zero value. Dead crawler, right thigh (id 9, joint "1–9" from the
+   torso) at factor 0.6: explosiondamage 150 × 0.6 ÷ 14 = 6.4286, bleeding 4.2857 → 0.4286,
+   stun → 0; damage 6.857 ≥ 3 → attempt p = 0.5 × 0.6 = 0.3. Joint 1–9 has limb B = 9 →
+   qualifies; joint 9–10 (limb B = the shin) does not. r ≤ 0.3 → the thigh, shin (10) and
+   claw (15) are severed. **Alive** crawler: limb 9 is skipped by the loop (a leg part of a
+   walking character without `allowseveringlegs`), and its joints are `canbeseveredalive`
+   false anyway. Alive tail limb 4 at the same factor: further limbs {4, 5, 6, 7} all
+   severable alive, joint 3–4 modifier 0.2 → p = 0.3 × 0.2 = 0.06. Crawler head (id 0,
+   head-first ragdoll): the qualifying joints are those whose limb **A** is the head —
+   head–torso (dead only) and head–jaw (modifier 1, also alive).
 
 ## 12. Edge cases and errors
 
@@ -495,7 +708,27 @@ N limb bodies (capsules), a wall with three sections, a door item, items with an
    100 (max rule).
 8. **Damage multiplier**: set once → becomes initial; reset restores it; explosion resets
    to 1.
-9. **Severance**: probability, minimum damage, single random draw per attempt.
+9. **Severance** (fixture ragdoll with a head-first and a torso-first variant): damage
+   after resistances below/at the threshold (below-zero threshold only while vitality < 0
+   and when ≥ 0); one unsynced draw per attempt shared by all qualifying joints, none when
+   a threshold check fails; reference limb B (A for head id 0); alive rules (limb, joint,
+   further limbs, legs of walkers, modifier); explosion loop order, skip of limbs cut off
+   earlier in the same loop, per-limb factor in p; monster attacker never beheads; momentum
+   push of the other limb; §11 items 7–8 with fixed draws.
+9a. **Penetration and multipliers** (f32): §5.2 step 3 (4.44, 3.2906253, 12, 8.125;
+    p 1.3 → modifier 1.21); §3.1 (9.6, 5.72); §3.4 (10, 12.5); §4 (damage 5); §9.2 quality
+    grenade (825, 10.5); explosion force not scaled by the multiplier; ballast flora, EMP
+    and repair not scaled.
+9b. **Explosion details**: no-falloff structure damage reaches sections beyond the range
+    (within 3 × range); limb push reduced by cover, item push not; item explosion damage
+    ignores `ItemDamageMultiplier` and OnDamaged; Character-targeted attack effects run
+    once per kept limb; legacy constructor flags (§7).
+9a. **Explosion vs armour sector** (§9.3 step 4): fixture limb with a "0,180" × 0.1
+    modifier (body angle 0): explosion to the right → armoured, to the left → not, straight
+    above → not; facing left swaps; a full-circle modifier always applies. Quantisation:
+    the same limb placed at world x = 200 000 px with the centre at a direction whose x
+    offset 0.01·n.x is below half the 0.0156 px grid → w.x = 0; with both components below
+    it → no sectored modifier.
 10. **Parity (install, `#[ignore]`)**: load vanilla weapon XML and check §11 inputs; in
     the original, detonate a frag grenade next to a test dummy and log per-limb damage to
     confirm the division and the missing penetration.
@@ -524,8 +757,11 @@ N limb bodies (capsules), a wall with three sections, a door item, items with an
 - `C/Map/Explosion.cs` — studying, reference: "Particles, flash light, tinnitus hooks.
   (spec: docs/specs/attacks-and-explosions.md §10)"
 - `S/Characters/Character.cs` — add to notes: "ApplyAttack entry: impulse from target
-  impulse + target force × dt, world impulses, severance attempt. (spec:
-  docs/specs/attacks-and-explosions.md §6.1)"
+  impulse + target force × dt, world impulses, severance attempt (damage after
+  resistances, beheading rule for monster attackers). (spec:
+  docs/specs/attacks-and-explosions.md §6.1; rules docs/specs/prosthetics.md §2.1)"
+- `S/Map/Explosion.cs` — append: "Severance loop: limb order, skips, per-limb factor and
+  result. (spec: docs/specs/attacks-and-explosions.md §9.3 step 6, §11 items 7–8)"
 - `S/Items/Item.cs` — add to notes: "AddDamage for items with ItemDamageMultiplier and
   OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2)"
 - `S/Map/Structure.cs` — add to notes: "Attack on a structure damages every section
@@ -537,6 +773,12 @@ N limb bodies (capsules), a wall with three sections, a door item, items with an
   trigger points. (spec: docs/specs/attacks-and-explosions.md §8)"
 
 ## Implementation status (Abyssal)
+
+Audit fixes (2026-12-20): §9.6 EMP asks only the item's first powered component
+(component order) for `VulnerableToEMP` (reactor and relays immune), drains only the first
+power container; the first light's flicker is a hook (lights have no flicker timer yet).
+§9.4 step 1: held and contained items keep their body extent. Test:
+`tests/machine_damage.rs` `emp_respects_vulnerability_and_drains_the_first_battery`.
 
 Implemented (2026-12-20) from this spec only in `crates/abyssal-sim/src/sim/weapons/`
 (`attack.rs`, `explosion.rs`); data in `crates/abyssal-content/src/prefabs/weapons.rs`
@@ -563,14 +805,44 @@ affliction-identifier errors).
   nesting guard (16 levels, Abyssal's own).
 - §10: an `ExplosionEvent` for the client (flash, particles flags, camera shake values).
 
+Added (2026-12-20): penetration (§5.2 step 3: attack + launcher, unclamped, only on a
+targeted limb; explosions and hits without a target limb use 0), the hit point for armour
+sectors, deflection reported to projectiles, severance (§6.1: damage after resistances,
+`severlimbsprobability`, beheading unless a non-human non-player attacker; §9.3 step 6: per
+limb in limb order with probability × factor, skipping severed and, alive, not-severable
+limbs, after all limbs took their damage), through `sim/characters/sever.rs`
+(`prosthetics.md` §2.1).
+
+Explosion armour sectors (2026-12-20, §9.3 step 4): `explosion::explosion_hit_point` makes
+the hit point limb + 0.01 × unit(centre − limb) in f32 world px (random unit from the
+unsynced stream within 0.001 px²); `DamageLimb` mirrors it in sim units
+(`CharacterHealth::damage_limb_hit`), so sectors face the explosion and the f32 quantisation
+far from the origin is reproduced (w = 0 → no sectored modifier). Test: health
+`explosion_sectors_face_the_explosion` (right armoured, left/above not, quantised away at
+262 144 px, kept at 65 536 px).
+
 Not yet (hooks): quality and talent multipliers (factors 1), level walls and level
-objects, ballast flora, decals, EMP light flicker, tinnitus, severance (§6.1, §9.3 step
-6: the limb's minimum severance damage and joint modifiers are not read), damage modifiers
-and penetration (no armour in `character-health.md` yet), attack logs and karma, camera
-shake and screen colour in the view.
+objects, ballast flora, decals, EMP light flicker, tinnitus, attack logs and karma, screen
+colour in the view.
+
+Client (§10, `crates/abyssal/src/view/weapons.rs::explosion_spawns`, camera shake in
+`view/camera_link.rs`): shockwave; under water an underwater explosion sized clamp(range ÷
+150, 0.5, 10); round(range × 0.025) (1–40) flame and smoke particles within 0.3 × range,
+clamped into the hull of the centre; round(range × 0.1) (≤ 60) rising bubbles within 0.5 ×
+range with an extra underwater explosion for the first round(range × 0.02); min(count, 20)
+sparks (800–1500 px/s) and debris (800–2000 px/s); the flash as a per-frame light fading
+linearly over its duration; camera shake per §10. Counts and rounding beyond the summary are
+Abyssal's (UNVERIFIED, see §10). Not yet: screen colour, decals (no decal system), tinnitus.
 
 Tests: unit tests (`explosion.rs`: §11 examples 2, 3, 5; `attack.rs`: per-dt rule, extents
 of §8.5 and the crowbar), fixture test `tests/weapons.rs::explosion_falls_off_and_pushes`
 (near/far falloff, division, floor damage, item damage × multiplier), install test
 `vanilla_weapons_load_without_errors` (every vanilla attack and explosion parses without
 errors and names known afflictions).
+
+**Spec answer (2026-12-20) to the implementation's open point; code to change:** the
+explosion hit point for armour sectors is §9.3 step 4 (0.01 px from the limb towards the
+centre, then mirrored by `DamageLimb`), so the sector test sees the direction **towards the
+explosion** and sectored modifiers do apply to explosions. Change: pass that point (in world
+px f32, as the step describes) into the limb damage instead of restricting explosions to
+full-circle sectors. Test §13 9a.

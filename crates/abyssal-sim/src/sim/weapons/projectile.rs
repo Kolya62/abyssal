@@ -387,6 +387,9 @@ pub(crate) fn ensure_body(
         .get(prefab)?
         .clone();
     let spec = facts.body.clone()?;
+    // The weapon's own body replaces the item's free body while it flies or
+    // swings (`crate::sim::item_bodies`).
+    crate::sim::item_bodies::remove_body(world, id);
     if let Some(b) = world.get::<Weapon>(e).and_then(|w| w.body) {
         if b.space == space {
             let mut physics = world.get_resource_mut::<Physics>()?;
@@ -840,6 +843,11 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         .and_then(|w| w.projectile.as_ref())
         .is_none_or(|s| !s.active && s.impacts.is_empty())
     {
+        // A projectile at rest becomes an ordinary item that can be picked
+        // up again (`crate::sim::item_bodies`).
+        if resting(world, e) {
+            crate::sim::item_bodies::adopt_weapon_body(world, e);
+        }
         return;
     }
     // Deactivation timer.
@@ -890,6 +898,9 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         }
     }
     let stuck = state(world, e).is_some_and(|s| s.stick.is_some());
+    if !stuck {
+        update_space(world, e);
+    }
     if !stuck && !bullet && state(world, e).is_some_and(|s| s.active) {
         set_active(world, e, false);
         let timer_running = state(world, e).is_some_and(|s| s.deactivation.is_some());
@@ -899,6 +910,91 @@ pub(crate) fn update(world: &mut World, e: Entity) {
     }
     update_stick(world, e);
 }
+
+/// `physics.md` §6.5: a flying item whose position leaves every hull of
+/// its submarine moves to world space (its body by + the sub's offset,
+/// velocity unchanged); one entering a hull of a submarine moves into that
+/// sub's hidden space.
+pub(crate) fn update_space(world: &mut World, e: Entity) {
+    let Some(b) = world.get::<Weapon>(e).and_then(|w| w.body) else {
+        return;
+    };
+    let Some(p) = world
+        .get_resource::<Physics>()
+        .and_then(|ph| ph.0.solver().body(b.handle).map(|x| x.position()))
+    else {
+        return;
+    };
+    let wp = to_world(world, b.space, p);
+    let Some(rects) = world
+        .get_resource::<crate::sim::effects::target::HullRects>()
+        .map(|r| r.0.clone())
+    else {
+        return;
+    };
+    let inside = |sub: usize| {
+        let o = super::sub_origin(world, sub);
+        crate::sim::machines::hulls::find_item_hull(&rects, sub, [wp[0] - o[0], wp[1] - o[1]])
+            .is_some()
+    };
+    let new_space = match b.space {
+        Some(s) if inside(s) => return,
+        _ => {
+            let mut subs: Vec<usize> = rects.iter().map(|h| h.sub).collect();
+            subs.dedup();
+            subs.into_iter().find(|&s| inside(s))
+        }
+    };
+    if new_space == b.space {
+        return;
+    }
+    let target = to_space(world, new_space, wp);
+    let Some(mut physics) = world.get_resource_mut::<Physics>() else {
+        return;
+    };
+    let solver = physics.0.solver_mut();
+    let angle = solver.body(b.handle).map_or(0.0, |x| x.angle());
+    if solver.set_transform(b.handle, target, angle).is_err() {
+        return;
+    }
+    if let Some(mut w) = world.get_mut::<Weapon>(e)
+        && let Some(own) = w.body.as_mut()
+    {
+        own.space = new_space;
+    }
+    match new_space {
+        Some(s) => {
+            world.entity_mut(e).insert(crate::sim::SubIndex(s));
+        }
+        None => {
+            world.entity_mut(e).remove::<crate::sim::SubIndex>();
+        }
+    }
+}
+
+/// An inactive, unstuck projectile whose own body is (nearly) at rest.
+fn resting(world: &World, e: Entity) -> bool {
+    let Some(w) = world.get::<Weapon>(e) else {
+        return false;
+    };
+    let Some(b) = w.body else {
+        return false;
+    };
+    if w.projectile
+        .as_ref()
+        .is_none_or(|s| s.stick.is_some() || s.active)
+    {
+        return false;
+    }
+    world.get_resource::<Physics>().is_some_and(|p| {
+        p.0.solver()
+            .body(b.handle)
+            .is_some_and(|x| x.linear_velocity().length() < REST_SPEED)
+    })
+}
+
+/// Below this speed (m/s) a landed projectile counts as at rest.
+const REST_SPEED: f32 = 0.1;
 
 /// Handles one impact (§8.4). Returns true when it counts as a hit that
 /// stops a hitscan ray.
@@ -1012,6 +1108,7 @@ pub(crate) fn handle_impact(
         }
         Contacted::Other => (HitKind::Other, attack::Outcome::default()),
     };
+    let attacker_id = hit.attacker.and_then(|a| gid(world, a));
     if let (Some(item), Some(prefab)) = (gid(world, e), world.get::<Weapon>(e).map(|w| w.prefab)) {
         super::event(
             world,
@@ -1022,6 +1119,7 @@ pub(crate) fn handle_impact(
                 target: kind,
                 damage: outcome.damage,
                 limb_sound: outcome.limb_sound,
+                user: attacker_id,
             },
         );
     }

@@ -25,3 +25,6 @@ support-warning = 请只发送 USDT，并且只使用地址旁边标明的网络
 mods-folder-readonly = Abyssal 不会修改游戏文件夹。请在原版游戏或文件管理器中进行此操作。
 # review
 mods-code-not-supported = 此模组包含代码（C# 或 Lua）。Abyssal 目前不运行模组代码：只加载其内容文件。
+
+# review
+view-biome-unknown = 未知的生物群系“{ $biome }”。有效的关卡生成标识符：{ $valid }

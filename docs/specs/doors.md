@@ -394,9 +394,17 @@ while opening).
 1. Body enabled = impassable **or** open amount < 1.
 2. Outside fixture mask = sub body mask if the body is enabled, else None.
 3. If the body went from enabled to disabled this tick and the door is a hatch: every
-   character whose world position is at or above the item's world Y and within the
-   item's world rect horizontally (inclusive) gets a **floor refresh** flag, so it falls
-   through at once instead of waiting until it moves (character animation spec; hook).
+   character whose world position is at or above the item's world Y (its position, the
+   rect centre) and within the item's world rect horizontally (inclusive) gets a
+   **floor refresh** flag (`ragdoll.md` §6.1 forced refresh), so it falls through at
+   once instead of waiting until it moves; a climber resting on the hatch climbs on
+   down (`animation.md` §10 step 9). "Hatch" = `horizontal` true (not the
+   convex-hull orientation). The test uses the character's world position (collider
+   centre): skipped only when strictly below the item's world Y or strictly outside
+   [rect left, rect right]. The refresh is the reset of the last floor-check position
+   to (0, 0); it takes effect on the character's next floor update (only in a hull or
+   when forced standing, `ragdoll.md` §6.1), and like any position-triggered recompute
+   it needs the collider to be more than 0.1 m from (0, 0) in its own sim space.
 
 Resulting timeline (non-impassable door): opening from closed → body enabled every tick
 until the open amount reaches 1, then disabled; closing from fully open → disabled until
@@ -599,8 +607,12 @@ uninterrupted success with f32 accumulation (5 × f32(1/60) per tick). Sequence 
 
 **Weld absorbs damage** (item condition setter): when the door is welded and the
 condition would drop by `d`: `stuck ← stuck − d` via the setter; if still welded,
-condition is unchanged; otherwise the condition drops by `d − previous stuck` (nothing if
-negative). Condition setter order otherwise per `game-loop.md` §3.4.
+condition is unchanged; otherwise r = `d − previous stuck`: r < 0 → condition unchanged;
+else the requested new value (condition − d) is lowered **again** by r, so the condition
+drops by `2d − previous stuck` in total (the original subtracts the remainder instead of
+adding the absorbed part back; reproduce). Example: condition 100, weld 30 (still
+flagged), hit d = 60 → stuck 0, flag cleared, r = 30 → condition 100 − 60 − 30 = 10 (not
+70). Condition setter order otherwise per `game-loop.md` §3.4.
 
 ### 6.2 Effects of the welded flag
 

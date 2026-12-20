@@ -1,0 +1,755 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Light volumes of shadow-casting lights: the area visible from the light
+//! (a visibility polygon) and the mesh drawn for it, a fan with a soft rim.
+//!
+//! Rules: docs/specs/world-rendering.md §4.4 (polygon, mesh, texture
+//! coordinates, shading), §4.7 (occluders); design: docs/adr/0016.
+//!
+//! The polygon is computed in light-local coordinates in `f64`, so lights far
+//! from the origin lose no precision; the mesh is in world space.
+
+use super::{Occluder, WorldLight};
+
+/// Points closer than this on both axes are one point.
+const MERGE: f64 = 6.0;
+/// Sideways offset of the two rays cast toward each candidate point.
+const RAY_OFFSET: f64 = 6.0;
+/// An edge passing this close to a point counts as ending at the point.
+const NEAR_EDGE: f64 = 5.0;
+/// Crossings this close to an end of an edge do not split it.
+const SPLIT_MARGIN: f64 = 2.2;
+/// A hit nearer than this fraction of the point's squared distance blocks it.
+const BLOCK_RATIO: f64 = 0.8;
+/// Tolerance for "on the square" and for parameters at segment ends.
+const EPS: f64 = 1e-6;
+/// Width of the soft rim: light leaks this far into occluders and fades.
+pub(crate) const RIM: f32 = 25.0;
+/// Longest mitred rim offset.
+pub(crate) const RIM_MITRE_MAX: f32 = 100.0;
+
+type P = [f64; 2];
+
+fn sub(a: P, b: P) -> P {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn cross(a: P, b: P) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn dot(a: P, b: P) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn len2(a: P) -> f64 {
+    dot(a, a)
+}
+
+/// An occluder edge in light-local coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Edge {
+    a: P,
+    b: P,
+}
+
+impl Edge {
+    /// Squared distance from `p` to the segment.
+    fn dist2(&self, p: P) -> f64 {
+        let d = sub(self.b, self.a);
+        let l = len2(d);
+        let t = if l > 0.0 {
+            (dot(sub(p, self.a), d) / l).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        len2(sub(p, [self.a[0] + d[0] * t, self.a[1] + d[1] * t]))
+    }
+}
+
+/// The square's edges plus the light-facing edges of the occluders whose
+/// bounding box reaches the light circle, light-local.
+fn collect_edges(light: P, half: f64, occluders: &[Occluder]) -> Vec<Edge> {
+    let h = half;
+    let square = [[-h, -h], [h, -h], [h, h], [-h, h]];
+    let mut edges: Vec<Edge> = (0..4)
+        .map(|i| Edge {
+            a: square[i],
+            b: square[(i + 1) % 4],
+        })
+        .collect();
+    for o in occluders {
+        let c: Vec<P> = o
+            .corners
+            .iter()
+            .map(|c| [f64::from(c[0]) - light[0], f64::from(c[1]) - light[1]])
+            .collect();
+        // Invalid hulls are ignored (§11).
+        if c.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+            continue;
+        }
+        let (min, max) = c
+            .iter()
+            .fold(([f64::MAX; 2], [f64::MIN; 2]), |(mn, mx), p| {
+                (
+                    [mn[0].min(p[0]), mn[1].min(p[1])],
+                    [mx[0].max(p[0]), mx[1].max(p[1])],
+                )
+            });
+        let nearest = [0.0_f64.clamp(min[0], max[0]), 0.0_f64.clamp(min[1], max[1])];
+        if len2(nearest) > h * h {
+            continue;
+        }
+        let centre = [
+            c.iter().map(|p| p[0]).sum::<f64>() / c.len() as f64,
+            c.iter().map(|p| p[1]).sum::<f64>() / c.len() as f64,
+        ];
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            let mut n = [-(b[1] - a[1]), b[0] - a[0]];
+            if dot(n, sub(mid, centre)) < 0.0 {
+                n = [-n[0], -n[1]];
+            }
+            // Faces the light: the light is on the outer side.
+            if dot(n, sub([0.0, 0.0], mid)) > 0.0 {
+                edges.push(Edge { a, b });
+            }
+        }
+    }
+    edges
+}
+
+/// Crossing of two segments as parameters along each, if they cross in one
+/// point (parallel pairs never do).
+fn crossing(e: &Edge, f: &Edge) -> Option<(f64, f64)> {
+    let d1 = sub(e.b, e.a);
+    let d2 = sub(f.b, f.a);
+    let denom = cross(d1, d2);
+    if denom.abs() < EPS * (len2(d1) * len2(d2)).sqrt().max(1.0) {
+        return None;
+    }
+    let w = sub(f.a, e.a);
+    let t = cross(w, d2) / denom;
+    let u = cross(w, d1) / denom;
+    ((-EPS..=1.0 + EPS).contains(&t) && (-EPS..=1.0 + EPS).contains(&u)).then_some((t, u))
+}
+
+/// Splits edges where they cross each other, except near their own ends,
+/// then drops pieces with an end outside the square.
+fn split_edges(edges: &[Edge], half: f64) -> Vec<Edge> {
+    let mut cuts: Vec<Vec<f64>> = vec![Vec::new(); edges.len()];
+    for i in 0..edges.len() {
+        for j in i + 1..edges.len() {
+            let Some((t, u)) = crossing(&edges[i], &edges[j]) else {
+                continue;
+            };
+            for (k, s) in [(i, t), (j, u)] {
+                let e = &edges[k];
+                let d = sub(e.b, e.a);
+                let l = len2(d).sqrt();
+                if s * l > SPLIT_MARGIN && (1.0 - s) * l > SPLIT_MARGIN {
+                    cuts[k].push(s);
+                }
+            }
+        }
+    }
+    let inside = |p: P| p[0].abs() <= half + 1e-3 && p[1].abs() <= half + 1e-3;
+    let mut out = Vec::with_capacity(edges.len() * 2);
+    for (e, mut ts) in edges.iter().zip(cuts) {
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|a, b| (*a - *b).abs() < EPS);
+        let d = sub(e.b, e.a);
+        let at = |t: f64| [e.a[0] + d[0] * t, e.a[1] + d[1] * t];
+        let mut start = e.a;
+        for t in ts.into_iter().chain(std::iter::once(1.0)) {
+            let end = if t >= 1.0 { e.b } else { at(t) };
+            if inside(start) && inside(end) {
+                out.push(Edge { a: start, b: end });
+            }
+            start = end;
+        }
+    }
+    out
+}
+
+/// Merges points closer than [`MERGE`] on both axes (the first one stays).
+fn merge_points(mut points: Vec<P>) -> Vec<P> {
+    // Sorting by x makes the merge a window scan; ties keep input order.
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut kept: Vec<P> = Vec::with_capacity(points.len());
+    for p in points {
+        let close = kept
+            .iter()
+            .rev()
+            .take_while(|k| p[0] - k[0] < MERGE)
+            .any(|k| (p[1] - k[1]).abs() < MERGE);
+        if !close {
+            kept.push(p);
+        }
+    }
+    kept
+}
+
+/// Sorts points clockwise around the light (Y up: decreasing angle).
+fn sort_clockwise(points: &mut [P]) {
+    points.sort_by(|a, b| {
+        let (aa, ab) = (a[1].atan2(a[0]), b[1].atan2(b[0]));
+        ab.total_cmp(&aa).then(len2(*a).total_cmp(&len2(*b)))
+    });
+}
+
+/// The nearest edge hit by a ray from the light toward `target`, `reach`
+/// long: edge index, hit point and its squared distance.
+fn cast(edges: &[Edge], target: P, reach: f64) -> Option<(usize, P, f64)> {
+    let l = len2(target).sqrt();
+    if l <= 0.0 {
+        return None;
+    }
+    let r = [target[0] / l * reach, target[1] / l * reach];
+    let mut best: Option<(usize, f64)> = None;
+    for (i, e) in edges.iter().enumerate() {
+        let d = sub(e.b, e.a);
+        let denom = cross(r, d);
+        if denom.abs() < 1e-12 {
+            continue;
+        }
+        let t = cross(e.a, d) / denom;
+        let u = cross(e.a, r) / denom;
+        if t > EPS && t <= 1.0 && (-EPS..=1.0 + EPS).contains(&u) && best.is_none_or(|b| t < b.1) {
+            best = Some((i, t));
+        }
+    }
+    best.map(|(i, t)| {
+        let p = [r[0] * t, r[1] * t];
+        (i, p, len2(p))
+    })
+}
+
+/// Vertices one candidate point contributes (§4.4 ray pair rules).
+fn point_vertices(edges: &[Edge], p: P, reach: f64, out: &mut Vec<P>) {
+    let d = len2(p).sqrt();
+    if d <= EPS {
+        return;
+    }
+    let side = [-p[1] / d * RAY_OFFSET, p[0] / d * RAY_OFFSET];
+    let (Some(h1), Some(h2)) = (
+        cast(edges, [p[0] + side[0], p[1] + side[1]], reach),
+        cast(edges, [p[0] - side[0], p[1] - side[1]], reach),
+    ) else {
+        return;
+    };
+    let near = |h: &(usize, P, f64)| edges[h.0].dist2(p) <= NEAR_EDGE * NEAR_EDGE;
+    let (n1, n2) = (near(&h1), near(&h2));
+    if n1 && n2 {
+        out.push(p);
+    } else if h1.0 == h2.0 {
+        // Both rays stop on the same edge in front of the point: hidden.
+    } else if n1 || n2 {
+        let (far, close) = if h1.2 >= h2.2 { (h1, h2) } else { (h2, h1) };
+        out.push(far.1);
+        if close.2 >= BLOCK_RATIO * len2(p) {
+            out.push(p);
+        }
+    } else {
+        out.push(h1.1);
+        out.push(h2.1);
+    }
+}
+
+/// The area visible from a light inside the square of half-size `half`
+/// around it (world, clockwise with Y up), or `None` with fewer than three
+/// vertices.
+pub(crate) fn visibility_polygon(
+    light: [f32; 2],
+    half: f32,
+    occluders: &[Occluder],
+) -> Option<Vec<[f32; 2]>> {
+    let origin = [f64::from(light[0]), f64::from(light[1])];
+    let half = f64::from(half);
+    if half.is_nan() || half <= 0.0 || !origin[0].is_finite() || !origin[1].is_finite() {
+        return None;
+    }
+    let edges = split_edges(&collect_edges(origin, half, occluders), half);
+    let points = merge_points(edges.iter().flat_map(|e| [e.a, e.b]).collect());
+    let reach = 2.0 * half;
+    let mut vertices = Vec::with_capacity(points.len() * 2);
+    for &p in &points {
+        point_vertices(&edges, p, reach, &mut vertices);
+    }
+    let mut vertices = merge_points(vertices);
+    if vertices.len() < 3 {
+        return None;
+    }
+    sort_clockwise(&mut vertices);
+    Some(
+        vertices
+            .into_iter()
+            .map(|v| [(v[0] + origin[0]) as f32, (v[1] + origin[1]) as f32])
+            .collect(),
+    )
+}
+
+/// Outer rim vertices: each polygon vertex pushed outward by [`RIM`] along
+/// the mitre of its two edges' normals, at most [`RIM_MITRE_MAX`] far.
+/// `polygon` is clockwise with Y up.
+pub(crate) fn rim_vertices(polygon: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let n = polygon.len();
+    let normal = |i: usize| -> Option<[f32; 2]> {
+        let (a, b) = (polygon[i], polygon[(i + 1) % n]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        // Clockwise with Y up: the outside is on the left of each edge.
+        (l > 1e-4).then(|| [-d[1] / l, d[0] / l])
+    };
+    (0..n)
+        .map(|i| {
+            let v = polygon[i];
+            let prev = normal((i + n - 1) % n);
+            let next = normal(i);
+            let (n1, n2) = match (prev, next) {
+                (Some(a), Some(b)) => (a, b),
+                (Some(a), None) | (None, Some(a)) => (a, a),
+                (None, None) => return v,
+            };
+            let m = [n1[0] + n2[0], n1[1] + n2[1]];
+            let ml = (m[0] * m[0] + m[1] * m[1]).sqrt();
+            let (dir, length) = if ml < 1e-4 {
+                // The edges fold back onto each other.
+                (n1, RIM_MITRE_MAX)
+            } else {
+                let dir = [m[0] / ml, m[1] / ml];
+                let c = dir[0] * n1[0] + dir[1] * n1[1];
+                let length = if c > 1e-4 {
+                    (RIM / c).min(RIM_MITRE_MAX)
+                } else {
+                    RIM_MITRE_MAX
+                };
+                (dir, length)
+            };
+            [v[0] + dir[0] * length, v[1] + dir[1] * length]
+        })
+        .collect()
+}
+
+/// One vertex of a light volume mesh (triangle list).
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub(crate) struct VolumeVertex {
+    /// World position.
+    pub position: [f32; 2],
+    /// Light position (texture coordinates are relative to it).
+    pub light: [f32; 2],
+    /// Light range.
+    pub range: f32,
+    /// Vertex colour: 1 in the polygon, 0 on the rim's outer edge.
+    pub alpha: f32,
+    /// Index into the per-light brightness buffer.
+    pub index: f32,
+    /// Padding.
+    pub pad: f32,
+    /// Light colour (alpha scales intensity).
+    pub color: [f32; 4],
+}
+
+/// Appends the mesh of one light volume: a fan from the light to the
+/// polygon (opaque) and the rim quads (fading to transparent outward).
+pub(crate) fn push_mesh(
+    out: &mut Vec<VolumeVertex>,
+    light: &WorldLight,
+    index: usize,
+    polygon: &[[f32; 2]],
+) {
+    let n = polygon.len();
+    if n < 3 {
+        return;
+    }
+    let rim = rim_vertices(polygon);
+    let vertex = |position: [f32; 2], alpha: f32| VolumeVertex {
+        position,
+        light: light.position,
+        range: light.range,
+        alpha,
+        index: index as f32,
+        pad: 0.0,
+        color: light.color,
+    };
+    out.reserve(n * 9);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        out.extend([
+            vertex(light.position, 1.0),
+            vertex(polygon[i], 1.0),
+            vertex(polygon[j], 1.0),
+            vertex(polygon[i], 1.0),
+            vertex(polygon[j], 1.0),
+            vertex(rim[j], 0.0),
+            vertex(polygon[i], 1.0),
+            vertex(rim[j], 0.0),
+            vertex(rim[i], 0.0),
+        ]);
+    }
+}
+
+/// Builds the volume of a light against `occluders` (`None` when the
+/// polygon has fewer than three vertices).
+pub(crate) fn light_polygon(light: &WorldLight, occluders: &[Occluder]) -> Option<Vec<[f32; 2]>> {
+    if light.range.is_nan() || light.range < 1.0 {
+        return None;
+    }
+    visibility_polygon(light.position, light.range, occluders)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Occluder {
+        Occluder {
+            corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        }
+    }
+
+    fn has(poly: &[[f32; 2]], p: [f32; 2], tol: f32) -> bool {
+        poly.iter()
+            .any(|v| (v[0] - p[0]).abs() <= tol && (v[1] - p[1]).abs() <= tol)
+    }
+
+    /// Weight a point gets from a triangle list (max over triangles of the
+    /// interpolated vertex alpha; 0 outside).
+    fn coverage(mesh: &[VolumeVertex], p: [f32; 2]) -> f32 {
+        let mut best = 0.0_f32;
+        for t in mesh.chunks(3) {
+            let (a, b, c) = (t[0].position, t[1].position, t[2].position);
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let w = |u: [f32; 2], v: [f32; 2]| {
+                ((v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0])) / area
+            };
+            let (wa, wb, wc) = (w(b, c), w(c, a), w(a, b));
+            if wa >= -1e-5 && wb >= -1e-5 && wc >= -1e-5 {
+                best = best.max(wa * t[0].alpha + wb * t[1].alpha + wc * t[2].alpha);
+            }
+        }
+        best
+    }
+
+    fn light(position: [f32; 2], range: f32) -> WorldLight {
+        WorldLight {
+            position,
+            range,
+            color: [1.0; 4],
+            texture: 0,
+            cast_shadows: true,
+            behind_subs: false,
+            anim: super::super::LightAnim::default(),
+            origin: WorldLight::CENTRED,
+            rotation: 0.0,
+        }
+    }
+
+    #[test]
+    fn no_occluders_give_the_square() {
+        let poly = visibility_polygon([10.0, 20.0], 100.0, &[]).expect("polygon");
+        assert_eq!(poly.len(), 4, "{poly:?}");
+        for c in [
+            [-90.0, -80.0],
+            [110.0, -80.0],
+            [110.0, 120.0],
+            [-90.0, 120.0],
+        ] {
+            assert!(has(&poly, c, 1e-3), "{c:?} in {poly:?}");
+        }
+        // Clockwise with Y up: the signed area is negative.
+        let area: f32 = (0..4)
+            .map(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % 4]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum();
+        assert!(area < 0.0, "{poly:?}");
+    }
+
+    #[test]
+    fn fewer_than_three_vertices_is_no_volume() {
+        // All four square corners merge into one point.
+        assert!(visibility_polygon([0.0, 0.0], 2.0, &[]).is_none());
+        assert!(light_polygon(&light([0.0, 0.0], 0.5), &[]).is_none());
+    }
+
+    #[test]
+    fn points_within_six_units_merge() {
+        let merged = merge_points(vec![[0.0, 0.0], [5.9, -5.9], [6.0, 0.0], [0.0, 6.5]]);
+        assert_eq!(merged, vec![[0.0, 0.0], [0.0, 6.5], [6.0, 0.0]]);
+        // Two boxes whose corners are 4 units apart give one vertex there.
+        let poly = visibility_polygon(
+            [0.0, 0.0],
+            500.0,
+            &[
+                rect(100.0, -50.0, 150.0, 50.0),
+                rect(104.0, 54.0, 154.0, 154.0),
+            ],
+        )
+        .expect("polygon");
+        let near = poly
+            .iter()
+            .filter(|v| (v[0] - 102.0).abs() < 6.0 && (v[1] - 52.0).abs() < 6.0)
+            .count();
+        assert!(near <= 1, "{poly:?}");
+    }
+
+    #[test]
+    fn a_box_corner_adds_itself_and_the_far_hit() {
+        // A box right of the light: its near corners are vertices and the
+        // rays passing them reach the square.
+        let poly = visibility_polygon([0.0, 0.0], 1000.0, &[rect(200.0, -50.0, 300.0, 50.0)])
+            .expect("polygon");
+        assert!(has(&poly, [200.0, 50.0], 0.01), "{poly:?}");
+        assert!(has(&poly, [200.0, -50.0], 0.01), "{poly:?}");
+        // The shadow boundary through (200, 50) meets the right side of the
+        // square near y = 250 (the ray is 6 units off the corner).
+        assert!(
+            poly.iter()
+                .any(|v| (v[0] - 1000.0).abs() < 0.01 && (v[1] - 250.0).abs() < 35.0),
+            "{poly:?}"
+        );
+        // The far corners are hidden behind the box.
+        assert!(!has(&poly, [300.0, 50.0], 1.0), "{poly:?}");
+        assert!(!has(&poly, [300.0, -50.0], 1.0), "{poly:?}");
+        // Behind the box nothing is lit.
+        let mut mesh = Vec::new();
+        push_mesh(&mut mesh, &light([0.0, 0.0], 1000.0), 0, &poly);
+        assert_eq!(coverage(&mesh, [600.0, 0.0]), 0.0);
+        assert!(coverage(&mesh, [150.0, 0.0]) > 0.99);
+        assert!(coverage(&mesh, [600.0, 400.0]) > 0.99);
+    }
+
+    #[test]
+    fn hidden_points_add_nothing() {
+        // A small box straight behind a wide one: both rays toward its
+        // corners stop on the wide box's front edge.
+        let poly = visibility_polygon(
+            [0.0, 0.0],
+            1000.0,
+            &[
+                rect(100.0, -200.0, 120.0, 200.0),
+                rect(400.0, -20.0, 420.0, 20.0),
+            ],
+        )
+        .expect("polygon");
+        assert!(
+            poly.iter()
+                .all(|v| !(v[0] > 300.0 && v[0] < 500.0 && v[1].abs() < 100.0)),
+            "{poly:?}"
+        );
+    }
+
+    #[test]
+    fn concave_corner_where_both_rays_end_near_the_point() {
+        // An L made of two boxes seen from inside the corner: the inner
+        // corner (both rays end on edges through it) is a vertex.
+        let poly = visibility_polygon(
+            [0.0, 0.0],
+            1000.0,
+            &[
+                rect(200.0, -300.0, 240.0, 300.0),
+                rect(-300.0, 200.0, 240.0, 240.0),
+            ],
+        )
+        .expect("polygon");
+        // Merged with a ray hit next to it (merging keeps one of the two).
+        assert!(has(&poly, [200.0, 200.0], 2.0), "{poly:?}");
+    }
+
+    #[test]
+    fn only_edges_facing_the_light_count() {
+        let edges = collect_edges([0.0, 0.0], 1000.0, &[rect(200.0, -50.0, 300.0, 50.0)]);
+        // The square (4) plus the box's left side: a light at y = 0 is
+        // between the box's top and bottom, which face away from it.
+        assert_eq!(edges.len(), 5, "{edges:?}");
+        assert_eq!(edges[4].a[0], 200.0);
+        assert_eq!(edges[4].b[0], 200.0);
+        // Above the box the bottom edge faces the light too.
+        let edges = collect_edges([0.0, -200.0], 1000.0, &[rect(200.0, -50.0, 300.0, 50.0)]);
+        assert_eq!(edges.len(), 6, "{edges:?}");
+        // A box outside the light circle adds nothing; a light inside a box
+        // sees no edge of it.
+        assert_eq!(
+            collect_edges([0.0, 0.0], 100.0, &[rect(200.0, 0.0, 300.0, 50.0)]).len(),
+            4
+        );
+        assert_eq!(
+            collect_edges([0.0, 0.0], 100.0, &[rect(-10.0, -10.0, 10.0, 10.0)]).len(),
+            4
+        );
+        // Non-finite corners mark the hull invalid.
+        assert_eq!(
+            collect_edges([0.0, 0.0], 1000.0, &[rect(f32::NAN, 0.0, 300.0, 50.0)]).len(),
+            4
+        );
+    }
+
+    #[test]
+    fn edges_are_split_at_crossings_and_cut_at_the_square() {
+        // A tall box sticking out of the square: its facing side (x = 50)
+        // is split at the square's top and bottom and the outer pieces are
+        // dropped; the square's top and bottom are split there too.
+        let edges = split_edges(
+            &collect_edges([0.0, 0.0], 100.0, &[rect(50.0, -150.0, 80.0, 150.0)]),
+            100.0,
+        );
+        let inside = |p: P| p[0].abs() <= 100.001 && p[1].abs() <= 100.001;
+        assert!(
+            edges.iter().all(|e| inside(e.a) && inside(e.b)),
+            "{edges:?}"
+        );
+        let side: Vec<_> = edges
+            .iter()
+            .filter(|e| e.a[0] == 50.0 && e.b[0] == 50.0)
+            .collect();
+        assert_eq!(side.len(), 1, "{edges:?}");
+        let (lo, hi) = (
+            side[0].a[1].min(side[0].b[1]),
+            side[0].a[1].max(side[0].b[1]),
+        );
+        assert!(
+            (lo + 100.0).abs() < 1e-9 && (hi - 100.0).abs() < 1e-9,
+            "{side:?}"
+        );
+        // Square (4 sides, top and bottom split in two) plus the side: 7.
+        assert_eq!(edges.len(), 7, "{edges:?}");
+        // Crossings near an end do not split: two boxes meeting at a corner.
+        let crossed = split_edges(
+            &[
+                Edge {
+                    a: [0.0, 0.0],
+                    b: [100.0, 0.0],
+                },
+                Edge {
+                    a: [1.0, -50.0],
+                    b: [1.0, 50.0],
+                },
+            ],
+            1000.0,
+        );
+        // The first edge's crossing at x = 1 is within 2.2 of its end, so
+        // only the second edge is split.
+        assert_eq!(crossed.len(), 3, "{crossed:?}");
+    }
+
+    #[test]
+    fn rim_is_mitred_and_capped() {
+        // Clockwise square of half-size 100: each corner moves 25 along
+        // both axes (mitre 25 / cos 45°).
+        let square = [
+            [-100.0, 100.0],
+            [100.0, 100.0],
+            [100.0, -100.0],
+            [-100.0, -100.0],
+        ];
+        let rim = rim_vertices(&square);
+        for (v, r) in square.iter().zip(&rim) {
+            assert!((r[0] - v[0] * 1.25).abs() < 1e-3, "{v:?} {r:?}");
+            assert!((r[1] - v[1] * 1.25).abs() < 1e-3, "{v:?} {r:?}");
+        }
+        // A straight run moves exactly 25 along the normal.
+        let run = [
+            [0.0, 100.0],
+            [100.0, 100.0],
+            [200.0, 100.0],
+            [100.0, -300.0],
+        ];
+        let rim = rim_vertices(&run);
+        assert!(
+            (rim[1][1] - 125.0).abs() < 1e-3 && (rim[1][0] - 100.0).abs() < 1e-3,
+            "{rim:?}"
+        );
+        // A sharp spike is capped at 100.
+        let spike = [[0.0, 0.0], [1000.0, 10.0], [0.0, 20.0], [-50.0, 10.0]];
+        let rim = rim_vertices(&spike);
+        let d = ((rim[1][0] - 1000.0).powi(2) + (rim[1][1] - 10.0).powi(2)).sqrt();
+        assert!((d - RIM_MITRE_MAX).abs() < 1e-2, "{d}");
+    }
+
+    #[test]
+    fn mesh_fades_over_the_rim() {
+        let l = light([0.0, 0.0], 100.0);
+        let poly = light_polygon(&l, &[]).expect("polygon");
+        let mut mesh = Vec::new();
+        push_mesh(&mut mesh, &l, 3, &poly);
+        assert_eq!(mesh.len(), poly.len() * 9);
+        assert!(mesh.iter().all(|v| v.index == 3.0 && v.range == 100.0));
+        assert!((coverage(&mesh, [50.0, 0.0]) - 1.0).abs() < 1e-5);
+        assert!((coverage(&mesh, [112.5, 0.0]) - 0.5).abs() < 1e-3);
+        assert_eq!(coverage(&mesh, [130.0, 0.0]), 0.0);
+    }
+
+    /// The old extruded-quad shadows leaked light through a floor when the
+    /// light sat nearly level with its long top edge.
+    #[test]
+    fn a_light_level_with_a_floor_does_not_light_below_it() {
+        // A 48-unit floor split into 1024-unit hulls, a wall at each side,
+        // and lights 0.5, 2, 10 and 100 units above the floor's top.
+        let mut occluders: Vec<Occluder> = (-3..3)
+            .map(|k| rect(k as f32 * 1024.0, -48.0, (k + 1) as f32 * 1024.0, 0.0))
+            .collect();
+        occluders.push(rect(-1500.0, -600.0, -1452.0, 600.0));
+        occluders.push(rect(1452.0, -600.0, 1500.0, 600.0));
+        for (x, h) in [
+            (0.0, 0.5),
+            (300.0, 2.0),
+            (-700.0, 10.0),
+            (1000.0, 100.0),
+            (37.0, 0.01),
+        ] {
+            let l = light([x, h], 2048.0);
+            let poly = light_polygon(&l, &occluders).expect("polygon");
+            let mut mesh = Vec::new();
+            push_mesh(&mut mesh, &l, 0, &poly);
+            for sx in (-1440..=1440).step_by(40) {
+                for sy in [-48.0 - RIM - 1.0, -120.0, -300.0, -590.0] {
+                    let c = coverage(&mesh, [sx as f32, sy]);
+                    assert_eq!(c, 0.0, "light at ({x}, {h}) lights ({sx}, {sy})");
+                }
+            }
+            // Inside the walls no polygon vertex lies below the floor's top.
+            assert!(
+                poly.iter().all(|v| v[1] >= -1e-3 || v[0].abs() >= 1452.0),
+                "light at ({x}, {h}): {poly:?}"
+            );
+            // The room itself is lit.
+            assert!(coverage(&mesh, [x + 5.0, h + 200.0]) > 0.99);
+        }
+    }
+
+    #[test]
+    fn closed_door_blocks_and_open_door_passes() {
+        // A wall with a doorway, the door filling it when closed.
+        let wall = [
+            rect(200.0, 100.0, 240.0, 600.0),
+            rect(200.0, -600.0, 240.0, -100.0),
+        ];
+        let door = rect(205.0, -100.0, 235.0, 100.0);
+        let l = light([0.0, 0.0], 1000.0);
+        let closed: Vec<Occluder> = wall.iter().copied().chain([door]).collect();
+        let mut mesh = Vec::new();
+        push_mesh(
+            &mut mesh,
+            &l,
+            0,
+            &light_polygon(&l, &closed).expect("polygon"),
+        );
+        assert_eq!(coverage(&mesh, [500.0, 0.0]), 0.0);
+        mesh.clear();
+        push_mesh(
+            &mut mesh,
+            &l,
+            0,
+            &light_polygon(&l, &wall).expect("polygon"),
+        );
+        assert!(coverage(&mesh, [500.0, 0.0]) > 0.99);
+    }
+}

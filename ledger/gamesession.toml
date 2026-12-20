@@ -7,9 +7,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/CrewManager.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/crew/"
 source = "reference"
-notes = "Signals: single-player radio chat transmitted into wifi. (spec: docs/specs/signals.md §11.5)"
+notes = "Signals: single-player radio chat transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: partial (crew-and-orders.md): crew list, switching, command interface, reports, active orders; no AI, target minimap or contextual orders."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/Data/CampaignMetadata.cs"
@@ -65,7 +66,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/ObjectiveManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/crew/objectives.rs"
+source = "reference"
+notes = "Abyssal: list only (objectives-hud.md); debug hook ABYSSAL_OBJECTIVES until the console exists."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/PvPMode.cs"
@@ -133,7 +137,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/CrewManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/crew/"
+source = "reference"
+notes = "Abyssal: partial: test-mode crew init, membership, orders, quick assignment, speech queue; AI hooks only."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/CampaignMetadata.cs"

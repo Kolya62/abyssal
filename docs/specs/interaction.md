@@ -468,15 +468,16 @@ than that character), the focused character is cleared.
 ### 4.6 Label mode (hook)
 
 While `ShowInteractionLabels` is held, labels of the interactables in range are drawn
-and the focused item is the label under the cursor (interaction label manager; UI spec).
+and the focused item is the label under the cursor (`character-hud.md` §10.3).
 
 ### 4.7 Highlighting (hooks)
 
 Highlight flags of all entities are cleared once per tick before the game session update
 (`game-loop.md` §2 step 4). During the controlled character's interaction update the
 focused item is highlighted (§5 step 5) and so is the ladder found by the auto-grab scan
-(§8.2). Highlight outline, the focus circle (appears after the item is focused for 1 s)
-and hover texts (`msg` texts with input names) are UI/rendering hooks.
+(§8.2). The highlight itself is item rendering; the focus circle (appears after the item
+is focused for 1 s) and the hover texts (`msg` texts with input names) are
+`character-hud.md` §10.1–§10.2.
 
 ---
 
@@ -1021,7 +1022,7 @@ fails.
 | `RangedWeapon` | fire | aim (crosshair) | `handheld-weapons.md` §3 |
 | `MeleeWeapon` | swing | hold pose | `handheld-weapons.md` §4 |
 | `Throwable` | throw | aim/hold | `handheld-weapons.md` §5 |
-| `Holdable` | attachable with a body: attach to the wall at the cursor while aiming (single player directly; MP: client request event); else succeeds with Aim held and `characterusable` (or no user); refused while a ranged weapon blocks usage | sprite depth editing with the scroll inputs (attachables with in-game depth editing) | holdable/attach spec (later) |
+| `Holdable` | attachable with a body: attach to the wall at the cursor while aiming (single player directly; MP: client request event); else succeeds with Aim held and `characterusable` (or no user); refused while a ranged weapon blocks usage | sprite depth editing with the scroll inputs (attachables with in-game depth editing), in-game flip | `holdable.md` §7, §8 |
 | `RepairTool` | weld/cut/extinguish | – | repair-tool spec (later) |
 | `Sprayer` | spray | – | later |
 | `Propulsion` | push toward the cursor while aiming | – | later |
@@ -1084,7 +1085,7 @@ Dropping is UI or the drop key (§10.4); `inventory.md` §8.
   checked in `Control`. Animation: `animation.md` §14.2.
 - **Treat** (Health): the healer is not climbing, can interact, has hands; the target has
   a usable health window, is friendly (or draggable) and within 160 px (no visibility
-  check). Opens the health window (health UI spec).
+  check). Opens the health window (`character-hud.md` §7.1).
 - **Pets** (Use) and **custom interactions** (Use): AI/event hooks.
 - Deselecting a character that cannot act resets its pull joints.
 

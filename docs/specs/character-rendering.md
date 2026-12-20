@@ -741,8 +741,8 @@ hidden: name tag (only at zoom > 0.4, offset above the character by a smoothed "
 height" that ducks under hull ceilings with 30 px padding, text pixel-snapped, black shadow
 offset by 1/zoom), campaign/pet icons, enemy health bar (100×15 world units, when vitality
 < 98 % and allowed by the health bar setting), textless speech bubble. Name tags of
-characters below the controlled character's floor are hidden when LOS is on. These belong
-to a HUD spec.
+characters below the controlled character's floor are hidden when LOS is on. Specified in
+`character-hud.md` §12.
 
 ---
 
@@ -1110,12 +1110,44 @@ Abyssal choices:
   character info and the client's unsynced stream exist.
 - `usemovementsine` deformations use walk position 0 until animation exposes it.
 
+Worn and held items (implementation agent, 2026-12-20, from §4.4, §5.5–§5.7 only):
+`abyssal-content/src/prefabs/wearable.rs` (`<Wearable>` sprites with the item defaults:
+source rect, origin and scale not inherited, `inheritlimbdepth` true; `limb`, `depthlimb`,
+`hideotherwearables`, `canbehiddenbyotherwearables`, `canbehiddenbyitem`,
+`alphaclipotherwearables`, step `sound`), `abyssal-sim` `Inventories::worn_items` (equip
+order per character, `inventory.md` §6.9 wearable rule) → `CharacterSnapshot::worn` and
+`held` (`sim/weapons/hold.rs`), `abyssal/src/view/characters/worn.rs` and
+`limb_parts_worn` in `characters.rs`:
+- §5.5 step 4 in equip order after the head's "other" wearables (`d` continues), §5.6
+  source rect/origin/depth (`depthlimb` − s × worn sprites on that limb; outer clothes
+  −s, bag −4·s), colour (blank × item sprite colour, alpha × its alpha), scale flags,
+  rotation, flips; `hideotherwearables` (skips steps 3 and other worn sprites that can be
+  hidden), `canbehiddenbyitem` (identifiers or tags of the other worn items),
+  `hidewearablesoftype` of worn sprites on the limb, "hair with hat" drawn in place of
+  hidden hair (§13.3 `replacewhenwearinghat` into the hair list with its empty entry,
+  out of range → the hair itself).
+- §5.7 `hidelimb` of worn and "other" wearables, `inherithiding` (the other limb's state
+  OR'ed in).
+- §4.4 held items in the character's batch at the right/left arm rules, drawn at the pose
+  the simulation placed the item at (sprite mirrored with the holder's facing when the
+  sprite and the prefab allow `canflipx`, item scale, prefab sprite colour). Only items
+  with a placed pose are drawn: the handheld weapons (`handheld-weapons.md` status:
+  approximate pose); other holdables wait for the holding spec (`animation.md` §12.2).
+
+Abyssal assumptions (not in the spec): bare wearable texture names get the item file's
+folder (`map-entity-prefabs.md` §7 counts wearables among the folder-prepending places,
+§2.5 does not list them); `canbehiddenbyotherwearables` defaults to true (vanilla only
+writes `false`); the slot offsets of outer clothes and bags apply to own depths too; the
+item sprite colour is the prefab's `spritecolor` (runtime items have no instance colour
+yet); a sprite is attached to the first limb of its type.
+
 Not yet (hooks): conditional sprites (no conditionals evaluated: they count as inactive),
-decorative sprites on limbs (§5.8), worn and held items (§4.4, §5.5 step 4, alpha clip),
+decorative sprites on limbs (§5.8), the alpha clip of worn sprites (§5.6), held items in
+silhouettes,
 ladder/controller depth offsets (§4.3), afflictions (burn, face/body tint, damage
 overlay, husk and herpes overlays incl. the husk mask cutoff), limb lights and the limb
 light map (§7), simple-physics collider outline (§3.2), invisibility timer and external
-highlight, highlight map (§10.3), front overlays (§11), held items in silhouettes.
+highlight, highlight map (§10.3), front overlays (§11).
 
 Spec questions found while implementing:
 - §6.6 inflate: the formula `(c/r)·t·(2−t)` with `r = 2|c|` gave half the values of the

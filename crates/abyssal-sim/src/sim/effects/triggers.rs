@@ -224,9 +224,34 @@ fn wearing(
     }
 }
 
-/// Whether an item is in water: outside every hull, or below its hull's
-/// water surface.
+/// Whether one of the item's containers (up the chain) is waterproof.
+fn in_waterproof_container(world: &World, e: Entity) -> bool {
+    let Some(lib) = world.get_resource::<EffectLibrary>() else {
+        return false;
+    };
+    let mut current = e;
+    for _ in 0..64 {
+        let Some(c) = target::container_item(world, current) else {
+            return false;
+        };
+        if world
+            .get::<ItemRef>(c)
+            .is_some_and(|r| lib.waterproof.get(r.prefab).copied().unwrap_or(false))
+        {
+            return true;
+        }
+        current = c;
+    }
+    false
+}
+
+/// Whether an item is in water (`status-effects.md` §3.2 "Item in water"):
+/// not in a waterproof container chain, and outside every hull or, with
+/// water in its hull, below the hull's simulated (eased) surface.
 pub(crate) fn item_in_water(world: &World, e: Entity) -> bool {
+    if in_waterproof_container(world, e) {
+        return false;
+    }
     let Some(h) = target::item_hull(world, e) else {
         return true;
     };
@@ -236,12 +261,7 @@ pub(crate) fn item_in_water(world: &World, e: Entity) -> bool {
     ) else {
         return false;
     };
-    let w = hull.rect.w as f32;
-    if w <= 0.0 {
-        return false;
-    }
-    let surface = hull.bottom() + hull.water / w;
-    p[1] < surface
+    hull.water > 0.0 && p[1] < hull.surface
 }
 
 /// Item update step 8: InWater / NotInWater while condition > 0, and the
@@ -257,6 +277,11 @@ pub(crate) fn item_post_components(world: &mut World, e: Entity) {
             .get::<ItemCondition>(e)
             .is_some_and(|c| c.value <= 0.0)
     {
+        return;
+    }
+    // In a waterproof container without NotInWater effects the check
+    // stops (no InWater/NotInWater at all).
+    if !fx.mask.contains(ActionType::NotInWater) && in_waterproof_container(world, e) {
         return;
     }
     let kind = if item_in_water(world, e) {

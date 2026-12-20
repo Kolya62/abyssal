@@ -151,6 +151,29 @@ impl DoorState {
         }
     }
 
+    /// The weld absorbs damage (§6.1, `repair.md` §1.2 step 4): a
+    /// condition write from `current` down to `value` while welded first
+    /// lowers the weld by the drop `d`. Returns the value to store, or
+    /// `None` when the condition stays unchanged. Once the weld is gone the
+    /// value is lowered again by `d − weld before`, so the condition drops
+    /// by `2d − weld before` (matches the original).
+    pub fn absorb_damage(&mut self, current: f32, value: f32) -> Option<f32> {
+        let d = current - value;
+        if !self.is_stuck || d <= 0.0 {
+            return Some(value);
+        }
+        let before = self.stuck;
+        self.set_stuck(before - d);
+        if self.is_stuck {
+            return None;
+        }
+        let rest = d - before;
+        if rest < 0.0 {
+            return None;
+        }
+        Some(value - rest)
+    }
+
     /// Set state (§5.1, authority): changes the target, not the amount.
     /// Returns false when refused (welded or already in that state).
     pub fn set_state(&mut self, open: bool) -> bool {
@@ -262,8 +285,46 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
             .resource_mut::<Physics>()
             .0
             .set_door_physics(id, enabled, false, enabled);
+        if !enabled && world.get::<DoorState>(e).is_some_and(|d| d.horizontal) {
+            refresh_floors_above(world, e);
+        }
     }
     world.get::<DoorState>(e).map(|d| d.open)
+}
+
+/// §4.5 step 3: a hatch whose body just switched off makes every character
+/// standing (or climbing) over it look for its floor again at once, so it
+/// does not wait to move before noticing the floor is gone.
+fn refresh_floors_above(world: &mut World, e: Entity) {
+    let (Some(rect), Some(sub)) = (
+        world.get::<super::LocalRect>(e).map(|r| r.0),
+        world.get::<super::SubIndex>(e).map(|s| s.0),
+    ) else {
+        return;
+    };
+    let origin = world
+        .get_resource::<super::water::SubFrames>()
+        .and_then(|f| f.world.get(sub).copied())
+        .unwrap_or([0.0; 2]);
+    let left = origin[0] + rect.x as f32;
+    let right = left + rect.w as f32;
+    let y = origin[1] + rect.center()[1];
+    let Some(index) = world.get_resource::<EntityIndex>() else {
+        return;
+    };
+    let over: Vec<Entity> = super::characters::snapshot(world)
+        .into_iter()
+        .filter(|c| {
+            let p = c.collider.position;
+            p[0] >= left && p[0] <= right && p[1] >= y
+        })
+        .filter_map(|c| index.get(c.id))
+        .collect();
+    for c in over {
+        if let Some(mut rd) = world.get_mut::<super::characters::Ragdoll>(c) {
+            rd.force_floor_refresh();
+        }
+    }
 }
 
 /// A signal into a door's connection `name` (§5.2).
@@ -362,6 +423,27 @@ mod tests {
             last = d.animate(STEP);
         }
         assert!(!last, "the tick that reaches 0 is not closing");
+    }
+
+    #[test]
+    fn weld_absorbs_damage() {
+        let mut d = door();
+        d.set_stuck(100.0);
+        d.set_stuck(30.0);
+        assert!(d.is_stuck, "hysteresis keeps the flag");
+        // doors.md §6.1 example: condition 100, weld 30, hit 60 → weld 0,
+        // flag cleared, condition 100 − 60 − 30 = 10.
+        assert_eq!(d.absorb_damage(100.0, 40.0), Some(10.0));
+        assert_eq!(d.stuck, 0.0);
+        assert!(!d.is_stuck);
+        // Not welded: unchanged writes.
+        assert_eq!(d.absorb_damage(100.0, 40.0), Some(40.0));
+        // Welded with a weld larger than the hit: all absorbed.
+        d.set_stuck(100.0);
+        assert_eq!(d.absorb_damage(100.0, 80.0), None);
+        assert_eq!(d.stuck, 80.0);
+        // Increases pass.
+        assert_eq!(d.absorb_damage(50.0, 60.0), Some(60.0));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use abyssal_core::random::range_f32;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::{Durability, ItemRepair};
+use crate::sim::doors::DoorState;
 use crate::sim::effects::{self, ApplyArgs};
 use crate::sim::power::PowerNet;
 use crate::sim::{GameId, ItemCondition, Unsynced};
@@ -45,6 +46,14 @@ pub fn set_condition(world: &mut World, e: Entity, value: f32) -> bool {
     {
         return false;
     }
+    // §1.2 step 4: a welded door's weld absorbs the drop first.
+    let value = match world.get_mut::<DoorState>(e) {
+        Some(mut door) => match door.absorb_damage(current, value) {
+            Some(v) => v,
+            None => return false,
+        },
+        None => value,
+    };
     let Some(mut c) = world.get_mut::<ItemCondition>(e) else {
         return false;
     };
@@ -97,13 +106,20 @@ pub(crate) fn attack(world: &mut World, e: Entity, source: DamageSource, amount:
     if !allowed {
         return 0.0;
     }
-    let mut damage = amount * d.def.item_damage_multiplier;
-    if source == DamageSource::Explosion {
-        damage *= d.def.explosion_damage_multiplier;
-    }
     let Some(before) = world.get::<ItemCondition>(e).map(|c| c.value) else {
         return 0.0;
     };
+    // Explosions (§5.4) write the condition directly: `explosiondamage
+    // multiplier` only, no `itemdamagemultiplier`, no OnDamaged.
+    if source == DamageSource::Explosion {
+        set_condition(
+            world,
+            e,
+            before - amount * d.def.explosion_damage_multiplier,
+        );
+        return before - world.get::<ItemCondition>(e).map_or(before, |c| c.value);
+    }
+    let damage = amount * d.def.item_damage_multiplier;
     set_condition(world, e, before - damage);
     if damage >= d.def.on_damaged_threshold {
         effects::apply_item_effects(world, e, ActionType::OnDamaged, &ApplyArgs::new(1.0));

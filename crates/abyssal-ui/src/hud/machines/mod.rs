@@ -1,0 +1,766 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The interfaces of machines ("item HUDs"): the frame machinery every
+//! interface shares and the code-built contents of the reactor, the
+//! fabricator and deconstructor, pumps, engines, junction boxes and
+//! batteries. Rules: `docs/specs/machine-interfaces.md`,
+//! `docs/specs/fabricators.md` §8–§9.
+//!
+//! Like the inventory interface, this does not know the simulation: the
+//! client fills a [`MachineModel`] every frame and applies the
+//! [`MachineAction`]s an update returns. The interfaces are built with
+//! their own [`Ui`] tree (styles, layout groups, sliders, buttons).
+//! Containers inside an interface (fuel window, fabricator holders) are
+//! drawn by the inventory interface in the rectangles
+//! [`MachineHud::embedded`] reports.
+
+mod custom;
+mod deconstructor;
+mod devices;
+mod fabricator;
+pub mod frame;
+mod model;
+mod monitor;
+mod sonar;
+mod steering;
+mod reactor;
+mod terminal;
+#[cfg(test)]
+mod tests;
+mod widgets;
+
+use std::collections::HashMap;
+
+pub use frame::{GuiFrameDef, HudProps};
+pub use model::*;
+
+use crate::color::Color;
+use crate::draw::UiDrawList;
+use crate::hud::inventory::{HudTexts, InvKey, ItemId};
+use crate::input::InputEvent;
+use crate::rect::Rect;
+use crate::ui::{MenuOption, NodeId, StyleRef, Ui, UiEvent, UiResources, UiSound};
+
+/// Mouse and keyboard input of one frame.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MachineInput {
+    /// Mouse position.
+    pub mouse: [f32; 2],
+    /// Primary button held.
+    pub primary_held: bool,
+    /// Primary button pressed this frame.
+    pub primary_down: bool,
+    /// Secondary button released this frame.
+    pub secondary_clicked: bool,
+    /// Escape hit this frame.
+    pub escape: bool,
+    /// Movement keys held (reactor and steering keyboard control).
+    pub keys: MachineKeys,
+    /// Mouse wheel notches this frame.
+    pub wheel: f32,
+    /// Seconds since the last frame.
+    pub dt: f32,
+}
+
+/// Movement bindings held this frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MachineKeys {
+    /// Left.
+    pub left: bool,
+    /// Right.
+    pub right: bool,
+    /// Up.
+    pub up: bool,
+    /// Down.
+    pub down: bool,
+    /// Run.
+    pub run: bool,
+    /// Crouch.
+    pub crouch: bool,
+}
+
+/// What a frame of the interfaces asks of the client.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MachineOutput {
+    /// Changes to apply to the simulation.
+    pub actions: Vec<MachineAction>,
+    /// UI sounds to play.
+    pub sounds: Vec<UiSound>,
+    /// The mouse is on a GUI component of an interface.
+    pub mouse_on_ui: bool,
+    /// The close rule fired (§2.6); the client closes unless the mouse is
+    /// on the inventory.
+    pub close: bool,
+    /// Character controls are disabled (the mouse is over a reactor or
+    /// steering area, §2.6).
+    pub disable_controls: bool,
+}
+
+/// One built interface.
+struct Open {
+    component: usize,
+    frame: NodeId,
+    handle: widgets::DragHandle,
+    panel: Panel,
+    offset: [i32; 2],
+    allow_overlap: bool,
+    locked: bool,
+    close_outside: bool,
+}
+
+/// The built contents of an interface.
+enum Panel {
+    Reactor(Box<reactor::ReactorUi>),
+    Fabricator(Box<fabricator::FabricatorUi>),
+    Deconstructor(Box<deconstructor::DeconstructorUi>),
+    Pump(Box<devices::PumpUi>),
+    Engine(Box<devices::EngineUi>),
+    Transfer(Box<devices::TransferUi>),
+    Battery(Box<devices::BatteryUi>),
+    Terminal(Box<terminal::TerminalUi>),
+    Custom(Box<custom::CustomUi>),
+    Monitor(Box<monitor::MonitorUi>),
+    Steering(Box<steering::SteeringUi>),
+    Sonar(Box<sonar::SonarUi>),
+}
+
+/// Shared state a panel's update reads and writes.
+pub(crate) struct Ctx<'a> {
+    pub item: ItemId,
+    pub input: &'a MachineInput,
+    pub time: f64,
+    pub actions: &'a mut Vec<MachineAction>,
+    pub disable_controls: &'a mut bool,
+    pub language: &'a str,
+}
+
+/// A game text with the tag as fallback.
+pub(crate) fn text(texts: &dyn HudTexts, tag: &str) -> String {
+    texts.text(tag).unwrap_or_else(|| tag.to_owned())
+}
+
+/// The interfaces of the controlled character's selected item.
+pub struct MachineHud {
+    ui: Ui,
+    open: Vec<Open>,
+    key: Option<(ItemId, Vec<(usize, u8)>)>,
+    screen: (u32, u32),
+    time: f64,
+    /// Saved frame offsets by (item, component) (`GuiFrameOffset`).
+    offsets: HashMap<(ItemId, usize), [i32; 2]>,
+    /// Locked frames by (item, component) (`LockGuiFramePosition`).
+    locks: HashMap<(ItemId, usize), bool>,
+    rng: fastrand::Rng,
+    settings_menu: Option<(usize, NodeId)>,
+}
+
+impl std::fmt::Debug for MachineHud {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MachineHud")
+            .field("open", &self.open.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl MachineHud {
+    /// A HUD for a screen of `screen` pixels.
+    pub fn new(res: UiResources, screen: (u32, u32)) -> Result<Self, abyssal_font::FontError> {
+        Ok(Self {
+            ui: Ui::new(res, screen)?,
+            open: Vec::new(),
+            key: None,
+            screen,
+            time: 0.0,
+            offsets: HashMap::new(),
+            locks: HashMap::new(),
+            rng: fastrand::Rng::with_seed(0x6d61_6368),
+            settings_menu: None,
+        })
+    }
+
+    /// The GUI tree (tests, the client's measurements).
+    pub fn ui(&self) -> &Ui {
+        &self.ui
+    }
+
+    /// Feeds one window event.
+    pub fn event(&mut self, ev: &InputEvent) {
+        if let InputEvent::Resized(w, h) = ev
+            && *w > 0
+            && *h > 0
+        {
+            if self.screen != (*w, *h) {
+                tracing::debug!("machine interfaces: resize to {w}×{h}");
+                self.key = None;
+            }
+            self.screen = (*w, *h);
+            self.ui.resize((*w, *h));
+        }
+        self.ui.input(ev);
+    }
+
+    /// Is any interface open?
+    pub fn is_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    /// The frame rectangles of the open interfaces.
+    pub fn frames(&self) -> Vec<Rect> {
+        self.open
+            .iter()
+            .filter(|o| self.ui.is_visible(o.frame))
+            .map(|o| self.ui.rect(o.frame))
+            .collect()
+    }
+
+    /// Containers drawn inside the interfaces: (inventory, target rect).
+    pub fn embedded(&self) -> Vec<(InvKey, Rect)> {
+        let mut out = Vec::new();
+        for o in &self.open {
+            match &o.panel {
+                Panel::Reactor(r) => out.extend(r.embedded(&self.ui)),
+                Panel::Fabricator(f) => out.extend(f.embedded(&self.ui)),
+                Panel::Deconstructor(d) => out.extend(d.embedded(&self.ui)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn panel_key(model: &MachineModel) -> (ItemId, Vec<(usize, u8)>) {
+        (
+            model.item,
+            model
+                .panels
+                .iter()
+                .map(|p| (p.component, p.kind.tag()))
+                .collect(),
+        )
+    }
+
+    fn build(&mut self, model: &MachineModel, texts: &dyn HudTexts) {
+        self.ui.clear();
+        self.open.clear();
+        self.settings_menu = None;
+        let canvas = self.ui.canvas();
+        for p in &model.panels {
+            let style = p
+                .frame
+                .style
+                .as_deref()
+                .map_or(StyleRef::None, StyleRef::Named);
+            let frame = self.ui.frame(Some(canvas), p.frame.layout(), style);
+            if let Some(c) = p.frame.color {
+                self.ui.set_color(frame, c);
+            }
+            if p.frame.style.is_none() {
+                self.ui.set_focusable(frame, false);
+            }
+            self.ui.recompute();
+            let locked = self
+                .locks
+                .get(&(model.item, p.component))
+                .copied()
+                .unwrap_or(p.props.lock_position);
+            let handle = widgets::DragHandle::build(&mut self.ui, frame, &p.frame, locked);
+            let panel = match &p.kind {
+                PanelKind::Reactor(m) => Panel::Reactor(Box::new(reactor::ReactorUi::build(
+                    &mut self.ui,
+                    frame,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Fabricator(m) => Panel::Fabricator(Box::new(
+                    fabricator::FabricatorUi::build(&mut self.ui, frame, m, &model.title, texts),
+                )),
+                PanelKind::Deconstructor(m) => {
+                    Panel::Deconstructor(Box::new(deconstructor::DeconstructorUi::build(
+                        &mut self.ui,
+                        frame,
+                        m,
+                        &model.title,
+                        texts,
+                    )))
+                }
+                PanelKind::Pump(m) => Panel::Pump(Box::new(devices::PumpUi::build(
+                    &mut self.ui,
+                    frame,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Engine(m) => Panel::Engine(Box::new(devices::EngineUi::build(
+                    &mut self.ui,
+                    frame,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Transfer(m) => Panel::Transfer(Box::new(devices::TransferUi::build(
+                    &mut self.ui,
+                    frame,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Battery(m) => Panel::Battery(Box::new(devices::BatteryUi::build(
+                    &mut self.ui,
+                    frame,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Terminal(m) => Panel::Terminal(Box::new(terminal::TerminalUi::build(
+                    &mut self.ui,
+                    frame,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Steering(m) => Panel::Steering(Box::new(steering::SteeringUi::build(
+                    &mut self.ui,
+                    frame,
+                    p.component,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Sonar(m) => Panel::Sonar(Box::new(sonar::SonarUi::build(
+                    &mut self.ui,
+                    frame,
+                    p.component,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Monitor(m) => Panel::Monitor(Box::new(monitor::MonitorUi::build(
+                    &mut self.ui,
+                    frame,
+                    m,
+                    texts,
+                ))),
+                PanelKind::Custom(m) => Panel::Custom(Box::new(custom::CustomUi::build(
+                    &mut self.ui,
+                    frame,
+                    m,
+                    texts,
+                ))),
+            };
+            let offset = self
+                .offsets
+                .get(&(model.item, p.component))
+                .copied()
+                .unwrap_or(p.props.frame_offset);
+            self.open.push(Open {
+                component: p.component,
+                frame,
+                handle,
+                panel,
+                offset,
+                allow_overlap: p.props.allow_ui_overlap,
+                locked,
+                close_outside: p.props.close_by_clicking_outside,
+            });
+        }
+        self.layout(model, false);
+    }
+
+    /// The active-HUD layout (§2.4): saved offsets, clamping and overlap
+    /// prevention inside the item HUD area.
+    fn layout(&mut self, model: &MachineModel, ignore_locks: bool) {
+        let (w, h) = (self.screen.0 as i32, self.screen.1 as i32);
+        let screen = Rect::new(0, 0, w, h);
+        let mut moving: Vec<usize> = Vec::new();
+        let mut rects: Vec<Rect> = Vec::new();
+        for (i, o) in self.open.iter_mut().enumerate() {
+            self.ui.set_screen_offset(o.frame, [0, 0]);
+            self.ui.recompute();
+            let base = self.ui.rect(o.frame);
+            let near_full = base.w as f32 >= 0.9 * w as f32 && base.h as f32 >= 0.9 * h as f32;
+            if o.allow_overlap || (o.locked && !ignore_locks) || near_full {
+                let moved = Rect::new(base.x + o.offset[0], base.y + o.offset[1], base.w, base.h);
+                let c = frame::clamp_into(moved, screen);
+                o.offset = [c.x - base.x, c.y - base.y];
+                self.ui.set_screen_offset(o.frame, o.offset);
+            } else {
+                moving.push(i);
+                rects.push(Rect::new(
+                    base.x + o.offset[0],
+                    base.y + o.offset[1],
+                    base.w,
+                    base.h,
+                ));
+            }
+        }
+        let rng = &mut self.rng;
+        frame::prevent_overlap(&mut rects, model.hud_area, &model.disallowed, &mut || {
+            let a = rng.f32() * std::f32::consts::TAU;
+            [a.cos(), a.sin()]
+        });
+        for (k, &i) in moving.iter().enumerate() {
+            let o = &mut self.open[i];
+            self.ui.set_screen_offset(o.frame, [0, 0]);
+            self.ui.recompute();
+            let base = self.ui.rect(o.frame);
+            o.offset = [rects[k].x - base.x, rects[k].y - base.y];
+            self.ui.set_screen_offset(o.frame, o.offset);
+        }
+        self.ui.recompute();
+    }
+
+    /// Runs one frame: (re)builds the interfaces of the model, updates the
+    /// widgets and returns what the client must do.
+    pub fn update(
+        &mut self,
+        input: &MachineInput,
+        model: Option<&MachineModel>,
+        texts: &dyn HudTexts,
+    ) -> MachineOutput {
+        let mut out = MachineOutput::default();
+        self.time += f64::from(input.dt);
+        let Some(model) = model.filter(|m| !m.panels.is_empty()) else {
+            if !self.open.is_empty() {
+                self.ui.clear();
+                self.open.clear();
+                self.key = None;
+            }
+            return out;
+        };
+        let key = Self::panel_key(model);
+        if self.key.as_ref() != Some(&key) {
+            tracing::debug!("machine interfaces built for item {}", model.item);
+            self.build(model, texts);
+            self.key = Some(key);
+        }
+        let events = self.ui.update(input.dt);
+        if !events.is_empty() {
+            tracing::debug!("machine interface events: {events:?}");
+        }
+        out.sounds.extend(self.ui.take_sounds());
+        let mut disable = false;
+        let time = self.time;
+        for o in &mut self.open {
+            let Some(pm) = model.panels.iter().find(|p| p.component == o.component) else {
+                continue;
+            };
+            let mut ctx = Ctx {
+                item: model.item,
+                input,
+                time,
+                actions: &mut out.actions,
+                disable_controls: &mut disable,
+                language: &model.language,
+            };
+            match (&mut o.panel, &pm.kind) {
+                (Panel::Reactor(p), PanelKind::Reactor(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Fabricator(p), PanelKind::Fabricator(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Deconstructor(p), PanelKind::Deconstructor(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Pump(p), PanelKind::Pump(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx)
+                }
+                (Panel::Engine(p), PanelKind::Engine(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Transfer(p), PanelKind::Transfer(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Battery(p), PanelKind::Battery(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Terminal(p), PanelKind::Terminal(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Custom(p), PanelKind::Custom(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Monitor(p), PanelKind::Monitor(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Steering(p), PanelKind::Steering(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Sonar(p), PanelKind::Sonar(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                _ => {}
+            }
+        }
+        out.disable_controls = disable;
+        self.update_handles(input, model, &events, &mut out);
+        out.mouse_on_ui = self.ui.mouse_on().is_some();
+        // The close rule (§2.6) over every frame that closes by clicks
+        // outside it; the client adds "not on the inventory".
+        let close_input = frame::CloseInput {
+            escape: input.escape,
+            mouse_on_ui: out.mouse_on_ui,
+            mouse_on_inventory: false,
+            primary_down: input.primary_down,
+            secondary_clicked: input.secondary_clicked,
+            mouse: input.mouse,
+        };
+        let frames: Vec<Rect> = self.frames();
+        // Escape always closes; a press outside closes only when it is
+        // outside every frame of the item.
+        let outside_all = !frames.iter().any(|f| f.contains(input.mouse));
+        out.close = input.escape
+            || (outside_all
+                && self.open.iter().any(|o| {
+                    o.close_outside
+                        && self.ui.is_visible(o.frame)
+                        && frame::wants_close(self.ui.rect(o.frame), &close_input)
+                }));
+        out
+    }
+
+    /// Drag handles and their settings menus (§2.2).
+    fn update_handles(
+        &mut self,
+        input: &MachineInput,
+        model: &MachineModel,
+        events: &[UiEvent],
+        out: &mut MachineOutput,
+    ) {
+        // Settings menu choices.
+        for ev in events {
+            match *ev {
+                UiEvent::Clicked(id) => {
+                    if let Some(i) = self.open.iter().position(|o| o.handle.settings == Some(id)) {
+                        let o = &self.open[i];
+                        self.settings_menu = Some((i, id));
+                        out.sounds.push(UiSound::PopupMenu);
+                        let texts_reset = model.texts.reset_position.clone();
+                        let texts_lock = if o.locked {
+                            model.texts.unlock_position.clone()
+                        } else {
+                            model.texts.lock_position.clone()
+                        };
+                        self.ui.open_context_menu(
+                            "",
+                            vec![MenuOption::new(texts_reset), MenuOption::new(texts_lock)],
+                        );
+                    }
+                }
+                UiEvent::MenuChosen(_, option) => {
+                    if let Some((i, _)) = self.settings_menu.take() {
+                        if option == 0 {
+                            for o in &mut self.open {
+                                o.offset = [0, 0];
+                                self.offsets.insert((model.item, o.component), [0, 0]);
+                            }
+                            self.layout(model, true);
+                        } else if let Some(o) = self.open.get_mut(i) {
+                            o.locked = !o.locked;
+                            self.locks.insert((model.item, o.component), o.locked);
+                            self.offsets.insert((model.item, o.component), o.offset);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Dragging.
+        let hud_area = model.hud_area;
+        let frames: Vec<(NodeId, Rect, bool)> = self
+            .open
+            .iter()
+            .map(|o| (o.frame, self.ui.rect(o.frame), self.ui.is_visible(o.frame)))
+            .collect();
+        for i in 0..self.open.len() {
+            let interactive_on = self.ui.mouse_on().is_some_and(|m| {
+                self.open[i].panel_interactive(&self.ui, m)
+                    || Some(m) == self.open[i].handle.settings
+            });
+            let o = &mut self.open[i];
+            let frame_rect = self.ui.rect(o.frame);
+            let r = o.handle.update(
+                &mut self.ui,
+                o.frame,
+                frame_rect,
+                &mut o.offset,
+                o.locked,
+                input,
+                interactive_on,
+                hud_area,
+                &frames,
+            );
+            match r {
+                widgets::DragResult::None => {}
+                widgets::DragResult::Moved => {
+                    self.offsets.insert((model.item, o.component), o.offset);
+                }
+                widgets::DragResult::Refused => {
+                    out.sounds.push(UiSound::PickItemFail);
+                }
+            }
+        }
+    }
+
+    /// Draws the frames and their contents (before the container slots).
+    pub fn draw(&mut self, list: &mut UiDrawList, model: Option<&MachineModel>) {
+        if self.open.is_empty() {
+            return;
+        }
+        let Some(model) = model else { return };
+        let time = self.time;
+        let open = &mut self.open;
+        self.ui.draw_layers(list, &mut |ui, id, list| {
+            for o in open.iter_mut() {
+                let Some(pm) = model.panels.iter().find(|p| p.component == o.component) else {
+                    continue;
+                };
+                match (&mut o.panel, &pm.kind) {
+                    (Panel::Reactor(p), PanelKind::Reactor(m)) => {
+                        p.draw_custom(ui, id, list, m, time);
+                    }
+                    (Panel::Battery(p), PanelKind::Battery(m)) => p.draw_custom(ui, id, list, m),
+                    (Panel::Deconstructor(p), PanelKind::Deconstructor(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
+                    (Panel::Monitor(p), PanelKind::Monitor(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
+                    (Panel::Sonar(p), PanelKind::Sonar(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// The hull status container size of item `item`'s open status monitor
+    /// (`status-monitor.md` §6.2), for baking its blueprint.
+    pub fn monitor_container(&self, item: ItemId, model: &MachineModel) -> Option<[f32; 2]> {
+        if model.item != item {
+            return None;
+        }
+        self.open.iter().find_map(|o| {
+            let pm = model.panels.iter().find(|p| p.component == o.component)?;
+            match (&o.panel, &pm.kind) {
+                (Panel::Monitor(p), PanelKind::Monitor(m)) => Some(p.container_size(&self.ui, m)),
+                _ => None,
+            }
+        })
+    }
+
+    /// Draws what lies over the container slots (progress fills, ghost
+    /// icons); `slots` gives the slot rectangles of an embedded container.
+    pub fn draw_overlays(
+        &mut self,
+        list: &mut UiDrawList,
+        model: Option<&MachineModel>,
+        slots: &dyn Fn(InvKey) -> Vec<Rect>,
+    ) {
+        let Some(model) = model else { return };
+        let time = self.time;
+        for o in &mut self.open {
+            let Some(pm) = model.panels.iter().find(|p| p.component == o.component) else {
+                continue;
+            };
+            match (&mut o.panel, &pm.kind) {
+                (Panel::Fabricator(p), PanelKind::Fabricator(m)) => {
+                    p.draw_overlay(&mut self.ui, list, m, slots, time);
+                }
+                (Panel::Deconstructor(p), PanelKind::Deconstructor(m)) => {
+                    p.draw_overlay(list, m, slots);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Draws the tooltip of the mouse-on component (last).
+    pub fn draw_tooltip(&mut self, list: &mut UiDrawList) {
+        if !self.open.is_empty() {
+            self.ui.draw_tooltip_layer(list);
+        }
+    }
+
+    /// Requests slot highlights the overlays want (fabricator ingredient
+    /// highlights, refused starts): (inventory, slot, colour).
+    pub fn take_highlights(&mut self) -> Vec<(InvKey, usize, Color)> {
+        let mut out = Vec::new();
+        for o in &mut self.open {
+            if let Panel::Fabricator(p) = &mut o.panel {
+                out.extend(p.take_highlights());
+            }
+            if let Panel::Deconstructor(p) = &mut o.panel {
+                out.extend(p.take_highlights());
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+impl MachineHud {
+    /// Named rectangles of the open interfaces (layout tests): the frame,
+    /// the drag icon and settings button, and the panel's own names.
+    pub(crate) fn debug_rects(&self) -> Vec<(String, Rect)> {
+        let mut out = Vec::new();
+        for o in &self.open {
+            out.push(("frame".to_owned(), self.ui.rect(o.frame)));
+            if let Some(i) = o.handle.icon {
+                out.push(("drag_icon".to_owned(), self.ui.rect(i)));
+            }
+            if let Some(s) = o.handle.settings {
+                out.push(("settings".to_owned(), self.ui.rect(s)));
+            }
+            if let Panel::Reactor(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
+            if let Panel::Fabricator(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
+            if let Panel::Monitor(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
+            if let Panel::Steering(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
+            if let Panel::Sonar(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Open {
+    /// Is `node` (the mouse-on component) an interactive control of this
+    /// interface (the drag handle ignores presses on them)?
+    fn panel_interactive(&self, ui: &Ui, node: NodeId) -> bool {
+        let controls = match &self.panel {
+            Panel::Reactor(p) => p.controls(),
+            Panel::Fabricator(p) => p.controls(),
+            Panel::Deconstructor(p) => p.controls(),
+            Panel::Pump(p) => p.controls(),
+            Panel::Engine(p) => p.controls(),
+            Panel::Transfer(_) => Vec::new(),
+            Panel::Battery(p) => p.controls(),
+            Panel::Terminal(p) => p.controls(),
+            Panel::Custom(p) => p.controls(),
+            Panel::Monitor(p) => p.controls(),
+            Panel::Steering(p) => p.controls(),
+            Panel::Sonar(p) => p.controls(),
+        };
+        let mut cur = Some(node);
+        while let Some(c) = cur {
+            if controls.contains(&c) {
+                return true;
+            }
+            cur = ui.node_parent(c);
+        }
+        false
+    }
+}

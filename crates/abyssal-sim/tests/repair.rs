@@ -7,8 +7,10 @@
 //! tinkering, the quick-time boost, stopping, and the condition model.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use abyssal_content::characters::{CharacterFile, CharacterFs, CharacterPrefabs};
+use abyssal_content::jobs::{CharacterInfo, Job, JobPrefab};
 use abyssal_content::prefabs::{MapPrefabs, PrefabFile, PrefabKind};
 use abyssal_sim::sim::characters::MovementInput;
 use abyssal_sim::sim::repair::{DamageSource, RepairAction, RepairError, RepairEvent, RepairStats};
@@ -215,7 +217,7 @@ fn items_xml() -> String {
     <ConnectionPanel><output name="power"/></ConnectionPanel>
     <Repairable deteriorationspeed="0.1" MinDeteriorationCondition="0" mindeteriorationdelay="120" maxdeteriorationdelay="720"/></Item>
   <Item identifier="armored" indestructible="true"><Sprite texture="a.png" sourcerect="0,0,8,8"/><Repairable/></Item>
-  <Item identifier="target" damagedbyprojectiles="true" itemdamagemultiplier="0.5" ondamagedthreshold="3"><Sprite texture="a.png" sourcerect="0,0,8,8"/>
+  <Item identifier="target" damagedbyprojectiles="true" damagedbyexplosions="true" itemdamagemultiplier="0.5" explosiondamagemultiplier="0.2" ondamagedthreshold="3"><Sprite texture="a.png" sourcerect="0,0,8,8"/>
     <ItemComponent><StatusEffect type="OnDamaged" target="This" Condition="-50"/></ItemComponent></Item>
 </Items>"#
     )
@@ -304,6 +306,9 @@ fn repairer(sim: &mut Simulation, tool: Option<&str>) -> (EntityId, Option<Entit
         .expect("spawn");
     assert!(sim.create_character_inventory(&chars, ch, ""));
     assert!(sim.set_character_input(ch, Some(MovementInput::default())));
+    // A job without skills: skill levels come from `set_character_skill`.
+    let job = Job::bare(Arc::new(JobPrefab::new("tester")));
+    assert!(sim.set_character_info(ch, CharacterInfo::with_job("Walker", "Tester", Some(job))));
     let tool = tool.map(|t| {
         let item = sim.spawn_item_in_inventory(ch, t).expect("tool");
         assert!(sim.equip_item(ch, item));
@@ -624,7 +629,7 @@ fn sabotage_and_forced_deterioration() {
     let pump = EntityId(3);
     let (ch, _) = repairer(&mut sim, Some("wrench"));
     let mut stats = RepairStats::default();
-    stats.skills.insert("mechanical".into(), 100.0);
+    assert!(sim.set_character_skill(ch, "mechanical", 100.0));
     assert!(sim.set_repair_stats(ch, stats.clone()));
     assert!(sim.select_item(ch, Some(pump)));
     // Not a traitor: a repair (full already: nothing happens).
@@ -844,6 +849,14 @@ fn attacks_on_items() {
     // 6 × 0.5 = 3 ≥ 3: OnDamaged (−50).
     sim.damage_item(EntityId(3), DamageSource::Projectile, 6.0);
     assert_eq!(condition(&sim, EntityId(3)), 45.0);
+    // §5.4: an explosion's 20 × `explosiondamagemultiplier` 0.2 = 4 is
+    // written directly: no `itemdamagemultiplier` 0.5, and no OnDamaged
+    // although 4 ≥ the threshold 3.
+    assert_eq!(
+        sim.damage_item(EntityId(3), DamageSource::Explosion, 20.0),
+        4.0
+    );
+    assert_eq!(condition(&sim, EntityId(3)), 41.0);
 }
 
 /// §4.1: the last-active window (status effects' `CauseDeterioration`,

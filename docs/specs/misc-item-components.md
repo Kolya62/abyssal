@@ -1245,3 +1245,27 @@ None.
 - `Barotrauma/BarotraumaShared/SharedSource/Serialization/SerializableProperty/
   SerializableProperty.cs` (append): "Save rule: editable always, saveable when not default.
   (spec: docs/specs/misc-item-components.md §1.2)"
+
+## Implementation status (Abyssal)
+
+`ItemLabel` client drawing (2026-12-20, from §6.1, §6.3–§6.5 only;
+`crates/abyssal/src/view/labels.rs`): instance attributes over the prefab element over the
+§6.1 defaults; displayed text through the game texts (`[CurrentSubName]` = the sub's name, the
+location and biome tags are empty without a level; no text on rects narrower than 5 px); the
+text block of the item rect with scaled padding, `UnscaledSmallFont` of the current language,
+real scale clamp(`TextScale` × 12 ÷ font size, 0.1, 10); not scrollable → wrapped and centred,
+scrollable → one left-aligned line with the §6.5 scrolling (preparation, per-tick offset,
+dropped overshoot, index wrap, visible part); top-left at (x − w/2, y + h/2); depth = item
+sprite depth − 0.0001, drawn with the per-frame item sprites (lit, hidden by LOS like items),
+not when the item is in an inventory. Glyphs are rasterised on the client thread with the
+original's font metrics into atlas pages, uploaded by the renderer as generated textures.
+
+Not yet: the label's signals and the text kept by the simulation (`set_text`,
+`set_text_color`: the drawn text is the loaded one), network events, the editor parts, the
+`textdisplay` light overlay (light spec), the other components of this spec (the
+discharger, trigger, weak points, propulsion are simulation specs implemented elsewhere, if
+at all).
+
+Tests: `labels.rs` unit tests (attribute precedence and defaults, real scale clamp, displayed
+text rules, centred/wrapped and scrollable placement, the §9.6 scrolling example: 7 visible
+characters, 18 ticks per character, dropped overshoot).

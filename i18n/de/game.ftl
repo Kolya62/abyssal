@@ -25,3 +25,6 @@ support-warning = Sende nur USDT und nur über das neben der Adresse angegebene 
 mods-folder-readonly = Abyssal verändert den Spielordner nicht. Mach das im Originalspiel oder in deinem Dateimanager.
 # review
 mods-code-not-supported = Diese Mod enthält Code (C# oder Lua). Abyssal führt Mod-Code noch nicht aus: Nur ihre Inhaltsdateien werden geladen.
+
+# review
+view-biome-unknown = Unbekanntes Biom „{ $biome }“. Gültige Bezeichner der Levelgenerierung: { $valid }

@@ -432,7 +432,7 @@ type run; each owner's lists are keyed by type.
 | Always | item update, every tick | dt | both | character = owner of the character inventory the item is in; not gated by condition |
 | OnContained / OnNotContained | item update, right after Always | dt | both | by whether the item has a parent inventory |
 | OnActive | each active component's update | dt | both | generic component update and most components (list below); components update only while active and not broken. Powered components: only with no power use or voltage > min voltage. Vent: only with oxygen flow > 0. PowerContainer: only with charge > 0 |
-| InWater / NotInWater | item update, only if the item has such effects and condition > 0 | dt | both | character = root inventory owner |
+| InWater / NotInWater | item update, after the components, only if the item has such effects (component effects count) and condition > 0; "in water" as defined below the table | dt | both | character = root inventory owner; condition writes go through the setter (ignored on multiplayer clients) |
 | OnUse | item use succeeded (component `Use` returned true) | dt | both | character, user, target limb, use target from the use call (`handheld-weapons.md`) |
 | OnSecondaryUse | secondary use | dt | both | user = character = use target |
 | OnUse (wires) | a signal ≠ "0" (non-empty) arrives at a connection with effects (`signals.md` §7.3) | fixed step (1 for PowerTransfer) | both | skipped for broken items |
@@ -442,8 +442,8 @@ type run; each owner's lists are keyed by type.
 | OnWearing | each tick a worn wearable updates: every component of the item except **other** wearable components; genetic material equip once | dt / 1 | both | character = the wearer |
 | OnContaining | containable rules each tick of the container's update (§4.3) | dt | both | |
 | OnInserted / OnRemoved | containable rules on insert / removal (§4.3) | 1 | both | not while loading or already applied |
-| OnBroken | condition crosses from > 0 to 0 | 1 | both (clients via the condition network update) | character null; runs after the components' "item broken" hooks |
-| OnDamaged | item takes attack damage ≥ prefab `ondamagedthreshold` | 1 | both | |
+| OnBroken | condition crosses from > 0 to 0, **inside the condition write** that caused it (any writer: effects, overvoltage, relay overvoltage, water, fire, explosions, EMP, attacks, repair) | 1 | both (clients via the condition network update) | character null; runs after the components' "item broken" hooks, before the writer continues |
+| OnDamaged | the item's attack entry point only (`repair.md` §1.4: melee, projectiles, creature attacks, level triggers, creatures damaging items): damage ≥ prefab `ondamagedthreshold`, even when the setter changed nothing (already broken, weld absorbed it) — but not for `Indestructible` or `InvulnerableToDamage` items, which return before any of it | 1 | both | **never** for explosions, EMP, fire, water, overvoltage, impacts or effect `condition` writes |
 | OnImpact | body impact above impact tolerance and the impact-damage probability roll passes; projectile hits | 1 | authority + network event | |
 | OnFire | fire in range (per tick, dt; `fire.md`); explosion within half range with fire effects (1) | dt / 1 | authority; network event when the item breaks | |
 | OnSpawn | end of item initialisation | 1 | both | |
@@ -453,6 +453,33 @@ type run; each owner's lists are keyed by type.
 | OnEquippedAsProsthetic | prosthetic equipped | 1 | both | |
 | OnSevered | prosthetic unequipped; genetic material unequipped; genetic material moved with a despawned body | 1 | both | |
 | OnEating | an enemy eats the item | dt | authority | |
+
+**Item in water** (the InWater/NotInWater choice and the `InWater` property read by
+conditionals). Checked only for items that have InWater/NotInWater effects or an enabled
+physics body; otherwise the stored flag keeps its last value. The item is in water when:
+1. it is **not** inside a waterproof container chain: any container up the chain whose
+   item has `waterproof="true"` (an `<Item>` attribute; vanilla: `suppliescabinet`,
+   `steelcabinet`, `mediumsteelcabinet`, `mediumwindowedsteelcabinet`,
+   `securesteelcabinet`, `medcabinet`, `toxcabinet`, `coilgunammoshelf`,
+   `explosivecrate`, `chemicalcrate`, `mediccrate`, `unitloaddevice`,
+   `magneticsuspensioncrate`, `clowncrate` and some variants) keeps it dry; an item in
+   such a container with no NotInWater effects stops checking;
+2. and either it has no hull (outside the submarine), or its hull's water volume > 0 and
+   its sub-local position (centre) is below the hull's **simulated** surface: the eased
+   surface of `game-loop.md` §3.1 step 8 (moves toward the water level with factor
+   10 × dt, a depth under 1 px counts as 0), not the instantaneous level. So after a
+   hull floods quickly the effects start up to a few ticks late, and they stop when the
+   water volume reaches 0 even if the eased surface has not dropped yet.
+
+Vanilla `condition` drains (per second, dt applied): `engine`, `largeengine` 1.0;
+`navterminal`, `shuttlenavterminal`, `battery`, `supercapacitor`, `ethanolpowergenerator`,
+`fabricator`, `medicalfabricator`, `deconstructor`, `op_researchterminal` 0.5; `reactor1`
+0.5 with `<Conditional condition="gt 10"/>` (stops at 9.993959 after 10 801 ticks);
+`junctionbox`, `junctionbox_tutorial`, `powerdistributor` 0.25 with `voltage gt 0.1`
+(`power.md` §7.6); turret loaders 0.25; `sodium`, `potassium`, `lithium`, `saltbulb` and
+two traitor bombs: condition := 0 after a delay while still in water (they explode).
+Wrecked variants inherit them. f32 per tick: 0.25 → 0.004166667 (100 → 0 in 24 004
+ticks), 0.5 → 0.008333334 (12 001 ticks), 1.0 → 0.016666668 (6000 ticks).
 
 **Characters** (entity = the character):
 
@@ -1710,6 +1737,12 @@ points.
   the Steam layer exists.
 
 ## Implementation status (Abyssal)
+
+Audit fix (2026-12-20): "item in water" (§3.2) uses the hull's simulated (eased) surface
+and requires water > 0; a waterproof container chain keeps the item dry
+(`EffectLibrary::waterproof`), and such an item without NotInWater effects runs neither
+InWater nor NotInWater. Test: `tests/machine_damage.rs`
+`item_in_water_uses_the_eased_surface_and_waterproof_containers`.
 
 Content side: `crates/abyssal-content/src/status_effects/` — `action.rs` (§3.1 action types
 with the `OnDeath` alias and the 33-name network range, §4.0 target flags), `value.rs` (§6.1

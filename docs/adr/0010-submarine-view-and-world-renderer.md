@@ -44,7 +44,8 @@ prefabs §9 item 7); the user delegated them for this phase.
   cleared to ambient; hulls filled with their ambient (black by default); walls
   blacked out; light sprites, then lights added; multiplied over the scene as
   `2 × light × scene`.
-- **Shadows on the GPU, cached like the original**: each shadow-casting light
+- **Shadows on the GPU, cached like the original** (superseded by ADR 0016:
+  CPU light volumes drawn at light-map resolution): each shadow-casting light
   owns a tile in a shadow-mask atlas, in light-local world space (tile size
   min(2 × range × zoom, 512) pixels, smaller when many lights). A pass renders
   every light-facing occluder edge extruded away from the light into its tile
@@ -72,7 +73,8 @@ prefabs §9 item 7); the user delegated them for this phase.
 
 - No random biome: the view uses the default biome colours (ambient
   `27,30,36`, clear `20,40,50`) until levels exist; then a fixed, selectable
-  biome.
+  biome. *Superseded by ADR 0017 (random vanilla biome with a `--biome`
+  override).*
 - Where the Windows and Linux builds of the original differ (half-pixel offset,
   water UV phase), match the Windows build.
 - The sub editor (phase 8) starts with lighting off, like the original.

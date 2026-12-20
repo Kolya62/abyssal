@@ -137,17 +137,78 @@ pub struct ContainerDef {
     pub containables: Vec<Containable>,
 }
 
-/// A turret (§4.8).
+/// A turret (§4.8; drawing: `turrets.md` §13).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurretDef {
+    /// Index among the item's components.
+    pub component: usize,
     /// Barrel sprite.
     pub barrel: Option<SpriteDef>,
     /// Rail sprite.
     pub rail: Option<SpriteDef>,
+    /// `BarrelSpriteBroken`.
+    pub barrel_broken: Option<SpriteDef>,
+    /// `RailSpriteBroken`.
+    pub rail_broken: Option<SpriteDef>,
+    /// Charge movement of the barrel sprite (`turrets.md` §2.1).
+    pub barrel_charge: Option<ChargeMotion>,
+    /// Charge movement of the rail sprite.
+    pub rail_charge: Option<ChargeMotion>,
+    /// `ChargeSprite` children with their movement.
+    pub charge_sprites: Vec<(SpriteDef, ChargeMotion)>,
+    /// `Crosshair`.
+    pub crosshair: Option<SpriteDef>,
+    /// `CrosshairPointer`.
+    pub crosshair_pointer: Option<SpriteDef>,
+    /// Light components nested in the turret element (searchlights).
+    pub lights: Vec<LightDef>,
     /// Barrel position from the item's top-left, × scale.
     pub barrel_pos: [f32; 2],
     /// Rotation limits in degrees.
     pub rotation_limits: [f32; 2],
+    /// `HideBarrelWhenBroken`.
+    pub hide_barrel_when_broken: bool,
+    /// `FixedFiringPos` is present (shots fly along the base rotation).
+    pub fixed_firing: bool,
+    /// `Reload` (s).
+    pub reload: f32,
+    /// `RecoilDistance` (px).
+    pub recoil_distance: f32,
+    /// `RecoilTime` (s).
+    pub recoil_time: f32,
+    /// `RetractionDelay` (s).
+    pub retraction_delay: f32,
+    /// `RetractionDurationMultiplier`.
+    pub retraction_duration_multiplier: f32,
+    /// `MaxChargeTime` (s).
+    pub max_charge_time: f32,
+}
+
+/// How a turret charge sprite moves with the charge (`ChargeOffset` or
+/// the legacy `chargetarget`, px; `ChargeRotation`, degrees).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ChargeMotion {
+    /// Offset at full charge (px, sprite axes).
+    pub offset: [f32; 2],
+    /// Extra rotation at full charge (degrees).
+    pub rotation: f32,
+}
+
+impl ChargeMotion {
+    /// The charge movement of a sprite element, if it has one.
+    pub fn of(el: &Element) -> Option<Self> {
+        let offset = ["chargeoffset", "chargetarget"]
+            .into_iter()
+            .find(|n| el.attr(n).is_some())
+            .map(|n| vec2_or(el, n, [0.0; 2]));
+        let rotation = el
+            .attr("chargerotation")
+            .and_then(|v| abyssal_xml::values::parse_f32(v.trim()).ok());
+        (offset.is_some() || rotation.is_some()).then(|| Self {
+            offset: offset.unwrap_or([0.0; 2]),
+            rotation: rotation.unwrap_or(0.0),
+        })
+    }
 }
 
 /// A wire (§4.8).
@@ -362,6 +423,25 @@ pub struct ItemPrefab {
     pub attributes: Vec<(String, String)>,
     /// What the inventory interface reads (`inventory-hud.md`).
     pub inventory_ui: super::inventory_ui::ItemInventoryUi,
+    /// `<Fabricate>` recipes (`fabricators.md` §1).
+    pub recipes: Vec<super::recipes::Recipe>,
+    /// `<Deconstruct>` (`fabricators.md` §2).
+    pub deconstruct: Option<super::recipes::Deconstruct>,
+    /// Category flags (`fabricators.md` §8.2).
+    pub categories: u32,
+    /// Default price (`<Price baseprice>`).
+    pub default_price: Option<i32>,
+    /// Has a `<Quality>` component.
+    pub has_quality: bool,
+    /// `<UpgradePreviewSprite>` (status monitor electrical view).
+    pub upgrade_preview: Option<SpriteDef>,
+    /// Errors of the recipe data (the original refuses the package).
+    pub recipe_errors: Vec<String>,
+    /// Warnings of the recipe data.
+    pub recipe_warnings: Vec<String>,
+    /// `<Wearable>` components with their sprites (`character-rendering.md`
+    /// §5.6), in component order.
+    pub wearables: Vec<super::wearable::WearableDef>,
 }
 
 /// Child elements of an item that are not components.
@@ -403,6 +483,47 @@ fn sprite_child(
         .iter()
         .find(|c| names.iter().any(|n| c.is(n)))
         .and_then(|c| parse_sprite(c, ctx, with_folder).ok())
+}
+
+fn parse_turret(el: &Element, component: usize, ctx: TextureContext<'_>) -> TurretDef {
+    let named = |name: &str| el.children.iter().find(|c| c.is(name));
+    TurretDef {
+        component,
+        barrel: sprite_child(el, &["barrelsprite"], ctx, false),
+        rail: sprite_child(el, &["railsprite"], ctx, false),
+        barrel_broken: sprite_child(el, &["barrelspritebroken"], ctx, false),
+        rail_broken: sprite_child(el, &["railspritebroken"], ctx, false),
+        barrel_charge: named("barrelsprite").and_then(ChargeMotion::of),
+        rail_charge: named("railsprite").and_then(ChargeMotion::of),
+        charge_sprites: el
+            .children
+            .iter()
+            .filter(|c| c.is("chargesprite"))
+            .filter_map(|c| {
+                let sprite = parse_sprite(c, ctx, false).ok()?;
+                Some((sprite, ChargeMotion::of(c).unwrap_or_default()))
+            })
+            .collect(),
+        crosshair: sprite_child(el, &["crosshair"], ctx, false),
+        crosshair_pointer: sprite_child(el, &["crosshairpointer"], ctx, false),
+        // Child light components belong to the turret (`turrets.md` §13).
+        lights: el
+            .children
+            .iter()
+            .filter(|c| c.is("lightcomponent"))
+            .map(|c| parse_light(c, component, ctx))
+            .collect(),
+        barrel_pos: vec2_or(el, "barrelpos", [0.0; 2]),
+        rotation_limits: vec2_or(el, "rotationlimits", [0.0, 0.0]),
+        hide_barrel_when_broken: bool_or(el, "hidebarrelwhenbroken", false),
+        fixed_firing: el.attr("fixedfiringpos").is_some(),
+        reload: f32_or(el, "reload", 5.0),
+        recoil_distance: f32_or(el, "recoildistance", 0.0),
+        recoil_time: f32_or(el, "recoiltime", 0.1),
+        retraction_delay: f32_or(el, "retractiondelay", 0.0),
+        retraction_duration_multiplier: f32_or(el, "retractiondurationmultiplier", 1.0),
+        max_charge_time: f32_or(el, "maxchargetime", 0.0),
+    }
 }
 
 fn parse_light(el: &Element, component: usize, ctx: TextureContext<'_>) -> LightDef {
@@ -546,6 +667,15 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         interaction: super::interaction::InteractionDef::default(),
         sounds: crate::round_sound::ItemSoundDefs::default(),
         inventory_ui: super::inventory_ui::ItemInventoryUi::default(),
+        recipes: Vec::new(),
+        deconstruct: None,
+        categories: super::recipes::parse_categories(el),
+        default_price: super::recipes::parse_default_price(el),
+        has_quality: el.children.iter().any(|c| c.is("quality")),
+        upgrade_preview: None,
+        recipe_errors: Vec::new(),
+        recipe_warnings: Vec::new(),
+        wearables: Vec::new(),
     };
     prefab.aliases = abyssal_xml::values::string_list(str_or(el, "aliases"))
         .filter(|a| !a.is_empty())
@@ -596,6 +726,9 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
                 }
             }
             "upgrade" => prefab.upgrades.push(child.clone()),
+            "upgradepreviewsprite" => {
+                prefab.upgrade_preview = parse_sprite(child, ctx, true).ok();
+            }
             _ if NOT_COMPONENTS.contains(&lower.as_str()) => {}
             _ => {
                 let index = prefab.components.len();
@@ -605,6 +738,9 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
                 });
                 match lower.as_str() {
                     "lightcomponent" => prefab.lights.push(parse_light(child, index, ctx)),
+                    "wearable" => prefab
+                        .wearables
+                        .push(super::wearable::parse_wearable(child, index, ctx)),
                     "door" => {
                         prefab.door = Some(DoorDef {
                             component: index,
@@ -621,14 +757,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
                     "ladder" => {
                         prefab.ladder = sprite_child(child, &["backgroundsprite"], ctx, false);
                     }
-                    "turret" => {
-                        prefab.turret = Some(TurretDef {
-                            barrel: sprite_child(child, &["barrelsprite"], ctx, false),
-                            rail: sprite_child(child, &["railsprite"], ctx, false),
-                            barrel_pos: vec2_or(child, "barrelpos", [0.0; 2]),
-                            rotation_limits: vec2_or(child, "rotationlimits", [0.0, 0.0]),
-                        });
-                    }
+                    "turret" => prefab.turret = Some(parse_turret(child, index, ctx)),
                     "wire" => {
                         prefab.wire = Some(WireDef {
                             sprite: sprite_child(child, &["wiresprite"], ctx, false),
@@ -675,6 +804,21 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         .map(|c| &c.element)
         .collect();
     prefab.inventory_ui = super::inventory_ui::parse_inventory_ui(el, &container_elements, ctx);
+    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+    let target = prefab.identifier.clone();
+    prefab.recipes = super::recipes::parse_recipes(el, &target, &mut errors, &mut warnings);
+    prefab.deconstruct = super::recipes::parse_deconstruct(el, &target, &mut errors);
+    // A recipe inside the fabricator component is the old format.
+    if prefab.components.iter().any(|c| {
+        c.name.eq_ignore_ascii_case("fabricator")
+            && c.element.children.iter().any(|x| x.is("fabricableitem"))
+    }) {
+        errors.push(format!(
+            "item \"{target}\": recipes belong to the craftable item, not to the fabricator"
+        ));
+    }
+    prefab.recipe_errors = errors;
+    prefab.recipe_warnings = warnings;
     prefab
 }
 

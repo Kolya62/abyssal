@@ -65,8 +65,7 @@ pub(crate) fn degree_of_success(
     unit: &RepairUnit,
     character: Option<Entity>,
 ) -> f32 {
-    let s = character.map(|c| stats(world, c));
-    let level = s.as_ref().map(|s| move |id: &str| s.skill(id));
+    let level = character.map(|c| move |id: &str| crate::sim::info::skill_level(world, c, id));
     let level_ref: Option<&dyn Fn(&str) -> f32> = level.as_ref().map(|f| f as &dyn Fn(&str) -> f32);
     math::degree_of_success(
         &unit.def.skills,
@@ -527,7 +526,8 @@ fn repair_step(world: &mut World, e: Entity, k: usize, character: Entity, dt: f3
         if f <= 0.0 {
             set_condition(world, e, floor);
         } else {
-            set_condition(world, e, c.value - dt * h / f);
+            // Matches original behaviour: repair.md §7.4 step 6, dt ÷ (F ÷ H) in f32.
+            set_condition(world, e, c.value - math::repair_increment(dt, f, h));
         }
         let Some(c) = world.get::<ItemCondition>(e).copied() else {
             return;
@@ -541,7 +541,9 @@ fn repair_step(world: &mut World, e: Entity, k: usize, character: Entity, dt: f3
                 });
                 set_condition(world, e, floor);
                 if let (Some(item), Some(ch)) = (game_id(world, e), game_id(world, character)) {
-                    let skills = u.def.skills.iter().map(|s| s.identifier.clone()).collect();
+                    let skills: Vec<String> =
+                        u.def.skills.iter().map(|s| s.identifier.clone()).collect();
+                    crate::sim::info::skills::on_sabotaged(world, character, &skills);
                     push_event(
                         world,
                         RepairEvent::Sabotaged {
@@ -559,7 +561,8 @@ fn repair_step(world: &mut World, e: Entity, k: usize, character: Entity, dt: f3
     if f <= 0.0 {
         set_condition(world, e, c.max);
     } else {
-        set_condition(world, e, c.value + dt * h / f);
+        // Matches original behaviour: repair.md §7.4 step 6, dt ÷ (F ÷ H) in f32.
+        set_condition(world, e, c.value + math::repair_increment(dt, f, h));
     }
     // Karma hook with the added amount (server).
     if world
@@ -578,6 +581,7 @@ fn complete(world: &mut World, e: Entity, k: usize, character: Entity) {
     } else {
         Vec::new()
     };
+    crate::sim::info::skills::on_repaired(world, character, &skills);
     if let (Some(item), Some(ch)) = (game_id(world, e), game_id(world, character)) {
         push_event(
             world,

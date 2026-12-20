@@ -162,6 +162,20 @@ impl InventoryHud {
         texts: &dyn HudTexts,
         list: &mut UiDrawList,
     ) {
+        self.draw_characters(ui, model, texts, list);
+        self.draw_windows(ui, model, texts, list);
+        self.draw_front_layer(ui, model, texts, list);
+    }
+
+    /// §7 step 1: the character inventories (applies a pending layout
+    /// change afterwards, §2.3).
+    pub fn draw_characters(
+        &mut self,
+        ui: &mut Ui,
+        model: &HudModel,
+        texts: &dyn HudTexts,
+        list: &mut UiDrawList,
+    ) {
         if let (Some(view), Some(chr)) = (self.own.clone(), model.own.as_ref()) {
             self.draw_character(ui, model, texts, list, &view, chr, true);
         }
@@ -169,9 +183,63 @@ impl InventoryHud {
             self.draw_character(ui, model, texts, list, &view, chr, false);
         }
         self.apply_layout(Self::wanted_layout(model));
+    }
+
+    /// §7 step 2: the container window and the containers inside machine
+    /// interfaces (their slots only; the interface draws the frame).
+    pub fn draw_windows(
+        &mut self,
+        ui: &mut Ui,
+        model: &HudModel,
+        texts: &dyn HudTexts,
+        list: &mut UiDrawList,
+    ) {
         self.draw_window(ui, model, texts, list);
+        for e in self.embedded.clone() {
+            let Some(c) = self.container_of_inv(model, e.inv).cloned() else {
+                continue;
+            };
+            for (k, g) in e.grid.slots.iter().enumerate() {
+                let s = SlotRef {
+                    inv: e.inv,
+                    slot: k,
+                };
+                let items = c.slots.get(k).map_or(&[][..], Vec::as_slice);
+                let mouse_on = self.hovered.contains(&s);
+                let all_dragged =
+                    !items.is_empty() && items.iter().all(|x| self.dragged.contains(x));
+                let d = SlotDraw {
+                    s,
+                    rect: g.rect,
+                    dir: -1,
+                    items,
+                    locked: c.locked,
+                    greyed: c.non_interactable,
+                    draw_item: !(!self.dragged.is_empty() && all_dragged && !mouse_on),
+                    hotkey: None,
+                    slot_icon: c.slot_icons.get(k).and_then(Option::as_ref),
+                    own_character: false,
+                    item_inventory: true,
+                };
+                self.draw_slot(ui, model, list, &d);
+            }
+        }
+    }
+
+    /// §7 step 3: open sub-inventories, the dragged item and the slot
+    /// tooltip.
+    pub fn draw_front_layer(
+        &mut self,
+        ui: &mut Ui,
+        model: &HudModel,
+        texts: &dyn HudTexts,
+        list: &mut UiDrawList,
+    ) {
         if model.own.is_some() {
             self.draw_front(ui, model, texts, list);
+        }
+        if let Some((r, tip)) = self.type_tooltip() {
+            ui.draw_tooltip_at(list, r, &tip, TooltipPlacement::BelowCenter);
         }
     }
 
@@ -731,7 +799,41 @@ impl InventoryHud {
                     align: abyssal_font::LineAlign::Left,
                     colors: None,
                 });
-                self.set_label_height(size[1].ceil() as i32);
+                let mut height = size[1].ceil() as i32;
+                // The container type line under the label (§4.5).
+                let mut type_rect = None;
+                if let Some((line, _)) = w.type_line.clone()
+                    && let Some(small) = ui.font("SmallFont")
+                {
+                    let wrapped = ui
+                        .text_renderer()
+                        .wrap(&small, &line, width.max(1) as f32)
+                        .unwrap_or_else(|_| line.clone());
+                    let tsize = ui
+                        .text_renderer()
+                        .measure(&small, &wrapped)
+                        .map_or([0.0; 2], |(w, h)| [w, h]);
+                    let dim = ui
+                        .resources()
+                        .styles
+                        .color("TextColorDim")
+                        .unwrap_or(Color::rgba(153, 153, 153, 153));
+                    let y = at[1] + height;
+                    list.cmds.push(DrawCmd::Text {
+                        font: small,
+                        text: wrapped,
+                        origin: [at[0] as f32, y as f32],
+                        color: dim.to_f32(),
+                        scale: 1.0,
+                        align: abyssal_font::LineAlign::Left,
+                        colors: None,
+                    });
+                    let th = tsize[1].ceil() as i32;
+                    type_rect = Some(Rect::new(at[0], y, width.max(1), th));
+                    height += th;
+                }
+                self.set_type_rect(type_rect);
+                self.set_label_height(height);
             }
         }
         // Sort and merge buttons.

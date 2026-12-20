@@ -52,7 +52,8 @@ fn color_attr(el: &Element, name: &str, default: [u8; 4]) -> [u8; 4] {
         .unwrap_or(default)
 }
 
-fn limb_type_attr(el: &Element, name: &str) -> Option<LimbType> {
+/// A limb type attribute (ignoring case; `None` and unknown names give `None`).
+pub(crate) fn limb_type_attr(el: &Element, name: &str) -> Option<LimbType> {
     el.attr(name)
         .and_then(LimbType::parse)
         .filter(|t| *t != LimbType::None)
@@ -578,11 +579,19 @@ pub struct WearableSprite {
 impl WearableSprite {
     /// Reads a `<sprite>` of a non-item wearable (inherit defaults true).
     pub fn read(el: &Element) -> Self {
+        Self::read_with(el, false)
+    }
+
+    /// Reads a `<sprite>` of a wearable; `item` selects the item defaults
+    /// (§5.6: source rect, origin and scale are not inherited unless the
+    /// attribute says so; `inheritlimbdepth` stays true).
+    pub fn read_with(el: &Element, item: bool) -> Self {
+        let inherit = !item;
         let inherit_scale = el
             .attr("inheritscale")
             .or_else(|| el.attr("inherittexturescale"))
             .and_then(|v| values::parse_bool(v).ok())
-            .unwrap_or(true);
+            .unwrap_or(inherit);
         Self {
             texture: el.attr("texture").unwrap_or("").trim().to_owned(),
             source: vec4_attr(el, "sourcerect").unwrap_or([0.0; 4]),
@@ -592,8 +601,8 @@ impl WearableSprite {
             scale: f32_attr(el, "scale", 1.0),
             rotation: f32_attr(el, "rotation", 0.0),
             color: color_attr(el, "color", [255; 4]),
-            inherit_source_rect: bool_attr(el, "inheritsourcerect", true),
-            inherit_origin: bool_attr(el, "inheritorigin", true),
+            inherit_source_rect: bool_attr(el, "inheritsourcerect", inherit),
+            inherit_origin: bool_attr(el, "inheritorigin", inherit),
             inherit_limb_depth: bool_attr(el, "inheritlimbdepth", true),
             inherit_scale,
             ignore_texture_scale: bool_attr(el, "ignoretexturescale", false),

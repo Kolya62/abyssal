@@ -35,9 +35,9 @@ use crate::EntityId;
 pub use container::{ActiveEffect, ContainedEntry, ContainerState, EffectKind, SlotRule};
 pub(crate) use ecs::with_world_inventories;
 pub use ecs::{
-    CharacterInventorySnapshot, ContainedPose, ContainedPoses, ContainerSnapshot, InventoryDefs,
-    InventoryHooks, InventorySnapshot, Placement, Placements, SlotSnapshot, TakeAmount, build,
-    flush_events, refresh_positions, update_container,
+    CharacterInventorySnapshot, ContainedPose, ContainedPoses, ContainerSnapshot, EcsFacts,
+    InventoryDefs, InventoryHooks, InventorySnapshot, Placement, Placements, SlotSnapshot,
+    TakeAmount, build, flush_events, refresh_positions, update_container,
 };
 pub use player::{QuickAction, QuickContext, QuickFlags, QuickOutcome, SlotDropOutcome};
 
@@ -262,6 +262,9 @@ pub enum InventoryEvent {
         dropper: Option<EntityId>,
         /// Move the body to the dropper.
         set_transform: bool,
+        /// It was held in the left hand only (dropped at the left hand,
+        /// `inventory.md` §8.3).
+        left_hand: bool,
     },
     /// Equipped by a character (§6.9).
     Equipped {
@@ -434,6 +437,11 @@ pub struct Inventories {
     pub restoring: bool,
     /// Bumped by every change of slot contents.
     pub revision: u64,
+    /// Per character, the items in the order they were last equipped
+    /// (§6.9): worn sprites attach to limbs in this order
+    /// (`character-rendering.md` §5.5 step 4). May hold items no longer
+    /// in the inventory; readers filter.
+    equip_order: HashMap<EntityId, Vec<EntityId>>,
 }
 
 impl Inventories {
@@ -464,6 +472,15 @@ impl Inventories {
         &self.invs[id.0 as usize]
     }
 
+    /// Locks or unlocks an inventory (§11; fabricators lock theirs while
+    /// working). Unknown inventories are ignored.
+    pub fn set_locked(&mut self, id: InvId, locked: bool) {
+        if let Some(i) = self.invs.get_mut(id.0 as usize) {
+            i.locked = locked;
+            self.revision += 1;
+        }
+    }
+
     fn inv_mut(&mut self, id: InvId) -> &mut Inventory {
         &mut self.invs[id.0 as usize]
     }
@@ -471,6 +488,27 @@ impl Inventories {
     /// The item's own inventories (one per container) or the character's.
     pub fn owned_by(&self, owner: EntityId) -> &[InvId] {
         self.by_owner.get(&owner).map_or(&[], Vec::as_slice)
+    }
+
+    /// Detaches the inventories an item owns (the item left the game): they
+    /// stay in the store, emptied and owned by the null entity, so a later
+    /// item with the same id starts without them.
+    pub fn retire_owned(&mut self, item: EntityId) {
+        let Some(list) = self.by_owner.remove(&item) else {
+            return;
+        };
+        for inv in list {
+            if let Some(i) = self.invs.get_mut(inv.0 as usize) {
+                for s in &mut i.slots {
+                    s.clear();
+                }
+                if let Owner::Item { item: owner, .. } = &mut i.owner {
+                    *owner = EntityId::NULL;
+                }
+            }
+        }
+        self.links.remove(&item);
+        self.revision += 1;
     }
 
     /// The item's first own inventory.
@@ -1191,10 +1229,23 @@ impl Inventories {
         if !ignore_stuck && self.stuck_in_hand(f, item) {
             return;
         }
+        // `holdable.md` §10: decided while the item is still in the slots;
+        // any left-hand slot → the left hand (two-handed items too).
+        let left_hand = self.link(item).picker.or(dropper).is_some_and(|ch| {
+            self.character_inventory(ch)
+                .and_then(|inv| self.get(inv))
+                .is_some_and(|i| {
+                    i.slots
+                        .iter()
+                        .enumerate()
+                        .any(|(k, s)| s.contains(&item) && i.slot_type(k) == Some(slot::LEFT_HAND))
+                })
+        });
         self.push(InventoryEvent::Dropped {
             item,
             dropper,
             set_transform,
+            left_hand,
         });
         // Component drop hooks: the picker unequips and loses the item.
         let link = self.link(item);

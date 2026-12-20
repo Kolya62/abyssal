@@ -120,7 +120,7 @@ Constants (all "Matches original behaviour"):
 - **Damage range default**: if the attack's damage range ≤ 0, it becomes the body's
   size in pixels: circle → radius; capsule → height ÷ 2 + radius; rectangle → half the
   diagonal (√((w/2)² + (h/2)²)). Sim → display × 100. It decides which wall sections a
-  hit damages (`attacks-and-explosions.md` §7.3).
+  hit damages (`attacks-and-explosions.md` §6.3).
 - The body's original collision categories and mask are stored (restored on
   deactivation, §6).
 - **Spread index**: every projectile component takes the current value of a global
@@ -219,6 +219,13 @@ direction is negative.
    collisions (§6); set active; deactivation timer := `DeactivationTime` if > 0.
 6. If a stick joint still exists: clear the stick target and remove the joint.
 
+Launch speed never scales the attack's damage: afflictions, structure and item damage
+come only from the attack × damage multiplier. Speed matters for damage only through the
+momentum push on the target (§8.4 step 8: contact velocity × projectile mass), the
+attack impulse direction, and whether the round reaches the target at all (§7.1).
+Example: a coilgun bolt at 60.8 m/s and the same bolt at 20 m/s deal the same 20
+structure damage; the momentum push is 0.85 × 60.8 = 51.68 vs 17 N·s.
+
 ## 6. Collision categories
 
 | State | Categories | Collides with |
@@ -268,12 +275,13 @@ What keeps fast projectiles from passing through targets:
 | `chaingunbolt` | 0.51 × 0.03 | 60.8 | 1.013 | 0.503 |
 | `railgunshell` | 1.075 × 0.15 | 60.8 | 1.013 | none |
 | `flakbolt` | 1.70 × 0.10 | 60.8 | 1.013 | none |
-| `spear` (harpoon gun) | 1.60 × 0.10 | 25 | 0.417 | none |
-| `40mmgrenade` | 0.38 × 0.15 | 20 | 0.333 | none |
+| `spear` (harpoon gun) | 0.80 × 0.05 | 25 | 0.417 | none |
+| `40mmgrenade` | 0.19 × 0.075 | 20 | 0.333 | 0.143 |
 | `depthchargeshell` | 0.512 × 0.34 | 8 | 0.133 | none |
 
-Derived consequence: chaingun bolts can skip targets thinner than ~0.5 m along their path
-(e.g. a limb hit edge-on). UNVERIFIED in the running game; verify with a test level that
+Body sizes are the XML `width`/`height` × the item's `scale` (spear 160 × 10 px × 0.5,
+40 mm grenade 38 × 15 px × 0.5). Derived consequence: chaingun bolts can skip targets
+thinner than ~0.5 m along their path (e.g. a limb hit edge-on), 40 mm grenades ~0.14 m. UNVERIFIED in the running game; verify with a test level that
 fires chaingun bolts at a thin static item row and counts hits.
 
 ## 8. Hits
@@ -343,7 +351,12 @@ For each queued impact, in order:
      deflected 0.8). Skip severed limbs, missing/removed characters, attached or friendly
      (as §8.1). Last damage source := the item; attack the limb
      (`attacks-and-explosions.md` §5.2) with the user (or the attacker if no user) at the
-     projectile's world position, dt 1.
+     projectile's world position, dt 1. The attack carries the damage multiplier set at
+     launch (§4.2) and penetration = round + launcher's ranged weapon. Its impulse
+     direction is the projectile body's velocity **when the impact is processed** (after
+     the physics step that may already have changed it), falling back to the body's
+     facing when that velocity is zero (`attacks-and-explosions.md` §5.1 step 4); hitscan
+     rays carry the unit ray direction as velocity (§9 step 1).
    - **Item** (body, component or fixture owner): skip removed; skip an item's external
      fixture on the launcher's own sub; if the attack exists and the item is damaged by
      projectiles (or is a door with `DamageDoors`) and condition > 0 → attack the item.
@@ -356,7 +369,9 @@ For each queued impact, in order:
      matching destructible level wall.
 4. Last damage source of a hit character := the item.
 5. **Skill roll**: OnSuccess, unless there is a user and `Range(0, 0.5)` (unsynced) >
-   the projectile's degree of success for that user → OnFailure.
+   the projectile's degree of success for that user → OnFailure. The degree of success
+   uses the projectile component's own required skills; with none (every vanilla round)
+   it is 1, so the roll never fails (the draw is still taken).
 6. **[client]** conditional sound and OnImpact sound.
 7. **[authority]** Status effects: on a limb: the conditional type and **OnImpact** with
    the character and limb as targets and the character as use target; then the OnImpact
@@ -364,12 +379,25 @@ For each queued impact, in order:
    UseTarget → the hit character; Limb → the limb; nearby items/characters around the
    limb). Otherwise the conditional type and OnImpact with the hit entity as use target.
    **[server]** an "apply status effect" event per type with the world position.
-8. **Impulse on the target body**: velocity at contact time × projectile mass (zero for
-   hitscan), then the target's speed is clamped to 32 m/s.
+8. **Impulse on the target body**: velocity at contact time (queued with the impact) ×
+   projectile mass, applied at the body's centre with no per-impulse cap (zero for
+   hitscan), then the target's speed is clamped to 32 m/s. This is applied for every
+   target that reaches this step (limbs, items, structures and level cells; the
+   submarine-body case of step 3 has already returned), in addition to the attack's own
+   target impulse (`attacks-and-explosions.md` §6.1), and is not scaled by the damage
+   multiplier. Worked example: harpoon spear (0.48 kg, 25 m/s at contact) into a limb →
+   momentum 12 N·s on the limb, plus the attack's 20 N·s target force along the spear's
+   velocity (hit limb capped at 32 m/s, main limb at 64 m/s); a revolver round → 0 N·s
+   momentum, 10 N·s target force.
 9. If max targets are reached or the last hit was a level cell → disable projectile
    collisions.
 10. **Deflection**: if any damage modifier applied by the attack deflects projectiles and
-    sticking to deflective targets is off → velocity × deflected factor.
+    sticking to deflective targets is off → velocity × deflected factor (no sticking this
+    impact). "Applied" = collected on the limb for an affliction that passed its matching
+    modifier's probability and armour sector (`character-health.md` §5.5 step 3), even if
+    penetration raised it to 1. Example: a coilgun bolt (max targets 1) hitting a torso in
+    body armour (gunshot/lacerations modifier deflects) → velocity × 0.1; a railgun shell
+    (max targets 20) → × 0.8.
 11. **Sticking** (§10) when either
     (a) no remaining hits, not already stuck, `StickToStructures` and the target is a
     structure, **or**
@@ -392,7 +420,11 @@ For each queued impact, in order:
 Bolt 0.85 × 0.05 m → damage range = √(0.425² + 0.025²) × 100 = 42.57 px. Fired from a
 coilgun (damage multiplier 1): attack structure damage 20 → every wall section whose
 rectangle intersects the circle of 42.57 px around the bolt takes 20 damage
-(`attacks-and-explosions.md` §7.3); items take 10. Speed factor with one target:
+(`attacks-and-explosions.md` §6.3); items take 10 (× the item's `ItemDamageMultiplier`).
+On a human limb (penetration 0.1 + 0 from the turret; no armour): lacerations 15 × 0.5 =
+7.5, bleeding 1 × 0.75 = 0.75, stun 0.025; with the turret's damage multiplier m these
+become 7.5·m and 0.75·m (stun is also affected by attack multipliers: 0.025·m); target
+impulse 0. Speed factor with one target:
 remaining 0 → 0.4. OnImpact: particles and `<Remove/>` (the bolt is removed by its status
 effect, not by `RemoveOnHit`). Unused bolts remove themselves 3 s after leaving the
 container (`OnNotContained` delay 3).
@@ -467,6 +499,12 @@ pellets into one limb deal eight times the damage. The shared set has three effe
   from the second recorded hit on it is 0.4 instead of 0.5 (it only matters for
   sticking and deflection, not for hitscan damage).
 
+Damage per pellet is a full, independent attack: on an unarmoured human limb each pellet
+gives gunshot wound 8 × 0.5 = 4, bleeding 6 × 0.75 = 4.5, stun 0.1, a 4 N·s target
+impulse and its own severance attempt (p 0.5); eight pellets into one limb → 32 gunshot
+wound, 36 bleeding (before stacking rules), 8 impulses. Each pellet also rolls its own
+probability draws on the limb.
+
 ### 9.2 Tracer and particles (client hook)
 
 Launch particles are emitted at the item position (converted to world coordinates) with
@@ -521,20 +559,21 @@ from the message; stuck: recreate the joint. Byte parity belongs to the network 
 |---|---|---|---|---|
 | `coilgunbolt` | 80 + 0 | no | 20 / 10 / lacerations 15, bleeding 1, stun 0.025; penetration 0.1; sever 0.25 | doors damaged; removed on impact and 3 s after leaving the box |
 | `coilgunboltexplosive` | 80 + 0 | no | 10 / 10 / explosiondamage 10 … | OnImpact explosion range 300 |
-| `chaingunbolt` | 100 + 0 | no | 8 / 12 / lacerations 12, bleeding 2, stun 0.025 (+0.025 at p 0.5) | spread 9.5°, remove on hit, lifetime 2 s |
+| `chaingunbolt` | 100 + 0 | no | 8 / 12 / lacerations 12, bleeding 2, stun 0.025 (+0.025 at p 0.5); penetration 0.1; sever 0.1 | spread 9.5°, remove on hit, lifetime 2 s |
 | `railgunshell` | 80 + 0 | no | 75 / 50 / explosiondamage 100, bleeding 10, stun 3; penetration 0.5; target force 350; sever 2.5 | max targets 20 |
-| `pulselaserbolt` | — | yes | 5 / 25 / explosiondamage 40, stun 0.5; target force 100 | remove on hit; OnImpact explosion range 150 |
-| `flakbolt` | 70 + 0 | no | 30 / 15 / level walls 100 … | breaks after 0.25 s or on impact → 22 shrapnel (impulse 22, spread 0.2, damage user) + small explosion |
-| `depthchargeshell` | 0 + 8 | no | none (no attack) | impact → condition 0 → contained explosive explodes |
-| `spear` | 20 + 5 (harpoon gun) | no | 15 / 15 / lacerations 35, bleeding 35, stun 0.5; target force 20 | sticks to characters, items, structures, deflective and light targets, not doors |
-| `revolverround` | — | yes | 10 / 10 / gunshotwound 24, bleeding 16, stun 0.3 | remove on hit |
-| `smground` | — | yes | 4 / 4 / gunshotwound 12.5, bleeding 12.5, stun 0.2 | |
-| `shotgunshell` | — | yes, 8 rays | 1 / 2 / gunshotwound 8, bleeding 6, stun 0.1 | spread 15° |
-| `riflebullet` | — | yes | 15 / 15 / gunshotwound 55, bleeding 33, stun 0.6; penetration 0.6 | |
-| `40mmgrenade` | 0 + 20 | no | 40 / — / explosiondamage 50; penetration 1 | OnImpact explosion range 300 |
+| `pulselaserbolt` | — | yes | 5 / 25 / explosiondamage 40, stun 0.5; penetration 0.5; target force 100; sever 1 (a `penetration` attribute on the `<Projectile>` element itself is not a projectile property and is ignored) | remove on hit; OnImpact explosion range 150 |
+| `flakbolt` | 70 + 0 | no | 30 / 15 / level walls 100 / explosiondamage 70, bleeding 20, stun 4; penetration 0.1; sever 1 | breaks after 0.25 s or on impact → 22 shrapnel (impulse 22, spread 0.2, damage user) + small explosion |
+| `depthchargeshell` | 0 + 8 | no | none (no attack) | impact → condition 0 → the shell's own OnBroken explosion (range 700, `attacks-and-explosions.md` §11 item 6) and `<Use/>` of the contained explosive |
+| `spear` | 20 + 5 (harpoon gun) | no | 15 / 15 / lacerations 35, bleeding 35, stun 0.5; target force 20; sever 0.1 | sticks to characters, items, structures, deflective and light targets, not doors |
+| `revolverround` | — | yes | 10 / 10 / gunshotwound 24, bleeding 16, stun 0.3; penetration 0.1; target force 10; sever 0.2 | remove on hit |
+| `smground` | — | yes | 4 / 4 / gunshotwound 12.5, bleeding 12.5, stun 0.2 at **p 0.1**; target force 5; sever 0.1 | remove on hit; SMG adds penetration 0.15 and multiplier 1.3 |
+| `shotgunshell` | — | yes, 8 rays | 1 / 2 / gunshotwound 8, bleeding 6, stun 0.1; target force 4; sever 0.5 | spread 15°; remove on hit |
+| `riflebullet` | −10 + 35 (no effect: hitscan) | yes | 15 / 15 / gunshotwound 55, bleeding 33, stun 0.6; penetration 0.6; target force 12; sever 0.5 | remove on hit |
+| `40mmgrenade` | 0 + 20 | no | 40 / — / explosiondamage 50; penetration 1; sever 5 | OnImpact explosion range 300 |
 
-Masses (density × area): coilgun bolt 0.85 kg, chaingun bolt 0.153 kg, railgun shell
-4.8375 kg, flak bolt 3.4 kg, spear 1.92 kg, depth charge 3.4816 kg.
+Masses (density × area, area = XML size × item scale): coilgun bolt 0.85 kg, chaingun
+bolt 0.153 kg, railgun shell 4.8375 kg, flak bolt 3.4 kg, spear 0.48 kg (12 × 0.8 × 0.05),
+40 mm grenade 0.4275 kg, depth charge 3.4816 kg.
 
 ## 14. Edge cases and errors
 
@@ -579,6 +618,10 @@ character limb, a hitscan round, a sticking spear.
 9. **Sticking**: spear into a structure → prismatic joint, max translation = half sprite
    width × scale; break when slid farther; unstick on target removal.
 10. **Deactivation**: deactivation time 0.5 s → no damage after 30 ticks.
+10a. **Impact damage hand-off**: §8.4 step 8 spear momentum 12 N·s + target force 20;
+    hitscan momentum 0; deflection factors 0.1 / 0.8; skill roll always OnSuccess without
+    required skills; shotgun pellets 8 × 4 gunshot wound on one limb (§9.1); §8.5 bolt on
+    a limb (7.5, 0.75, 0.025).
 11. **Parity (install, `#[ignore]`)**: load vanilla ammo XML and check §13; trace a
     coilgun shot against a wall in the original and compare impact tick and damaged
     sections.
@@ -642,18 +685,33 @@ Implemented (2026-12-20) from this spec only in `crates/abyssal-sim/src/sim/weap
   joint.
 
 Spaces: a projectile launched inside a hull lives in that sub's hidden space; a spawn
-outside every hull (turrets) is in world space. A projectile leaving its sub's hulls stays
-in the hidden space (items outside hulls move to world space only with levels,
-HANDOFF decisions); so handheld shots inside a sub cannot hit characters outside except
-hitscan rays (which are also cast in world space).
+outside every hull (turrets) is in world space. Since 2026-12-20 a flying projectile whose
+position leaves every hull of its sub moves to world space (body moved by the sub's offset,
+velocity unchanged, `physics.md` §6.5 item rule), and one entering a hull moves into that
+sub's hidden space (`projectile::update_space`).
+
+Runtime bodies (2026-12-20, `sim/item_bodies.rs`): items spawned loose in a sub get a free
+physics-scene body; items dropped without one (spawned into an inventory, loaded in a
+container, attached) get one at the drop position; a projectile or thrown item that comes to
+rest unstuck hands its weapon-owned body over to a free body (same transform and velocity),
+so spears and darts can be picked up again; launching removes the free body again. Items
+outside every sub have no free body yet (the scene keeps item bodies per sub).
 
 Not yet (hooks): network events and lag compensation, water drag of flying items, ropes,
 the hit limb's own attack effects (monster limbs), level cells, damage modifiers
 (deflection never happens), friendly fire (no teams), the >100 m refresh of stuck
-projectiles, client hiding. Items created at runtime get no physics-scene body, so a
-spear lying on the floor cannot be picked up again yet.
+projectiles, client hiding. Stuck projectiles cannot be picked up (only resting, unstuck
+ones). Tests: `tests/weapons.rs::landed_dart_can_be_picked_up_again`,
+`dart_leaving_the_hull_moves_to_world_space`, `spawned_loose_item_has_a_body_and_falls`,
+`dropped_item_gets_a_body_at_the_hand`.
 
 Tests: unit tests (`projectile.rs`: speed factors §16.4, launch speeds §16.2, static
 spread §16.7, damage range §16.1), fixture tests `tests/weapons.rs` (hitscan wall hit,
 spear flight speed and next-tick wall damage), install test `tests/weapons_install.rs`
 (§13 values, revolver rounds hit a crawler in Humpback, coilgun bolts launched).
+
+Client drawing (2026-12-20): flying and stuck projectiles with a body (`Simulation::projectiles`)
+are drawn as items at their body pose (position and angle) by the per-frame item drawing
+(`crates/abyssal/src/view/items/`), with their own sprites and depths, instead of the earlier
+UI marks; items whose draw state reports a body use that. Hitscan tracers are the projectile's
+particle emitters with tracer points (§9.2, `view/weapons.rs`).

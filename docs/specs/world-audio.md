@@ -1460,7 +1460,9 @@ Not yet (documented hooks; each needs a system that does not exist yet):
 - Character sounds that need AI, attacks or info: idle/attack/happy/unhappy triggers
   (§8.3; the timer runs, nothing is played), `Damage` from attacks, tagged sounds (no
   character info, so humans' `Male`/`Female` damage sounds never match), limb hit sounds
-  of ragdoll impacts > 3 (no impact event per limb), wearable step sounds, door pushes.
+  of ragdoll impacts > 3 (no impact event per limb), door pushes. Wearable step
+  sounds (§8.4 step 3) are played since 2026-12-20 from `CharacterSnapshot::worn`
+  (`view/audio/mod.rs` `step_sound`).
 - Level-dependent parts: hull creak depth (volume stays 0.4), `waterambiencevolume`,
   depth/pressure damage sounds, submarine collision sounds (§9), the pressure timer of
   the water ambience, biome noise loop, monster/deep/ruins/wreck/outpost/level-end/start

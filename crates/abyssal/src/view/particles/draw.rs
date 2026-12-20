@@ -250,5 +250,6 @@ pub fn lists(system: &ParticleSystem, table: &SpriteTable, env: &Env) -> Particl
         sub_additive,
         light_water,
         light_air,
+        backdrop: Vec::new(),
     }
 }

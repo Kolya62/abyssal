@@ -171,17 +171,17 @@ fn apply_impacts(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
         if imp.other_dynamic_item {
             continue;
         }
-        let impact = dot(imp.velocity, mul(imp.normal, -1.0));
         let counts = matches!(imp.own, Part::Collider(_)) || !collider_on;
         if !counts {
             continue;
         }
-        let mut tolerance = ch.impact_tolerance;
-        if ch.stun_value() > 0.0 {
-            tolerance *= 0.5;
-        }
-        if impact > tolerance {
-            let amount = ((impact - tolerance) * 10.0).min(0.1 * ch.max_vitality);
+        if let Some((amount, excess)) = impact_damage(
+            imp.velocity,
+            imp.normal,
+            ch.impact_tolerance,
+            ch.stun_value() > 0.0,
+            ch.max_vitality,
+        ) {
             let limb = match imp.own {
                 Part::Limb(i) => Some(i),
                 Part::Collider(_) => None,
@@ -192,10 +192,31 @@ fn apply_impacts(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
                 point: cx.world_px(rd, imp.point),
                 limb,
             });
-            ch.strongest_impact = ch.strongest_impact.max(impact - tolerance);
+            ch.strongest_impact = ch.strongest_impact.max(excess);
             ch.impact_damage_timer = IMPACT_LOCKOUT;
         }
     }
+}
+
+/// §8.3 steps 3–4: the damage of one impact and its excess over the
+/// tolerance (for the stun), `None` at or below the tolerance. The impact is
+/// v · (−n) taken literally (§8.4: a reversed normal gives no damage); the
+/// tolerance is halved while stunned or ragdolled.
+pub(crate) fn impact_damage(
+    velocity: Vec2,
+    normal: Vec2,
+    tolerance: f32,
+    stunned: bool,
+    max_vitality: f32,
+) -> Option<(f32, f32)> {
+    let impact = dot(velocity, mul(normal, -1.0));
+    let tolerance = if stunned { tolerance * 0.5 } else { tolerance };
+    (impact > tolerance).then(|| {
+        (
+            ((impact - tolerance) * 10.0).min(0.1 * max_vitality),
+            impact - tolerance,
+        )
+    })
 }
 
 fn body_invalid(solver: &Solver, body: BodyHandle) -> (bool, bool) {
@@ -1192,6 +1213,29 @@ mod tests {
     }
 
     /// §6.5 worked examples.
+    /// §8.3 worked examples A–D (vanilla human: T 7.5, max vitality 100).
+    #[test]
+    fn impact_damage_worked_examples() {
+        let up = Vec2::new(0.0, 1.0);
+        let hit = |vy: f32, n: Vec2, t: f32, stunned: bool| {
+            impact_damage(Vec2::new(0.0, vy), n, t, stunned, 100.0)
+        };
+        // A.
+        assert_eq!(hit(-8.0, up, 7.5, false), Some((5.0, 0.5)));
+        let (amount, _) = hit(-8.2, up, 7.5, false).expect("damage");
+        assert_eq!(amount, 6.999_998);
+        assert_eq!(hit(-12.0, up, 7.5, false), Some((10.0, 4.5)));
+        assert_eq!(hit(-7.5, up, 7.5, false), None, "strictly greater");
+        // B: stunned or ragdolled → T 3.75.
+        assert_eq!(hit(-5.0, up, 7.5, true), Some((10.0, 1.25)));
+        assert_eq!(hit(-5.0, up, 7.5, false), None);
+        // C: a reversed polygon–polygon normal never hurts.
+        assert_eq!(hit(-12.0, Vec2::new(0.0, -1.0), 7.5, false), None);
+        // D: default tolerance 50.
+        assert_eq!(hit(-50.0, up, 50.0, false), None);
+        assert!(hit(-50.5, up, 50.0, false).is_some());
+    }
+
     #[test]
     fn levitation_worked_examples() {
         let target = levitation_target(0.0, 0.0, 0.6, 0.2, 0.45);

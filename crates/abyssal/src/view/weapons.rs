@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The submarine view's side of weapons: particles of shots, tracers,
-//! status effects and explosions, explosion flashes, the flying
-//! projectiles and a crosshair, and the debug weapon kits.
+//! status effects and explosions, explosion flashes, and the debug weapon
+//! kits. Flying projectiles are drawn as items (`items/`); the crosshair is
+//! the character HUD's (`character-hud.md` §13.3).
 //!
 //! Rules: `docs/specs/handheld-weapons.md` §3.6 (crosshair, client hook),
 //! `projectiles.md` §9.2 (tracer particles), `attacks-and-explosions.md`
@@ -12,13 +13,10 @@
 //! §3.2 (emitters).
 //!
 //! Abyssal approximations (client visuals may differ, the specs allow it):
-//! flying projectiles and the crosshair are drawn as small UI marks (the
-//! static scene has no draw path for items created at runtime); explosion
-//! particle counts follow the spec's summary (§10: shockwave, range × 0.025
-//! flames and smoke within 0.3 × range, range × 0.1 bubbles under water,
-//! sparks and debris) with the vanilla prefab names `shockwave`,
-//! `explosionfire`, `explosionsmoke`, `risingbubbles`,
-//! `underwaterexplosion`, `spark`, `explosiondebris` (UNVERIFIED counts).
+//! explosion particle counts follow the spec's summary ([`explosion_spawns`])
+//! with the vanilla prefab names `shockwave`, `explosionfire`,
+//! `explosionsmoke`, `risingbubbles`, `underwaterexplosion`, `spark`,
+//! `explosiondebris` (UNVERIFIED counts).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,7 +26,6 @@ use abyssal_content::prefabs::particles::EmitterPrefab;
 use abyssal_sim::sim::effects::HookKind;
 use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::{EntityId, Simulation};
-use abyssal_ui::UiDrawList;
 
 use super::particles::emitter::{EmitCall, EmitterState, emit};
 use super::particles::{Env, ParticleSystem, Spawn};
@@ -211,62 +208,33 @@ impl WeaponVisuals {
                 duration: duration.max(0.05),
             });
         }
-        let range = x.range;
-        if range <= 0.0 {
-            return;
-        }
-        let [sparks, shockwave, flames, bubble, smoke, debris] = x.particles;
-        let mut made = (0u32, 0u32);
-        let mut spawn = |name: &str, p: [f32; 2], v: [f32; 2], s: &mut Self| {
-            let _ = s;
-            made.0 += 1;
-            if let Some(prefab) = particles.prefab_index(name)
-                && particles.create(env, Spawn::at(prefab, p, v)).is_some()
-            {
-                made.1 += 1;
-            }
-        };
-        if shockwave {
-            spawn("shockwave", x.position, [0.0; 2], self);
-        }
-        if x.underwater && bubble {
-            spawn("underwaterexplosion", x.position, [0.0; 2], self);
-        }
-        let count = (range * 0.025).round().clamp(1.0, 40.0) as usize;
-        for _ in 0..count {
-            let a = self.random() * std::f32::consts::TAU;
-            let d = self.random() * range * 0.3;
-            let p = [x.position[0] + a.cos() * d, x.position[1] + a.sin() * d];
-            if flames {
-                spawn("explosionfire", p, [0.0; 2], self);
-            }
-            if smoke {
-                spawn("explosionsmoke", p, [0.0; 2], self);
-            }
-        }
-        if x.underwater && bubble {
-            let n = (range * 0.1).round().clamp(0.0, 60.0) as usize;
-            for _ in 0..n {
-                let a = self.random() * std::f32::consts::TAU;
-                let d = self.random() * range * 0.5;
-                let p = [x.position[0] + a.cos() * d, x.position[1] + a.sin() * d];
-                spawn("risingbubbles", p, [0.0; 2], self);
-            }
-        }
-        for (on, name, lo, hi) in [
-            (sparks, "spark", 800.0, 1500.0),
-            (debris, "explosiondebris", 800.0, 2000.0),
-        ] {
-            if !on {
+        // The hull the centre is in (flames and smoke stay inside it).
+        let hull = env.find_hull_world(x.position, None).and_then(|i| {
+            let h = env.hulls.get(i)?;
+            let o = env.offset(h.sub);
+            Some([
+                h.rect[0] as f32 + o[0],
+                h.rect[1] as f32 + o[1],
+                h.rect[2] as f32,
+                h.rect[3] as f32,
+            ])
+        });
+        let spawns = explosion_spawns(x, hull, &mut || self.random());
+        let mut made = 0;
+        for s in &spawns {
+            let Some(prefab) = particles.prefab_index(s.prefab) else {
                 continue;
-            }
-            for _ in 0..count.min(20) {
-                let a = self.random() * std::f32::consts::TAU;
-                let speed = lo + (hi - lo) * self.random();
-                spawn(name, x.position, [a.cos() * speed, a.sin() * speed], self);
+            };
+            if let Some(i) = particles.create(env, Spawn::at(prefab, s.position, s.velocity)) {
+                made += 1;
+                if s.size != 1.0
+                    && let Some(p) = particles.particle_mut(i)
+                {
+                    p.size = p.size.map(|v| v * s.size);
+                }
             }
         }
-        tracing::debug!("explosion particles: {} of {} created", made.1, made.0);
+        tracing::debug!("explosion particles: {made} of {} created", spawns.len());
     }
 
     /// Explosion flashes, fading over their duration.
@@ -281,37 +249,108 @@ impl WeaponVisuals {
     }
 }
 
-/// Draws flying projectiles as short marks along their direction (screen
-/// px through `to_screen`).
-pub fn draw_projectiles(
-    ui: &mut UiDrawList,
-    projectiles: &[(EntityId, usize, [f32; 2], f32)],
-    to_screen: &dyn Fn([f32; 2]) -> [f32; 2],
-) {
-    for &(_, _, p, angle) in projectiles {
-        let (s, c) = angle.sin_cos();
-        for i in -3..=3 {
-            let q = [p[0] + c * i as f32 * 6.0, p[1] + s * i as f32 * 6.0];
-            let sp = to_screen(q);
-            ui.rect([sp[0] - 1.5, sp[1] - 1.5, 3.0, 3.0], [0.85, 0.8, 0.6, 0.9]);
-        }
-    }
+/// One particle of an explosion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExplosionSpawn {
+    /// Particle prefab name.
+    pub prefab: &'static str,
+    /// World position.
+    pub position: [f32; 2],
+    /// Velocity (px/s).
+    pub velocity: [f32; 2],
+    /// Size multiplier.
+    pub size: f32,
 }
 
-/// A crosshair at the cursor while the controlled character aims a ranged
-/// weapon (§3.6, simplified: dimmed while reloading).
-pub fn draw_crosshair(ui: &mut UiDrawList, cursor: [f32; 2], reloading: bool) {
-    let a = if reloading { 0.2 } else { 0.9 };
-    let color = [1.0, 1.0, 1.0, a];
-    let (x, y) = (cursor[0], cursor[1]);
-    for (dx, dy, w, h) in [
-        (-14.0, -1.0, 9.0, 2.0),
-        (5.0, -1.0, 9.0, 2.0),
-        (-1.0, -14.0, 2.0, 9.0),
-        (-1.0, 5.0, 2.0, 9.0),
-    ] {
-        ui.rect([x + dx, y + dy, w, h], color);
+/// The particles of an explosion (`attacks-and-explosions.md` §10, plain
+/// range): a shockwave; under water an underwater explosion sized
+/// clamp(range ÷ 150, 0.5, 10); about range × 0.025 flame and smoke
+/// particles within 0.3 × range, clamped into the hull (`hull`: left, top,
+/// width, height, world) when the centre is in one; about range × 0.1
+/// rising bubbles within 0.5 × range under water, with an extra underwater
+/// explosion at each of the first range × 0.02; sparks at 800–1500 px/s and
+/// debris at 800–2000 px/s. `random` gives values in [0, 1); counts and
+/// prefabs beyond the spec's summary are Abyssal's (UNVERIFIED).
+pub fn explosion_spawns(
+    x: &abyssal_sim::sim::weapons::explosion::ExplosionEvent,
+    hull: Option<[f32; 4]>,
+    random: &mut dyn FnMut() -> f32,
+) -> Vec<ExplosionSpawn> {
+    let mut out = Vec::new();
+    let range = x.range;
+    if range <= 0.0 {
+        return out;
     }
+    let [sparks, shockwave, flames, bubble, smoke, debris] = x.particles;
+    let at = |prefab, position, velocity, size| ExplosionSpawn {
+        prefab,
+        position,
+        velocity,
+        size,
+    };
+    let underwater = x.underwater && bubble;
+    if shockwave {
+        out.push(at("shockwave", x.position, [0.0; 2], 1.0));
+    }
+    if underwater {
+        out.push(at(
+            "underwaterexplosion",
+            x.position,
+            [0.0; 2],
+            (range / 150.0).clamp(0.5, 10.0),
+        ));
+    }
+    let around = |radius: f32, random: &mut dyn FnMut() -> f32| {
+        let a = random() * std::f32::consts::TAU;
+        let d = random() * radius;
+        [x.position[0] + a.cos() * d, x.position[1] + a.sin() * d]
+    };
+    let inside = |p: [f32; 2]| match hull {
+        Some([l, t, w, h]) => [p[0].clamp(l, l + w), p[1].clamp(t - h, t)],
+        None => p,
+    };
+    let count = (range * 0.025).round().clamp(1.0, 40.0) as usize;
+    if flames || smoke {
+        for _ in 0..count {
+            let p = inside(around(range * 0.3, random));
+            if flames {
+                out.push(at("explosionfire", p, [0.0; 2], 1.0));
+            }
+            if smoke {
+                out.push(at("explosionsmoke", p, [0.0; 2], 1.0));
+            }
+        }
+    }
+    if underwater {
+        let n = (range * 0.1).round().clamp(0.0, 60.0) as usize;
+        let extra = (range * 0.02).round() as usize;
+        for k in 0..n {
+            let p = around(range * 0.5, random);
+            out.push(at("risingbubbles", p, [0.0; 2], 1.0));
+            if k < extra {
+                out.push(at("underwaterexplosion", p, [0.0; 2], 1.0));
+            }
+        }
+    }
+    for (on, name, lo, hi) in [
+        (sparks, "spark", 800.0, 1500.0),
+        (debris, "explosiondebris", 800.0, 2000.0),
+    ] {
+        if !on {
+            continue;
+        }
+        for _ in 0..count.min(20) {
+            let a = random() * std::f32::consts::TAU;
+            let speed = lo + (hi - lo) * random();
+            out.push(at(
+                name,
+                x.position,
+                [a.cos() * speed, a.sin() * speed],
+                1.0,
+            ));
+        }
+    }
+    out
 }
 
 /// The held ranged weapon of a character and whether it reloads.
@@ -353,3 +392,75 @@ pub const DEBUG_EXPLOSION: &str = r#"<Explosion range="400" force="5" structured
   <Affliction identifier="bleeding" strength="40"/>
   <Affliction identifier="stun" strength="5"/>
 </Explosion>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abyssal_sim::sim::weapons::explosion::ExplosionEvent;
+
+    fn blast(range: f32, underwater: bool) -> ExplosionEvent {
+        ExplosionEvent {
+            position: [0.0, 0.0],
+            range,
+            underwater,
+            flash: None,
+            camera_shake: (0.0, 0.0),
+            particles: [true; 6],
+        }
+    }
+
+    #[test]
+    fn explosion_particles_follow_the_range() {
+        let mut k = 0u32;
+        let mut random = || {
+            k += 1;
+            (k % 7) as f32 / 7.0
+        };
+        // Frag-grenade-like 400 px in air: shockwave, 10 flames + 10 smoke
+        // (400 × 0.025), 10 sparks, 10 debris; no bubbles.
+        let s = explosion_spawns(&blast(400.0, false), None, &mut random);
+        let n = |name: &str| s.iter().filter(|x| x.prefab == name).count();
+        assert_eq!(n("shockwave"), 1);
+        assert_eq!((n("explosionfire"), n("explosionsmoke")), (10, 10));
+        assert_eq!((n("spark"), n("explosiondebris")), (10, 10));
+        assert_eq!((n("risingbubbles"), n("underwaterexplosion")), (0, 0));
+        for f in s.iter().filter(|x| x.prefab == "explosionfire") {
+            assert!(f.position[0].hypot(f.position[1]) <= 120.0 + 1e-3);
+        }
+        for f in s.iter().filter(|x| x.prefab == "spark") {
+            let v = f.velocity[0].hypot(f.velocity[1]);
+            assert!((800.0..=1500.0).contains(&v), "{v}");
+        }
+        // Under water: one sized explosion (400 ÷ 150 = 2.67), 40 bubbles
+        // and 8 extra underwater explosions.
+        let s = explosion_spawns(&blast(400.0, true), None, &mut random);
+        let big: Vec<_> = s
+            .iter()
+            .filter(|x| x.prefab == "underwaterexplosion")
+            .collect();
+        assert_eq!(big.len(), 1 + 8);
+        assert!((big[0].size - 400.0 / 150.0).abs() < 1e-5);
+        assert_eq!(s.iter().filter(|x| x.prefab == "risingbubbles").count(), 40);
+        // A tiny blast still makes one flame; the size clamp holds.
+        let s = explosion_spawns(&blast(30.0, true), None, &mut random);
+        assert_eq!(s.iter().filter(|x| x.prefab == "explosionfire").count(), 1);
+        assert_eq!(s[1].size, 0.5);
+        assert!(explosion_spawns(&blast(0.0, true), None, &mut random).is_empty());
+    }
+
+    #[test]
+    fn explosion_flames_stay_in_the_hull() {
+        let mut k = 0u32;
+        let mut random = || {
+            k += 1;
+            (k % 5) as f32 / 5.0
+        };
+        // A 100 × 50 room around the centre: left −50, top 25.
+        let hull = Some([-50.0, 25.0, 100.0, 50.0]);
+        let s = explosion_spawns(&blast(1000.0, false), hull, &mut random);
+        for f in s.iter().filter(|x| x.prefab == "explosionsmoke") {
+            assert!((-50.0..=50.0).contains(&f.position[0]));
+            assert!((-25.0..=25.0).contains(&f.position[1]));
+        }
+    }
+}

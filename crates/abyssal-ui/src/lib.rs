@@ -23,13 +23,13 @@ mod text;
 mod ui;
 
 pub use color::{Color, parse_color, xna_color};
-pub use draw::{DrawCmd, TextureKey, UiDrawList};
+pub use draw::{DrawCmd, TextureKey, UiDrawList, UiImage};
 pub use gpu::UiRenderer;
 pub use input::{InputEvent, Key, Modifiers, MouseButton};
 pub use rect::{Anchor, Offsets, Rect, ScaleBasis};
 pub use style::{
-    ComponentStyle, CursorKind, CursorSprite, Fallback, SpriteDef, State, StyleRegistry,
-    StyleSource, Transition, UiSprite,
+    ComponentStyle, CursorKind, CursorSprite, Fallback, SpriteDef, SpriteSheet, State,
+    StyleRegistry, StyleSource, Transition, UiSprite,
 };
 pub use text::Alignment;
 pub use ui::{

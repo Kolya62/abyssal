@@ -1,0 +1,1251 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Items drawn from per-frame state: every item whose picture can change
+//! (it can be picked up or moved, breaks, animates, switches decorative
+//! sprites, shows contents or a charge) is left out of the static scene and
+//! drawn here each frame from the simulation, with per-item decorative
+//! sprite states advanced once per tick; plus the highlight map of the
+//! focused item.
+//!
+//! Rules: `docs/specs/item-sprites.md` (§3–§7 states and drawing, §17
+//! highlight map), `docs/specs/map-entity-prefabs.md` §4.5–§4.8,
+//! `docs/specs/machine-interfaces.md` §9.5, `docs/specs/inventory.md` and
+//! `docs/specs/item-containers.md` (where items are). Held and worn items
+//! are drawn by the character pass (`character-rendering.md` §4.4).
+
+pub mod anim;
+pub mod draw;
+pub mod highlight;
+pub mod turret;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, SpriteDef};
+use abyssal_render::world::characters::{CharacterSprite, SpriteMode};
+use abyssal_render::world::{
+    BodyTransform, CharacterFrame, HighlightFrame, SceneSprite, WHITE_TEXTURE, WorldSprite,
+};
+use abyssal_sim::sim::inventory::InventorySnapshot;
+use abyssal_sim::sim::item_view::{ItemDrawState, ItemPlace};
+use abyssal_sim::{EntityId, EntityKind, Simulation, World};
+
+use self::anim::{BlinkTimers, DecoState, UpdateInputs};
+use self::draw::{Active, DrawCtx, Indicator, Part, Pose, Tex};
+
+/// The scanline texture of the highlight map (`item-sprites.md` §17.3).
+pub const HIGHLIGHT_RASTER: &str = "Content/UI/HighlightRaster.png";
+
+/// Matches original behaviour: entity culling margin and move threshold
+/// (px) and rebuild interval (s) (`item-sprites.md` §7).
+const CULL_MARGIN: f32 = 50.0;
+const CULL_INTERVAL: f32 = 0.25;
+
+/// Whether an item prefab's picture can change at runtime, so it is drawn
+/// per frame instead of baked into the static scene. Wires, doors and
+/// resizable (tiled) items stay static.
+pub fn is_dynamic(prefab: &ItemPrefab) -> bool {
+    if prefab.wire.is_some() || prefab.door.is_some() || prefab.resize[0] || prefab.resize[1] {
+        return false;
+    }
+    let animated = prefab.decoratives.iter().any(|d| {
+        !d.active_conditionals.is_empty()
+            || !d.animation_conditionals.is_empty()
+            || d.rotation_speed != 0.0
+            || d.offset_anim_speed > 0.0
+            || d.scale_anim_speed > 0.0
+            || d.blink_frequency > 0.0
+    });
+    !prefab.inventory.pickables.is_empty()
+        || prefab.has_body
+        || animated
+        || !prefab.broken.is_empty()
+        || !prefab.contained_sprites.is_empty()
+        || prefab.container.as_ref().is_some_and(|c| !c.hide_items)
+        || Indicator::of(prefab).is_some()
+        || prefab.turret.is_some()
+}
+
+/// Colour and depth override of an item as loaded from the `.sub`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Loaded {
+    color: [u8; 4],
+    depth: Option<f32>,
+}
+
+/// What the items add to a frame.
+#[derive(Debug, Default)]
+pub struct ItemFrame {
+    /// Below water (joins the characters' sorted batch).
+    pub back: Vec<CharacterSprite>,
+    /// Over water.
+    pub front: Vec<CharacterSprite>,
+    /// The highlight map.
+    pub highlight: Option<HighlightFrame>,
+}
+
+impl ItemFrame {
+    /// Adds the items to a character frame: below-water sprites merge
+    /// into its sorted batch (stable, back to front).
+    pub fn merge_into(self, frame: &mut CharacterFrame) {
+        if !self.back.is_empty() {
+            frame.sorted.extend(self.back);
+            frame.sorted.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+        }
+        frame.front = self.front;
+        frame.highlight = self.highlight;
+    }
+}
+
+/// Per-frame inputs of [`ItemViews::frame`].
+pub struct FrameInputs<'a> {
+    /// Body transforms of the static scene this frame (door leaves,
+    /// moving items' leftover static parts).
+    pub bodies: &'a [BodyTransform],
+    /// The controlled character.
+    pub controlled: Option<EntityId>,
+    /// Its interaction state.
+    pub interaction: Option<&'a abyssal_sim::sim::interaction::InteractionView>,
+    /// Game time in seconds (the highlight pulse).
+    pub time: f64,
+    /// Prefabs of the items in the controlled character's hands.
+    pub held: &'a [usize],
+    /// Turret barrels this frame (`turrets.md` §13).
+    pub turrets: &'a HashMap<EntityId, turret::TurretPose>,
+    /// Flying and stuck projectiles: drawn position and body angle (rad,
+    /// counter-clockwise), for items whose body the item states do not
+    /// report.
+    pub projectiles: &'a HashMap<EntityId, ([f32; 2], f32)>,
+}
+
+/// Item drawing state of the view.
+#[derive(Debug)]
+pub struct ItemViews {
+    /// Loaded items drawn per frame (items created later always are).
+    dynamic: HashSet<EntityId>,
+    /// Every loaded item's colour and depth override.
+    loaded: HashMap<EntityId, Loaded>,
+    /// Decorative sprite states per item.
+    states: HashMap<EntityId, Vec<DecoState>>,
+    blink: BlinkTimers,
+    /// Static scene sprites of each item (highlight of the parts that stay
+    /// in the scene).
+    static_parts: HashMap<EntityId, Vec<SceneSprite>>,
+    scene_textures: Vec<Arc<Path>>,
+    dims: RefCell<HashMap<Arc<Path>, Option<[f32; 2]>>>,
+    indicators: HashMap<usize, Option<Indicator>>,
+    raster: Option<PathBuf>,
+    /// Submarine positions at load (the drawn frame, `sub_drift`).
+    sub_positions: Vec<[f32; 2]>,
+    /// The last frame's item states and contents.
+    draws: Vec<ItemDrawState>,
+    by_id: HashMap<EntityId, usize>,
+    contents: Arc<InventorySnapshot>,
+    /// Battery charge and effective capacity by item.
+    charges: HashMap<EntityId, (f32, f32)>,
+    /// Culling (§7): visible free items and their containers' contents.
+    visible: HashSet<EntityId>,
+    cull_view: Option<[f32; 4]>,
+    cull_timer: f32,
+    /// This frame's turret poses and projectile poses ([`FrameInputs`]).
+    turret_poses: HashMap<EntityId, turret::TurretPose>,
+    projectile_poses: HashMap<EntityId, ([f32; 2], f32)>,
+}
+
+impl ItemViews {
+    /// The view of the loaded world. `raster` is the resolved scanline
+    /// texture (`None`: no scanlines).
+    pub fn new(world: &World, prefabs: &MapPrefabs, raster: Option<PathBuf>) -> Self {
+        let mut dynamic = HashSet::new();
+        let mut loaded = HashMap::new();
+        for sub in &world.submarines {
+            for e in &sub.entities {
+                let EntityKind::Item(item) = &e.kind else {
+                    continue;
+                };
+                loaded.insert(
+                    e.id,
+                    Loaded {
+                        color: item.sprite_color,
+                        depth: e.sprite_depth,
+                    },
+                );
+                if !e.visible() {
+                    continue;
+                }
+                if prefabs.items.get(item.prefab).is_some_and(is_dynamic) {
+                    dynamic.insert(e.id);
+                }
+            }
+        }
+        Self {
+            dynamic,
+            loaded,
+            states: HashMap::new(),
+            blink: BlinkTimers::new(),
+            static_parts: HashMap::new(),
+            scene_textures: Vec::new(),
+            dims: RefCell::new(HashMap::new()),
+            indicators: HashMap::new(),
+            raster,
+            sub_positions: world.submarines.iter().map(|s| s.position).collect(),
+            draws: Vec::new(),
+            by_id: HashMap::new(),
+            contents: Arc::default(),
+            charges: HashMap::new(),
+            visible: HashSet::new(),
+            cull_view: None,
+            cull_timer: 0.0,
+            turret_poses: HashMap::new(),
+            projectile_poses: HashMap::new(),
+        }
+    }
+
+    /// Loaded items the static scene must leave out.
+    pub fn dynamic_ids(&self) -> &HashSet<EntityId> {
+        &self.dynamic
+    }
+
+    /// The static scene's sprites per item and its texture list.
+    pub fn set_static_parts(
+        &mut self,
+        parts: HashMap<EntityId, Vec<SceneSprite>>,
+        textures: Vec<Arc<Path>>,
+    ) {
+        self.static_parts = parts;
+        self.scene_textures = textures;
+    }
+
+    fn drawn_here(&self, id: EntityId) -> bool {
+        self.dynamic.contains(&id) || !self.loaded.contains_key(&id)
+    }
+
+    fn sub_position(&self, sub: usize) -> [f32; 2] {
+        self.sub_positions.get(sub).copied().unwrap_or([0.0; 2])
+    }
+
+    fn loaded_of(&self, id: EntityId, prefab: &ItemPrefab) -> Loaded {
+        self.loaded.get(&id).copied().unwrap_or(Loaded {
+            color: prefab.sprite_color,
+            depth: None,
+        })
+    }
+
+    /// Where a free item is drawn and how (§6.3 call sites).
+    fn free_pose(&self, st: &ItemDrawState) -> Pose {
+        let p = self.sub_position(st.sub);
+        if st.body.is_none()
+            && let Some(&(at, angle)) = self.projectile_poses.get(&st.id)
+        {
+            return Pose {
+                pos: at,
+                r: angle,
+                flip: st.flipped,
+                scale: st.scale,
+            };
+        }
+        match &st.body {
+            Some(b) => Pose {
+                pos: [p[0] + b.position[0], p[1] + b.position[1]],
+                r: b.rotation,
+                flip: st.flipped,
+                scale: st.scale,
+            },
+            None => {
+                let c = st.rect.center();
+                Pose {
+                    pos: [p[0] + c[0], p[1] + c[1]],
+                    r: -st.rotation,
+                    flip: st.flipped,
+                    scale: st.scale,
+                }
+            }
+        }
+    }
+
+    /// The container item an item is in, and the root of its chain.
+    fn container_of<'s>(&'s self, st: &ItemDrawState) -> Option<&'s ItemDrawState> {
+        match st.place {
+            ItemPlace::Container { container, .. } => {
+                self.by_id.get(&container).map(|&i| &self.draws[i])
+            }
+            _ => None,
+        }
+    }
+
+    fn root_free<'s>(&'s self, st: &'s ItemDrawState) -> Option<&'s ItemDrawState> {
+        let mut cur = st;
+        for _ in 0..16 {
+            match cur.place {
+                ItemPlace::Free => return Some(cur),
+                ItemPlace::Character { .. } => return None,
+                ItemPlace::Container { .. } => cur = self.container_of(cur)?,
+            }
+        }
+        None
+    }
+
+    /// Rebuilds the visible set when the view moved by ≥ 50 px on any edge
+    /// or 0.25 s passed (§7); `view` is the drawn view rect (left, top,
+    /// width, height).
+    fn cull(&mut self, view: [f32; 4], dt: f32, prefabs: &MapPrefabs) {
+        self.cull_timer -= dt;
+        let moved = self.cull_view.is_none_or(|v| {
+            (v[0] - view[0]).abs() >= CULL_MARGIN
+                || (v[1] - view[1]).abs() >= CULL_MARGIN
+                || ((v[0] + v[2]) - (view[0] + view[2])).abs() >= CULL_MARGIN
+                || ((v[1] - v[3]) - (view[1] - view[3])).abs() >= CULL_MARGIN
+        });
+        if !moved && self.cull_timer > 0.0 {
+            return;
+        }
+        self.cull_view = Some(view);
+        self.cull_timer = CULL_INTERVAL;
+        let [l, t, w, h] = view;
+        let (l, r, top, bottom) = (
+            l - CULL_MARGIN,
+            l + w + CULL_MARGIN,
+            t + CULL_MARGIN,
+            t - h - CULL_MARGIN,
+        );
+        let mut visible = HashSet::new();
+        for st in &self.draws {
+            let Some(root) = self.root_free(st) else {
+                continue;
+            };
+            let Some(prefab) = prefabs.items.get(root.prefab) else {
+                continue;
+            };
+            let pose = self.free_pose(root);
+            // Extents: the rect plus every decorative sprite's scaled size
+            // (offsets not included, §7).
+            let mut ext = (root.rect.w.max(root.rect.h) as f32) * 0.75;
+            // Turret barrels reach beyond the rect.
+            if let Some(t) = &prefab.turret {
+                for s in [&t.barrel, &t.rail].into_iter().flatten() {
+                    let size = s.source_size();
+                    ext = ext.max(size[0].max(size[1]) * 1.5 * root.scale);
+                }
+            }
+            for d in &prefab.decoratives {
+                if let Some(s) = &d.sprite {
+                    let size = s.source_size();
+                    ext =
+                        ext.max(size[0].max(size[1]) * d.scale.max(d.random_scale[1]) * root.scale);
+                }
+            }
+            if pose.pos[0] + ext >= l
+                && pose.pos[0] - ext <= r
+                && pose.pos[1] - ext <= top
+                && pose.pos[1] + ext >= bottom
+            {
+                visible.insert(st.id);
+            }
+        }
+        self.visible = visible;
+    }
+
+    /// The per-tick sprite state update of the visible items
+    /// (`item-sprites.md` §4.1–§4.2), after the simulation tick. `view` is
+    /// the drawn view rect.
+    pub fn tick(&mut self, sim: &Simulation, prefabs: &MapPrefabs, view: [f32; 4], dt: f32) {
+        if self.draws.is_empty() {
+            self.refresh(sim);
+        }
+        self.cull(view, dt, prefabs);
+        for k in 0..self.draws.len() {
+            let st = &self.draws[k];
+            if !self.visible.contains(&st.id) || !self.drawn_here(st.id) {
+                continue;
+            }
+            let Some(prefab) = prefabs.items.get(st.prefab) else {
+                continue;
+            };
+            if prefab.decoratives.is_empty() {
+                continue;
+            }
+            let container = self
+                .container_of(st)
+                .and_then(|c| prefabs.items.get(c.prefab));
+            let pct = draw::condition_percent(st.condition);
+            let active = draw::active_sprite(prefab, st.attached, container, pct);
+            let id = st.id;
+            let holds = |list: &[abyssal_content::status_effects::Comparison]| {
+                sim.item_conditionals_hold(id, list)
+            };
+            let input = UpdateInputs {
+                id: id.0,
+                prefab: st.prefab,
+                contained: &prefab.contained_sprites,
+                active_contained: active.and_then(|a| a.contained),
+                holds: &holds,
+                dt,
+            };
+            let states = self
+                .states
+                .entry(id)
+                .or_insert_with(|| initial_states(prefab, id));
+            anim::update(&prefab.decoratives, states, &input, &mut self.blink);
+        }
+    }
+
+    /// Reads the items' state after the last tick.
+    fn refresh(&mut self, sim: &Simulation) {
+        self.draws = sim.item_draw_states();
+        self.by_id = self
+            .draws
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id, i))
+            .collect();
+        self.contents = sim.inventory_snapshot();
+        self.charges = sim
+            .power()
+            .snapshot()
+            .into_iter()
+            .filter_map(|p| Some((p.id, p.charge?)))
+            .collect();
+    }
+
+    fn indicator(&mut self, prefab_index: usize, prefab: &ItemPrefab) -> Option<Indicator> {
+        *self
+            .indicators
+            .entry(prefab_index)
+            .or_insert_with(|| Indicator::of(prefab))
+    }
+
+    /// This frame's item sprites and highlight map; textures are
+    /// registered with `register` (frame texture ids).
+    pub fn frame(
+        &mut self,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        inputs: &FrameInputs<'_>,
+        register: &mut dyn FnMut(&Path) -> u32,
+    ) -> ItemFrame {
+        self.refresh(sim);
+        self.turret_poses.clone_from(inputs.turrets);
+        self.projectile_poses.clone_from(inputs.projectiles);
+        let mut per_item: Vec<(EntityId, f32, Vec<Part>)> = Vec::new();
+        for k in 0..self.draws.len() {
+            let st = self.draws[k].clone();
+            if st.place != ItemPlace::Free || !self.drawn_here(st.id) {
+                continue;
+            }
+            let mut parts = Vec::new();
+            if let Some(d) = self.draw_free(prefabs, &st, &mut parts) {
+                per_item.push((st.id, d, parts));
+            }
+        }
+        let mut out = ItemFrame::default();
+        let mut sprite_of = |p: &Part| CharacterSprite {
+            texture: match &p.tex {
+                Tex::File(path) => register(path),
+                Tex::White => WHITE_TEXTURE,
+            },
+            mask: None,
+            depth: p.depth,
+            sprite: p.sprite,
+        };
+        for (_, d, parts) in &per_item {
+            let list = if *d > 0.5 {
+                &mut out.back
+            } else {
+                &mut out.front
+            };
+            list.extend(parts.iter().map(&mut sprite_of));
+        }
+        out.back.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+        out.front.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+        // The highlight map (§17.2–§17.3).
+        let entries = highlight::entries(
+            highlights_allowed(sim, prefabs, inputs.controlled, inputs.held),
+            inputs.interaction,
+        );
+        if !entries.is_empty() {
+            let k = highlight::pulse(inputs.time);
+            let mut hl = HighlightFrame {
+                raster: self.raster.as_deref().map(&mut *register),
+                ..HighlightFrame::default()
+            };
+            for id in entries {
+                let mut parts: Vec<Part> = per_item
+                    .iter()
+                    .find(|(i, _, _)| *i == id)
+                    .map(|(_, _, p)| p.clone())
+                    .unwrap_or_default();
+                for s in self.static_parts.get(&id).into_iter().flatten() {
+                    let Some(path) = self.scene_textures.get(s.texture as usize) else {
+                        continue;
+                    };
+                    parts.push(Part {
+                        tex: Tex::File(Arc::clone(path)),
+                        sprite: apply_body(s.sprite, inputs.bodies),
+                        depth: 0.0,
+                        decorative: false,
+                    });
+                }
+                for p in &parts {
+                    let Tex::File(path) = &p.tex else { continue };
+                    let texture = register(path);
+                    let mut sprite = p.sprite;
+                    sprite.pad = [0.0, SpriteMode::Solid.value(), 0.0];
+                    sprite.color = highlight::LIGHT_BLUE;
+                    hl.silhouettes.push(CharacterSprite {
+                        texture,
+                        mask: None,
+                        depth: 0.0,
+                        sprite,
+                    });
+                    let dims = self.texture_dims(path);
+                    sprite.color = [0.0, 0.0, 0.0, k];
+                    sprite.pad[2] = highlight::blur_distance(p.decorative, p.sprite.src, dims);
+                    hl.blurred.push(CharacterSprite {
+                        texture,
+                        mask: None,
+                        depth: 0.0,
+                        sprite,
+                    });
+                }
+            }
+            out.highlight = Some(hl);
+        }
+        out
+    }
+
+    fn texture_dims(&self, path: &Arc<Path>) -> Option<[f32; 2]> {
+        *self
+            .dims
+            .borrow_mut()
+            .entry(Arc::clone(path))
+            .or_insert_with(|| {
+                image::image_dimensions(path.as_ref())
+                    .ok()
+                    .map(|(w, h)| [w as f32, h as f32])
+            })
+    }
+
+    fn source(&self, sprite: &SpriteDef) -> Option<[f32; 4]> {
+        let path = sprite.texture.as_ref()?;
+        if !sprite.uses_whole_texture() {
+            return Some(sprite.source);
+        }
+        self.texture_dims(path)
+            .map(|[w, h]| [sprite.source[0], sprite.source[1], w, h])
+    }
+
+    /// Draws a free item with its contents; returns its depth.
+    fn draw_free(
+        &mut self,
+        prefabs: &MapPrefabs,
+        st: &ItemDrawState,
+        out: &mut Vec<Part>,
+    ) -> Option<f32> {
+        let prefab = prefabs.items.get(st.prefab)?;
+        // A disabled body draws neither the main nor decorative sprites
+        // (`map-entity-prefabs.md` §4.6).
+        if st.has_body && st.body.is_none() && !st.attached {
+            return None;
+        }
+        let pose = self.free_pose(st);
+        let pct = draw::condition_percent(st.condition);
+        let active = draw::active_sprite(prefab, st.attached, None, pct)?;
+        let loaded = self.loaded_of(st.id, prefab);
+        let depth = draw::tie_broken(
+            loaded.depth.unwrap_or(active.sprite.depth),
+            texture_number(active.sprite),
+            st.id,
+        );
+        self.draw_item(st, prefab, &active, &pose, loaded.color, depth, out);
+        if let Some(def) = &prefab.turret
+            && let Some(tp) = self.turret_poses.get(&st.id)
+        {
+            let at = turret::TurretDraw {
+                pivot: turret::pivot(
+                    st.rect,
+                    self.sub_position(st.sub),
+                    st.scale,
+                    st.rotation,
+                    def.barrel_pos,
+                ),
+                scale: st.scale,
+                item_rotation: st.rotation,
+                depth,
+                main_depth: prefab.sprite.as_ref().map_or(0.5, |s| s.depth),
+                color: loaded.color,
+                broken: pct <= 0.0,
+            };
+            let source = |s: &SpriteDef| self.source(s);
+            turret::parts(def, &at, tp, &source, out);
+        }
+        if let Some(ind) = self.indicator(st.prefab, prefab)
+            && let Some(&(charge, capacity)) = self.charges.get(&st.id)
+            && let Some(src) = self.source(active.sprite)
+        {
+            draw::charge_indicator(
+                &ind,
+                active.sprite,
+                src,
+                &pose,
+                charge,
+                capacity,
+                depth,
+                out,
+            );
+        }
+        let main_depth = prefab.sprite.as_ref().map_or(0.5, |s| s.depth);
+        self.draw_contents(
+            prefabs, st, prefab, &pose, depth, main_depth, st.flipped, 0, out,
+        );
+        Some(depth)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_item(
+        &mut self,
+        st: &ItemDrawState,
+        prefab: &ItemPrefab,
+        active: &Active<'_>,
+        pose: &Pose,
+        color: [u8; 4],
+        depth: f32,
+        out: &mut Vec<Part>,
+    ) {
+        let mut states = self
+            .states
+            .remove(&st.id)
+            .unwrap_or_else(|| initial_states(prefab, st.id));
+        {
+            let source = |s: &SpriteDef| self.source(s);
+            let ctx = DrawCtx {
+                noise: abyssal_core::perlin::noise_map(),
+                source: &source,
+            };
+            draw::item_body(
+                &ctx,
+                prefab,
+                active,
+                &mut states,
+                pose,
+                st.condition,
+                color,
+                depth,
+                out,
+            );
+        }
+        self.states.insert(st.id, states);
+    }
+
+    /// Contained items of a container that shows them
+    /// (`map-entity-prefabs.md` §4.8 ItemContainer).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_contents(
+        &mut self,
+        prefabs: &MapPrefabs,
+        st: &ItemDrawState,
+        prefab: &ItemPrefab,
+        pose: &Pose,
+        depth: f32,
+        main_depth: f32,
+        root_flip: [bool; 2],
+        level: usize,
+        out: &mut Vec<Part>,
+    ) {
+        let Some(def) = &prefab.container else { return };
+        if def.hide_items || level > 8 || (st.has_body && st.body.is_none()) {
+            return;
+        }
+        let Some(contents) = self
+            .contents
+            .containers
+            .iter()
+            .find(|c| c.id == st.id && c.index == 0)
+            .cloned()
+        else {
+            return;
+        };
+        let r = st.rect;
+        let k = st.scale;
+        let rho = -pose.r;
+        let flip = [
+            root_flip[0] && prefab.sprite.as_ref().is_some_and(|s| s.can_flip[0]),
+            root_flip[1] && prefab.sprite.as_ref().is_some_and(|s| s.can_flip[1]),
+        ];
+        let mut drawn = 0usize;
+        for slot in &contents.slots {
+            for id in &slot.items {
+                let Some(&ci) = self.by_id.get(id) else {
+                    continue;
+                };
+                let cst = self.draws[ci].clone();
+                let Some(cp) = prefabs.items.get(cst.prefab) else {
+                    continue;
+                };
+                let hidden = def.containables.iter().any(|c| {
+                    c.hide
+                        && c.items.iter().any(|t| {
+                            cp.identifier.eq_ignore_ascii_case(t)
+                                || cp.tags.iter().any(|g| g.eq_ignore_ascii_case(t))
+                        })
+                });
+                let pct = draw::condition_percent(cst.condition);
+                let Some(active) = draw::active_sprite(cp, cst.attached, Some(prefab), pct) else {
+                    continue;
+                };
+                if hidden {
+                    continue;
+                }
+                let i = if def.use_inventory_placement {
+                    slot.slot
+                } else {
+                    drawn
+                };
+                drawn += 1;
+                let interval = def.item_interval;
+                let step = if interval[0] != 0.0 && interval[1] != 0.0 {
+                    let per_row = def.items_per_row.max(1) as usize;
+                    [
+                        (i % per_row) as f32 * interval[0],
+                        (i / per_row) as f32 * interval[1],
+                    ]
+                } else {
+                    [i as f32 * interval[0], i as f32 * interval[1]]
+                };
+                let mut local = [
+                    (def.item_pos[0] + step[0]) * k,
+                    (def.item_pos[1] + step[1]) * k,
+                ];
+                if flip[0] {
+                    local[0] = r.w as f32 - local[0];
+                }
+                if flip[1] {
+                    local[1] = -(r.h as f32) - local[1];
+                }
+                let centre = r.center();
+                let raw = [
+                    r.x as f32 + local[0] - centre[0],
+                    r.y as f32 + local[1] - centre[1],
+                ];
+                let rel = rotate_cw(raw, rho);
+                let at = [pose.pos[0] + rel[0], pose.pos[1] + rel[1]];
+                let csd = def
+                    .contained_sprite_depths
+                    .get(i)
+                    .copied()
+                    .or((def.contained_sprite_depth >= 0.0).then_some(def.contained_sprite_depth))
+                    .unwrap_or(active.sprite.depth);
+                let cd = depth + (csd - main_depth) / 10_000.0;
+                // A contained item with a body turns by minus its body
+                // rotation, which the container sets to `itemrotation`;
+                // body-less items draw unrotated.
+                let crot = if cp.body.is_some() {
+                    rho - def.item_rotation.to_radians()
+                } else {
+                    0.0
+                };
+                let cpose = Pose {
+                    pos: at,
+                    r: -crot,
+                    flip: root_flip,
+                    scale: cst.scale,
+                };
+                let color = self.loaded_of(cst.id, cp).color;
+                self.draw_item(&cst, cp, &active, &cpose, color, cd, out);
+                let cmain = cp.sprite.as_ref().map_or(0.5, |s| s.depth);
+                self.draw_contents(
+                    prefabs,
+                    &cst,
+                    cp,
+                    &cpose,
+                    cd,
+                    cmain,
+                    root_flip,
+                    level + 1,
+                    out,
+                );
+            }
+        }
+    }
+}
+
+/// §17.2: highlights need a controlled character that does not aim, or
+/// aims while holding an item without a `Sprayer`.
+fn highlights_allowed(
+    sim: &Simulation,
+    prefabs: &MapPrefabs,
+    controlled: Option<EntityId>,
+    held: &[usize],
+) -> bool {
+    let Some(id) = controlled else {
+        return false;
+    };
+    let non_sprayer = held.iter().any(|&p| {
+        prefabs.items.get(p).is_some_and(|p| {
+            !p.components
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case("sprayer"))
+        })
+    });
+    highlight::allowed(true, sim.aim_held(id), non_sprayer)
+}
+
+/// Initial decorative states of an item (§3).
+fn initial_states(prefab: &ItemPrefab, id: EntityId) -> Vec<DecoState> {
+    // Random groups decide the active flags before the first update.
+    let candidates = abyssal_content::prefabs::candidates(&prefab.decoratives, id.0);
+    (0..prefab.decoratives.len())
+        .map(|i| DecoState {
+            active: candidates.contains(&i),
+            ..DecoState::new(id.0, i)
+        })
+        .collect()
+}
+
+/// A deterministic number of a sprite's texture for the depth
+/// tie-breaker (ADR 0010).
+fn texture_number(sprite: &SpriteDef) -> u32 {
+    sprite.texture.as_deref().map_or(0, path_number)
+}
+
+fn path_number(path: &Path) -> u32 {
+    let mut h: u32 = 0x811C_9DC5;
+    for b in path.as_os_str().as_encoded_bytes() {
+        h = (h ^ u32::from(*b)).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Rotates a Y-up vector clockwise on screen by `angle` radians.
+fn rotate_cw(v: [f32; 2], angle: f32) -> [f32; 2] {
+    draw::rotate_ccw(v, -angle)
+}
+
+/// A static scene sprite with its body transform applied on the CPU (as
+/// `world.wgsl` does): door leaf crop, movement and rotation.
+pub fn apply_body(mut s: WorldSprite, bodies: &[BodyTransform]) -> WorldSprite {
+    if s.body < 0.5 {
+        return s;
+    }
+    let Some(b) = bodies.get(s.body as usize - 1) else {
+        return s;
+    };
+    s.body = 0.0;
+    let cut = b.crop.clamp(0.0, 1.0);
+    let axis = if b.crop_axis > 1.5 {
+        Some(0)
+    } else if b.crop_axis > 0.5 {
+        Some(1)
+    } else {
+        None
+    };
+    if let Some(a) = axis {
+        s.src[a] += cut * s.src[a + 2];
+        s.src[a + 2] *= 1.0 - cut;
+        s.size[a] *= 1.0 - cut;
+    }
+    if b.angle != 0.0 || b.delta != [0.0; 2] {
+        let rel = [s.pivot[0] - b.center[0], s.pivot[1] - b.center[1]];
+        let r = draw::rotate_ccw(rel, b.angle);
+        s.pivot = [
+            b.center[0] + b.delta[0] + r[0],
+            b.center[1] + b.delta[1] + r[1],
+        ];
+        // A counter-clockwise turn is a negative clockwise rotation.
+        s.rotation -= b.angle;
+    }
+    s
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// An item prefab with no sprites (test fixture).
+    pub(crate) fn empty_prefab() -> ItemPrefab {
+        let doc = abyssal_xml::Document::parse(r#"<Item identifier="t" name="t"/>"#).unwrap();
+        let none = |_: &str| -> Option<PathBuf> { None };
+        let ctx = abyssal_content::prefabs::TextureContext {
+            folder: "Content/Items",
+            resolve: &none,
+        };
+        abyssal_content::prefabs::item::parse_item(&doc.root, "t".into(), ctx)
+    }
+
+    #[test]
+    fn dynamic_rule() {
+        let mut p = empty_prefab();
+        assert!(!is_dynamic(&p), "a plain decoration stays static");
+        p.broken.push(abyssal_content::prefabs::BrokenSprite {
+            sprite: SpriteDef {
+                texture_raw: String::new(),
+                texture: None,
+                source: [0.0; 4],
+                origin: [0.5; 2],
+                size: [1.0; 2],
+                depth: 0.5,
+                can_flip: [true; 2],
+                flip: [false; 2],
+                color: [255; 4],
+            },
+            max_condition: 0.0,
+            fade_in: false,
+            offset: [0.0; 2],
+        });
+        assert!(is_dynamic(&p), "broken sprites follow the condition");
+    }
+
+    #[test]
+    fn door_leaf_crop_on_the_cpu() {
+        let s = WorldSprite {
+            pivot: [0.0, 0.0],
+            offset: [-5.0, 0.0],
+            size: [10.0, 100.0],
+            rotation: 0.0,
+            light: 0.0,
+            body: 1.0,
+            pad: [0.0; 3],
+            src: [0.0, 0.0, 20.0, 200.0],
+            color: [1.0; 4],
+        };
+        let b = BodyTransform {
+            crop: 0.25,
+            crop_axis: 1.0,
+            ..BodyTransform::default()
+        };
+        let c = apply_body(s, &[b]);
+        assert_eq!(c.size, [10.0, 75.0]);
+        assert_eq!(c.src, [0.0, 50.0, 20.0, 150.0]);
+        assert_eq!(c.body, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+    use abyssal_platform::{CaseInsensitiveResolver, GameInstall};
+
+    fn vanilla() -> (GameInstall, MapPrefabs) {
+        let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let discovery = abyssal_content::discover(&install, None, &[]);
+        let mut shipped: Vec<_> = discovery
+            .packages
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.origin,
+                    abyssal_content::PackageOrigin::Vanilla | abyssal_content::PackageOrigin::Dlc
+                )
+            })
+            .cloned()
+            .collect();
+        shipped.sort_by_key(|p| !p.is_core);
+        let resolver = CaseInsensitiveResolver::new();
+        let reports = abyssal_content::load_package_files(
+            &shipped,
+            &discovery.packages,
+            &install.root,
+            &resolver,
+        );
+        let prefabs = abyssal_content::prefabs::build_from_reports(
+            &shipped,
+            &reports,
+            &discovery.packages,
+            &install.root,
+            &resolver,
+        );
+        (install, prefabs)
+    }
+
+    /// Every decorative sprite of every vanilla item resolves to an
+    /// existing texture with a usable source rect, every animated or
+    /// conditional one names components the item has (`item-sprites.md`
+    /// §10, §14), and the vent, pump and battery data match the spec.
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    fn every_vanilla_item_decorative_sprite_resolves() {
+        let (install, prefabs) = vanilla();
+        let mut problems = Vec::new();
+        let mut animated = 0;
+        for p in &prefabs.items {
+            let mut is_animated = false;
+            for (i, d) in p.decoratives.iter().enumerate() {
+                let Some(s) = &d.sprite else { continue };
+                match &s.texture {
+                    Some(t) if t.exists() => {
+                        if s.uses_whole_texture() && image::image_dimensions(t.as_ref()).is_err() {
+                            problems.push(format!(
+                                "{} #{i}: unreadable {}",
+                                p.identifier,
+                                t.display()
+                            ));
+                        }
+                    }
+                    _ => problems.push(format!("{} #{i}: missing {}", p.identifier, s.texture_raw)),
+                }
+                let moves = d.rotation_speed != 0.0
+                    || d.offset_anim_speed > 0.0
+                    || d.scale_anim_speed > 0.0
+                    || d.random_group > 0
+                    || !d.active_conditionals.is_empty()
+                    || !d.animation_conditionals.is_empty();
+                is_animated |= moves;
+                for c in d
+                    .active_conditionals
+                    .iter()
+                    .chain(&d.animation_conditionals)
+                {
+                    let target = &c.target_item_component;
+                    if !target.is_empty() && !p.components.iter().any(|k| k.name == *target) {
+                        problems.push(format!("{} #{i}: no component {target}", p.identifier));
+                    }
+                }
+            }
+            for c in &p.contained_sprites {
+                if c.sprite.texture.as_ref().is_none_or(|t| !t.exists()) {
+                    problems.push(format!(
+                        "{}: contained sprite {}",
+                        p.identifier, c.sprite.texture_raw
+                    ));
+                }
+            }
+            for b in &p.broken {
+                if b.sprite.texture.as_ref().is_none_or(|t| !t.exists()) {
+                    problems.push(format!(
+                        "{}: broken sprite {}",
+                        p.identifier, b.sprite.texture_raw
+                    ));
+                }
+            }
+            animated += usize::from(is_animated);
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+        assert!(
+            animated >= 100,
+            "§10: 104 animated/random/conditional prefabs, got {animated}"
+        );
+        let item = |id: &str| {
+            prefabs
+                .items
+                .iter()
+                .find(|p| p.identifier.eq_ignore_ascii_case(id))
+                .unwrap_or_else(|| panic!("{id}"))
+        };
+        // §12.1: the vent fan.
+        let fan = item("vent")
+            .decoratives
+            .iter()
+            .find(|d| d.rotation_speed == 360.0)
+            .expect("vent fan");
+        assert_eq!(
+            fan.animation_conditionals[0].name,
+            "smoothedtotaloxygenflow"
+        );
+        assert_eq!(fan.animation_conditionals[0].target_item_component, "Vent");
+        // The variant keeps the parent's speed and conditional (§2.3).
+        assert!(
+            item("descendantvent")
+                .decoratives
+                .iter()
+                .any(|d| d.rotation_speed == 360.0 && !d.animation_conditionals.is_empty())
+        );
+        // §12.3: the pump impeller turns counter-clockwise.
+        assert!(
+            item("pump")
+                .decoratives
+                .iter()
+                .any(|d| d.rotation_speed == -360.0)
+        );
+        // machine-interfaces.md §9.5.
+        assert_eq!(
+            Indicator::of(item("battery")),
+            Some(Indicator {
+                position: [65.0, 33.0],
+                size: [34.0, 46.0],
+                horizontal: false,
+                flip: false,
+            })
+        );
+        assert!(Indicator::of(item("supercapacitor")).is_some_and(|i| i.horizontal));
+        assert!(install.root.join("Content/UI").exists());
+    }
+
+    /// The conditionals of every animated item in Humpback evaluate against
+    /// the simulation (`item-sprites.md` §14), and the vent fans turn once
+    /// the oxygen generator feeds them.
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    fn humpback_conditionals_evaluate() {
+        let (install, prefabs) = vanilla();
+        let path = CaseInsensitiveResolver::new()
+            .resolve(&install.root.join("Content/Submarines/Humpback.sub"))
+            .expect("Humpback")
+            .path;
+        let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+        let mut world = World::new();
+        world
+            .load_submarine(&doc.root, &prefabs, [0.0; 2])
+            .expect("loads");
+        let mut sim = Simulation::new(&world, &prefabs, abyssal_sim::sim::SimOptions::default());
+        for _ in 0..600 {
+            sim.tick();
+        }
+        let mut views = ItemViews::new(&world, &prefabs, None);
+        let mut evaluated = 0;
+        let mut fans_turning = 0;
+        for st in sim.item_draw_states() {
+            let p = &prefabs.items[st.prefab];
+            for d in &p.decoratives {
+                let a = sim.item_conditionals_hold(st.id, &d.active_conditionals);
+                let b = sim.item_conditionals_hold(st.id, &d.animation_conditionals);
+                evaluated += 1;
+                if p.identifier.eq_ignore_ascii_case("vent") && d.rotation_speed != 0.0 && a && b {
+                    fans_turning += 1;
+                }
+            }
+        }
+        eprintln!("decorative sprites evaluated: {evaluated}");
+        assert!(evaluated > 20);
+        // The per-tick update over a view of the whole sub.
+        for _ in 0..60 {
+            sim.tick();
+            views.tick(&sim, &prefabs, [-1e5, 1e5, 2e5, 2e5], 1.0 / 60.0);
+        }
+        let turned = views
+            .states
+            .values()
+            .flatten()
+            .filter(|s| s.rotation_t > 0.0)
+            .count();
+        eprintln!("vent fans with flow: {fans_turning}, animated decorative states: {turned}");
+        assert!(fans_turning > 0, "the generator feeds the vents");
+        assert!(turned > 0, "animated states advanced");
+    }
+
+    /// Humpback's turrets are drawn per frame with their rail and barrel
+    /// at the simulated rotation and a searchlight each (`turrets.md`
+    /// §13); its labels have texts (`misc-item-components.md` §6).
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    fn humpback_turrets_and_labels_draw() {
+        let (install, prefabs) = vanilla();
+        let path = CaseInsensitiveResolver::new()
+            .resolve(&install.root.join("Content/Submarines/Humpback.sub"))
+            .expect("Humpback")
+            .path;
+        let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+        let mut world = World::new();
+        world
+            .load_submarine(&doc.root, &prefabs, [0.0; 2])
+            .expect("loads");
+        let mut sim = Simulation::new(&world, &prefabs, abyssal_sim::sim::SimOptions::default());
+        sim.tick();
+        let mut turrets =
+            crate::view::turrets::TurretViews::new(&world, &prefabs, &mut |_| Some(1), Some(0));
+        turrets.tick(&sim, &[], 1.0 / 60.0);
+        assert!(turrets.poses().len() >= 3, "{}", turrets.poses().len());
+        let lights = turrets.lights(&prefabs);
+        assert!(lights.len() >= 2, "coilgun searchlights: {}", lights.len());
+        assert!(lights.iter().all(|l| l.behind_subs && !l.cast_shadows));
+        // The coilguns' cones start at the item (texture origin 0, 0.5).
+        assert!(lights.iter().filter(|l| l.origin == [0.0, 0.5]).count() >= 2);
+        let mut views = ItemViews::new(&world, &prefabs, None);
+        let no_bodies = Vec::new();
+        let projectiles = HashMap::new();
+        let mut registered = Vec::new();
+        let frame = views.frame(
+            &sim,
+            &prefabs,
+            &FrameInputs {
+                bodies: &no_bodies,
+                controlled: None,
+                interaction: None,
+                time: 0.0,
+                held: &[],
+                turrets: turrets.poses(),
+                projectiles: &projectiles,
+            },
+            &mut |p| match registered.iter().position(|r| r == p) {
+                Some(i) => i as u32,
+                None => {
+                    registered.push(p.to_path_buf());
+                    registered.len() as u32 - 1
+                }
+            },
+        );
+        let turret_texture = registered
+            .iter()
+            .position(|p| p.ends_with("Content/Items/Weapons/Turrets.png"))
+            .expect("turret texture registered") as u32;
+        let parts = frame
+            .back
+            .iter()
+            .chain(&frame.front)
+            .filter(|s| s.texture == turret_texture)
+            .count();
+        // Coilguns and the railgun: base, rail and barrel each.
+        assert!(parts >= 9, "turret parts: {parts}");
+        // A projectile is drawn at the pose the simulation reports for it
+        // (`projectiles.md` client drawing), turned by its body angle.
+        let spear = sim
+            .spawn_item_at("spear", [500.0, 0.0], Some(0))
+            .expect("spear");
+        let spear_prefab = &prefabs.items[sim.item_draw_state(spear).expect("state").prefab];
+        let spear_texture = spear_prefab
+            .sprite
+            .as_ref()
+            .and_then(|s| s.texture.clone())
+            .expect("spear sprite");
+        let projectiles = HashMap::from([(spear, ([640.0, -30.0], 0.5))]);
+        let frame = views.frame(
+            &sim,
+            &prefabs,
+            &FrameInputs {
+                bodies: &no_bodies,
+                controlled: None,
+                interaction: None,
+                time: 0.0,
+                held: &[],
+                turrets: turrets.poses(),
+                projectiles: &projectiles,
+            },
+            &mut |p| match registered.iter().position(|r| r == p) {
+                Some(i) => i as u32,
+                None => {
+                    registered.push(p.to_path_buf());
+                    registered.len() as u32 - 1
+                }
+            },
+        );
+        let id = registered
+            .iter()
+            .position(|p| p.as_path() == spear_texture.as_ref())
+            .expect("spear texture") as u32;
+        // An item whose state reports a body is drawn at the body pose;
+        // otherwise at the projectile pose.
+        let st = sim.item_draw_state(spear).expect("state");
+        let (at, angle) = match st.body {
+            Some(b) => {
+                let o = world.submarines[0].position;
+                ([o[0] + b.position[0], o[1] + b.position[1]], b.rotation)
+            }
+            None => ([640.0, -30.0], 0.5),
+        };
+        let drawn = frame
+            .back
+            .iter()
+            .chain(&frame.front)
+            .find(|s| s.texture == id && s.sprite.pivot == at)
+            .unwrap_or_else(|| panic!("spear drawn at its pose: {st:?}"));
+        assert!((drawn.sprite.rotation + angle).abs() < 1e-6);
+        let labels = crate::view::labels::LabelViews::new(
+            &world,
+            &prefabs,
+            &abyssal_l10n::TextStore::default(),
+            None,
+        );
+        assert!(format!("{labels:?}").contains("labels"));
+    }
+}

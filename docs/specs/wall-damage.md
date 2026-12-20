@@ -346,19 +346,25 @@ emitParticles = true, createProjectiles = false, distanceFalloff = true)`:
   (or 1 without falloff); skip if `factor ≤ 0`; else §4.1 with `damage × factor` (attacker,
   emit flag, projectile flag). Indestructible walls reject the damage in §4.1 but are still
   counted in the returned per-structure totals (used only for sounds).
-- Level walls and level objects take `levelWallDamage` (level spec).
+- Level walls and level objects (only when `levelWallDamage` ≉ 0 and a level is loaded;
+  level spec): level objects whose prefab takes level wall damage get `levelWallDamage ×
+  (1 − distance/range)` (always with falloff, skipped when ≤ 0); each destructible level
+  wall gets the **full** `levelWallDamage` (no falloff) once if the point lies inside one
+  of its cells or within `range` of any cell edge.
+- Every `f32` step as written: `factor = 1 − (distance / range)` with the `f32` distance,
+  then `damage × factor` (worked examples §14.5, §14.7).
 
 ### 4.5 Callers (hooks)
 
 | Caller | When | What it passes |
 |---|---|---|
-| Explosion (`Explosion.Explode`) | range ≥ 0.1 and structure or level-wall damage ≠ 0 | §4.4 with range = attack range, damage = attack structure damage, the explosion's attacker, ignored subs, particle/projectile flags and distance falloff. Vanilla UEX: range 500, `structuredamage 150` |
+| Explosion (`Explosion.Explode`) | effective range ≥ 0.1 and structure or level-wall damage ≉ 0 | §4.4 with range = the **effective** range (attack `range` × (1 + `ExplosionRadius` quality of the source item and of its launcher) × (1 + attacker stat `ExplosionRadiusMultiplier`)), damage = `structuredamage` × the explosion's damage multiplier (reset to 1, then × (1 + `ExplosionDamage` quality of item and launcher) × (1 + attacker stat `ExplosionDamageMultiplier`)), the same for `levelwalldamage`, dt 1 (`attacks-and-explosions.md` §9.2); the explosion's attacker, ignored subs, particle/projectile flags and distance falloff. Vanilla UEX: range 500, `structuredamage 150` (quality 3: ≈ 650 and ≈ 195; exact `f32` depends on the quality modifier, `attacks-and-explosions.md` §9.2) |
 | Monster attack (limb) | attack hits a structure | §4.2 via the attack, point = limb world position, `deltaTime 1`, sound throttled by the limb. Vanilla: crawler 35 (range 50), hammerhead 90 (range 150) |
 | Melee weapon | swing hits a structure body | §4.2, point = weapon world position, `deltaTime 1`, multiplier set by the weapon |
 | Projectile | hits a body whose owner is a structure | §4.2, point = projectile world position, `deltaTime 1`. Hitting the submarine's outer body only moves the projectile into the sub's frame; it then hits the interior wall bodies |
-| Submarine impact | `ApplyImpact(impact, direction, pos, applyDamage)`, impact ≥ 3 | §4.4 at the impact point, range `impact × 50`, damage = `impact × 3` if `applyDamage` else 0 (same for level walls). Limb impacts and some level contacts pass `applyDamage = false`; impact formulas in `physics.md` §6.3 |
+| Submarine impact | `ApplyImpact(impact, direction, pos, applyDamage)`, impact ≥ 3 | §4.4 at the impact point, range `impact × 50`, damage = `impact × 3` if `applyDamage` else 0 (same for level walls). The **unclamped** impact is used (only the knockback impulse is capped). Limb impacts and some level contacts pass `applyDamage = false`; impact formulas in `physics.md` §6.3 (level wall: closing speed ≥ 3 m/s, then × 3). Example §14.7 |
 | Destructible level wall touched | level collision with such a wall | §4.4 at the impact point, range 500, damage = the wall's damage-on-touch, no level damage |
-| Depth damage | submarine body update (`game-loop.md` §5.1), not in test mode, needs a level, after 60 s of round time, sub at cosmetic damage depth; every 5–10 s (unsynced) | per wall of the sub: `ratio = clamp((depth − wallCrushDepth)/500, 0, 1)`; skipped if `rand(0,1) > lerp(0.1, 1, ratio)`; if past crush depth: §4.4 at the wall's world position, range 100, damage `lerp(50, 500, ratio)`. Depth formulas: submarine/level spec |
+| Depth damage | submarine body update (`game-loop.md` §5.1), not in test mode, needs a level, round time > 60 s (or no session), sub at cosmetic damage depth; every 5–10 s (unsynced) | per wall of the sub (wall-list order): `ratio = clamp((depth − wallCrushDepth)/500, 0, 1)` in real-world metres; one unsynced draw per wall, skipped if `rand(0,1) > lerp(0.1, 1, ratio)`; if past crush depth (> 0): §4.4 at the wall's world position, range 100, damage `lerp(50, 500, ratio)`, no level damage, no attacker. With range 100 and falloff only sections whose centre is < 100 px from the **wall's centre** are hit (any wall, also of other subs, near that point); the ends of long walls never take depth damage. Example §14.8. Depth formulas: submarine/level spec |
 | Level trigger with an attack | trigger fires | §4.4 at the trigger point, range = attack damage range, damage = attack structure damage |
 | Repair tool (welder, plasma cutter, alien tools) | every use call that hits a structure section (not platforms, filtered by the tool's fixable/non-fixable lists) | §4.1 with `−fixAmount × degreeOfSuccess` (attacker = user), where `fixAmount` = tool `structurefixamount` × ammo multiplier × (1 + user stat) × (1 + quality modifier) (repair or damage stats chosen by the sign). Section from the picked point (local, not clamped; −1 → no effect). Then also each neighbour `section ± 1` with the same amount but **no attacker** when: the neighbour is section 0 and the target is section 1, or the neighbour is the last and the target is the second-to-last, or the neighbour's length is in (0, 28.8). Not multiplied by the tick length: vanilla welder `2.0`, plasma cutter `−0.5` per call. A held tool is used once per character update, i.e. once per tick while the use input is held (no cooldown); a call is skipped when its skill roll fails (`rand(0, 0.5) > degreeOfSuccess`), the environment is wrong (air/water), or the required contained item (fuel tank) is missing. So a welder at degree of success 1 repairs 120 per second at 60 ticks/s. Talent "repaired outside leak" when the section stops leaking from outside |
 | Campaign hull repair (bought) | round start in campaign | `SetDamage(i, 0, no network event, no explosion)` for every section of every wall of player submarines that are the main sub or docked to it |
@@ -824,8 +830,10 @@ instance `rect = -352,-454,1091,96`, scale 1, `MaxHealth 200`, `flippedy`.
 - Gap of section 2 (`-720,-296,48,48`): `X = (−720 + 24) + (int)(−24 + 0) = −720`, width 48,
   height `(int)(240 × (48/240)) = 48`, Y −296 → padded **`(−730, −286, 68, 68)`**; wall
   vertical, not turned → **horizontal gap**.
-- At a hole (75) a welder (`structurefixamount 2.0`, degree of success 1, no stat bonuses)
-  targeting section 1: section 1 −2, and both neighbours −2 (section 0: target is section 1;
+- All three sections holes (damage 75), a welder (`structurefixamount 2.0`, degree of
+  success 1, no stat bonuses) targeting section 1 (first tick: only the RepairableWall
+  body exists; afterwards one run body, so one fix per tick, cf. `repair-tool.md` §17
+  item 3): section 1 −2, and both neighbours −2 (section 0: target is section 1;
   section 2: target is the second-to-last). Per call each section loses 2: after 1 call
   damage 73 → not a hole (rebuild), open `lerp(0.35, 0.75, (0.9733 − 0.7)/0.3) = 0.7144`;
   after 12 calls 51 → ratio 0.68 → open `0.35 × (0.58/0.6) = 0.3383`; the gap is removed
@@ -877,6 +885,25 @@ Server damage 114 / 200 → `255 × 0.57 = 145.35` → code 145 → client damag
 `145/255 × 200 = 113.73`. Server damage exactly 20 / 200 (gap, open 0): code
 `(uint)25.5 = 25` → client 19.61 < 20 → the client has **no** gap. Full damage → code 255 →
 exactly max health → the client has the hole too.
+
+### 14.7 Submarine against a level wall
+
+Closing speed along the contact normal 4 m/s (`physics.md` §6.3): 4 ≥ 3 → wall impact
+`4 × 3 = 12` → `ApplyImpact(12)` with damage on: range `12 × 50 = 600` px, damage
+`12 × 3 = 36` (level wall damage 36 too). A section whose centre is exactly 200 px from
+the impact point: `36 × (1 − 200/600)` = **23.999998** (`f32`); on a `MaxHealth 200` wall
+→ ratio 0.11999999 → a gap with open **0.01166666**, no breach effect. Sections ≥ 600 px
+away take nothing; walls are tested only if their centre is < 1800 px away. Closing speed
+2.9 m/s → no impact at all (the 3 threshold is checked before the × 3).
+
+### 14.8 Depth damage
+
+A wall with crush depth 3000 m on a sub at 3250 m (past by 250): ratio 0.5 → the wall
+is hit when its draw ≤ `lerp(0.1, 1, 0.5)` = 0.55; damage `lerp(50, 500, 0.5)` = 275 at
+the wall's centre, range 100. Horizontal wall of three 96-px sections (288 px), centre on
+the middle section: middle section factor 1 → 275 → clamped to `maxHealth − minHealth`
+(200 for a `MaxHealth 200` wall) → **hole**; the outer sections (centres 96 px away):
+`275 × f32(1 − 0.96)` = **11.000006**. A section centre 48 px away would get **143.0**.
 
 ## 15. What Abyssal must reproduce exactly vs. may change
 

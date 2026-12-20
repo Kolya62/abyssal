@@ -7,9 +7,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ChatMessage.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/crew/chat.rs"
 source = "reference"
-notes = "Signals: clients transmit received radio lines into local wifi. (spec: docs/specs/signals.md §11.5)"
+notes = "Signals: clients transmit received radio lines into local wifi. (spec: docs/specs/signals.md §11.5) Abyssal: client message display (chat.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ChildServerRelay.cs"
@@ -239,9 +240,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ChatMessage.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/crew/chat.rs"
 source = "reference"
-notes = "Signals: radio text max length 200 and distance garbling used by wifi chat lines; radio selection for chat (equipped, chat-linked, can transmit, largest range). (spec: docs/specs/signals.md §11.4, §11.5)"
+notes = "Signals: radio text max length 200 and distance garbling used by wifi chat lines; radio selection for chat (equipped, chat-linked, can transmit, largest range). (spec: docs/specs/signals.md §11.4, §11.5) Abyssal: message types, colours, garbling, hearing (chat.md); network parts not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ChildServerRelay.cs"

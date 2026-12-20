@@ -490,6 +490,8 @@ pub struct Ui {
     time: f64,
     /// The open context menu (`gui-layout.md` §10.12).
     context_menu: Option<context_menu::Menu>,
+    /// Components drawn by the owner (machine meters, graphs).
+    custom: std::collections::HashSet<NodeId>,
 }
 
 impl std::fmt::Debug for Ui {
@@ -526,6 +528,7 @@ impl Ui {
             clipboard: Box::new(MemoryClipboard::default()),
             time: 0.0,
             context_menu: None,
+            custom: std::collections::HashSet::new(),
         })
     }
 
@@ -538,6 +541,7 @@ impl Ui {
         self.mouse_on = None;
         self.focus = None;
         self.context_menu = None;
+        self.custom.clear();
     }
 
     /// Changes the screen size; callers rebuild their components.
@@ -1473,6 +1477,14 @@ impl Ui {
         }
     }
 
+    /// Sets the five state colours (normal, hover, selected, pressed,
+    /// disabled).
+    pub fn set_state_colors(&mut self, id: NodeId, colors: [Color; 5]) {
+        if let Some(n) = self.node_mut(id) {
+            n.colors = colors;
+        }
+    }
+
     /// Sets only the normal-state colour (the other states keep the
     /// style's colours).
     pub fn set_normal_color(&mut self, id: NodeId, color: Color) {
@@ -1622,6 +1634,22 @@ impl Ui {
     pub fn set_rel_offset(&mut self, id: NodeId, offset: [f32; 2]) {
         if let Some(n) = self.node_mut(id) {
             n.t.offsets.relative = offset;
+        }
+    }
+
+    /// Changes the minimum and maximum size.
+    pub fn set_limits(&mut self, id: NodeId, min: [i32; 2], max: [i32; 2]) {
+        if let Some(n) = self.node_mut(id) {
+            n.t.min = min;
+            n.t.max = max;
+        }
+        self.compute(id);
+    }
+
+    /// Changes the screen-space offset (never mirrored).
+    pub fn set_screen_offset(&mut self, id: NodeId, offset: [i32; 2]) {
+        if let Some(n) = self.node_mut(id) {
+            n.t.offsets.screen = offset;
         }
     }
 
@@ -1855,6 +1883,93 @@ impl Ui {
         }
     }
 
+    /// The mouse-on component (`gui-layout.md` §6), if any.
+    pub fn mouse_on(&self) -> Option<NodeId> {
+        self.mouse_on
+    }
+
+    /// A transparent component whose contents the owner draws
+    /// ([`Ui::draw_layers`] calls back at its place in the draw order).
+    /// Not focusable unless made so.
+    pub fn custom(&mut self, parent: Option<NodeId>, layout: Layout) -> NodeId {
+        let id = self.add(parent, layout, Kind::Frame);
+        if let Some(n) = self.node_mut(id) {
+            n.colors = [Color::TRANSPARENT; 5];
+            n.blended = Color::TRANSPARENT;
+            n.focusable = false;
+        }
+        self.custom.insert(id);
+        id
+    }
+
+    /// The label text block of a tick box.
+    pub fn tick_box_label(&self, id: NodeId) -> Option<NodeId> {
+        match self.node(id).map(|n| &n.kind) {
+            Some(Kind::TickBox { label, .. }) => Some(*label),
+            _ => None,
+        }
+    }
+
+    /// The box frame of a tick box.
+    pub fn tick_box_box(&self, id: NodeId) -> Option<NodeId> {
+        match self.node(id).map(|n| &n.kind) {
+            Some(Kind::TickBox { boxed, .. }) => Some(*boxed),
+            _ => None,
+        }
+    }
+
+    /// Is a scroll bar's bar being dragged?
+    pub fn scroll_dragging(&self, id: NodeId) -> bool {
+        matches!(self.node(id).map(|n| &n.kind), Some(Kind::Scroll(s)) if s.dragging)
+    }
+
+    /// Scale of a text block (or a button's or tick box's label) after
+    /// its last layout.
+    pub fn text_scale(&self, id: NodeId) -> f32 {
+        let label = self.tick_box_label(id).unwrap_or_else(|| self.label_of(id));
+        match self.node(label).map(|n| &n.kind) {
+            Some(Kind::Text(b)) => b.scale,
+            _ => 1.0,
+        }
+    }
+
+    /// Lays a text block (or a button's or tick box's label) out again at
+    /// its current rectangle (auto-scaling starts over).
+    pub fn refresh_text(&mut self, id: NodeId) {
+        self.recompute();
+        let label = self.tick_box_label(id).unwrap_or_else(|| self.label_of(id));
+        if let Some(Node {
+            kind: Kind::Text(block),
+            ..
+        }) = self.node_mut(label)
+        {
+            block.scale = 1.0;
+        }
+        self.relayout_text(label);
+    }
+
+    /// Turns auto-scaling of a text block (or label) off, keeping its
+    /// current scale (`machine-interfaces.md` §2.8 normalize).
+    pub fn freeze_text_scale(&mut self, id: NodeId, scale: f32) {
+        let label = self.tick_box_label(id).unwrap_or_else(|| self.label_of(id));
+        if let Some(Node {
+            kind: Kind::Text(block),
+            ..
+        }) = self.node_mut(label)
+        {
+            block.params.auto_scale_horizontal = false;
+            block.params.auto_scale_vertical = false;
+            block.scale = scale;
+        }
+        self.relayout_text(label);
+    }
+
+    /// Is a component currently in the update list (visible with all its
+    /// ancestors)?
+    pub fn in_update_list(&self, id: NodeId) -> bool {
+        self.update_list.contains(&id)
+    }
+
     /// True if `id` is the mouse-on component or one of its ancestors.
     pub fn mouse_is_on(&self, id: NodeId) -> bool {
         let mut cur = self.mouse_on;
@@ -2005,6 +2120,39 @@ impl Ui {
         }
         self.draw_tooltip(list);
         self.draw_cursor(list);
+    }
+
+    /// Draws every visible component like [`Ui::draw`] but without the
+    /// tooltip and the cursor, calling `custom` after each component made
+    /// with [`Ui::custom`] (with the clip of its place set).
+    pub fn draw_layers(
+        &mut self,
+        list: &mut UiDrawList,
+        custom: &mut dyn FnMut(&mut Ui, NodeId, &mut UiDrawList),
+    ) {
+        let ids = self.update_list.clone();
+        let mut current: Option<Rect> = None;
+        for id in ids {
+            let clip = self.node(id).and_then(|n| n.clip);
+            if clip != current {
+                list.clip(clip.map(Rect::to_f32));
+                current = clip;
+            }
+            self.draw_node(id, list);
+            if self.custom.contains(&id) {
+                custom(self, id, list);
+                // The callback may clip; restore this place's clip.
+                list.clip(current.map(Rect::to_f32));
+            }
+        }
+        if current.is_some() {
+            list.clip(None);
+        }
+    }
+
+    /// Draws only the mouse-on component's tooltip.
+    pub fn draw_tooltip_layer(&mut self, list: &mut UiDrawList) {
+        self.draw_tooltip(list);
     }
 
     fn target_color(n: &Node) -> Color {
@@ -3003,6 +3151,17 @@ impl Ui {
             }
         }
         self.layout_scroll(id);
+    }
+
+    /// Changes the step of a scroll bar (0 = none).
+    pub fn set_scroll_step(&mut self, id: NodeId, step: f32) {
+        if let Some(Node {
+            kind: Kind::Scroll(s),
+            ..
+        }) = self.node_mut(id)
+        {
+            s.step = step.max(0.0);
+        }
     }
 
     /// A list box (`gui-layout.md` §10.7). Add items with

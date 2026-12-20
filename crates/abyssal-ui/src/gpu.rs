@@ -57,12 +57,27 @@ impl UiRenderer {
     /// Loads textures that are not loaded yet. Files are read and decoded in
     /// parallel on the worker pool; only the GPU upload happens here.
     fn load(&mut self, gpu: &GpuContext, keys: &[TextureKey]) {
+        for key in keys {
+            if let TextureKey::Image(image) = key
+                && !self.textures.contains_key(key)
+            {
+                let [w, h] = image.size;
+                let loaded = (image.rgba.len() == (w as usize) * (h as usize) * 4
+                    && w > 0
+                    && h > 0)
+                    .then(|| {
+                        let texture = Texture::from_rgba(gpu, w, h, &image.rgba, "ui image");
+                        (self.sprites.add_texture(gpu, texture), [w as f32, h as f32])
+                    });
+                self.textures.insert(key.clone(), loaded);
+            }
+        }
         let mut wanted: Vec<&Arc<Path>> = keys
             .iter()
             .filter(|k| !self.textures.contains_key(*k))
             .filter_map(|k| match k {
                 TextureKey::File(path) => Some(path),
-                TextureKey::White => None,
+                TextureKey::White | TextureKey::Image(_) => None,
             })
             .collect();
         wanted.sort();
@@ -106,7 +121,11 @@ impl UiRenderer {
             .cmds
             .iter()
             .filter_map(|cmd| match cmd {
-                DrawCmd::Quad { texture, .. } if !self.textures.contains_key(texture) => {
+                DrawCmd::Quad { texture, .. }
+                | DrawCmd::Rotated { texture, .. }
+                | DrawCmd::Multiply { texture, .. }
+                    if !self.textures.contains_key(texture) =>
+                {
                     Some(texture.clone())
                 }
                 _ => None,
@@ -137,6 +156,53 @@ impl UiRenderer {
                             dst: *dst,
                             uv,
                             color: *color,
+                            rotation: [0.0; 4],
+                        },
+                    );
+                }
+                DrawCmd::Rotated {
+                    texture,
+                    dst,
+                    src,
+                    color,
+                    rotation,
+                    pivot,
+                } => {
+                    let Some((id, size)) = self.texture(gpu, texture) else {
+                        continue;
+                    };
+                    let uv = src.map_or([0.0, 0.0, 1.0, 1.0], |[x, y, w, h]| {
+                        [x / size[0], y / size[1], w / size[0], h / size[1]]
+                    });
+                    batch.push(
+                        id,
+                        Sprite {
+                            dst: *dst,
+                            uv,
+                            color: *color,
+                            rotation: [*rotation, pivot[0], pivot[1], 0.0],
+                        },
+                    );
+                }
+                DrawCmd::Multiply {
+                    texture,
+                    dst,
+                    src,
+                    color,
+                } => {
+                    let Some((id, size)) = self.texture(gpu, texture) else {
+                        continue;
+                    };
+                    let uv = src.map_or([0.0, 0.0, 1.0, 1.0], |[x, y, w, h]| {
+                        [x / size[0], y / size[1], w / size[0], h / size[1]]
+                    });
+                    batch.push(
+                        id,
+                        Sprite {
+                            dst: *dst,
+                            uv,
+                            color: *color,
+                            rotation: [0.0, 0.0, 0.0, 2.0],
                         },
                     );
                 }

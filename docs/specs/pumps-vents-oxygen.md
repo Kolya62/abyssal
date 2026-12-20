@@ -870,6 +870,26 @@ found through ballast-tagged pumps. n = (0.386 − 40 000 / 2 000 000) × 0.9 = 
 0.9 = 0.3294. B1 water := 39 528; B2 := 26 352 (f32 rounding aside). The ballast pumps'
 flow % := 0.
 
+### 13.8 Wear and output over a round (repair spec §4, §15.5)
+
+Humpback `oxygenerator` (generated amount 400, power 1000 kW, min voltage 0.5, wear
+0.125/s after a 120–750 s delay, threshold 80 %, no stress reporter), voltage 1, in a
+hull, never repaired. With a delay of 120 s (ticks from the first item update):
+- ticks 1–7210: output 40 000 px²/s, draw 1000 kW (the delay runs while the current
+  flow > 0.1);
+- first wear on tick 7220; condition < 80 % on tick 16 810 (960th step, f32 79.99756):
+  output × 0.64 ≈ 25 600, draw 1000 × lerp(1.5, 1, 0.7999756) ≈ 1100 kW;
+- < 40 % on tick 36 010 (39.997074): output × 0.16 ≈ 6 400, draw ≈ 1300 kW;
+- broken on tick 55 210 (4800 wear steps = 800 s): output 0 (broken update), draw 0
+  (broken items leave the grid).
+
+Humpback ballast `pump` (MaxFlow 300, power 300 kW) held at flow % −100 with voltage 1
+and a 120 s delay: stress 1 ≥ 0.9 → the multiplier reaches 6 at 100 s; first wear tick
+7220; < 80 % on tick 8820 (c 79.875: flow × lerp(0.5, 1, 0.79875) = 0.89937496 → 269.8 px²/tick, draw
+300 × lerp(1.5, 1, 0.79875) = 330.1875 kW); broken on tick 15 210 (253.5 s). The same pump at |flow %| 50
+runs its delay at half speed and never builds stress (0.5 < 0.9): first wear tick 14 410,
+broken on tick 62 400 (1040 s).
+
 ## 14. Test plan
 
 Hand-written fixtures (minimal hulls, items with pump/vent/generator components, wires

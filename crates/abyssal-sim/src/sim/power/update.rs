@@ -122,9 +122,16 @@ impl PowerNet {
     }
 
     /// The condition setter on the cached condition; records the write and
-    /// flags the item's connections when it crossed 0.
+    /// flags the item's connections when it crossed 0. Like the item's
+    /// setter (`repair.md` §1.2) it refuses writes to indestructible items
+    /// and decreases of invulnerable ones; the caller applies the write
+    /// through `repair::set_condition`, which runs `OnBroken`.
     fn set_condition(&mut self, i: usize, value: f32, writes: &mut Vec<(Entity, f32)>) {
         let item = &mut self.items[i];
+        let (indestructible, invulnerable) = item.guard;
+        if indestructible || (invulnerable && value <= item.condition) {
+            return;
+        }
         let mut c = ItemCondition {
             value: item.condition,
             max: item.max_condition,

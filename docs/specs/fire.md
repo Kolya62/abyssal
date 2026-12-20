@@ -58,6 +58,10 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - `S/Map/Structure.cs` (`LargeGapOpenness` = 0.75), `S/Map/Gap.cs` (room-to-room,
   orientation), `S/Map/MapEntity.cs` (position = rect centre)
 - `S/Networking/NetConfig.cs` (hull status intervals)
+- `S/Characters/Character.cs` (`DamageLimb`: friendly-fire rule, limb damage path)
+- Install data: `Content/Characters/Human/Ragdolls/HumanDefaultRagdoll.xml` (15 limbs,
+  §18.5), `Content/Items/OxygenGenerator/oxygengenerator.xml`,
+  `Content/Items/Electricity/poweritems.xml` (`OnFire` effects, §9.2)
 
 ## 1. Units, coordinates, time
 
@@ -169,9 +173,9 @@ water line and then have its base 15 px under water.
 | Caller | Stage (`TickSet`) | Point | Hint | Size after creation | Notes |
 |---|---|---|---|---|---|
 | Status effect with a `<Fire size="S"/>` element (default S = 10) | where the effect is applied (`StatusEffects`, `Items`, `Characters`, …; `game-loop.md` §3.6) | the effect's position (entity/limb/contained item position + offset + random offset; status-effect spec) | the effect entity's current hull | size setter (S, 10) → centred on `p.x + 10` | source character = the effect's user. Only if the effect has an entity. Vanilla S: 1, 10 (two items + one default), 400 (Molotov), 500 (IC-4 block) |
-| Junction box / relay overvoltage break | `Items` (`TickSet::Items`, power item update) | the item's world position | none | 10 | `power.md` §7.3 step 6: unsynced draw < lerp(p, 0.1 p, event intensity), p = `fireprobability` (default 0.15) |
+| Junction box / power distributor overvoltage break (relays that break from overvoltage never start a fire, `power.md` §8.5) | `Items` (`TickSet::Items`, power item update) | the item's world position | none | 10 | `power.md` §7.3 step 6: **[authority]**, after OnBroken and (single player) the zap sparks; unsynced draw < lerp(p, 0.1 p, event intensity), p = `fireprobability` (default 0.15; −10 % per `increaseovervoltageresistance` level) → 0.0825 at intensity 0.5 |
 | Reactor overheating | `Items` | reactor world position | none | 10 | fire timer += lerp(2 dt, dt, condition fraction) while temperature > optimal maximum, else −dt (floor 0); fire when timer ≥ `firedelay` (default 30 s, vanilla data 20), timer := 0 (reactor spec) |
-| Repair tool with `fireprobability` > 0 (welders etc.) | `Items` | the ray point at 0.9 × the picked fraction, + submarine position | none | 10 | **[authority]**; per tick unsynced `Range(0, 1)` < fireprobability × dt and the tool has a hull; source character = user |
+| Repair tool with `fireprobability` > 0 (flamers; vanilla welders have 0) | `Characters` for held tools (character/AI use), `Items` for engine/turret-driven tools (`repair-tool.md` §16) | the ray point at 0.9 × the picked fraction, + submarine position | none | 10 | **[authority]**; per tick unsynced `Range(0, 1)` < fireprobability × dt and the tool has a hull; source character = user |
 | Scripted event `FireAction` | `Session` (event update) | each target's world position | none | size setter (S, S); S default 10 | the height S is not clamped to 50 until the fire's first update (§4.2 step 7) |
 | Spreading from a neighbour fire | `Hulls` | §8 | the other hull | 10 | |
 | Network status / client fire edit | `Hulls` (client) / `NetworkApply` (server) | §13 | none | from the message | from network |
@@ -316,9 +320,14 @@ Fake fires run this too and **also evaporate real hull water** (derived; §16).
 Callers:
 
 - **Repair tools with `extinguishamount` > 0** (the vanilla fire extinguisher: 60 px/s),
-  stage `Items`, every tick the tool is used, on every machine (clients shrink locally
+  stage `Characters` for held tools (character or AI use; so a fire is shrunk **before**
+  its own growth in that tick) and `Items` for engine/turret-driven tools
+  (`repair-tool.md` §16), every tick the tool is used, on every machine (clients shrink locally
   but cannot remove): the ray from the barrel is sampled at fractions 0, 0.1, 0.2, … (an
-  `f32` sum of 0.1 steps) while ≤ the picked fraction (the hit point or full range); each sample point (world) finds its
+  `f32` sum of 0.1 steps) while ≤ the picked fraction (the hit point or full range; at
+  fraction 1 the `f32` sum yields 10 samples, 0 … 0.9, so the ray end is never sampled;
+  the vanilla extinguisher ray ignores items and so passes closed doors,
+  `repair-tool.md` §17 item 7); each sample point (world) finds its
   hull (hint: the tool's hull); every real **and fake** fire of that hull whose
   positional range (§6.3 test, margin 100) contains the point is collected once; then
   each collected fire is extinguished with the tool's amount. **[server]** karma hook
@@ -438,6 +447,10 @@ not dead:
    burns nobody of that character's team except the source character itself (the burn
    is not a buff); in single player there is no such rule. So a character takes
    `√min(w, 500)` burn per second in total (more if it has hidden limbs).
+   `d` is the strength **handed to** `DamageLimb`; the limb's own damage modifiers and
+   those of worn items (e.g. fire-resistant suits) scale it there
+   (`character-health.md` §5.5). Arithmetic in `f32`: `√` is taken in double of
+   `min(w, 500)` and rounded to `f32`, then × dt, then ÷ N (worked example §18.5).
 4. **[client]** the displayed vitality is refreshed at once (HUD).
 5. The character's `OnFire` status effects are applied with dt (status-effect spec).
 
@@ -457,7 +470,12 @@ For each item in the item list (list order):
   `[left − r, right + r]` and y within `[base, hull top]`;
 - apply the item's `OnFire` status effects with dt (fires do no direct condition
   damage; items lose condition only through their own `OnFire` effects, e.g. the
-  vanilla `Condition` deltas in item XML);
+  vanilla `Condition` deltas in item XML). The loss rate therefore does **not** depend
+  on the fire's size: any fire whose box reaches the item applies the same effects.
+  Several fires in range each apply them; an instant effect then acts once per fire,
+  while a non-stackable duration effect (all vanilla machine `OnFire` effects) is only
+  refreshed to max(remaining, duration) (`status-effects.md`). Vanilla machines with
+  `OnFire` effects are listed in `repair.md` §5.3 (worked example §18.5);
 - **[server]** if the item's condition is ≤ 0 afterwards, an entity event tells clients
   to run its `OnFire` effects once (item network spec).
 
@@ -719,7 +737,8 @@ owns playback. Game screen only.
 | Fire update, merge, spreading, character and item damage, water extinguishing, decals | `TickSet::Hulls` (inside each hull's update, §4.1) |
 | Client application of received fires | `TickSet::Hulls` (hull update step 2) |
 | Server application of client fire edits | `TickSet::NetworkApply` |
-| Overvoltage, reactor, repair-tool fires and extinguishing | `TickSet::Items` |
+| Overvoltage and reactor fires | `TickSet::Items` |
+| Repair-tool fires and extinguishing | `TickSet::Characters` (held tools), `TickSet::Items` (engine/turret-driven tools) |
 | Status-effect fires | the stage that applies the effect (`TickSet::StatusEffects` for duration/delayed effects, else the stage of the entity running it) |
 | Scripted event fires | `TickSet::Session` |
 | Psychosis fake fires and fake floods | `TickSet::Characters` (affliction update) |
@@ -864,8 +883,12 @@ With the surface at 20 px above the base, a = growth: the width stays constant. 
 ### 18.3 Extinguisher
 
 Vanilla extinguisher, 60 px/s, on a 400-px fire (a Molotov: status-effect fire size 400)
-with g = 1: per tick w −= 1, water −= 1 px² (if any), then w += 0.333: net 40 px/s, so
-10 s of continuous hits on a sample point within 100 px of the fire's span. The fire's
+with g = 1, held (extinguish in `TickSet::Characters`, then growth in the hull update):
+per tick w −= `60 × f32(1/60)` = 1.0, water −= 1 px² (if any), then w += 0.333: net 40
+px/s: removed on tick **599** (9.98 s) of continuous hits on a sample point within 100 px
+of the fire's span (room wider than 400 px, so the size limit does not cut it). A
+100-px fire is removed (w < 1 inside the extinguish) on tick **149** (`repair-tool.md`
+§18.3). The fire's
 span narrows toward its centre while it is hit.
 
 ### 18.4 Spreading
@@ -879,13 +902,25 @@ unsynced draw u; if u ≤ 0.15: spawn point starts at the gap centre (405, 75); 
 X 610 > A's 200 → X = B left + 20 = 430; Y = 75. New fire in B: position (435, 70), size
 (10, 10), base 60. If the door is closed (open 0), no draw is made.
 
-### 18.5 Character damage
+### 18.5 Character and item damage
 
 w = 100: R = min(10 × 10, 250) = 100, flame height = 300. A character standing in the
 same room within `[left − 100, right + 100]` and between the base and max(ceiling, top +
-300) takes √100 = 10 burn per second in total, split over its visible limbs (16 limbs →
-0.0104 per limb per tick). At w ≥ 500 the total is √500 ≈ 22.36/s; R is capped at 250
-from w = 625. A character behind a closed door (open state < 0.1) is not burnt.
+300) takes √100 = 10 burn per second in total, split over its visible limbs. A vanilla
+human (`HumanDefaultRagdoll.xml`: 15 limbs, none hidden) gets per limb per tick
+`d = f32(f32(10 × f32(1/60)) / 15)` = **0.011111111**, 15 × d = 0.16666667 per tick. At
+w ≥ 500 the total is √500 = 22.36068/s (`f32`), per human limb per tick **0.024845202**;
+w = 50: 7.071068/s, per limb **0.0078567425**. R is capped at 250 from w = 625. Path
+limit for w = 100: `w + R + flame height` = 100 + 100 + 300 = 500 px. A character behind
+a closed door (open state < 0.1) is not burnt. Values are before the limb/armour
+modifiers of `character-health.md` §5.5.
+
+Items (§9.2) with w = 100: range `r = 10 √100 = 100` (no 250 cap: w = 900 → r = 300). A
+vanilla `oxygenerator` (`OnFire`: `Condition −0.5`, duration 10, not stackable) inside the
+box loses 0.5 × dt = 0.008333334 per tick through the duration list while it stays in
+range and for 10 s after it leaves it (or the fire dies); an
+`ethanolpowergenerator` loses 10/s the same way with duration 1. The fire's width does
+not change these rates.
 
 ## 19. Test plan
 
@@ -911,7 +946,8 @@ Hand-written fixtures (no install data), fixed seeds for the unsynced stream:
    hull list.
 8. **Character damage**: range box edges (inclusive), the ceiling rule, path blocked by a
    closed door and by a wall gap with open 0.5 (< 0.75), passing an open door; burn split
-   by visible limbs; `OnFire` called with dt.
+   by visible limbs (§18.5: 15-limb fixture, w = 100 → 0.011111111 per limb per tick;
+   w = 600 → capped at √500, 0.024845202); `OnFire` called with dt.
 9. **Item damage**: item outside the hull ignored; fire-proof container chain; range
    10 √w uncapped; no calls on a multiplayer client.
 10. **Network**: write/read a status with 3 fires: quantisation to 8 bits, read clamp
@@ -1040,7 +1076,9 @@ deterioration and the water part, `hull-water.md` §3 steps 3 → 4 → 7):
   test, spawn points for horizontal and vertical gaps (vertical clamp quirk reproduced).
 - §9.1 / §9.2 as an outbox: each tick's `FireDamageArea`s (box, path limit, burn per
   second, dt, source) in `Fires::damage` / `Simulation::fire_damage()`; item areas only
-  with authority.
+  with authority. Item areas are consumed by `effects::triggers::fire_effects`
+  (`TickSet::Structures`): items with `OnFire` effects, condition > 0, the fire's hull,
+  not fire-proof up the container chain, inside the box → `OnFire` with the fire's dt.
 - §10 burn decals as positions in the hull's list (cap 10) and the fire's sorted list.
 - §11 fake fires as an API: `Simulation::start_fake_fire` (max 500 × 500, psychosis,
   damages nothing, counts as from the network) and `Simulation::set_local_psychosis`.
@@ -1049,7 +1087,7 @@ deterioration and the water part, `hull-water.md` §3 steps 3 → 4 → 7):
 - Renderer extraction: `SimSnapshot::fires` (id, hull id, world top-left, size, fake).
 
 Not yet (no consumer or caller exists): applying burns to characters and §9.4 path
-distance, item `OnFire` effects, §9.5 readers, §13 network status and its application,
+distance, §9.5 readers, §13 network status and its application,
 §14 light/particles/sounds (renderer and audio read the snapshot later), the psychosis
 affliction timer and hull choice (§11 first list), reactor / repair-tool / status-effect /
 `FireAction` / `editfire` callers, freed-id hull refusal (no docking hulls), hull removal,

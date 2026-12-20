@@ -168,6 +168,19 @@ impl Simulation {
         })
     }
 
+    /// Sets tick box element `element` of the custom interface of item
+    /// `id` (§25.3); a continuous tick box then sends its signal each
+    /// update.
+    pub fn set_interface_tick_box(&mut self, id: EntityId, element: usize, state: bool) -> bool {
+        self.panel_action(id, |k| match k {
+            Logic::CustomInterface(c) => {
+                c.set_tick_box(element, state);
+                Some(logic::Outs::default())
+            }
+            _ => None,
+        })
+    }
+
     /// Presses button element `element` of the custom interface of item
     /// `id` (§25.3).
     pub fn press_interface_button(&mut self, id: EntityId, element: usize) -> bool {

@@ -10,13 +10,14 @@
 
 mod character_pass;
 pub mod characters;
+mod light_volume;
 mod renderer;
 mod screen_fx;
 
 use std::path::Path;
 use std::sync::Arc;
 
-pub use characters::CharacterFrame;
+pub use characters::{CharacterFrame, HighlightFrame};
 pub use renderer::WorldRenderer;
 
 /// Texture index meaning "solid white" (filled rectangles).
@@ -102,12 +103,23 @@ pub struct WorldLight {
     pub color: [f32; 4],
     /// Light texture.
     pub texture: u32,
-    /// Builds a shadow mask.
+    /// Casts shadows: drawn as a light volume (`world-rendering.md` §4.4).
     pub cast_shadows: bool,
     /// Background light (drawn before hulls are filled, never shadowed).
     pub behind_subs: bool,
     /// Brightness animation (evaluated by the client each frame).
     pub anim: LightAnim,
+    /// Light texture origin (0–1, U right, V down; centred = 0.5, 0.5).
+    /// Used by lights without shadows (`world-rendering.md` §4.4).
+    pub origin: [f32; 2],
+    /// Light texture rotation, radians counter-clockwise (Y up); used by
+    /// lights without shadows.
+    pub rotation: f32,
+}
+
+impl WorldLight {
+    /// The texture origin of an ordinary, centred light.
+    pub const CENTRED: [f32; 2] = [0.5, 0.5];
 }
 
 /// A convex shadow caster (world corners in order).
@@ -270,6 +282,9 @@ pub struct SceneLists {
     /// front); characters are interleaved by it. Empty = characters go on
     /// top of the whole list.
     pub back_depths: Vec<f32>,
+    /// Sprite batch depth of each [`SceneLists::front`] sprite; per-frame
+    /// items over water are interleaved by it (empty = on top).
+    pub front_depths: Vec<f32>,
 }
 
 /// Everything static about the drawn world.
@@ -368,11 +383,15 @@ pub struct ParticleLists {
     pub light_water: Vec<SceneSprite>,
     /// Light map, last additive group: additive air particles.
     pub light_air: Vec<SceneSprite>,
+    /// §3.2 step 5, first: the level-less biome background
+    /// (`world-rendering.md` §3.5): background sprites and water particle
+    /// layers, alpha-blended right after the clear.
+    pub backdrop: Vec<SceneSprite>,
 }
 
 impl ParticleLists {
     /// The lists in a fixed order (upload order).
-    pub fn all(&self) -> [&[SceneSprite]; 8] {
+    pub fn all(&self) -> [&[SceneSprite]; 9] {
         [
             &self.behind_alpha,
             &self.behind_additive,
@@ -382,6 +401,7 @@ impl ParticleLists {
             &self.sub_additive,
             &self.light_water,
             &self.light_air,
+            &self.backdrop,
         ]
     }
 }
@@ -418,8 +438,10 @@ pub struct WorldFrame {
     /// Characters (`docs/specs/character-rendering.md`); their textures
     /// come with the frame.
     pub characters: CharacterFrame,
-    /// Lights that exist only this frame (fires, `fire.md` §14.1), drawn
-    /// after the scene's lights; at most [`DYNAMIC_LIGHTS`] are used.
+    /// Lights that exist only this frame (fires, `fire.md` §14.1, turret
+    /// searchlights, explosion flashes), drawn after the scene's lights
+    /// (background ones with the scene's background lights); at most
+    /// [`DYNAMIC_LIGHTS`] are used.
     pub dynamic_lights: Vec<WorldLight>,
     /// Screen effects of the controlled character's health (grain,
     /// blur, distortion, aberration, overlays); default = none.
@@ -469,8 +491,8 @@ pub struct ScreenOverlay {
     pub alpha: f32,
 }
 
-/// How many per-frame lights a frame may carry (each shadow-casting one
-/// gets its own shadow-mask tile).
+/// How many per-frame lights a frame may carry (shadow-casting ones get a
+/// light volume rebuilt every frame).
 pub const DYNAMIC_LIGHTS: usize = 32;
 
 /// Spacing of wave points along a hull (`world-rendering.md` §6.2).
@@ -617,6 +639,7 @@ mod tests {
             ("light", renderer::LIGHT_SHADER),
             ("los", renderer::LOS_SHADER),
             ("character", character_pass::CHARACTER_SHADER),
+            ("highlight", character_pass::HIGHLIGHT_SHADER),
             ("post", screen_fx::POST_SHADER),
         ] {
             let module =

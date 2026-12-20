@@ -403,3 +403,149 @@ fn humpback_human_opens_a_door_with_buttons() {
         .amount;
     assert!(amount >= 1.0, "fully open after 1 s: {amount}");
 }
+
+/// Holds the movement keys for `ticks` ticks the way the viewer drives the
+/// controlled character: the movement input and an empty interaction
+/// input every tick.
+fn hold(h: &mut Humpback, ch: EntityId, keys: MovementInput, ticks: u32) {
+    h.sim.set_character_input(ch, Some(keys));
+    for _ in 0..ticks {
+        h.sim.set_interaction_input(ch, InteractionInput::default());
+        h.sim.tick();
+    }
+}
+
+fn down() -> MovementInput {
+    MovementInput {
+        down: true,
+        ..MovementInput::default()
+    }
+}
+
+fn up() -> MovementInput {
+    MovementInput {
+        up: true,
+        ..MovementInput::default()
+    }
+}
+
+/// `interaction.md` §8.2, §8.4–§8.6: standing on the closed hatch 395
+/// above the central ladder, holding S grabs ladder 401 and lowers the
+/// climber onto the hatch; opening the hatch with its buttons while S is
+/// still held carries the climber down to the deck below without another
+/// key (`animation.md` §10 step 9: no stale floor holds it). W then climbs
+/// back up and S down again without releasing the ladder, and D lets go.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn humpback_ladder_down_through_hatch() {
+    let mut h = humpback();
+    let ladder = EntityId(401);
+    let hatch = EntityId(395);
+    let ch = h.human([612.0, 230.0], true);
+    let standing = h.collider(ch);
+    assert!(
+        (270.0..290.0).contains(&standing[1]),
+        "standing on the closed hatch: {standing:?}"
+    );
+    hold(&mut h, ch, down(), 1);
+    assert_eq!(
+        h.sim.interaction(ch).expect("view").secondary,
+        Some(ladder),
+        "S grabs the ladder in its trigger"
+    );
+    hold(&mut h, ch, down(), 120);
+    let resting = h.collider(ch);
+    assert!(
+        resting[1] > 200.0 && resting[1] < standing[1],
+        "rests on the closed hatch: {resting:?}"
+    );
+    // Open the hatch with its buttons while S stays held (the click is a
+    // one-tick select hit; the movement keys stay as they are).
+    let hr = h.rect(395);
+    let hatch_centre = [hr[0] + hr[2] / 2.0, hr[1] - hr[3] / 2.0];
+    h.hover(ch, hatch_centre);
+    h.press(ch, hatch_centre, |i| i.select = hit());
+    let hatch_open = h
+        .sim
+        .snapshot()
+        .doors
+        .iter()
+        .any(|d| d.id == hatch && d.open);
+    assert!(hatch_open, "the climber opened the hatch");
+    // The hatch is fully open after 20 ticks; its body switching off makes
+    // the climber look for its floor at once (`doors.md` §4.5 step 3).
+    hold(&mut h, ch, down(), 30);
+    let started = h.collider(ch);
+    assert!(
+        started[1] < resting[1] - 10.0,
+        "starts down as soon as the hatch is open: {started:?}"
+    );
+    hold(&mut h, ch, down(), 150);
+    let below = h.collider(ch);
+    eprintln!("standing {standing:?}, resting {resting:?}, after opening {below:?}");
+    assert!(
+        below[1] < 40.0,
+        "climbed down through the hatch to the deck below: {below:?}"
+    );
+    assert_eq!(h.sim.interaction(ch).expect("view").secondary, Some(ladder));
+    // Switching straight to W climbs up, back to S climbs down.
+    hold(&mut h, ch, up(), 60);
+    let climbed = h.collider(ch);
+    assert!(climbed[1] > below[1] + 60.0, "W climbs: {climbed:?}");
+    hold(&mut h, ch, down(), 30);
+    let lowered = h.collider(ch);
+    assert!(lowered[1] < climbed[1] - 30.0, "S climbs down: {lowered:?}");
+    assert_eq!(h.sim.interaction(ch).expect("view").secondary, Some(ladder));
+    // D without W/S lets go (§8.5).
+    let right = MovementInput {
+        right: true,
+        ..MovementInput::default()
+    };
+    hold(&mut h, ch, right, 1);
+    assert_eq!(h.sim.interaction(ch).expect("view").secondary, None);
+}
+
+/// §8.2 from below: W grabs ladder 401 in the lower deck and climbs while
+/// held; S then climbs down to the deck without a new grab, and holding no
+/// key keeps the climber on the ladder.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn humpback_ladder_up_and_down_from_below() {
+    let mut h = humpback();
+    let ladder = EntityId(401);
+    let ch = h.human([612.0, 40.0], false);
+    let start = h.collider(ch);
+    hold(&mut h, ch, up(), 1);
+    assert_eq!(h.sim.interaction(ch).expect("view").secondary, Some(ladder));
+    hold(&mut h, ch, up(), 40);
+    let top = h.collider(ch);
+    assert!(top[1] > start[1] + 30.0, "W climbs: {start:?} → {top:?}");
+    hold(&mut h, ch, MovementInput::default(), 30);
+    assert_eq!(h.sim.interaction(ch).expect("view").secondary, Some(ladder));
+    hold(&mut h, ch, down(), 120);
+    let bottom = h.collider(ch);
+    assert!(
+        bottom[1] < top[1] - 30.0 && bottom[1] < start[1],
+        "S climbs down to the deck: {top:?} → {bottom:?}"
+    );
+    assert_eq!(h.sim.interaction(ch).expect("view").secondary, Some(ladder));
+}
+
+/// Holding S on solid floor away from ladders and platforms changes
+/// nothing: vertical input on land only matters for ladders and platforms
+/// (`animation.md` §4.2); crouching is the Crouch key's (§4.3).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn humpback_down_on_the_floor_does_not_crouch() {
+    let mut h = humpback();
+    let ch = h.human([900.0, 40.0], false);
+    let start = h.collider(ch);
+    hold(&mut h, ch, down(), 60);
+    let after = h.collider(ch);
+    assert!(
+        (after[1] - start[1]).abs() < 2.0,
+        "the collider keeps its height: {start:?} → {after:?}"
+    );
+    let view = h.sim.interaction(ch).expect("view");
+    assert_eq!(view.secondary, None);
+}

@@ -5,14 +5,23 @@
 //! water, looked at with the free camera.
 
 pub mod audio;
+pub mod biome;
+pub mod blueprint;
 pub mod camera;
+pub mod camera_link;
 pub mod characters;
+pub mod crew;
 pub mod deform;
+pub mod hud;
 pub mod interaction;
 pub mod inventory;
+pub mod items;
+pub mod labels;
+pub mod machines;
 pub mod particles;
 pub mod scene;
 pub mod screen_effects;
 pub mod tiling;
+pub mod turrets;
 pub mod viewer;
 pub mod weapons;

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
 
+use super::light_volume::{self, VolumeVertex};
 use super::{
     SceneSprite, WHITE_TEXTURE, WaterColumn, WorldFrame, WorldScene, WorldSprite, water_columns,
 };
@@ -22,9 +23,6 @@ pub(crate) const LOS_SHADER: &str = include_str!("../../shaders/los.wgsl");
 
 /// Format of the intermediate targets (8-bit like the original's).
 const TARGET: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-/// Shadow mask atlas size (must match `ATLAS` in light.wgsl).
-const ATLAS: u32 = 8192;
-
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct CameraUniform {
@@ -39,24 +37,81 @@ struct CameraUniform {
 #[repr(C)]
 struct Vec4Uniform([f32; 4]);
 
+/// A light drawn as a plain additive sprite (no shadows).
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct LightInstance {
     position: [f32; 2],
     range: f32,
-    shadowed: f32,
-    color: [f32; 4],
-    tile: [f32; 4],
+    /// Index into the brightness buffer.
     index: f32,
+    color: [f32; 4],
+    /// Texture origin (0–1, V down).
+    origin: [f32; 2],
+    /// Rotation (rad, counter-clockwise).
+    rotation: f32,
+    pad: f32,
 }
 
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-struct EdgeInstance {
-    light: [f32; 3],
-    pad: f32,
-    edge: [f32; 4],
-    tile: [f32; 4],
+/// Light volumes (`world-rendering.md` §4.4) in one vertex buffer, one draw
+/// per light.
+#[derive(Debug, Default)]
+struct VolumeBuffer {
+    buffer: Option<wgpu::Buffer>,
+    /// Vertices that fit.
+    capacity: usize,
+    /// Light texture and vertex range per light.
+    draws: Vec<(u32, Range<u32>)>,
+}
+
+impl VolumeBuffer {
+    /// Replaces the contents with the meshes of `volumes` (light, scene
+    /// brightness index, polygon), growing the buffer when needed.
+    fn write<'a>(
+        &mut self,
+        gpu: &GpuContext,
+        volumes: impl IntoIterator<Item = (&'a super::WorldLight, usize, &'a [[f32; 2]])>,
+    ) {
+        let mut vertices: Vec<VolumeVertex> = Vec::new();
+        self.draws.clear();
+        for (light, index, polygon) in volumes {
+            let first = vertices.len() as u32;
+            light_volume::push_mesh(&mut vertices, light, index, polygon);
+            let end = vertices.len() as u32;
+            if end > first {
+                self.draws.push((light.texture, first..end));
+            }
+        }
+        if vertices.is_empty() {
+            return;
+        }
+        if vertices.len() > self.capacity || self.buffer.is_none() {
+            self.capacity = vertices.len().next_power_of_two();
+            self.buffer = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("light volumes"),
+                size: (self.capacity * size_of::<VolumeVertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.buffer {
+            gpu.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(&vertices));
+        }
+    }
+}
+
+/// Visibility polygons of these lights against `occluders`, computed in
+/// parallel; the result keeps the input order.
+fn light_polygons(
+    lights: &[&super::WorldLight],
+    occluders: &[super::Occluder],
+) -> Vec<Option<Vec<[f32; 2]>>> {
+    use rayon::prelude::*;
+    lights
+        .par_iter()
+        .map(|l| light_volume::light_polygon(l, occluders))
+        .collect()
 }
 
 /// An uploaded sprite list: one buffer, one draw per texture run.
@@ -85,7 +140,7 @@ fn texture_runs(sprites: &[SceneSprite], base: u32) -> Vec<(u32, Range<u32>)> {
 struct ParticleBuffer {
     buffer: Option<wgpu::Buffer>,
     capacity: usize,
-    runs: [Vec<(u32, Range<u32>)>; 8],
+    runs: [Vec<(u32, Range<u32>)>; 9],
 }
 
 impl ParticleBuffer {
@@ -171,10 +226,12 @@ struct Uploaded {
     normal: Range<u32>,
     /// Light texture per instance (for bind groups).
     light_textures: Vec<u32>,
-    /// Shadow-casting lights with a mask tile: scene light index, tile clip
-    /// rect and tile uv rect.
-    shadow_lights: Vec<(usize, [f32; 4], [f32; 4])>,
-    /// Door open amounts the masks were drawn with (`WorldScene::door_shadows`).
+    /// Shadow-casting scene lights and their visibility polygons (§4.4),
+    /// kept to rebuild the meshes when doors move.
+    shadow_lights: Vec<(usize, Option<Vec<[f32; 2]>>)>,
+    /// Their light volumes.
+    volumes: VolumeBuffer,
+    /// Door open amounts the volumes were built with (`WorldScene::door_shadows`).
     door_applied: Vec<f32>,
     /// LOS segments.
     los_segments: Option<(wgpu::Buffer, u32)>,
@@ -184,11 +241,14 @@ struct Uploaded {
     brightness: wgpu::Buffer,
     brightness_group: wgpu::BindGroup,
     light_count: usize,
-    /// Shadow-mask tiles reserved for per-frame lights: clip and uv rects.
-    dynamic_tiles: Vec<([f32; 4], [f32; 4])>,
-    /// This frame's per-frame lights (instances) and their textures.
+    /// This frame's per-frame lights without shadows (instances) and their
+    /// textures.
     dynamic: Option<wgpu::Buffer>,
     dynamic_textures: Vec<u32>,
+    /// How many of them (first) are background lights.
+    dynamic_behind: u32,
+    /// This frame's light volumes of per-frame lights.
+    dynamic_volumes: VolumeBuffer,
     /// Moving body transforms (storage) and how many fit.
     bodies: wgpu::Buffer,
     body_capacity: usize,
@@ -207,6 +267,9 @@ struct Targets {
     final_: Texture,
     damageable: Texture,
     lightmap: Texture,
+    /// The highlight map (`item-sprites.md` §17.3).
+    highlight: Texture,
+    highlight_group: wgpu::BindGroup,
     los: Texture,
     los_group: wgpu::BindGroup,
     map_group: wgpu::BindGroup,
@@ -251,18 +314,17 @@ pub struct WorldRenderer {
     copy_alpha: wgpu::RenderPipeline,
     black_out: wgpu::RenderPipeline,
     multiply: wgpu::RenderPipeline,
+    /// The highlight map added to the light map (`item-sprites.md` §17.4).
+    add_highlight: wgpu::RenderPipeline,
     aberration: wgpu::RenderPipeline,
     copy_surface: wgpu::RenderPipeline,
     water_full: wgpu::RenderPipeline,
     water_hull: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
-    edge: wgpu::RenderPipeline,
-    /// Clears one atlas tile (scissored) before a redraw.
-    mask_clear: wgpu::RenderPipeline,
+    /// Light volumes of shadow-casting lights (§4.4).
+    volume: wgpu::RenderPipeline,
     white: (Texture, wgpu::BindGroup),
     textures: Vec<Option<(Texture, wgpu::BindGroup)>>,
-    atlas: Texture,
-    atlas_group: wgpu::BindGroup,
     uploaded: Option<Uploaded>,
     targets: Option<Targets>,
     /// This frame's particles (`particles.md` §8.4).
@@ -474,24 +536,6 @@ fn begin<'e>(
         occlusion_query_set: None,
         multiview_mask: None,
     })
-}
-
-/// Tile `index` of `per_row` × `per_row` tiles: clip rect and uv rect.
-fn tile_rects(index: usize, per_row: usize) -> ([f32; 4], [f32; 4]) {
-    let size = 1.0 / per_row as f32;
-    let col = (index % per_row) as f32;
-    let row = (index / per_row) as f32;
-    let (u0, v0) = (col * size, row * size);
-    let (u1, v1) = (u0 + size, v0 + size);
-    (
-        [
-            u0 * 2.0 - 1.0,
-            1.0 - v0 * 2.0,
-            u1 * 2.0 - 1.0,
-            1.0 - v1 * 2.0,
-        ],
-        [u0, v0, u1, v1],
-    )
 }
 
 impl WorldRenderer {
@@ -743,6 +787,14 @@ impl WorldRenderer {
             TARGET,
             Some(blend(wgpu::BlendFactor::Dst, wgpu::BlendFactor::Src)),
         );
+        // light += highlight.rgb × highlight.a (Additive, `item-sprites.md`
+        // §17.4).
+        let add_highlight = full(
+            "highlight add",
+            "fs_copy",
+            TARGET,
+            Some(blend(wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::One)),
+        );
         let aberration = full("post", "fs_aberration", surface, None);
         let copy_surface = full("post copy", "fs_copy", surface, None);
         let water_layouts = [Some(&two_uniforms), Some(&water_layout)];
@@ -795,45 +847,26 @@ impl WorldRenderer {
                 strip: true,
             },
         );
+        let attr = |format, offset, shader_location| wgpu::VertexAttribute {
+            format,
+            offset,
+            shader_location,
+        };
+        let light_attributes = [
+            attr(wgpu::VertexFormat::Float32x2, 0, 0),
+            attr(wgpu::VertexFormat::Float32, 8, 1),
+            attr(wgpu::VertexFormat::Float32, 12, 2),
+            attr(wgpu::VertexFormat::Float32x4, 16, 3),
+            attr(wgpu::VertexFormat::Float32x2, 32, 4),
+            attr(wgpu::VertexFormat::Float32, 40, 5),
+        ];
         let light_buffer = wgpu::VertexBufferLayout {
             array_stride: size_of::<LightInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 8,
-                    shader_location: 1,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 12,
-                    shader_location: 2,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 16,
-                    shader_location: 3,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 32,
-                    shader_location: 4,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 48,
-                    shader_location: 5,
-                },
-            ],
+            attributes: &light_attributes,
         };
         let light_layouts = [
             Some(&one_uniform),
-            Some(&texture_layout),
             Some(&texture_layout),
             Some(&storage_layout),
         ];
@@ -851,60 +884,30 @@ impl WorldRenderer {
                 strip: true,
             },
         );
-        let edge_buffer = wgpu::VertexBufferLayout {
-            array_stride: size_of::<EdgeInstance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x3,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 16,
-                    shader_location: 1,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 32,
-                    shader_location: 2,
-                },
-            ],
+        let volume_attributes = [
+            attr(wgpu::VertexFormat::Float32x2, 0, 0),
+            attr(wgpu::VertexFormat::Float32x2, 8, 1),
+            attr(wgpu::VertexFormat::Float32, 16, 2),
+            attr(wgpu::VertexFormat::Float32, 20, 3),
+            attr(wgpu::VertexFormat::Float32, 24, 4),
+            attr(wgpu::VertexFormat::Float32x4, 32, 5),
+        ];
+        let volume_buffer = wgpu::VertexBufferLayout {
+            array_stride: size_of::<VolumeVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &volume_attributes,
         };
-        let edge_layouts = [Some(&one_uniform)];
-        let edge = pipeline(
+        let volume = pipeline(
             device,
             PipelineSpec {
-                label: "shadow edges",
+                label: "light volumes",
                 module: &light,
-                vs: "vs_edge",
-                fs: "fs_edge",
-                layouts: &edge_layouts,
-                buffers: &[Some(edge_buffer)],
-                format: wgpu::TextureFormat::R8Unorm,
-                blend: Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Max,
-                    },
-                    alpha: wgpu::BlendComponent::REPLACE,
-                }),
-                strip: true,
-            },
-        );
-        let mask_clear = pipeline(
-            device,
-            PipelineSpec {
-                label: "shadow tile clear",
-                module: &light,
-                vs: "vs_clear",
-                fs: "fs_clear",
-                layouts: &edge_layouts,
-                buffers: &[],
-                format: wgpu::TextureFormat::R8Unorm,
-                blend: None,
+                vs: "vs_volume",
+                fs: "fs_volume",
+                layouts: &light_layouts,
+                buffers: &[Some(volume_buffer)],
+                format: TARGET,
+                blend: Some(blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One)),
                 strip: false,
             },
         );
@@ -990,13 +993,6 @@ impl WorldRenderer {
             })
         };
         let white_group = make_group(&white_texture.view, &linear);
-        let atlas = target_texture(
-            gpu,
-            (ATLAS, ATLAS),
-            "shadow atlas",
-            wgpu::TextureFormat::R8Unorm,
-        );
-        let atlas_group = make_group(&atlas.view, &linear);
         let screen_fx = super::screen_fx::ScreenFx::new(gpu, &texture_layout, TARGET, surface);
         Self {
             texture_layout,
@@ -1028,17 +1024,15 @@ impl WorldRenderer {
             copy_alpha,
             black_out,
             multiply,
+            add_highlight,
             aberration,
             copy_surface,
             water_full,
             water_hull,
             light: light_pipeline,
-            edge,
-            mask_clear,
+            volume,
             white: (white_texture, white_group),
             textures: Vec::new(),
-            atlas,
-            atlas_group,
             uploaded: None,
             targets: None,
             particles: ParticleBuffer::default(),
@@ -1070,7 +1064,7 @@ impl WorldRenderer {
     }
 
     /// Loads the scene's textures (decoded in parallel) and uploads its
-    /// buffers; draws the shadow masks.
+    /// buffers; builds the light volumes.
     fn upload(&mut self, gpu: &GpuContext, scene: &Arc<WorldScene>) {
         let decoded: Vec<Option<image::RgbaImage>> = {
             use rayon::prelude::*;
@@ -1150,57 +1144,33 @@ impl WorldRenderer {
         let hull_capacity = columns.len().max(16);
         let hull_count = columns.len() as u32;
 
-        // Shadow mask tiles for shadow-casting lights.
-        let shadowed: Vec<usize> = scene
-            .lights
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.cast_shadows && !l.behind_subs)
-            .map(|(i, _)| i)
-            .collect();
-        let per_row: usize = match shadowed.len() + super::DYNAMIC_LIGHTS {
-            0..=64 => 8,
-            65..=256 => 16,
-            _ => 32,
-        };
-        let static_slots = (per_row * per_row).saturating_sub(super::DYNAMIC_LIGHTS);
-        let mut tiles: Vec<Option<usize>> = vec![None; scene.lights.len()];
-        for (slot, &light) in shadowed.iter().take(static_slots).enumerate() {
-            tiles[light] = Some(slot);
-        }
-        let used = shadowed.len().min(static_slots);
-        let dynamic_tiles: Vec<_> = (used..per_row * per_row)
-            .take(super::DYNAMIC_LIGHTS)
-            .map(|t| tile_rects(t, per_row))
-            .collect();
+        // Lights: background lights first, then the others; shadow-casting
+        // ones (never background lights) become light volumes (§4.4), the
+        // rest plain sprites.
+        let shadowed = |l: &super::WorldLight| l.cast_shadows && !l.behind_subs;
         let mut instances = Vec::new();
         let mut light_textures = Vec::new();
         let mut order: Vec<usize> = (0..scene.lights.len())
             .filter(|&i| scene.lights[i].behind_subs)
             .collect();
         let behind = 0..order.len() as u32;
-        order.extend((0..scene.lights.len()).filter(|&i| !scene.lights[i].behind_subs));
+        order.extend(
+            (0..scene.lights.len())
+                .filter(|&i| !scene.lights[i].behind_subs && !shadowed(&scene.lights[i])),
+        );
         let normal = behind.end..order.len() as u32;
-        let mut edges = Vec::new();
-        let door_applied: Vec<f32> = scene.door_shadows.iter().map(|d| d.open).collect();
-        let occluders = shadow_occluders(scene, &door_applied);
-        let mut shadow_lights = Vec::new();
         for &i in &order {
             let l = &scene.lights[i];
-            let (clip, uv) = tiles[i].map_or(([0.0; 4], [0.0; 4]), |t| tile_rects(t, per_row));
             instances.push(LightInstance {
                 position: l.position,
                 range: l.range,
-                shadowed: if tiles[i].is_some() { 1.0 } else { 0.0 },
-                color: l.color,
-                tile: uv,
                 index: i as f32,
+                color: l.color,
+                origin: l.origin,
+                rotation: l.rotation,
+                pad: 0.0,
             });
             light_textures.push(l.texture);
-            if tiles[i].is_some() {
-                push_edges(&mut edges, l.position, l.range, &occluders, clip);
-                shadow_lights.push((i, clip, uv));
-            }
         }
         let lights = (!instances.is_empty()).then(|| {
             gpu.device
@@ -1210,18 +1180,35 @@ impl WorldRenderer {
                     usage: wgpu::BufferUsages::VERTEX,
                 })
         });
-        self.draw_masks(gpu, &edges);
+        let door_applied: Vec<f32> = scene.door_shadows.iter().map(|d| d.open).collect();
+        let occluders = shadow_occluders(scene, &door_applied);
+        let started = std::time::Instant::now();
+        let volume_lights: Vec<usize> = (0..scene.lights.len())
+            .filter(|&i| shadowed(&scene.lights[i]))
+            .collect();
+        let refs: Vec<&super::WorldLight> =
+            volume_lights.iter().map(|&i| &scene.lights[i]).collect();
+        let shadow_lights: Vec<(usize, Option<Vec<[f32; 2]>>)> = volume_lights
+            .iter()
+            .copied()
+            .zip(light_polygons(&refs, &occluders))
+            .collect();
+        let mut volumes = VolumeBuffer::default();
+        volumes.write(gpu, static_volumes(scene, &shadow_lights));
+        let vertices: usize = volumes.draws.iter().map(|d| d.1.len()).sum();
         let (los_segments, los_ends) = los_buffers(gpu, scene, &door_applied);
         tracing::info!(
-            "world scene: {} textures, {} sprites, {} lights ({} shadowed), {} shadow edges",
+            "world scene: {} textures, {} sprites, {} lights ({} light volumes, {} vertices, \
+             built in {:.1} ms)",
             scene.textures.len(),
             scene.lists.back_structures.len()
                 + scene.lists.back.len()
                 + scene.lists.walls.len()
                 + scene.lists.front.len(),
             scene.lights.len(),
-            shadowed.len(),
-            edges.len()
+            volumes.draws.len(),
+            vertices,
+            started.elapsed().as_secs_f64() * 1000.0,
         );
         let brightness = gpu
             .device
@@ -1244,9 +1231,10 @@ impl WorldRenderer {
             wall_group,
             wall_damage,
             light_count: scene.lights.len(),
-            dynamic_tiles,
+            dynamic_volumes: VolumeBuffer::default(),
             dynamic: None,
             dynamic_textures: Vec::new(),
+            dynamic_behind: 0,
             generation: scene.generation,
             scene: Arc::clone(scene),
             lists,
@@ -1259,6 +1247,7 @@ impl WorldRenderer {
             normal,
             light_textures,
             shadow_lights,
+            volumes,
             door_applied,
             los_segments,
             los_ends,
@@ -1355,44 +1344,9 @@ impl WorldRenderer {
         })
     }
 
-    fn draw_masks(&self, gpu: &GpuContext, edges: &[EdgeInstance]) {
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("shadow masks"),
-            });
-        let buffer = (!edges.is_empty()).then(|| {
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("shadow edges"),
-                    contents: bytemuck::cast_slice(edges),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
-        {
-            let mut pass = begin(
-                &mut encoder,
-                "shadow masks",
-                &self.atlas.view,
-                Some([0.0; 4]),
-            );
-            if let Some(buffer) = &buffer {
-                pass.set_pipeline(&self.edge);
-                pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..4, 0..edges.len() as u32);
-            }
-        }
-        gpu.queue.submit([encoder.finish()]);
-    }
-
-    /// Redraws the mask tiles of the lights reached by doors that moved.
-    fn update_door_shadows(
-        &mut self,
-        gpu: &GpuContext,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: &WorldFrame,
-    ) {
+    /// Rebuilds the light volumes of the lights reached by doors that moved
+    /// (§10 triggers) and the LOS segments of those doors.
+    fn update_door_shadows(&mut self, gpu: &GpuContext, frame: &WorldFrame) {
         let Some(up) = &mut self.uploaded else { return };
         if frame.door_open.is_empty() || up.door_applied.is_empty() {
             return;
@@ -1417,7 +1371,6 @@ impl WorldRenderer {
             up.los_segments = segments;
             up.los_ends = ends;
         }
-        let occluders = shadow_occluders(&scene, &up.door_applied);
         let reaches = |l: &super::WorldLight, d: &super::DoorShadow| {
             let [x, top, w, h] = d.rect;
             x + w >= l.position[0] - l.range
@@ -1425,46 +1378,37 @@ impl WorldRenderer {
                 && top >= l.position[1] - l.range
                 && top - h <= l.position[1] + l.range
         };
-        let mut work: Vec<([f32; 4], Vec<EdgeInstance>)> = Vec::new();
-        for &(i, clip, uv) in &up.shadow_lights {
-            let Some(l) = scene.lights.get(i) else {
-                continue;
-            };
-            if !moved.iter().any(|&d| reaches(l, &scene.door_shadows[d])) {
-                continue;
-            }
-            let mut edges = Vec::new();
-            push_edges(&mut edges, l.position, l.range, &occluders, clip);
-            work.push((uv, edges));
+        let affected: Vec<usize> = up
+            .shadow_lights
+            .iter()
+            .enumerate()
+            .filter(|(_, (i, _))| {
+                scene
+                    .lights
+                    .get(*i)
+                    .is_some_and(|l| moved.iter().any(|&d| reaches(l, &scene.door_shadows[d])))
+            })
+            .map(|(k, _)| k)
+            .collect();
+        if affected.is_empty() {
+            return;
         }
-        let all: Vec<EdgeInstance> = work.iter().flat_map(|(_, e)| e.iter().copied()).collect();
-        let buffer = (!all.is_empty()).then(|| {
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("door shadow edges"),
-                    contents: bytemuck::cast_slice(&all),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
-        let mut pass = begin(encoder, "door shadows", &self.atlas.view, None);
-        let mut first = 0u32;
-        for (uv, edges) in &work {
-            let px = |v: f32| (v * ATLAS as f32).round() as u32;
-            let (x0, y0, x1, y1) = (px(uv[0]), px(uv[1]), px(uv[2]), px(uv[3]));
-            pass.set_scissor_rect(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0));
-            pass.set_pipeline(&self.mask_clear);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.draw(0..3, 0..1);
-            if let Some(buffer) = &buffer
-                && !edges.is_empty()
-            {
-                pass.set_pipeline(&self.edge);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                let n = edges.len() as u32;
-                pass.draw(0..4, first..first + n);
-                first += n;
-            }
+        let started = std::time::Instant::now();
+        let occluders = shadow_occluders(&scene, &up.door_applied);
+        let refs: Vec<&super::WorldLight> = affected
+            .iter()
+            .map(|&k| &scene.lights[up.shadow_lights[k].0])
+            .collect();
+        for (k, polygon) in affected.iter().zip(light_polygons(&refs, &occluders)) {
+            up.shadow_lights[*k].1 = polygon;
         }
+        up.volumes
+            .write(gpu, static_volumes(&scene, &up.shadow_lights));
+        tracing::debug!(
+            "door shadows: {} light volumes rebuilt in {:.2} ms",
+            affected.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
     }
 
     fn ensure_targets(&mut self, gpu: &GpuContext, size: (u32, u32)) {
@@ -1478,6 +1422,7 @@ impl WorldRenderer {
         let final_ = make("final");
         let damageable = make("damageable");
         let lightmap = make("light map");
+        let highlight = make("highlight map");
         let los = make("los");
         let los_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("los"),
@@ -1506,6 +1451,8 @@ impl WorldRenderer {
             final_group: self.group(gpu, &final_.view, &self.linear),
             damageable_group: self.group(gpu, &damageable.view, &self.linear),
             lightmap_group: self.group(gpu, &lightmap.view, &self.linear),
+            highlight_group: self.group(gpu, &highlight.view, &self.linear),
+            highlight,
             map,
             background,
             water_copy,
@@ -1622,6 +1569,51 @@ impl WorldRenderer {
         draw_static(pass, start, total);
     }
 
+    /// The over-water list with this frame's items interleaved by depth
+    /// (`item-sprites.md` §8).
+    fn draw_front_with_items(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        up: &Uploaded,
+        frame: &WorldFrame,
+    ) {
+        let list = &up.lists[3];
+        let total = list.runs.last().map_or(0, |(_, r)| r.end) as usize;
+        let depths = &up.scene.lists.front_depths;
+        let items = &frame.characters.front;
+        let parts = if depths.len() == total {
+            super::characters::interleave(depths, items)
+        } else {
+            vec![(total, 0..items.len())]
+        };
+        let draw_static = |pass: &mut wgpu::RenderPass<'_>, from: usize, to: usize| {
+            if to <= from {
+                return;
+            }
+            let (from, to) = (from as u32, to as u32);
+            let runs: Vec<(u32, Range<u32>)> = list
+                .runs
+                .iter()
+                .filter_map(|(t, r)| {
+                    let (a, b) = (r.start.max(from), r.end.min(to));
+                    (a < b).then_some((*t, a..b))
+                })
+                .collect();
+            let clipped = SpriteListRef {
+                buffer: list.buffer.as_ref(),
+                runs: &runs,
+            };
+            self.draw_runs(pass, clipped, &self.sprite_alpha, &self.camera_group);
+        };
+        let mut start = 0;
+        for (k, range) in parts {
+            draw_static(pass, start, k);
+            start = start.max(k);
+            self.characters.draw_front(pass, &self.camera_group, range);
+        }
+        draw_static(pass, start, total);
+    }
+
     /// Draws one particle list (`particles.md` §8.4) with `pipeline`.
     fn draw_particles(
         &self,
@@ -1664,101 +1656,95 @@ impl WorldRenderer {
         }
     }
 
-    /// Uploads this frame's per-frame lights and redraws their shadow
-    /// masks against the current occluders (doors as last applied).
-    fn update_dynamic_lights(
-        &mut self,
-        gpu: &GpuContext,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: &WorldFrame,
-    ) {
+    /// Uploads this frame's per-frame lights: plain sprites, and light
+    /// volumes against the current occluders (doors as last applied) for
+    /// shadow-casting ones, rebuilt every frame.
+    fn update_dynamic_lights(&mut self, gpu: &GpuContext, frame: &WorldFrame) {
         let Some(up) = &mut self.uploaded else { return };
         up.dynamic = None;
         up.dynamic_textures.clear();
+        up.dynamic_behind = 0;
+        up.dynamic_volumes.draws.clear();
         if frame.dynamic_lights.is_empty() {
             return;
         }
-        let scene = Arc::clone(&up.scene);
-        let occluders = shadow_occluders(&scene, &up.door_applied);
-        let mut instances = Vec::new();
-        let mut work: Vec<([f32; 4], Vec<EdgeInstance>)> = Vec::new();
-        let mut free = up.dynamic_tiles.iter();
-        for (k, l) in frame
+        let lights: Vec<(usize, &super::WorldLight)> = frame
             .dynamic_lights
             .iter()
             .take(super::DYNAMIC_LIGHTS)
             .enumerate()
-        {
-            let tile = (l.cast_shadows && !l.behind_subs)
-                .then(|| free.next())
-                .flatten();
-            if let Some(&(clip, uv)) = tile {
-                let mut edges = Vec::new();
-                push_edges(&mut edges, l.position, l.range, &occluders, clip);
-                work.push((uv, edges));
-            }
+            .map(|(k, l)| (up.light_count + k, l))
+            .collect();
+        let mut instances = Vec::new();
+        // Background lights first: they are drawn before the hulls are
+        // filled (`world-rendering.md` §4.5), the others after.
+        let mut plain: Vec<(usize, &super::WorldLight)> = lights
+            .iter()
+            .copied()
+            .filter(|(_, l)| l.behind_subs || !l.cast_shadows)
+            .collect();
+        plain.sort_by_key(|(_, l)| !l.behind_subs);
+        up.dynamic_behind = plain.iter().filter(|(_, l)| l.behind_subs).count() as u32;
+        for &(index, l) in &plain {
             instances.push(LightInstance {
                 position: l.position,
                 range: l.range,
-                shadowed: if tile.is_some() { 1.0 } else { 0.0 },
+                index: index as f32,
                 color: l.color,
-                tile: tile.map_or([0.0; 4], |t| t.1),
-                index: (up.light_count + k) as f32,
+                origin: l.origin,
+                rotation: l.rotation,
+                pad: 0.0,
             });
             up.dynamic_textures.push(l.texture);
         }
-        up.dynamic = Some(
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("dynamic lights"),
-                    contents: bytemuck::cast_slice(&instances),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-        );
-        if work.is_empty() {
+        if !instances.is_empty() {
+            up.dynamic = Some(
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("dynamic lights"),
+                        contents: bytemuck::cast_slice(&instances),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+            );
+        }
+        let shadowed: Vec<(usize, &super::WorldLight)> = lights
+            .into_iter()
+            .filter(|(_, l)| l.cast_shadows && !l.behind_subs)
+            .collect();
+        if shadowed.is_empty() {
             return;
         }
-        let all: Vec<EdgeInstance> = work.iter().flat_map(|(_, e)| e.iter().copied()).collect();
-        let buffer = (!all.is_empty()).then(|| {
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("dynamic shadow edges"),
-                    contents: bytemuck::cast_slice(&all),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
-        let mut pass = begin(encoder, "dynamic shadows", &self.atlas.view, None);
-        let mut first = 0u32;
-        for (uv, edges) in &work {
-            let px = |v: f32| (v * ATLAS as f32).round() as u32;
-            let (x0, y0, x1, y1) = (px(uv[0]), px(uv[1]), px(uv[2]), px(uv[3]));
-            pass.set_scissor_rect(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0));
-            pass.set_pipeline(&self.mask_clear);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.draw(0..3, 0..1);
-            if let Some(buffer) = &buffer
-                && !edges.is_empty()
-            {
-                pass.set_pipeline(&self.edge);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                let n = edges.len() as u32;
-                pass.draw(0..4, first..first + n);
-                first += n;
-            }
-        }
+        let occluders = shadow_occluders(&up.scene, &up.door_applied);
+        let refs: Vec<&super::WorldLight> = shadowed.iter().map(|(_, l)| *l).collect();
+        let polygons = light_polygons(&refs, &occluders);
+        up.dynamic_volumes.write(
+            gpu,
+            shadowed
+                .iter()
+                .zip(&polygons)
+                .filter_map(|(&(index, l), p)| p.as_deref().map(|p| (l, index, p))),
+        );
     }
 
-    fn draw_dynamic_lights(&self, pass: &mut wgpu::RenderPass<'_>, up: &Uploaded) {
-        let Some(buffer) = &up.dynamic else { return };
-        pass.set_pipeline(&self.light);
-        pass.set_bind_group(0, &self.light_camera_group, &[]);
-        pass.set_bind_group(2, &self.atlas_group, &[]);
-        pass.set_bind_group(3, &up.brightness_group, &[]);
-        pass.set_vertex_buffer(0, buffer.slice(..));
-        for (i, &texture) in up.dynamic_textures.iter().enumerate() {
-            pass.set_bind_group(1, self.texture_bind(texture), &[]);
-            let i = i as u32;
-            pass.draw(0..4, i..i + 1);
+    /// The per-frame lights: background ones (`behind`) or the others
+    /// with the per-frame light volumes.
+    fn draw_dynamic_lights(&self, pass: &mut wgpu::RenderPass<'_>, up: &Uploaded, behind: bool) {
+        if let Some(buffer) = &up.dynamic {
+            pass.set_pipeline(&self.light);
+            pass.set_bind_group(0, &self.light_camera_group, &[]);
+            pass.set_bind_group(2, &up.brightness_group, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            for (i, &texture) in up.dynamic_textures.iter().enumerate() {
+                let i = i as u32;
+                if (i < up.dynamic_behind) != behind {
+                    continue;
+                }
+                pass.set_bind_group(1, self.texture_bind(texture), &[]);
+                pass.draw(0..4, i..i + 1);
+            }
+        }
+        if !behind {
+            self.draw_volumes(pass, up, &up.dynamic_volumes);
         }
     }
 
@@ -1769,8 +1755,7 @@ impl WorldRenderer {
         }
         pass.set_pipeline(&self.light);
         pass.set_bind_group(0, &self.light_camera_group, &[]);
-        pass.set_bind_group(2, &self.atlas_group, &[]);
-        pass.set_bind_group(3, &up.brightness_group, &[]);
+        pass.set_bind_group(2, &up.brightness_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         for i in range {
             let texture = up
@@ -1780,6 +1765,24 @@ impl WorldRenderer {
                 .unwrap_or(WHITE_TEXTURE);
             pass.set_bind_group(1, self.texture_bind(texture), &[]);
             pass.draw(0..4, i..i + 1);
+        }
+    }
+
+    /// Draws light volumes (§4.4), one draw per light.
+    fn draw_volumes(&self, pass: &mut wgpu::RenderPass<'_>, up: &Uploaded, volumes: &VolumeBuffer) {
+        let Some(buffer) = &volumes.buffer else {
+            return;
+        };
+        if volumes.draws.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.volume);
+        pass.set_bind_group(0, &self.light_camera_group, &[]);
+        pass.set_bind_group(2, &up.brightness_group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        for (texture, range) in &volumes.draws {
+            pass.set_bind_group(1, self.texture_bind(*texture), &[]);
+            pass.draw(range.clone(), 0..1);
         }
     }
 
@@ -1882,8 +1885,8 @@ impl WorldRenderer {
                 up.body_capacity = capacity;
             }
         }
-        self.update_door_shadows(gpu, encoder, frame);
-        self.update_dynamic_lights(gpu, encoder, frame);
+        self.update_door_shadows(gpu, frame);
+        self.update_dynamic_lights(gpu, frame);
         self.particles.upload(gpu, &frame.particles);
         self.characters.prepare(gpu, &frame.characters);
         let (Some(up), Some(t)) = (&self.uploaded, &self.targets) else {
@@ -1931,10 +1934,24 @@ impl WorldRenderer {
                 &self.camera_group,
             );
         }
+        // 4. Highlight map (`item-sprites.md` §17.3), part of the light map
+        // rendering: cleared to opaque black.
+        let highlight = frame.lighting && self.characters.has_highlight();
+        if highlight {
+            let mut pass = begin(
+                encoder,
+                "highlight map",
+                &t.highlight.view,
+                Some([0.0, 0.0, 0.0, 1.0]),
+            );
+            self.characters
+                .draw_highlight(&mut pass, &self.light_camera_group);
+        }
         // 4. Light map (§4.5).
         if frame.lighting {
             let mut pass = begin(encoder, "light map", &t.lightmap.view, Some(scene.ambient));
             self.draw_lights(&mut pass, up, up.behind.clone());
+            self.draw_dynamic_lights(&mut pass, up, true);
             // Additive water particles (§4.5 step 3, first additive group).
             self.draw_particles(
                 &mut pass,
@@ -1955,12 +1972,18 @@ impl WorldRenderer {
                 &self.sprite_additive,
                 &self.light_camera_group,
             );
+            // The highlight map, before the character silhouettes
+            // (`item-sprites.md` §17.4).
+            if highlight {
+                self.screen_pass(&mut pass, &self.add_highlight, &t.highlight_group);
+            }
             // Character silhouettes (zoom > 0.5, `character-rendering.md`
             // §10.1); the frame has none otherwise.
             self.characters
                 .draw_silhouettes(&mut pass, &self.light_camera_group);
             self.draw_lights(&mut pass, up, up.normal.clone());
-            self.draw_dynamic_lights(&mut pass, up);
+            self.draw_volumes(&mut pass, up, &up.volumes);
+            self.draw_dynamic_lights(&mut pass, up, false);
             // Additive air particles (last additive group, before the halo).
             self.draw_particles(
                 &mut pass,
@@ -2002,6 +2025,8 @@ impl WorldRenderer {
                 &t.background.view,
                 Some(scene.background),
             );
+            // The level-less biome background (§3.5).
+            self.draw_particles(&mut pass, 8, &self.sprite_alpha, &self.camera_group);
             // Water particles behind subs (`particles.md` §8.4).
             self.draw_particles(&mut pass, 0, &self.sprite_alpha, &self.camera_group);
             self.draw_particles(&mut pass, 1, &self.sprite_additive, &self.camera_group);
@@ -2052,12 +2077,8 @@ impl WorldRenderer {
                 }
             }
             self.screen_pass(&mut pass, &self.copy_alpha, &t.damageable_group);
-            self.draw_list(
-                &mut pass,
-                &up.lists[3],
-                &self.sprite_alpha,
-                &self.camera_group,
-            );
+            // 11. Entities over water with the per-frame items interleaved.
+            self.draw_front_with_items(&mut pass, up, frame);
             // 12. Additive water particles in hulls.
             self.draw_particles(&mut pass, 5, &self.sprite_additive, &self.camera_group);
             if frame.lighting {
@@ -2192,62 +2213,16 @@ fn body_buffer(gpu: &GpuContext, capacity: usize) -> wgpu::Buffer {
         mapped_at_creation: false,
     })
 }
-
-/// Light-facing edges of occluders near a light, as extrusion instances
-/// (ADR 0010).
-fn push_edges(
-    out: &mut Vec<EdgeInstance>,
-    light: [f32; 2],
-    range: f32,
-    occluders: &[super::Occluder],
-    tile: [f32; 4],
-) {
-    for o in occluders {
-        let (min, max) = o
-            .corners
-            .iter()
-            .fold(([f32::MAX; 2], [f32::MIN; 2]), |(mn, mx), c| {
-                (
-                    [mn[0].min(c[0]), mn[1].min(c[1])],
-                    [mx[0].max(c[0]), mx[1].max(c[1])],
-                )
-            });
-        if max[0] < light[0] - range
-            || min[0] > light[0] + range
-            || max[1] < light[1] - range
-            || min[1] > light[1] + range
-        {
-            continue;
-        }
-        // A light inside an occluder would be fully shadowed; skip it.
-        if light[0] > min[0] && light[0] < max[0] && light[1] > min[1] && light[1] < max[1] {
-            continue;
-        }
-        let centre = [
-            o.corners.iter().map(|c| c[0]).sum::<f32>() / 4.0,
-            o.corners.iter().map(|c| c[1]).sum::<f32>() / 4.0,
-        ];
-        for i in 0..4 {
-            let a = o.corners[i];
-            let b = o.corners[(i + 1) % 4];
-            let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-            let mut n = [-(b[1] - a[1]), b[0] - a[0]];
-            if n[0] * (mid[0] - centre[0]) + n[1] * (mid[1] - centre[1]) < 0.0 {
-                n = [-n[0], -n[1]];
-            }
-            if n[0] * (light[0] - mid[0]) + n[1] * (light[1] - mid[1]) <= 0.0 {
-                continue;
-            }
-            out.push(EdgeInstance {
-                light: [light[0], light[1], range],
-                pad: 0.0,
-                edge: [a[0], a[1], b[0], b[1]],
-                tile,
-            });
-        }
-    }
+/// The static light volumes in scene order: light, brightness index and
+/// polygon (lights without a polygon have no volume).
+fn static_volumes<'a>(
+    scene: &'a WorldScene,
+    shadow_lights: &'a [(usize, Option<Vec<[f32; 2]>>)],
+) -> impl Iterator<Item = (&'a super::WorldLight, usize, &'a [[f32; 2]])> {
+    shadow_lights
+        .iter()
+        .filter_map(|(i, polygon)| Some((scene.lights.get(*i)?, *i, polygon.as_deref()?)))
 }
-
 #[cfg(test)]
 mod door_shadow_tests {
     use super::*;

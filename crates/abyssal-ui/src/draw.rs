@@ -16,6 +16,35 @@ pub enum TextureKey {
     White,
     /// An image file (already resolved to a real path).
     File(Arc<Path>),
+    /// An image made at run time (e.g. the status monitor's baked
+    /// blueprint), identified by its id.
+    Image(Arc<UiImage>),
+}
+
+/// RGBA8 pixels (straight alpha) made at run time. Two images are the same
+/// texture iff their ids are equal: give every distinct content a new id.
+#[derive(Debug, Clone)]
+pub struct UiImage {
+    /// Identity of the content.
+    pub id: u64,
+    /// Width and height in pixels.
+    pub size: [u32; 2],
+    /// Row-major RGBA8 pixels.
+    pub rgba: Vec<u8>,
+}
+
+impl PartialEq for UiImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for UiImage {}
+
+impl std::hash::Hash for UiImage {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
 }
 
 /// One drawing command, executed in order.
@@ -50,6 +79,36 @@ pub enum DrawCmd {
         align: LineAlign,
         /// Colour per glyph (rich text), else `color` for all.
         colors: Option<Arc<[[f32; 4]]>>,
+    },
+    /// A textured quad rotated about a pivot (sprites drawn with a
+    /// rotation, e.g. meter pointers).
+    Rotated {
+        /// The texture.
+        texture: TextureKey,
+        /// Destination rectangle before the rotation: x, y, width, height.
+        dst: [f32; 4],
+        /// Source rectangle in texture pixels (`None` = whole texture).
+        src: Option<[f32; 4]>,
+        /// Tint, straight RGBA.
+        color: [f32; 4],
+        /// Rotation in radians, clockwise on screen.
+        rotation: f32,
+        /// Pivot of the rotation in pixels.
+        pivot: [f32; 2],
+    },
+    /// A textured quad blended as "2× multiply" (destination × 2 × source):
+    /// grey 0.5 keeps the destination, darker darkens, brighter brightens
+    /// (approximated). The health window's limb silhouette and highlights
+    /// (`character-hud.md` §7.4).
+    Multiply {
+        /// The texture.
+        texture: TextureKey,
+        /// Destination rectangle in pixels.
+        dst: [f32; 4],
+        /// Source rectangle in texture pixels (`None` = whole texture).
+        src: Option<[f32; 4]>,
+        /// Tint, straight RGBA.
+        color: [f32; 4],
     },
     /// Clip everything after this to a rectangle in pixels (`None`: no clip).
     Clip(Option<[f32; 4]>),

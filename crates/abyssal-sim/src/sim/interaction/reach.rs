@@ -617,7 +617,7 @@ fn candidate<'a>(
     defs: &'a InventoryDefs,
     placements: &'a Placements,
     id: EntityId,
-) -> Option<(Candidate<'a>, bool)> {
+) -> Option<(Candidate<'a>, Option<Entity>)> {
     let e = entity_of(world, id)?;
     let prefab = world.get::<ItemRef>(e)?.prefab;
     let def = defs.0.get(prefab)?;
@@ -633,11 +633,19 @@ fn candidate<'a>(
             variant_of: def.variant_of.as_deref(),
             condition: world.get::<ItemCondition>(e).map_or(0.0, |c| c.value),
         },
-        id_card,
+        id_card.then_some(e),
     ))
 }
 
-fn rule_matches(rule: &ItemRequirement, c: &Candidate<'_>, id_card: bool) -> bool {
+/// Does a candidate match a rule of `asker` (§3.8)? A matching ID card
+/// must also pass the card check (`character-info.md` §9.3).
+fn rule_matches(
+    world: &World,
+    asker: Entity,
+    rule: &ItemRequirement,
+    c: &Candidate<'_>,
+    id_card: Option<Entity>,
+) -> bool {
     if c.condition <= 0.0 {
         return false;
     }
@@ -650,12 +658,13 @@ fn rule_matches(rule: &ItemRequirement, c: &Candidate<'_>, id_card: bool) -> boo
     if excluded(c.identifier) || c.tags.iter().any(|t| excluded(t)) {
         return false;
     }
-    // The ID-card access rule (sub-specific cards, teams, PvP) needs teams
-    // and card data: every card passes (single player, own submarine).
-    let _ = id_card;
-    listed(c.identifier)
+    let matched = listed(c.identifier)
         || c.tags.iter().any(|t| listed(t))
-        || (rule.allow_variants && c.variant_of.is_some_and(listed))
+        || (rule.allow_variants && c.variant_of.is_some_and(listed));
+    matched
+        && id_card.is_none_or(|card| {
+            crate::sim::info::idcard::card_access(world, card, asker, &rule.identifiers)
+        })
 }
 
 /// Has required items (§3.8, with the `Controller` and `ItemContainer`
@@ -694,7 +703,7 @@ pub fn has_required_items(
         }
         _ => {}
     }
-    generic_required_items(world, character, c)
+    generic_required_items(world, character, e, c)
 }
 
 /// Accessible container (`item-containers.md` §11.1).
@@ -724,6 +733,7 @@ pub fn container_accessible(world: &World, e: Entity, index: usize) -> bool {
 pub fn generic_required_items(
     world: &World,
     character: Entity,
+    asker: Entity,
     c: &ComponentInteraction,
 ) -> (bool, Option<String>) {
     let rules: Vec<&ItemRequirement> = c
@@ -760,7 +770,7 @@ pub fn generic_required_items(
         for rule in rules.iter().filter(|r| r.kind == kind) {
             let any = pool.iter().any(|&x| {
                 candidate(world, defs, placements, x)
-                    .is_some_and(|(c, card)| rule_matches(rule, &c, card))
+                    .is_some_and(|(c, card)| rule_matches(world, asker, rule, &c, card))
             });
             ordered.push((*rule, any));
         }
@@ -796,6 +806,7 @@ pub fn fold_rules(rules: &[(&ItemRequirement, bool)]) -> (bool, Option<String>) 
 pub fn holds_equipped_requirement(
     world: &World,
     character: Entity,
+    asker: Entity,
     c: &ComponentInteraction,
 ) -> bool {
     let Some(id) = game_id(world, character) else {
@@ -815,7 +826,7 @@ pub fn holds_equipped_requirement(
         .any(|rule| {
             held.iter().any(|&x| {
                 candidate(world, defs, placements, x)
-                    .is_some_and(|(c, card)| rule_matches(rule, &c, card))
+                    .is_some_and(|(c, card)| rule_matches(world, asker, rule, &c, card))
             })
         })
 }

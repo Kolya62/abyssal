@@ -607,7 +607,8 @@ plus the extra fill noted there.
 
 Background as §4.5, then text, then an outline.
 
-- Inputs: text (plain or rich), font, text alignment (default `TopLeft` from code;
+- Inputs: text (plain or rich), font, text alignment (default `Left` from code — no
+  vertical flag, so the text is vertically centred;
   XML defaults in §11.5), wrap, padding (left, top, right, bottom; from style), text
   scale (default 1), auto-scale horizontal/vertical, overflow clip, upper-case mode
   (inherit/yes/no, `ui-style.md` §4.2), censor (each character drawn as U+2022), text

@@ -200,10 +200,26 @@ pub struct HudWindow {
     pub frame: Option<FrameSpec>,
     /// Label text (empty: none).
     pub label: String,
+    /// The container type line and its tooltip (§4.5).
+    pub container_type: Option<(String, String)>,
     /// Show the sort button.
     pub sort_button: bool,
     /// Show the merge button.
     pub merge_button: bool,
+}
+
+/// An item container laid out inside a machine interface (the reactor's
+/// fuel window, fabricator and deconstructor holders): §3.1 with a target
+/// rectangle, drawn without a frame of its own
+/// (`machine-interfaces.md` §5.2, `fabricators.md` §8.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudEmbedded {
+    /// The machine item.
+    pub item: ItemId,
+    /// The container (any of the item's containers).
+    pub container: HudContainer,
+    /// The target rectangle of the slot grid.
+    pub area: crate::rect::Rect,
 }
 
 /// A `<GuiFrame>` rect transform (`gui-layout.md` §11.4).
@@ -279,6 +295,11 @@ pub struct HudModel {
     pub grabbed: Option<HudCharacter>,
     /// The container window of the selected item.
     pub window: Option<HudWindow>,
+    /// Containers drawn inside machine interfaces.
+    pub embedded: Vec<HudEmbedded>,
+    /// Frames of the selected item's other interfaces: clicks inside them
+    /// do not close the container window (`machine-interfaces.md` §2.6).
+    pub other_frames: Vec<crate::rect::Rect>,
     /// A health window is open (hook: Right layout, treatment drops).
     pub health_window_open: bool,
     /// The controlled character has a selected item (dragging to the world

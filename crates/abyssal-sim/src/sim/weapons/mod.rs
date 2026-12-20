@@ -106,6 +106,12 @@ pub struct PrefabFacts {
     pub door: bool,
     /// `fireproof`.
     pub fireproof: bool,
+    /// The prefab may be flipped horizontally (held items mirror with the
+    /// holder, `holdable.md` §5.1 step 7).
+    pub can_flip_x: bool,
+    /// The damage modifiers of its wearables per sprite
+    /// (`character-health.md` §5.5.1).
+    pub worn: Arc<Vec<super::characters::armour::WornModifiers>>,
 }
 
 /// Prefab data of the weapons, by item prefab index.
@@ -273,6 +279,10 @@ pub enum WeaponEvent {
         /// Character hits: damage-type and bleeding vitality decrease (the
         /// limb damage sound, `world-audio.md` §8.5).
         limb_sound: Option<(f32, f32)>,
+        /// The character credited for the hit (the melee user or the
+        /// projectile's shooter): the item health bar is shown to it
+        /// (`character-hud.md` §10.4).
+        user: Option<EntityId>,
     },
     /// An explosion (client particles, flash, camera shake).
     Exploded(explosion::ExplosionEvent),
@@ -354,6 +364,8 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                 == Some(true),
             door: p.door.is_some(),
             fireproof: p.fireproof,
+            can_flip_x: p.can_flip[0],
+            worn: Arc::new(worn_modifiers(p)),
         });
     }
     let mut errors = 0usize;
@@ -362,7 +374,9 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         let ctx = LibraryContext(&lib);
         for (index, p) in prefabs.items.iter().enumerate() {
             let defs = WeaponDefs::parse(p);
-            if defs.is_empty() {
+            // Plain holdables (tools, extinguishers, flashlights) get the
+            // holding state too, so every held item has a pose.
+            if defs.is_empty() && defs.holdables.is_empty() {
                 compiled.push(None);
                 continue;
             }
@@ -439,6 +453,31 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
     world.insert_resource(WeaponEvents::default());
     world.insert_resource(SpawnQueue::default());
     world.insert_resource(explosion::ExplosionDepth::default());
+    world.insert_resource(hold::HoldQueue::default());
+}
+
+/// The worn modifiers of a prefab: each wearable with modifiers, once per
+/// sprite with a limb type.
+fn worn_modifiers(
+    p: &abyssal_content::prefabs::ItemPrefab,
+) -> Vec<super::characters::armour::WornModifiers> {
+    let mut out = Vec::new();
+    for w in &p.wearables {
+        if w.damage_modifiers.is_empty() {
+            continue;
+        }
+        let mods = Arc::new(w.damage_modifiers.iter().cloned().map(Arc::new).collect());
+        for s in &w.sprites {
+            if let Some(limb) = s.limb {
+                out.push(super::characters::armour::WornModifiers {
+                    limb,
+                    depth: s.sprite.depth,
+                    modifiers: Arc::clone(&mods),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Registers the weapon systems: the handheld weapons and projectiles in
@@ -462,6 +501,7 @@ fn update_weapons(world: &mut World) {
             continue;
         }
         hold::sync_holder(world, e);
+        hold::update(world, e);
         ranged::update(world, e);
         melee::update(world, e);
         throwable::update(world, e);
@@ -526,6 +566,9 @@ pub(crate) fn effect_hook(world: &mut World, hook: &EffectHook) {
                     item_use::use_by_effect(world, item, *use_target, *dt, &hook.effect);
                 }
             }
+        }
+        HookKind::SeverLimbs(t) => {
+            super::characters::sever::from_effect(world, *t, &hook.effect, hook.user);
         }
         HookKind::RemoveItem(super::effects::Target::Item(item)) => {
             queue_removal(world, *item, 0.0);
@@ -701,7 +744,7 @@ pub(crate) fn entity_of(world: &World, id: EntityId) -> Option<Entity> {
 /// Degree of success (`turrets.md` §5.1): mean over the component's
 /// required skills of (skill − level), then (mean + 100) ÷ 200, not
 /// clamped; 1 without required skills. Skills are read from the repair
-/// system's skill store (0 when the character has none).
+/// character's effective skill levels (`character-info.md` §4.5).
 pub fn degree_of_success(
     world: &World,
     item: Entity,
@@ -716,10 +759,7 @@ pub fn degree_of_success(
     if skills.is_empty() {
         return 1.0;
     }
-    let level = |id: &str| {
-        user.and_then(|u| world.get::<super::repair::RepairStats>(u))
-            .map_or(0.0, |s| s.skill(id))
-    };
+    let level = |id: &str| user.map_or(0.0, |u| super::info::skill_level(world, u, id));
     let sum: f32 = skills.iter().map(|s| level(&s.identifier) - s.level).sum();
     let mean = sum / skills.len() as f32;
     (mean + 100.0) / 200.0
@@ -790,6 +830,13 @@ impl Simulation {
     pub fn turret_state(&self, item: EntityId) -> Option<turret::TurretState> {
         let e = entity_of(self.world(), item)?;
         self.world().get::<Weapon>(e)?.turret.clone()
+    }
+
+    /// The aim of a held ranged weapon: barrel, rotation, spread and
+    /// reload (the crosshair, `character-hud.md` §13.3).
+    pub fn ranged_aim(&self, item: EntityId) -> Option<ranged::RangedAim> {
+        let e = entity_of(self.world(), item)?;
+        ranged::aim(self.world(), e)
     }
 
     /// The reload timer of a held ranged weapon (s).

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The client thread of the submarine view: loads the sub, builds the
-//! scene and moves the free camera (`docs/adr/0010`).
+//! scene and moves the gameplay camera (`docs/adr/0010`, `docs/specs/camera.md`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,7 +18,8 @@ use abyssal_ui::{InputEvent, MouseButton, UiDrawList};
 use crossbeam_channel::{Receiver, TryRecvError};
 use winit::event_loop::EventLoopProxy;
 
-use super::camera::{CameraInput, FreeCamera};
+use super::camera::GameCamera;
+use super::camera_link::{CameraLink, CameraUi};
 use super::characters::{CharacterViews, FrameInputs, ViewRect};
 use super::particles::draw::{SpriteTable, sprite_table};
 use super::particles::gaps::GapEmitter;
@@ -38,8 +39,15 @@ pub struct ViewSetup {
     pub rate_hz: u32,
     /// The submarine: a file path or a name from `Content/Submarines`.
     pub sub: PathBuf,
-    /// Initial camera: x, y, zoom.
+    /// Initial camera: x, y, zoom; the view starts free (no controlled
+    /// character).
     pub camera: Option<[f32; 3]>,
+    /// The level generation entry (biome) to show; `None` = random
+    /// (ADR 0017).
+    pub biome: Option<String>,
+    /// Developer mode: Q detaches the camera and cycles control, middle
+    /// mouse pans the free camera.
+    pub dev: bool,
 }
 
 /// Finds the submarine file: a path, or a name in the install's
@@ -84,9 +92,27 @@ struct Loaded {
     ),
     /// Texture of per-frame point lights (fires).
     light_texture: Option<u32>,
+    /// The test-mode crew in crew order (`character-info.md` §10).
+    crew: Vec<EntityId>,
+    /// The biome's background sprites and water particles (§3.5).
+    backdrop: Option<super::biome::Backdrop>,
+    /// Camera inputs that depend on the loaded world.
+    camera_link: CameraLink,
+    /// Items drawn per frame and the highlight map (`item-sprites.md`).
+    items: super::items::ItemViews,
+    /// Turret barrels, recoil, searchlights and aim (`turrets.md` §13).
+    turrets: super::turrets::TurretViews,
+    /// `ItemLabel` texts (`misc-item-components.md` §6).
+    labels: super::labels::LabelViews,
 }
 
-fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
+fn load_scene(
+    content: &Content,
+    sub: &Path,
+    biome: Option<&abyssal_content::levels::LevelParams>,
+    setup: &ViewSetup,
+) -> anyhow::Result<Loaded> {
+    let mouse_look = setup.settings.gameplay.enable_mouse_look;
     let path = find_sub(&content.install_root, sub)
         .ok_or_else(|| anyhow::anyhow!("submarine not found: {}", sub.display()))?;
     let started = Instant::now();
@@ -118,15 +144,38 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
     let mut repair = sim.repair_config();
     repair.start_on_select = true;
     sim.set_repair_config(repair);
+    // The sub editor's test mode (`character-info.md` §10): the crew of the
+    // jobs' initial counts at their spawn points, with their job items.
+    sim.set_crew_content(content.crew.clone(), false, false);
+    // Crew init (`crew-and-orders.md` §2.2): every member joins the crew,
+    // the first is controlled.
+    let crew = sim.init_test_crew(&content.characters, index);
+    for &id in &crew {
+        if let Some(info) = sim.character_info(id) {
+            tracing::info!(
+                "crew: {} ({}) {}",
+                info.name,
+                info.job.as_ref().map_or("no job", |j| j.identifier()),
+                id.0
+            );
+        }
+    }
     for issue in sim.physics().issues() {
         tracing::warn!("physics: {issue}");
     }
     let dynamic: Vec<EntityId> = sim.physics().dynamic_items().collect();
     let doors: Vec<EntityId> = sim.snapshot().doors.iter().map(|d| d.id).collect();
+    let mut items = super::items::ItemViews::new(
+        &world,
+        &content.prefabs,
+        resolve(super::items::HIGHLIGHT_RASTER),
+    );
     let mut builder = SceneBuilder::new(&content.prefabs, &resolve);
     builder.set_dynamic(&dynamic);
     builder.set_doors(&doors);
+    builder.set_item_views(items.dynamic_ids());
     builder.add_world(&world);
+    let item_parts = builder.take_item_parts();
     // Particle textures join the scene's texture list (`particles.md` §8).
     let mut particles = content.particles.clone();
     for prefab in &mut particles.prefabs {
@@ -142,7 +191,22 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
     let door_ids = builder.door_ids().to_vec();
     let wall_ids = builder.wall_ids().to_vec();
     let light_texture = builder.default_light_texture();
-    let scene = builder.finish(1);
+    let turrets = super::turrets::TurretViews::new(
+        &world,
+        &content.prefabs,
+        &mut |s| builder.sprite_texture(s).map(|(i, _)| i),
+        light_texture,
+    );
+    // The biome (`world-rendering.md` §3.5, ADR 0017): its textures join
+    // the scene; ambient and clear colour replace the defaults.
+    let backdrop =
+        biome.map(|b| super::biome::Backdrop::new(b, &mut |s| builder.sprite_texture(s)));
+    let mut scene = builder.finish(1);
+    items.set_static_parts(item_parts, scene.textures.clone());
+    if let Some(b) = biome {
+        scene.ambient = b.ambient.map(|c| f32::from(c) / 255.0);
+        scene.background = b.background_color.map(|c| f32::from(c) / 255.0);
+    }
     let walls = wall_ids
         .iter()
         .zip(&scene.walls)
@@ -170,7 +234,32 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
         sub_positions: world.submarines.iter().map(|s| s.position).collect(),
         particles: (particles, table),
         light_texture,
+        crew,
+        backdrop,
+        camera_link: CameraLink::new(&world, mouse_look),
+        items,
+        turrets,
+        labels: label_views(content, &world, setup),
     })
+}
+
+/// The labels of the loaded world with the game texts of the language
+/// and the `UnscaledSmallFont` slot (`misc-item-components.md` §6.4).
+fn label_views(content: &Content, world: &World, setup: &ViewSetup) -> super::labels::LabelViews {
+    let own = abyssal_l10n::fluent::Localizer::new(setup.settings.language.as_deref());
+    let language = own.language().original.to_owned();
+    let texts = abyssal_l10n::TextStore::build(&content.text_files, &language);
+    let font = content.fonts.get("UnscaledSmallFont").map(|def| {
+        abyssal_font::ResolvedFont::resolve(
+            def,
+            &language,
+            setup.size.0,
+            setup.size.1,
+            setup.settings.graphics.text_scale,
+            &content.install_root,
+        )
+    });
+    super::labels::LabelViews::new(world, &content.prefabs, &texts, font)
 }
 
 /// The camera's world view rect: left, top, width, height (Y up).
@@ -217,7 +306,35 @@ pub fn run(
             sub_positions,
             particles: (particle_prefabs, particle_table),
             light_texture,
-        } = load_scene(&content, &setup.sub)?;
+            crew,
+            mut backdrop,
+            mut camera_link,
+            items: mut item_views,
+            turrets: mut turret_views,
+            labels: mut label_views,
+        } = {
+            // The biome of the level-less view (ADR 0017).
+            let mut rng = fastrand::Rng::new();
+            let biome = super::biome::pick(&content.levels, setup.biome.as_deref(), &mut |n| {
+                rng.usize(..n)
+            })
+            .map_err(|e| {
+                let own = abyssal_l10n::fluent::Localizer::new(setup.settings.language.as_deref());
+                anyhow::anyhow!(own.tr_args(
+                    "view-biome-unknown",
+                    &[("biome", &e.requested), ("valid", &e.valid.join(", "))]
+                ))
+            })?;
+            match biome {
+                Some(b) => tracing::info!(
+                    "biome: {} (repeat with --biome {})",
+                    b.identifier,
+                    b.identifier
+                ),
+                None => tracing::warn!("no level generation entries: default background colours"),
+            }
+            load_scene(&content, &setup.sub, biome, &setup)?
+        };
         // World sounds (`world-audio.md`): the view is the game screen; the
         // music follows the in-game type rules (§14.1).
         let mut sound_content = std::mem::take(&mut content.sounds);
@@ -257,22 +374,38 @@ pub fn run(
         };
         let mut last_sound = Instant::now();
         let mut size = setup.size;
-        let mut camera = FreeCamera::new(origin, size);
+        // The gameplay camera (`camera.md`); `--camera` places it and
+        // starts the view free.
+        let mut camera = GameCamera::new(origin, size);
         if let Some([x, y, z]) = setup.camera {
-            camera.camera.position = [x, y];
-            camera.camera.zoom = z;
-            camera.target_zoom = z;
+            camera.place([x, y], z);
         }
         let controls = &setup.settings.controls;
         let bind = |name: &str| controls.binding(name);
         let (left, right, up, down) = (bind("Left"), bind("Right"), bind("Up"), bind("Down"));
         let (run_key, crouch_key, ragdoll_key) = (bind("Run"), bind("Crouch"), bind("Ragdoll"));
         // Debug character control: H spawns a human and takes control of
-        // it; Q cycles control through the spawned characters and back to
-        // the free camera. The movement bindings then drive the character
+        // it; with `--dev`, Q cycles control through the spawned characters
+        // and the free camera (the original's `freecam`, `camera.md` §9.3). The movement bindings then drive the character
         // (`animation.md` §4) and the camera follows it.
-        let mut spawned: Vec<EntityId> = Vec::new();
-        let mut controlled: Option<EntityId> = None;
+        // The player controls the first crew member (the captain), like the
+        // original's test mode; with `--camera` the view starts free.
+        let mut spawned: Vec<EntityId> = crew.clone();
+        let mut controlled: Option<EntityId> = if setup.camera.is_none() {
+            crew.first().copied()
+        } else {
+            None
+        };
+        sim.set_controlled(controlled);
+        if let Some(id) = controlled {
+            sim.set_character_input(id, Some(Default::default()));
+            tracing::info!("controlling character {}", id.0);
+            // Entering the game screen: the camera starts at the
+            // controlled character (§12.2).
+            if let Some(c) = sim.camera_inputs(id) {
+                camera.place(c.position, camera.zoom);
+            }
+        }
         let mut cycle_control = false;
         let mut held: Vec<String> = Vec::new();
         // Interaction (`interaction.md` §2): bindings hit since the last
@@ -281,6 +414,19 @@ pub fn run(
         // The inventory interface (`inventory-hud.md`); K gives the
         // controlled human the equipment of its screenshot scenario.
         let mut inventory = super::inventory::InventoryView::new(&content, &setup.settings, size)?;
+        // Machine interfaces (`machine-interfaces.md`, `fabricators.md`
+        // §8–§9); M gives the controlled human fuel and materials.
+        let mut machines = super::machines::MachineView::new(&content, &setup.settings, size)?;
+        // The status monitor bakes its blueprint from the static scene.
+        machines.set_scene(Arc::clone(&scene), origin);
+        // The character HUD (`character-hud.md`): portrait, health bar and
+        // icons, health window, prompts, labels, bars, messages, cursor.
+        let mut char_hud = super::hud::HudView::new(&content, &setup.settings, size)?;
+        // The crew list, command interface, chat box and objectives
+        // (`crew-and-orders.md`, `chat.md`, `objectives-hud.md`).
+        let mut crew_view = super::crew::CrewView::new(&content, &setup.settings, size, &mut sim)?;
+        let health_binding = controls.binding("Health");
+        let mut give_materials = false;
         let mut give_kit = false;
         let mut last_frame = Instant::now();
         let mut hits: Vec<String> = Vec::new();
@@ -360,11 +506,14 @@ pub fn run(
                 let received = input.try_recv();
                 if let Ok(ev) = &received {
                     inventory.event(ev);
+                    machines.event(ev);
+                    char_hud.event(ev);
+                    crew_view.event(ev);
                 }
                 match received {
                     Ok(InputEvent::Resized(w, h)) if w > 0 && h > 0 => size = (w, h),
                     Ok(InputEvent::PointerMoved(p)) => {
-                        if middle {
+                        if middle && setup.dev {
                             pan[0] += p[0] - cursor[0];
                             pan[1] += p[1] - cursor[1];
                         }
@@ -392,9 +541,24 @@ pub fn run(
                         code,
                         repeat,
                     }) => {
+                        // A focused text box of an interface takes the
+                        // keyboard (Escape only releases it).
+                        if machines.has_text_focus() || crew_view.has_text_focus() {
+                            continue;
+                        }
+                        // Escape released the chat input or closed the
+                        // command interface.
+                        if key == abyssal_ui::Key::Escape && pressed && crew_view.take_escape() {
+                            continue;
+                        }
                         if key == abyssal_ui::Key::Escape && pressed {
+                            // Escape closes a health window first
+                            // (`character-hud.md` §7.1).
+                            if char_hud.close_window(&mut sim, controlled) {
+                                continue;
+                            }
                             // Escape closes a container window first.
-                            if inventory.window_open()
+                            if (inventory.window_open() || machines.is_open())
                                 && let Some(id) = controlled
                             {
                                 sim.select_item(id, None);
@@ -406,24 +570,30 @@ pub fn run(
                         if pressed && !repeat {
                             match code.as_str() {
                                 "L" => lighting = !lighting,
-                                "C" => aberration = !aberration,
+                                // C, B, R and X are crew and chat bindings while
+                                // controlling (CrewOrders, ChatBox,
+                                // ToggleChatMode, SelectPreviousCharacter).
+                                "C" if controlled.is_none() => aberration = !aberration,
                                 "V" => place_eye = true,
                                 // Debug door toggle only with the free
                                 // camera (E is `Use` while controlling).
                                 "E" if controlled.is_none() => toggle_door = true,
-                                "B" => break_walls += 1,
+                                "B" if controlled.is_none() => break_walls += 1,
                                 "N" => fix_walls = true,
                                 "O" => {
                                     doors_open = !doors_open;
                                     all_doors = Some(doors_open);
                                 }
-                                "H" => spawns.push(("human", cursor)),
-                                "Q" => cycle_control = true,
-                                "R" => start_fire += 1,
+                                // While controlling, H is the `Health`
+                                // binding (`character-hud.md` §7.1).
+                                "H" if controlled.is_none() => spawns.push(("human", cursor)),
+                                "Q" if setup.dev => cycle_control = true,
+                                "R" if controlled.is_none() => start_fire += 1,
                                 "J" => spawns.push(("crawler", cursor)),
                                 "K" if controlled.is_some() => give_kit = true,
+                                "M" if controlled.is_some() => give_materials = true,
                                 "Y" | "U" if controlled.is_some() => kits.push(code.clone()),
-                                "X" => explode += 1,
+                                "X" if controlled.is_none() => explode += 1,
                                 "F5" | "F6" | "F7" | "F8" => fx_keys.push(code.clone()),
                                 _ => {}
                             }
@@ -449,6 +619,11 @@ pub fn run(
             {
                 super::inventory::give_test_kit(&mut sim, id);
             }
+            if std::mem::take(&mut give_materials)
+                && let Some(id) = controlled
+            {
+                super::machines::give_materials(&mut sim, id);
+            }
             // The inventory interface takes the mouse first (§8.2, §8.5):
             // over it, or when a drag is released, the world sees no mouse
             // buttons.
@@ -458,7 +633,27 @@ pub fn run(
                 && controlled
                     .and_then(|id| sim.interaction(id))
                     .is_some_and(|v| v.selected.is_none());
+            let machine_out = machines.update(
+                &mut sim,
+                controlled,
+                &content.prefabs,
+                inventory.item_hud_area(),
+                frame_dt,
+            );
+            for s in &machine_out.sounds {
+                sound.play_ui(*s);
+            }
+            for (s, at) in machines.take_sounds() {
+                world_audio.play_at(&s, at, sound.engine());
+            }
+            inventory.set_machine_context(machines.embedded(), machines.frames());
             let hud = inventory.update(&mut sim, controlled, &content.prefabs, frame_dt);
+            if machine_out.close
+                && !hud.mouse_on_inventory
+                && let Some(id) = controlled
+            {
+                sim.select_item(id, None);
+            }
             for s in &hud.sounds {
                 sound.play_ui(*s);
             }
@@ -467,7 +662,77 @@ pub fn run(
             {
                 sim.select_item(id, None);
             }
-            let ui_mouse = hud.mouse_on_inventory || hud.mouse_on_window || hud.clear_inputs;
+            // The character HUD (`character-hud.md` §4): its model, the
+            // health bar, portrait and window input.
+            inventory.set_health_window_open(char_hud.window_open());
+            char_hud.set_inventory_top(inventory.inventory_top());
+            let hud_out = char_hud.update(
+                &sim,
+                controlled,
+                &content.prefabs,
+                &content.characters,
+                &camera.camera,
+                size,
+                drift,
+                (
+                    hud.mouse_on_inventory,
+                    inventory.dragging(),
+                    inventory.slot_selected(),
+                ),
+                &|id| character_views.head_sprite(id),
+                frame_dt,
+            );
+            char_hud.apply(&mut sim, controlled);
+            for s in &hud_out.sounds {
+                sound.play_ui(*s);
+            }
+            // The crew HUD (`crew-and-orders.md` §15 tick placement: switch
+            // keys, command interface, chat box, crew list, reports).
+            if sim.controlled() != controlled {
+                sim.set_controlled(controlled);
+            }
+            for s in crew_view.sim_events(&mut sim) {
+                sound.play_ui(s);
+            }
+            let fires_now = sim.fires();
+            let crew_out = crew_view.update(
+                &mut sim,
+                &content.prefabs,
+                char_hud.window_open(),
+                true,
+                &fires_now,
+                frame_dt,
+            );
+            for s in &crew_out.sounds {
+                sound.play_ui(*s);
+            }
+            if crew_out.command_open {
+                // Number keys belong to the command interface (§7.11).
+                hits.retain(|h| !(h.len() == 2 && h.starts_with('D')));
+            }
+            // Switching (§5.3–§5.4): the old character keeps its state and
+            // stops (AI hook: the original resets its AI and lets it take
+            // over); the camera glides to the new one.
+            if let Some(id) = crew_out.switch_to
+                && Some(id) != controlled
+            {
+                if let Some(old) = controlled {
+                    sim.set_character_input(old, None);
+                    sim.set_character_cursor(old, None);
+                }
+                char_hud.close_window(&mut sim, controlled);
+                controlled = Some(id);
+                sim.set_controlled(controlled);
+                sim.set_character_input(id, Some(Default::default()));
+                tracing::info!("controlling character {}", id.0);
+            }
+            let ui_mouse = hud.mouse_on_inventory
+                || hud.mouse_on_window
+                || hud.clear_inputs
+                || machine_out.mouse_on_ui
+                || hud_out.mouse_on_hud
+                || crew_out.mouse_on_ui
+                || crew_out.command_open;
             if ui_mouse {
                 hits.retain(|h| {
                     !h.eq_ignore_ascii_case("PrimaryMouse")
@@ -476,8 +741,20 @@ pub fn run(
             }
             let now = Instant::now();
             let ticks = clock.advance(now.duration_since(last).as_secs_f64());
+            camera.resize(size);
             last = now;
+            // Over a reactor or steering area the movement keys drive the
+            // interface (`machine-interfaces.md` §2.6).
+            let controls_off = machine_out.disable_controls;
             let is = |b: &str| held.iter().any(|k| k.eq_ignore_ascii_case(b));
+            // The Health key goes to the own health HUD before the
+            // interaction update (`character-hud.md` §7.1).
+            if ticks > 0 {
+                let hit = hits.iter().any(|h| h.eq_ignore_ascii_case(&health_binding));
+                if char_hud.health_key(&mut sim, controlled, hit) {
+                    hits.retain(|h| !h.eq_ignore_ascii_case(&health_binding));
+                }
+            }
             for _ in 0..ticks {
                 // The movement bindings, and the arrow keys as well.
                 let axis = |a: bool, b: bool| f32::from(u8::from(a)) - f32::from(u8::from(b));
@@ -487,10 +764,10 @@ pub fn run(
                 ];
                 if let Some(id) = controlled {
                     let movement = abyssal_sim::sim::characters::MovementInput {
-                        left: is(&left) || is("Left"),
-                        right: is(&right) || is("Right"),
-                        up: is(&up) || is("Up"),
-                        down: is(&down) || is("Down"),
+                        left: !controls_off && (is(&left) || is("Left")),
+                        right: !controls_off && (is(&right) || is("Right")),
+                        up: !controls_off && (is(&up) || is("Up")),
+                        down: !controls_off && (is(&down) || is("Down")),
                         run: is(&run_key),
                         crouch: is(&crouch_key),
                         ragdoll: is(&ragdoll_key),
@@ -509,11 +786,23 @@ pub fn run(
                     // world) the cursor counts as over UI (`interaction.md`
                     // §4.1).
                     input.cursor_over_ui = ui_mouse && !to_world_drag;
+                    // Label mode (`interaction.md` §4.6).
+                    input.label_mode = char_hud.label_mode();
+                    input.label_focus = char_hud.label_focus();
                     sim.set_interaction_input(id, input);
                 }
                 // Hits count for one tick.
                 hits.clear();
-                let input = CameraInput {
+                // Camera input of this tick (`camera.md` §3); the camera
+                // updates after the simulation tick (step 11).
+                let camera_ui = CameraUi {
+                    cursor,
+                    cursor_over_ui: ui_mouse,
+                    slot_selected: inventory.slot_selected() && !to_world_drag,
+                    in_sub_inventory: hud.mouse_on_window,
+                    health_window: char_hud.window_open(),
+                    interface_open: inventory.window_open() || machines.is_open(),
+                    text_focus: machines.has_text_focus(),
                     direction: if controlled.is_some() {
                         [0.0; 2]
                     } else {
@@ -521,11 +810,10 @@ pub fn run(
                     },
                     fast: is("LeftShift"),
                     slow: is("LeftControl"),
+                    keep_position: is("F"),
                     wheel: std::mem::take(&mut wheel),
-                    cursor,
                     pan: std::mem::take(&mut pan),
                 };
-                camera.update(&input, step, size);
                 // Debug water edit at the cursor (the original's cheat rate).
                 if break_walls > 0 {
                     break_walls -= 1;
@@ -571,18 +859,18 @@ pub fn run(
                 }
                 for (species, at) in std::mem::take(&mut spawns) {
                     let at = sim_point(camera.camera.screen_to_world(at, size), drift);
-                    match sim.spawn_character(&content.characters, species, at) {
+                    // `spawn human` (§10.5): a random job with its items; it
+                    // joins the crew, control stays (`crew-and-orders.md`
+                    // §2.2, the user's decision).
+                    let result = if species == "human" {
+                        sim.spawn_crew_human(&content.characters, at)
+                    } else {
+                        sim.spawn_character(&content.characters, species, at)
+                    };
+                    match result {
                         Ok(id) => {
                             tracing::info!("spawned {species} {} at {at:?}", id.0);
                             spawned.push(id);
-                            if species == "human" {
-                                super::interaction::equip_human(&mut sim, &content.characters, id);
-                                if let Some(old) = controlled.replace(id) {
-                                    sim.set_character_input(old, None);
-                                    sim.set_character_cursor(old, None);
-                                }
-                                tracing::info!("controlling {species} {}", id.0);
-                            }
                         }
                         Err(e) => tracing::warn!("cannot spawn {species}: {e}"),
                     }
@@ -618,9 +906,47 @@ pub fn run(
                 }
                 particles.update(&env, step, particle_limit);
                 sim.tick();
+                crew_view.tick(&sim, step);
+                // Item sprite states after the tick (`item-sprites.md` §4.1).
+                item_views.tick(
+                    &sim,
+                    &content.prefabs,
+                    view_rect(&camera.camera, size),
+                    step,
+                );
                 health_fx.tick(&mut sim, controlled);
                 drift = sub_drift(&sim, &sub_positions);
                 let weapon_events = sim.take_weapon_events();
+                turret_views.tick(&sim, &weapon_events, step);
+                label_views.tick(step);
+                char_hud.set_turret_aim(turret_views.aim_of(controlled));
+                camera_link.tick(
+                    &mut camera,
+                    &mut sim,
+                    controlled,
+                    &camera_ui,
+                    &weapon_events,
+                    drift,
+                    size,
+                    step,
+                );
+                if let Some(b) = &mut backdrop {
+                    b.tick(step);
+                }
+                let interaction_events = sim.take_interaction_events();
+                let mut hud_sounds = Vec::new();
+                char_hud.tick(
+                    &mut sim,
+                    controlled,
+                    &content.prefabs,
+                    &weapon_events,
+                    &interaction_events,
+                    health_fx.attacked(),
+                    &mut hud_sounds,
+                );
+                for s in hud_sounds {
+                    sound.play_ui(s);
+                }
                 world_audio.tick(
                     &mut sim,
                     &super::audio::TickInputs {
@@ -629,6 +955,7 @@ pub fn run(
                         prefabs: &content.prefabs,
                         characters: &content.characters,
                         weapon_events: &weapon_events,
+                        interaction_events: &interaction_events,
                     },
                     sound.engine(),
                 );
@@ -653,21 +980,15 @@ pub fn run(
                 }
             }
             particles.interpolate(clock.alpha());
+            // The interpolated camera of this frame (`camera.md` §12.1).
+            camera.frame(clock.alpha());
             // The listener (`world-audio.md` §3.1): the controlled
-            // character, else the camera centre; in simulation space.
+            // character's view target or the character, else the camera
+            // centre; in simulation space, z from the current zoom.
             {
-                let listener_at = controlled
-                    .and_then(|id| {
-                        abyssal_sim::sim::characters::snapshot(sim.world())
-                            .into_iter()
-                            .find(|s| s.id == id)
-                    })
-                    .map_or_else(
-                        || sim_point(camera.camera.position, drift),
-                        |c| c.collider.position,
-                    );
+                let listener_at = CameraLink::listener(&sim, controlled, &camera, drift);
                 let mutes = world_audio.frame(
-                    abyssal_audio::spatial::Listener::new(listener_at, camera.camera.zoom),
+                    abyssal_audio::spatial::Listener::new(listener_at, camera.zoom),
                     sound.engine(),
                 );
                 sound.set_music_muted(mutes);
@@ -679,27 +1000,18 @@ pub fn run(
                 sound.update(now.duration_since(last_sound).as_secs_f32());
                 last_sound = now;
             }
-            let characters = {
+            let mut held_prefabs: Vec<usize> = Vec::new();
+            let mut characters = {
                 let snapshot = sim.snapshot();
-                // The camera follows the controlled character.
+                if let Some(c) =
+                    controlled.and_then(|id| snapshot.characters.iter().find(|c| c.id == id))
+                {
+                    held_prefabs = c.held.iter().map(|h| h.prefab).collect();
+                }
                 let view = controlled.and_then(|id| sim.interaction(id));
                 if let Some(v) = &view {
                     super::interaction::log_changes(&last_view, v);
                     last_view = v.clone();
-                }
-                if let Some(c) =
-                    controlled.and_then(|id| snapshot.characters.iter().find(|c| c.id == id))
-                {
-                    // A controller's focus target (periscope → turret,
-                    // `interaction.md` §9.5) takes the camera.
-                    let followed = view
-                        .as_ref()
-                        .and_then(|v| v.camera)
-                        .map_or(c.collider.position, |(p, _)| p);
-                    let target = draw_point(followed, drift);
-                    let p = &mut camera.camera.position;
-                    p[0] += (target[0] - p[0]) * 0.15;
-                    p[1] += (target[1] - p[1]) * 0.15;
                 }
                 let ambient = |id: EntityId| {
                     hull_index
@@ -717,12 +1029,16 @@ pub fn run(
                         view: ViewRect::of(&camera.camera, size),
                         zoom: camera.camera.zoom,
                         hull_ambient: &ambient,
+                        items: &content.prefabs.items,
                     },
                 )
             };
             let mut particle_lists =
                 super::particles::draw::lists(&particles, &particle_table, &env);
             shift_particles(&mut particle_lists, drift);
+            if let Some(b) = &backdrop {
+                particle_lists.backdrop = b.sprites(&camera.camera, size, drift);
+            }
             let mut bodies: Vec<BodyTransform> = dynamic
                 .iter()
                 .map(|id| body_transform(sim.physics(), &sub_positions, *id))
@@ -740,6 +1056,36 @@ pub fn run(
                 crop_axis: if d.horizontal { 2.0 } else { 1.0 },
                 ..BodyTransform::default()
             }));
+            // Items drawn per frame and the highlight map join the
+            // character lists (`item-sprites.md` §8, §17).
+            {
+                let view = controlled.and_then(|id| sim.interaction(id));
+                let mut frame = item_views.frame(
+                    &sim,
+                    &content.prefabs,
+                    &super::items::FrameInputs {
+                        bodies: &bodies,
+                        controlled,
+                        interaction: view.as_ref(),
+                        time: sim.ticks() as f64 * f64::from(step),
+                        held: &held_prefabs,
+                        turrets: turret_views.poses(),
+                        projectiles: &sim
+                            .projectiles()
+                            .into_iter()
+                            .map(|(id, _, p, angle)| (id, (draw_point(p, drift), angle)))
+                            .collect(),
+                    },
+                    &mut |p| character_views.register_texture(p),
+                );
+                // Label texts with their items (`misc-item-components.md`
+                // §6.4).
+                characters.generated = label_views.draw(&sim, &mut frame, &mut |p| {
+                    character_views.register_texture(p)
+                });
+                characters.textures = character_views.textures().to_vec();
+                frame.merge_into(&mut characters);
+            }
             let hull_water = hull_water(&sim, &hull_ids, &sub_positions);
             // Section damage for the damage shader (§8.1).
             let mut wall_damage = vec![0.0f32; scene.wall_sections.len()];
@@ -787,7 +1133,12 @@ pub fn run(
                         cast_shadows: true,
                         behind_subs: false,
                         anim: Default::default(),
+                        origin: abyssal_render::world::WorldLight::CENTRED,
+                        rotation: 0.0,
                     })
+                    // Turret searchlights (`turrets.md` §13), already in
+                    // the drawn frame.
+                    .chain(turret_views.lights(&content.prefabs))
                     // Explosion flashes (`attacks-and-explosions.md` §10).
                     .chain(
                         weapon_fx
@@ -800,6 +1151,8 @@ pub fn run(
                                 cast_shadows: true,
                                 behind_subs: false,
                                 anim: Default::default(),
+                                origin: abyssal_render::world::WorldLight::CENTRED,
+                                rotation: 0.0,
                             }),
                     )
                     .collect(),
@@ -807,28 +1160,28 @@ pub fn run(
             };
             let mut ui = UiDrawList::new(size);
             ui.clear = [0.0, 0.0, 0.0, 0.0];
-            // The focused item's highlight (`interaction.md` §4.7).
-            if let Some(rect) = controlled
-                .and_then(|id| sim.interaction(id))
-                .and_then(|v| v.focused_rect)
-            {
-                let to_screen =
-                    |p: [f32; 2]| camera.camera.world_to_screen(draw_point(p, drift), size);
-                super::interaction::highlight(&mut ui, rect, &to_screen);
-            }
-            // Flying projectiles and the aimed weapon's crosshair.
-            {
-                let to_screen =
-                    |p: [f32; 2]| camera.camera.world_to_screen(draw_point(p, drift), size);
-                super::weapons::draw_projectiles(&mut ui, &sim.projectiles(), &to_screen);
-                if let Some(id) = controlled
-                    && is(&controls.binding("Aim"))
-                    && let Some((_, reloading)) = super::weapons::held_ranged(&sim, id)
-                {
-                    super::weapons::draw_crosshair(&mut ui, cursor, reloading);
-                }
-            }
-            inventory.draw(&mut ui);
+            // Name tags and health bars of other characters (§12); flying
+            // projectiles are drawn as items.
+            char_hud.draw_world(&mut ui);
+            crew_view.draw_bubbles(&mut ui, &camera.camera, size, drift, clock.alpha());
+            // Draw order (`inventory-hud.md` §7, `character-hud.md` §4.3,
+            // §4.4): prompts, labels, progress bars and the crosshair; the
+            // portrait; character inventories, interface frames, their
+            // containers, slot overlays; the health bar or window; the front
+            // layer; messages, tooltips and the cursor.
+            char_hud.draw_prompts(&mut ui);
+            char_hud.draw_portrait(&mut ui);
+            crew_view.draw(&mut ui);
+            inventory.draw_characters(&mut ui);
+            machines.draw(&mut ui);
+            inventory.draw_windows(&mut ui);
+            machines.draw_overlays(&mut ui, &mut inventory);
+            char_hud.draw_health(&mut ui);
+            inventory.draw_front_layer(&mut ui);
+            machines.draw_tooltip(&mut ui);
+            crew_view.draw_front(&mut ui);
+            let cursor_kind = inventory.cursor_kind();
+            char_hud.draw_front(&mut ui, cursor_kind);
             frames.write(Frame {
                 ui,
                 world: Some(WorldFrame {
@@ -990,6 +1343,11 @@ fn shifted_characters(
             shift(&mut c.collider);
             for l in &mut c.limbs {
                 shift(&mut l.body);
+            }
+            for h in &mut c.held {
+                if let Some(p) = &mut h.pose {
+                    p.position = draw_point(p.position, drift);
+                }
             }
             c
         })

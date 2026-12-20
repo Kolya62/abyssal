@@ -47,6 +47,8 @@ pub struct Content {
     /// Text files of all enabled packages (rebuilt into a store per
     /// language).
     pub text_files: Vec<TextFile>,
+    /// Container tag prefabs (`inventory-hud.md` §4.5).
+    pub container_tags: Vec<abyssal_content::container_tags::ContainerTag>,
     /// Tutorials in list order.
     pub tutorials: Vec<abyssal_ui::screens::tutorials::TutorialInfo>,
     /// Root element of `Content/Texts/Credits.xml`.
@@ -74,6 +76,11 @@ pub struct Content {
     pub particles: abyssal_content::prefabs::particles::ParticlePrefabs,
     /// Character prefabs (`character-params.md`).
     pub characters: abyssal_content::characters::CharacterPrefabs,
+    /// Jobs, skill settings, personality traits and names
+    /// (`character-info.md`).
+    pub crew: Arc<abyssal_content::jobs::CrewContent>,
+    /// Level generation entries (the level-less view's biome, ADR 0017).
+    pub levels: Arc<abyssal_content::levels::LevelParamsSet>,
 }
 
 /// Every installed package, the applied enabled set and what is known about
@@ -240,12 +247,19 @@ pub struct TestInput {
     /// Frames drawn before the screenshot.
     pub screenshot_frame: u32,
     /// Further steps (`click:X,Y`, `rclick:X,Y`, `move:X,Y`, `down:X,Y`,
-    /// `up`, `type:TEXT`, `key:NAME`, `wait:N`, `hold:K`, `release:K`).
+    /// `up`, `rdown:X,Y`, `rup`, `type:TEXT`, `key:NAME`, `wait:N`, `hold:K`,
+    /// `release:K`).
     pub steps: Vec<String>,
     /// Open this submarine in the submarine view instead of the menu.
     pub sub: Option<PathBuf>,
     /// Submarine view: initial camera (x, y, zoom).
     pub camera: Option<[f32; 3]>,
+    /// Submarine view: the level generation entry (biome) to show instead
+    /// of a random one (ADR 0017).
+    pub biome: Option<String>,
+    /// Developer mode: debug keys that the original does not have (Q
+    /// detaches the camera and cycles control).
+    pub dev: bool,
 }
 
 /// Sends one scripted click: move, press, release in separate updates.
@@ -280,6 +294,21 @@ fn scripted_step(tx: &Sender<InputEvent>, step: &str) {
         scripted_click(tx, point);
     } else if let Some(point) = step.strip_prefix("rclick:").and_then(parse_point) {
         scripted_button(tx, point, MouseButton::Right);
+    } else if let Some(point) = step.strip_prefix("rdown:").and_then(parse_point) {
+        // The right button held down (aiming) until `rup`.
+        let _ = tx.send(InputEvent::PointerMoved(point));
+        let _ = tx.send(InputEvent::Barrier);
+        let _ = tx.send(InputEvent::Button {
+            button: MouseButton::Right,
+            pressed: true,
+        });
+        let _ = tx.send(InputEvent::Barrier);
+    } else if step == "rup" {
+        let _ = tx.send(InputEvent::Button {
+            button: MouseButton::Right,
+            pressed: false,
+        });
+        let _ = tx.send(InputEvent::Barrier);
     } else if let Some(point) = step.strip_prefix("move:").and_then(parse_point) {
         let _ = tx.send(InputEvent::PointerMoved(point));
         let _ = tx.send(InputEvent::Barrier);
@@ -423,6 +452,7 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
 
     let mut style_docs: Vec<(usize, &ContentPackage, &Document)> = Vec::new();
     let mut text_files = Vec::new();
+    let mut container_tags = Vec::new();
     let mut tutorial_docs: Vec<(&ContentPackage, &Document)> = Vec::new();
     let mut jobs = Vec::new();
     let mut item_sets = Vec::new();
@@ -437,6 +467,11 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
                 style_docs.push((report.package, owner, doc));
             } else if entry.kind.eq_ignore_ascii_case("text") {
                 text_files.push(TextFile::from_element(&doc.root));
+            } else if entry.kind.eq_ignore_ascii_case("containertag") {
+                abyssal_content::container_tags::parse_container_tags(
+                    &doc.root,
+                    &mut container_tags,
+                );
             } else if entry.kind.eq_ignore_ascii_case("tutorials") {
                 tutorial_docs.push((owner, doc));
             } else if entry.kind.eq_ignore_ascii_case("jobs") {
@@ -727,12 +762,41 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         tracing::warn!("{}: {error}", selected[*package].name);
     }
     tracing::info!("{} character prefabs", characters.species.len());
+    let crew = abyssal_content::jobs::build_from_reports(
+        &selected,
+        &loaded,
+        packages,
+        &install.root,
+        &resolver,
+        &characters,
+    );
+    for (package, error) in &crew.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!(
+        "{} job prefabs, {} personality traits",
+        crew.jobs.jobs.len(),
+        crew.traits.traits.len()
+    );
+
+    let levels = abyssal_content::levels::build_from_reports(
+        &selected,
+        &loaded,
+        packages,
+        &install.root,
+        &resolver,
+    );
+    for (package, error) in &levels.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!("{} level generation entries", levels.entries.len());
 
     Ok(Content {
         install_root: install.root.clone(),
         fonts,
         styles,
         text_files,
+        container_tags,
         tutorials,
         credits,
         host,
@@ -746,6 +810,8 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         prefabs,
         particles,
         characters,
+        crew: Arc::new(crew),
+        levels: Arc::new(levels),
     })
 }
 
@@ -827,8 +893,9 @@ impl App {
         let system = system_info(&monitors, monitor.as_ref());
         let window = Arc::new(event_loop.create_window(attributes)?);
         // The GUI draws the style's cursor sprites (`gui-layout.md` §6); the
-        // submarine view has no GUI yet, so it keeps the system cursor.
-        window.set_cursor_visible(self.script.sub.is_some());
+        // submarine view draws them through the character HUD
+        // (`character-hud.md` §14).
+        window.set_cursor_visible(false);
         let size = window.inner_size();
         let size = (size.width, size.height);
 
@@ -887,6 +954,8 @@ impl App {
                     rate_hz: rate,
                     sub,
                     camera: self.script.camera,
+                    biome: self.script.biome.clone(),
+                    dev: self.script.dev,
                 };
                 std::thread::Builder::new()
                     .name("client".into())

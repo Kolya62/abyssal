@@ -343,6 +343,14 @@ pub struct InventoryView {
     model: HudModel,
     hud_scale: f32,
     inventory_scale: f32,
+    /// Containers drawn inside machine interfaces and the interfaces'
+    /// frames (`machine-interfaces.md` §2.6, §5.2).
+    machine_embedded: Vec<(InvKey, abyssal_ui::Rect)>,
+    machine_frames: Vec<abyssal_ui::Rect>,
+    /// Container tag prefabs (`inventory-hud.md` §4.5).
+    container_tags: Vec<abyssal_content::container_tags::ContainerTag>,
+    /// A health window is open (`character-hud.md` §7.1: Right layout).
+    health_window_open: bool,
 }
 
 impl InventoryView {
@@ -416,6 +424,10 @@ impl InventoryView {
             model: HudModel::default(),
             hud_scale: g.hud_scale,
             inventory_scale: g.inventory_scale,
+            machine_embedded: Vec::new(),
+            machine_frames: Vec::new(),
+            container_tags: content.container_tags.clone(),
+            health_window_open: false,
         })
     }
 
@@ -467,6 +479,27 @@ impl InventoryView {
             }
             _ => {}
         }
+    }
+
+    /// Tells the interface whether a health window is open (the own
+    /// inventory takes the Right layout, `inventory-hud.md` §2.3).
+    pub fn set_health_window_open(&mut self, open: bool) {
+        self.health_window_open = open;
+    }
+
+    /// An inventory slot is selected (hovered, `inventory-hud.md` §1.2).
+    pub fn slot_selected(&self) -> bool {
+        self.hud.selected_slot().is_some()
+    }
+
+    /// The inventory's top (`character-hud.md` §2.1).
+    pub fn inventory_top(&self) -> i32 {
+        self.hud.areas().inventory_top
+    }
+
+    /// The cursor the inventory asks for (`inventory-hud.md` §8.10).
+    pub fn cursor_kind(&self) -> Option<abyssal_ui::CursorKind> {
+        self.hud.cursor_kind()
     }
 
     /// The items being dragged.
@@ -532,9 +565,48 @@ impl InventoryView {
         self.hud.update(&input, &self.model, &mut backend)
     }
 
-    /// Draws the interface into the frame's UI list.
-    pub fn draw(&mut self, list: &mut UiDrawList) {
-        self.hud.draw(&mut self.ui, &self.model, &self.texts, list);
+    /// The containers machine interfaces draw inside their frames and the
+    /// frames of those interfaces, for the next update.
+    pub fn set_machine_context(
+        &mut self,
+        embedded: Vec<(InvKey, abyssal_ui::Rect)>,
+        frames: Vec<abyssal_ui::Rect>,
+    ) {
+        self.machine_embedded = embedded;
+        self.machine_frames = frames;
+    }
+
+    /// Draw order step 1 (`inventory-hud.md` §7): character inventories.
+    pub fn draw_characters(&mut self, list: &mut UiDrawList) {
+        self.hud
+            .draw_characters(&mut self.ui, &self.model, &self.texts, list);
+    }
+
+    /// Draw order step 2: container windows and machine containers.
+    pub fn draw_windows(&mut self, list: &mut UiDrawList) {
+        self.hud
+            .draw_windows(&mut self.ui, &self.model, &self.texts, list);
+    }
+
+    /// Draw order step 3: the front layer.
+    pub fn draw_front_layer(&mut self, list: &mut UiDrawList) {
+        self.hud
+            .draw_front_layer(&mut self.ui, &self.model, &self.texts, list);
+    }
+
+    /// The slot rectangles of a machine container.
+    pub fn embedded_slots(&self, inv: InvKey) -> Vec<abyssal_ui::Rect> {
+        self.hud.embedded_slots(inv)
+    }
+
+    /// The inventory interface state (slot highlights).
+    pub fn hud_mut(&mut self) -> &mut InventoryHud {
+        &mut self.hud
+    }
+
+    /// The item HUD area (clamp area of interface frames).
+    pub fn item_hud_area(&self) -> abyssal_ui::Rect {
+        self.hud.areas().item_hud
     }
 
     // ---- the model ----
@@ -583,6 +655,7 @@ impl InventoryView {
         prefabs: &MapPrefabs,
     ) -> HudModel {
         let mut model = HudModel {
+            health_window_open: self.health_window_open,
             hotkey_names: self.hotkey_names.clone(),
             take_keys: self.take_names.clone(),
             command_key: self.command_name.clone(),
@@ -615,7 +688,34 @@ impl InventoryView {
         let own_inv = store.character_inventory(controlled);
         let selected = view.as_ref().and_then(|v| v.selected);
         model.has_selected_item = selected.is_some();
+        // Containers drawn inside the selected machine's interfaces.
+        let mut embedded_owner = false;
+        for (key, area) in self.machine_embedded.clone() {
+            let cid = InvId(key.0);
+            let Some(owner) = store.get(cid).and_then(|i| i.owner_item()) else {
+                continue;
+            };
+            let Some(p) = prefab_of(sim, owner).and_then(|p| prefabs.items.get(p)) else {
+                continue;
+            };
+            let Some(container) = self.hud_container(sim, store, owner, cid, p) else {
+                continue;
+            };
+            for slot in &container.slots {
+                todo.extend(slot.iter().map(|&i| (EntityId(i), 1)));
+            }
+            embedded_owner |= Some(owner) == selected;
+            model
+                .embedded
+                .push(abyssal_ui::hud::inventory::HudEmbedded {
+                    item: owner.0,
+                    container,
+                    area,
+                });
+        }
+        model.other_frames = self.machine_frames.clone();
         if let Some(sel) = selected
+            && !embedded_owner
             && store.owning_character_inventory(sel) != own_inv
             && store.parent(sel).is_none_or(|p| Some(p) != own_inv)
             && let Some(p) = prefab_of(sim, sel).and_then(|p| prefabs.items.get(p))
@@ -632,10 +732,35 @@ impl InventoryView {
                     .or_else(|| self.texts.text(v))
                     .unwrap_or_else(|| v.clone()),
             };
+            // The container type line (§4.5): windows with a frame,
+            // `showcontainertype` and a label; instance and prefab tags.
+            let container_type =
+                (def.ui.gui_frame.is_some() && def.ui.show_container_type && !label.is_empty())
+                    .then(|| {
+                        let mut tags: Vec<String> = sim
+                            .world()
+                            .get_resource::<abyssal_sim::sim::inventory::Placements>()
+                            .and_then(|pl| pl.0.get(&sel))
+                            .map(|pl| pl.tags.clone())
+                            .unwrap_or_default();
+                        for t in &p.tags {
+                            if !tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                                tags.push(t.clone());
+                            }
+                        }
+                        let texts = &self.texts;
+                        abyssal_content::container_tags::container_type_line(
+                            &tags,
+                            &self.container_tags,
+                            &|k| texts.text(k),
+                        )
+                    })
+                    .flatten();
             model.window = Some(HudWindow {
                 item: sel.0,
                 frame: def.ui.gui_frame.as_ref().map(FrameSpec::parse),
                 label,
+                container_type,
                 sort_button: def.ui.show_sort_button,
                 merge_button: def.ui.show_merge_button,
             });
@@ -676,6 +801,66 @@ impl InventoryView {
         model
     }
 
+    /// The interface view of one of an item's containers.
+    fn hud_container(
+        &mut self,
+        sim: &Simulation,
+        store: &Inventories,
+        id: EntityId,
+        cid: InvId,
+        prefab: &ItemPrefab,
+    ) -> Option<HudContainer> {
+        let ui = &prefab.inventory_ui;
+        let inv = store.get(cid)?;
+        let c = inv.container()?;
+        let index = c.index;
+        let def = &c.def;
+        let capacity = inv.slots.len();
+        let style = def
+            .ui
+            .indicator_style
+            .clone()
+            .unwrap_or_else(|| "Default".to_owned());
+        let icons = ui.slot_icons.get(index).cloned().unwrap_or_default();
+        let slot_icons = (0..capacity)
+            .map(|k| {
+                icons
+                    .iter()
+                    .rev()
+                    .find(|s| s.covers(k))
+                    .and_then(|s| self.icon(&self.resolve_icon_texture(&s.sprite)))
+            })
+            .collect();
+        Some(HudContainer {
+            inv: InvKey(cid.0),
+            slot_limits: inv
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(k, s)| s.first().map_or(0, |&f| sim.stack_limit(f, cid, Some(k))))
+                .collect(),
+            slots: inv
+                .slots
+                .iter()
+                .map(|s| s.iter().map(|e| e.0).collect())
+                .collect(),
+            slots_per_row: usize::try_from(def.ui.slots_per_row).unwrap_or(5).max(1),
+            draw_inventory: def.draw_inventory,
+            allow_drag_and_drop: def.allow_drag_and_drop,
+            locked: inv.locked,
+            keep_open_when_equipped: def.ui.keep_open_when_equipped,
+            movable_frame: def.ui.movable_frame,
+            indicator: (def.ui.show_indicator && capacity > 0).then(|| Indicator {
+                value: sim.indicator_value(id).unwrap_or(0.0),
+                custom_style: !style.eq_ignore_ascii_case("default"),
+                style,
+            }),
+            condition_in_indicator: def.ui.show_condition_in_indicator,
+            slot_icons,
+            non_interactable: false,
+        })
+    }
+
     fn hud_item(
         &mut self,
         sim: &Simulation,
@@ -697,56 +882,8 @@ impl InventoryView {
             },
         };
         let inv_def = &prefab.inventory;
-        let container = first_container(store, id).and_then(|cid| {
-            let inv = store.get(cid)?;
-            let c = inv.container()?;
-            let index = c.index;
-            let def = &c.def;
-            let capacity = inv.slots.len();
-            let style = def
-                .ui
-                .indicator_style
-                .clone()
-                .unwrap_or_else(|| "Default".to_owned());
-            let icons = ui.slot_icons.get(index).cloned().unwrap_or_default();
-            let slot_icons = (0..capacity)
-                .map(|k| {
-                    icons
-                        .iter()
-                        .rev()
-                        .find(|s| s.covers(k))
-                        .and_then(|s| self.icon(&self.resolve_icon_texture(&s.sprite)))
-                })
-                .collect();
-            Some(HudContainer {
-                inv: InvKey(cid.0),
-                slot_limits: inv
-                    .slots
-                    .iter()
-                    .enumerate()
-                    .map(|(k, s)| s.first().map_or(0, |&f| sim.stack_limit(f, cid, Some(k))))
-                    .collect(),
-                slots: inv
-                    .slots
-                    .iter()
-                    .map(|s| s.iter().map(|e| e.0).collect())
-                    .collect(),
-                slots_per_row: usize::try_from(def.ui.slots_per_row).unwrap_or(5).max(1),
-                draw_inventory: def.draw_inventory,
-                allow_drag_and_drop: def.allow_drag_and_drop,
-                locked: inv.locked,
-                keep_open_when_equipped: def.ui.keep_open_when_equipped,
-                movable_frame: def.ui.movable_frame,
-                indicator: (def.ui.show_indicator && capacity > 0).then(|| Indicator {
-                    value: sim.indicator_value(id).unwrap_or(0.0),
-                    custom_style: !style.eq_ignore_ascii_case("default"),
-                    style,
-                }),
-                condition_in_indicator: def.ui.show_condition_in_indicator,
-                slot_icons,
-                non_interactable: false,
-            })
-        });
+        let container = first_container(store, id)
+            .and_then(|cid| self.hud_container(sim, store, id, cid, prefab));
         // The contained item's colour for `usecontainedinventoryiconcolor`.
         let color = if ui.use_contained_icon_color
             && let Some(first) = container

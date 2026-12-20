@@ -119,6 +119,37 @@ impl Ui {
     /// Draws the cursor sprite at the mouse, scaled by GUI scale / 1.5
     /// around its origin (§6). Nothing while the mouse is outside the
     /// window.
+    /// Draws the cursor sprite of `kind` (missing state → `Default`) at
+    /// `pos`, at GUI scale / 1.5, for screens that choose the cursor
+    /// themselves (the game HUD, `character-hud.md` §14).
+    pub fn draw_cursor_at(&mut self, list: &mut UiDrawList, pos: [f32; 2], kind: CursorKind) {
+        let styles = Arc::clone(&self.res.styles);
+        let Some(cursor) = styles
+            .cursor(kind)
+            .or_else(|| styles.cursor(CursorKind::Default))
+        else {
+            return;
+        };
+        let language = self.res.language.clone();
+        let Some(r) = paint::resolve(&cursor.sprite, &language, &mut self.textures) else {
+            return;
+        };
+        let scale = self.scale.scale / 1.5;
+        let w = r.source.w as f32 * r.size[0] * scale;
+        let h = r.source.h as f32 * r.size[1] * scale;
+        list.quad(
+            crate::draw::TextureKey::File(Arc::clone(&r.texture)),
+            [
+                pos[0] - cursor.origin[0] * w,
+                pos[1] - cursor.origin[1] * h,
+                w,
+                h,
+            ],
+            Some(r.source.to_f32()),
+            Color::WHITE.to_f32(),
+        );
+    }
+
     pub(super) fn draw_cursor(&mut self, list: &mut UiDrawList) {
         if !self.mouse.inside {
             return;

@@ -1,0 +1,1039 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The crew manager's simulation side: crew membership, the controlled
+//! character, crew list indices, per-character orders, crew-wide active
+//! orders, speech and the single-player chat lines.
+//! Rules: docs/specs/crew-and-orders.md §2, §4.7, §4.8, §5, §9, §10;
+//! docs/specs/chat.md §3, §4; docs/specs/ai-human.md §12.6.
+//!
+//! The UI (crew list, command interface, chat box) lives in `abyssal-ui`;
+//! it reads this state through [`Simulation`] queries and the events of
+//! [`Simulation::take_crew_events`] and [`Simulation::take_chat_events`].
+//!
+//! AI hooks: there is no human AI yet. Where the original hands an order
+//! to the bot's objective manager (`ai-human.md` §11.9, §12.6 step 7),
+//! resets the AI of a character the player leaves (§5.3) or passes a
+//! report to the problem-reporting hook (§9.4), this module only records
+//! the data; each place is marked `AI hook`.
+
+pub mod chat;
+pub mod orders;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use abyssal_content::characters::CharacterPrefabs;
+use abyssal_content::jobs::Team;
+use abyssal_content::orders::{OrderCategory, OrderPrefabs};
+use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Resource, Schedule, World};
+
+use crate::EntityId;
+use crate::sim::characters::{Character, Ragdoll};
+use crate::sim::info::{Info, team_of};
+use crate::sim::{EntityIndex, GameId, Physics, STEP, Simulation, TickCount, TickSet, Unsynced};
+
+pub use chat::{ChatEvent, ChatKind, ChatMessage, ChatSender, ChatSound};
+pub use orders::{ActiveOrder, Order, OrderTarget};
+
+/// The crew manager (one per game session).
+#[derive(Resource, Debug)]
+pub struct CrewState {
+    /// Live crew characters in order of adding.
+    pub members: Vec<EntityId>,
+    /// Characters whose info is in the crew (the "crew infos"; dead
+    /// members stay here for revival, §4.8).
+    pub infos: Vec<EntityId>,
+    /// The controlled character (`C`).
+    pub controlled: Option<EntityId>,
+    /// Character switching is allowed (tutorials turn it off).
+    pub allow_switch: bool,
+    /// Order and category prefabs.
+    pub prefabs: Arc<OrderPrefabs>,
+    /// Crew-wide orders (§10).
+    pub active: Vec<ActiveOrder>,
+    /// Items marked for deconstruction (§9.1).
+    pub deconstruct: Vec<EntityId>,
+    /// Items and walls (wall, section) ordered to be ignored.
+    pub ignored: Vec<OrderTarget>,
+    events: Vec<CrewEvent>,
+    chat: Vec<ChatEvent>,
+}
+
+impl Default for CrewState {
+    fn default() -> Self {
+        Self {
+            members: Vec::new(),
+            infos: Vec::new(),
+            controlled: None,
+            allow_switch: true,
+            prefabs: Arc::new(OrderPrefabs::default()),
+            active: Vec::new(),
+            deconstruct: Vec::new(),
+            ignored: Vec::new(),
+            events: Vec::new(),
+            chat: Vec::new(),
+        }
+    }
+}
+
+/// Something in the crew changed that the crew list shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CrewEvent {
+    /// A character joined the crew (a new row, §2.3).
+    Added(EntityId),
+    /// A crew member died: its row plays the death animation (§4.8).
+    Died(EntityId),
+    /// A character left the crew; `row` = its row goes too.
+    Removed {
+        /// The character.
+        character: EntityId,
+        /// The row is removed.
+        row: bool,
+    },
+    /// A character's order list changed (§6.1); the incoming order (a
+    /// dismissal for dismissals).
+    OrdersChanged {
+        /// The character.
+        character: EntityId,
+        /// The order that changed the list.
+        incoming: Option<Order>,
+    },
+    /// The controlled character changed.
+    Controlled(Option<EntityId>),
+}
+
+/// A character's crew list index (`CrewListIndex`, saved as
+/// `crewlistindex`; −1 = unset, `i32::MAX` = bottom).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrewListIndex(pub i32);
+
+/// A character's current orders, highest manual priority first
+/// (`ai-human.md` §12.6).
+#[derive(Component, Debug, Clone, Default, PartialEq)]
+pub struct CurrentOrders(pub Vec<Order>);
+
+/// What the crew list needs of a character.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemberState {
+    /// Display name.
+    pub name: String,
+    /// Job identifier.
+    pub job: Option<String>,
+    /// Team.
+    pub team: Team,
+    /// Alive.
+    pub alive: bool,
+    /// Unconscious or paralysed.
+    pub incapacitated: bool,
+    /// Removed from the game.
+    pub removed: bool,
+    /// Hull the character is in.
+    pub hull: Option<EntityId>,
+    /// Submarine index of the character's body space.
+    pub sub: Option<usize>,
+    /// Crew list index.
+    pub list_index: i32,
+    /// Speech impediment 0–100.
+    pub speech_impediment: f32,
+}
+
+/// Chat-linked wifi components of item prefabs, for items without built
+/// signal components (items spawned at runtime, e.g. job headsets).
+#[derive(Resource, Debug, Default)]
+pub struct RadioLibrary(pub std::collections::HashMap<usize, crate::sim::signals::wifi::Wifi>);
+
+pub(crate) fn insert_resources(world: &mut World, prefabs: &abyssal_content::prefabs::MapPrefabs) {
+    world.insert_resource(CrewState::default());
+    let mut lib = RadioLibrary::default();
+    for (i, p) in prefabs.items.iter().enumerate() {
+        for c in &p.components {
+            if !c.name.eq_ignore_ascii_case("wificomponent") {
+                continue;
+            }
+            let mut w = crate::sim::signals::wifi::Wifi::default();
+            for (name, value) in &c.element.attributes {
+                w.apply(&name.to_lowercase(), value);
+            }
+            if w.link_to_chat {
+                lib.0.insert(i, w);
+                break;
+            }
+        }
+    }
+    world.insert_resource(lib);
+}
+
+pub(crate) fn add_systems(schedule: &mut Schedule) {
+    schedule.add_systems(crew_session.in_set(TickSet::Session));
+    schedule.add_systems(speech_queue.in_set(TickSet::Characters));
+}
+
+fn entity_of(world: &World, id: EntityId) -> Option<Entity> {
+    world.get_resource::<EntityIndex>()?.get(id)
+}
+
+/// Crew manager update (§4.8, §10 "Update"): dead and removed members
+/// leave the crew list, revived ones rejoin, active orders fade.
+fn crew_session(world: &mut World) {
+    let dt = STEP as f32;
+    let Some(state) = world.get_resource::<CrewState>() else {
+        return;
+    };
+    let members = state.members.clone();
+    let infos = state.infos.clone();
+    let mut died = Vec::new();
+    for id in &members {
+        let gone = entity_of(world, *id)
+            .and_then(|e| world.get::<Character>(e))
+            .is_none_or(|c| !c.alive || c.removed);
+        if gone {
+            died.push(*id);
+        }
+    }
+    let mut revived = Vec::new();
+    for id in &infos {
+        if members.contains(id) {
+            continue;
+        }
+        if entity_of(world, *id)
+            .and_then(|e| world.get::<Character>(e))
+            .is_some_and(|c| c.alive && !c.removed)
+        {
+            revived.push(*id);
+        }
+    }
+    for id in &died {
+        if let Some(e) = entity_of(world, *id) {
+            world.entity_mut(e).insert(CrewListIndex(i32::MAX));
+        }
+    }
+    let exists = |world: &World, id: EntityId| entity_of(world, id).is_some();
+    let alive_entities: Vec<EntityId> = world
+        .resource::<CrewState>()
+        .active
+        .iter()
+        .filter_map(|a| a.order.target_entity())
+        .filter(|id| exists(world, *id))
+        .collect();
+    let mut state = world.resource_mut::<CrewState>();
+    for id in died {
+        state.members.retain(|m| *m != id);
+        state.events.push(CrewEvent::Died(id));
+    }
+    for id in revived {
+        state.members.push(id);
+        state.events.push(CrewEvent::Removed {
+            character: id,
+            row: true,
+        });
+        state.events.push(CrewEvent::Added(id));
+    }
+    orders::update_active(&mut state.active, dt, &|id| alive_entities.contains(&id));
+}
+
+/// Speech queue processing (`chat.md` §4.2), in the character update.
+fn speech_queue(world: &mut World) {
+    let dt = STEP as f32;
+    let now = world.resource::<TickCount>().0 as f64 * STEP;
+    let speakers: Vec<(Entity, EntityId)> = world
+        .resource::<crate::sim::EntityOrder>()
+        .characters
+        .iter()
+        .filter_map(|&e| world.get::<Character>(e).map(|c| (e, c.id)))
+        .collect();
+    for (e, id) in speakers {
+        let Some(ch) = world.get::<Character>(e) else {
+            continue;
+        };
+        let can_speak = ch.alive && !ch.incapacitated;
+        let Some(mut speech) = world.get_mut::<chat::Speech>(e) else {
+            continue;
+        };
+        speech.text_chat_volume = (speech.text_chat_volume - 0.2 * dt).max(0.0);
+        if !can_speak || speech.queue.is_empty() {
+            continue;
+        }
+        let due = speech.due(dt);
+        for line in due {
+            send_line(world, id, &line, now);
+            if let Some(mut speech) = world.get_mut::<chat::Speech>(e) {
+                speech.record(line.identifier.as_deref(), now);
+            }
+        }
+    }
+}
+
+/// Sends a due line (§4.2 "Send (single player)").
+fn send_line(world: &mut World, speaker: EntityId, line: &chat::QueuedLine, _now: f64) {
+    let radio = radios_of(world, speaker).into_iter().next();
+    let kind = line.kind.unwrap_or(if radio.is_some() {
+        ChatKind::Radio
+    } else {
+        ChatKind::Default
+    });
+    let listener = world.resource::<CrewState>().controlled;
+    let text = heard_by(world, &line.text, kind, speaker, listener);
+    let name = name_of(world, speaker);
+    let mut state = world.resource_mut::<CrewState>();
+    if !text.is_empty() {
+        state.chat.push(ChatEvent::Message(ChatMessage {
+            sender_name: name,
+            text: text.clone(),
+            kind,
+            sender: Some(ChatSender::Character(speaker)),
+            custom_color: None,
+        }));
+    }
+    if let Some(r) = radio {
+        state.chat.push(ChatEvent::Transmit {
+            radio: r.item,
+            text,
+        });
+    }
+    state.chat.push(ChatEvent::Bubble {
+        entity: speaker,
+        item: false,
+        text: line.text.clone(),
+        color: kind.color(),
+    });
+}
+
+fn name_of(world: &World, id: EntityId) -> String {
+    entity_of(world, id)
+        .and_then(|e| world.get::<Info>(e))
+        .map(|i| i.0.display_name().to_owned())
+        .unwrap_or_default()
+}
+
+/// A character's world position and hull.
+fn ear_of(world: &World, e: Entity) -> Option<chat::Ear> {
+    let rd = world.get::<Ragdoll>(e)?;
+    let physics = world.get_resource::<Physics>()?;
+    let pose = rd.collider_pose(physics.0.solver())?;
+    let spaces = crate::sim::interaction::reach::Spaces::capture(world);
+    Some(chat::Ear {
+        pos: spaces.to_world(pose.position, rd.sub),
+        hull: rd.hull,
+    })
+}
+
+fn impediment_of(world: &World, id: EntityId) -> f32 {
+    world
+        .get_resource::<crate::sim::characters::health::Healths>()
+        .and_then(|h| h.0.get(&id))
+        .map_or(0.0, |h| h.speech_impediment)
+}
+
+/// The equipped chat-linked radios of a character, inventory order;
+/// the one with the largest range first (`chat.md` §1). Required contained
+/// items (the headset's battery) are not checked yet.
+fn radios_of(world: &World, character: EntityId) -> Vec<chat::Radio> {
+    let Some(inv) = world.get_resource::<crate::sim::inventory::Inventories>() else {
+        return Vec::new();
+    };
+    let Some(id) = inv.character_inventory(character) else {
+        return Vec::new();
+    };
+    let Some(i) = inv.get(id) else {
+        return Vec::new();
+    };
+    let mut out: Vec<chat::Radio> = Vec::new();
+    for (k, slot) in i.slots.iter().enumerate() {
+        let Some(&item) = slot.first() else { continue };
+        if i.slot_type(k)
+            .is_none_or(|t| t == abyssal_content::prefabs::inventory::slot::ANY)
+            || out.iter().any(|r| r.item == item)
+        {
+            continue;
+        }
+        let Some(e) = entity_of(world, item) else {
+            continue;
+        };
+        let mut wifis: Vec<crate::sim::signals::wifi::Wifi> = world
+            .get::<crate::sim::signals::logic::LogicParts>(e)
+            .map(|parts| {
+                parts
+                    .0
+                    .iter()
+                    .filter_map(|p| match &p.kind {
+                        crate::sim::signals::logic::Logic::Wifi(w) if w.link_to_chat => {
+                            Some(w.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if wifis.is_empty()
+            && let Some(r) = world.get::<crate::sim::ItemRef>(e)
+            && let Some(w) = world
+                .get_resource::<RadioLibrary>()
+                .and_then(|l| l.0.get(&r.prefab))
+        {
+            wifis.push(w.clone());
+        }
+        for w in wifis {
+            out.push(chat::Radio {
+                item,
+                pos: crate::sim::weapons::item_world_position(world, e),
+                range: w.range,
+                channel: w.channel,
+                team: w.team.clone(),
+                allow_cross_team: w.allow_cross_team,
+                jammed: w.jam_timer > 0.0,
+            });
+        }
+    }
+    // The transmitting radio: the largest range, first on ties.
+    if let Some(best) =
+        (0..out.len()).reduce(|a, b| if out[b].range > out[a].range { b } else { a })
+    {
+        let r = out.remove(best);
+        out.insert(0, r);
+    }
+    out
+}
+
+fn speaker_of(world: &World, id: EntityId) -> Option<chat::Speaker> {
+    let e = entity_of(world, id)?;
+    let ch = world.get::<Character>(e)?;
+    let has_inventory = world
+        .get_resource::<crate::sim::inventory::Inventories>()
+        .is_some_and(|i| i.character_inventory(id).is_some());
+    Some(chat::Speaker {
+        ear: ear_of(world, e)?,
+        alive: ch.alive,
+        has_inventory,
+        impediment: impediment_of(world, id),
+        radios: radios_of(world, id),
+    })
+}
+
+fn blocked_between(world: &World, a: &chat::Ear, b: &chat::Ear) -> bool {
+    let spaces = crate::sim::interaction::reach::Spaces::capture(world);
+    let from = spaces.to_solver(a.pos, None);
+    let to = spaces.to_solver(b.pos, None);
+    crate::sim::interaction::reach::ray(world, from, to).is_some()
+}
+
+/// The read-only parts of a hearing check: both sides, the hulls near the
+/// speaker and whether the visibility ray between them is blocked.
+fn hearing_context(
+    world: &World,
+    speaker: EntityId,
+    listener: Option<EntityId>,
+) -> (
+    Option<chat::Speaker>,
+    Option<chat::Speaker>,
+    Vec<Entity>,
+    bool,
+) {
+    let s = speaker_of(world, speaker);
+    let l = listener.and_then(|l| speaker_of(world, l));
+    let near = s
+        .as_ref()
+        .and_then(|s| s.ear.hull)
+        .map(|h| chat::connected_hulls(world, h))
+        .unwrap_or_default();
+    let blocked = match (&s, &l) {
+        (Some(s), Some(l)) => blocked_between(world, &s.ear, &l.ear),
+        _ => false,
+    };
+    (s, l, near, blocked)
+}
+
+/// The text `listener` hears of `speaker`'s line (`chat.md` §3.3); the
+/// garbling draws from the unsynced stream.
+fn heard_by(
+    world: &mut World,
+    text: &str,
+    kind: ChatKind,
+    speaker: EntityId,
+    listener: Option<EntityId>,
+) -> String {
+    let (s, l, near, blocked) = hearing_context(world, speaker, listener);
+    let mut rng = world.resource_mut::<Unsynced>();
+    chat::heard_text(
+        text,
+        kind,
+        s.as_ref(),
+        l.as_ref(),
+        &|_| near.clone(),
+        &|| blocked,
+        &mut || abyssal_core::random::value(&mut rng.0),
+    )
+}
+
+impl Simulation {
+    /// Sets the order prefabs (`Orders` content).
+    pub fn set_order_prefabs(&mut self, prefabs: Arc<OrderPrefabs>) {
+        self.world_mut().resource_mut::<CrewState>().prefabs = prefabs;
+    }
+
+    /// The order prefabs.
+    pub fn order_prefabs(&self) -> Arc<OrderPrefabs> {
+        self.world().resource::<CrewState>().prefabs.clone()
+    }
+
+    /// Adds a character to the crew (`crew-and-orders.md` §2.3). Refused
+    /// for a missing, removed or dead character.
+    pub fn add_to_crew(&mut self, id: EntityId) -> bool {
+        let Some(e) = entity_of(self.world(), id) else {
+            tracing::error!("cannot add character {} to the crew: not found", id.0);
+            return false;
+        };
+        let ok = self
+            .world()
+            .get::<Character>(e)
+            .is_some_and(|c| c.alive && !c.removed);
+        if !ok {
+            tracing::error!("cannot add a dead or removed character to the crew");
+            return false;
+        }
+        if self.world().get::<Info>(e).is_none() {
+            tracing::error!("character {} joins the crew without an info", id.0);
+        }
+        {
+            let mut ent = self.world_mut().entity_mut(e);
+            if !ent.contains::<CrewListIndex>() {
+                ent.insert(CrewListIndex(-1));
+            }
+            if !ent.contains::<CurrentOrders>() {
+                ent.insert(CurrentOrders::default());
+            }
+            if !ent.contains::<chat::Speech>() {
+                ent.insert(chat::Speech::default());
+            }
+        }
+        let mut state = self.world_mut().resource_mut::<CrewState>();
+        if !state.members.contains(&id) {
+            state.members.push(id);
+        }
+        if !state.infos.contains(&id) {
+            state.infos.push(id);
+        }
+        state.events.push(CrewEvent::Added(id));
+        // AI hook: a human AI's idle objective takes the job's idle
+        // behaviour (`ai-human.md` §13.1).
+        true
+    }
+
+    /// Removes a character from the crew (§4.8 `RemoveCharacter`).
+    pub fn remove_from_crew(&mut self, id: EntityId, remove_info: bool, reset_index: bool) {
+        if reset_index && let Some(e) = entity_of(self.world(), id) {
+            self.world_mut()
+                .entity_mut(e)
+                .insert(CrewListIndex(i32::MAX));
+        }
+        let mut state = self.world_mut().resource_mut::<CrewState>();
+        state.members.retain(|m| *m != id);
+        if remove_info {
+            state.infos.retain(|m| *m != id);
+        }
+        state.events.push(CrewEvent::Removed {
+            character: id,
+            row: remove_info,
+        });
+    }
+
+    /// The live crew characters in order of adding.
+    pub fn crew_members(&self) -> Vec<EntityId> {
+        self.world().resource::<CrewState>().members.clone()
+    }
+
+    /// The test-mode crew at round start (`crew-and-orders.md` §2.2, crew
+    /// init): spawned by [`Simulation::spawn_test_crew`], each added to the
+    /// crew, the first one controlled.
+    pub fn init_test_crew(
+        &mut self,
+        characters: &CharacterPrefabs,
+        main_sub: usize,
+    ) -> Vec<EntityId> {
+        let crew = self.spawn_test_crew(characters, main_sub);
+        for &id in &crew {
+            self.add_to_crew(id);
+        }
+        if let Some(&first) = crew.first() {
+            self.set_controlled(Some(first));
+        }
+        crew
+    }
+
+    /// The console's `spawn human` (§2.2): a human of C's team (team 1
+    /// without C) that joins the crew; control does not change.
+    pub fn spawn_crew_human(
+        &mut self,
+        characters: &CharacterPrefabs,
+        position: [f32; 2],
+    ) -> Result<EntityId, crate::sim::characters::SpawnError> {
+        let id = self.spawn_human(characters, position)?;
+        let team = self
+            .controlled()
+            .and_then(|c| entity_of(self.world(), c))
+            .map(|e| team_of(self.world(), e))
+            .filter(|t| *t != Team::None)
+            .unwrap_or(Team::Team1);
+        if let Some(e) = entity_of(self.world(), id)
+            && let Some(mut info) = self.world_mut().get_mut::<Info>(e)
+        {
+            info.0.team = team;
+        }
+        self.add_to_crew(id);
+        Ok(id)
+    }
+
+    /// The controlled character (`C`).
+    pub fn controlled(&self) -> Option<EntityId> {
+        self.world().resource::<CrewState>().controlled
+    }
+
+    /// Changes `C` (§5.4). The old character keeps its state; AI hook: the
+    /// original resets its AI controller here (§5.3 step 1).
+    pub fn set_controlled(&mut self, id: Option<EntityId>) {
+        let mut state = self.world_mut().resource_mut::<CrewState>();
+        if state.controlled != id {
+            state.controlled = id;
+            state.events.push(CrewEvent::Controlled(id));
+        }
+    }
+
+    /// Is character switching allowed?
+    pub fn crew_switch_allowed(&self) -> bool {
+        self.world().resource::<CrewState>().allow_switch
+    }
+
+    /// Turns character switching on or off.
+    pub fn set_crew_switch_allowed(&mut self, allowed: bool) {
+        self.world_mut().resource_mut::<CrewState>().allow_switch = allowed;
+    }
+
+    /// What the crew list shows of a character.
+    pub fn member_state(&self, id: EntityId) -> Option<MemberState> {
+        let world = self.world();
+        let e = entity_of(world, id)?;
+        let ch = world.get::<Character>(e)?;
+        let rd = world.get::<Ragdoll>(e);
+        let info = world.get::<Info>(e).map(|i| &i.0);
+        Some(MemberState {
+            name: info
+                .map(|i| i.display_name().to_owned())
+                .unwrap_or_default(),
+            job: info.and_then(|i| i.job.as_ref().map(|j| j.identifier().to_owned())),
+            team: team_of(world, e),
+            alive: ch.alive,
+            incapacitated: ch.incapacitated,
+            removed: ch.removed,
+            hull: rd
+                .and_then(|r| r.hull)
+                .and_then(|h| world.get::<GameId>(h))
+                .map(|g| g.0),
+            sub: rd.and_then(|r| r.sub),
+            list_index: world.get::<CrewListIndex>(e).map_or(-1, |i| i.0),
+            speech_impediment: impediment_of(world, id),
+        })
+    }
+
+    /// Sets a character's crew list index (§4.7 renumbering).
+    pub fn set_crew_list_index(&mut self, id: EntityId, index: i32) {
+        if let Some(e) = entity_of(self.world(), id) {
+            self.world_mut().entity_mut(e).insert(CrewListIndex(index));
+        }
+    }
+
+    /// A character's current orders, highest priority first.
+    pub fn character_orders(&self, id: EntityId) -> Vec<Order> {
+        entity_of(self.world(), id)
+            .and_then(|e| self.world().get::<CurrentOrders>(e))
+            .map(|o| o.0.clone())
+            .unwrap_or_default()
+    }
+
+    /// The crew-wide active orders.
+    pub fn active_orders(&self) -> Vec<ActiveOrder> {
+        self.world().resource::<CrewState>().active.clone()
+    }
+
+    /// Can `listener` hear `speaker` (`chat.md` §3.4)?
+    pub fn can_hear(&mut self, listener: EntityId, speaker: EntityId) -> bool {
+        let (s, l, near, blocked) = hearing_context(self.world(), speaker, Some(listener));
+        let Some(l) = l else {
+            return false;
+        };
+        let mut rng = self.world_mut().resource_mut::<Unsynced>();
+        chat::can_hear(
+            &l,
+            s.as_ref(),
+            listener == speaker,
+            &|_| near.clone(),
+            &|| blocked,
+            &mut || abyssal_core::random::value(&mut rng.0),
+        )
+    }
+
+    /// Can the character use a radio (an equipped chat-linked radio that
+    /// can transmit)?
+    pub fn can_use_radio(&self, character: EntityId) -> bool {
+        radios_of(self.world(), character)
+            .first()
+            .is_some_and(|r| !r.jammed)
+    }
+
+    /// Queues a line for a character to speak (`chat.md` §4.2). Ignored
+    /// for empty text and a speaker with speech impediment ≥ 100.
+    pub fn speak(
+        &mut self,
+        speaker: EntityId,
+        text: &str,
+        kind: Option<ChatKind>,
+        delay: f32,
+        identifier: Option<&str>,
+        min_interval: f32,
+    ) -> bool {
+        if text.is_empty() || impediment_of(self.world(), speaker) >= 100.0 {
+            return false;
+        }
+        let now = self.world().resource::<TickCount>().0 as f64 * STEP;
+        let Some(e) = entity_of(self.world(), speaker) else {
+            return false;
+        };
+        if self.world().get::<chat::Speech>(e).is_none() {
+            self.world_mut()
+                .entity_mut(e)
+                .insert(chat::Speech::default());
+        }
+        let Some(mut speech) = self.world_mut().get_mut::<chat::Speech>(e) else {
+            return false;
+        };
+        speech.push(
+            chat::QueuedLine {
+                text: text.to_owned(),
+                kind,
+                delay,
+                identifier: identifier.map(str::to_owned),
+            },
+            f64::from(min_interval),
+            now,
+        )
+    }
+
+    /// The player sends a typed line (`chat.md` §4.1 step 3): `message`
+    /// without prefix, `typed` the full text (bubble), `radio` = the line
+    /// wants the radio. Not garbled, not queued; also while C is
+    /// unconscious, dead or mute.
+    pub fn send_player_chat(&mut self, message: &str, typed: &str, radio: bool) {
+        let Some(c) = self.controlled() else {
+            return;
+        };
+        let radio_item = radios_of(self.world(), c)
+            .into_iter()
+            .next()
+            .filter(|r| !r.jammed);
+        let kind = if radio && radio_item.is_some() {
+            ChatKind::Radio
+        } else {
+            ChatKind::Default
+        };
+        let name = name_of(self.world(), c);
+        if let Some(e) = entity_of(self.world(), c)
+            && let Some(mut speech) = self.world_mut().get_mut::<chat::Speech>(e)
+        {
+            speech.text_chat_volume = 1.0;
+        }
+        let mut state = self.world_mut().resource_mut::<CrewState>();
+        if !message.is_empty() {
+            state.chat.push(ChatEvent::Message(ChatMessage {
+                sender_name: name,
+                text: message.to_owned(),
+                kind,
+                sender: Some(ChatSender::Character(c)),
+                custom_color: None,
+            }));
+        }
+        state.chat.push(ChatEvent::Bubble {
+            entity: c,
+            item: false,
+            text: typed.to_owned(),
+            color: kind.color(),
+        });
+        if kind == ChatKind::Radio
+            && let Some(r) = radio_item
+        {
+            state.chat.push(ChatEvent::Transmit {
+                radio: r.item,
+                text: message.to_owned(),
+            });
+        }
+    }
+
+    /// Chat events since the last call.
+    pub fn take_chat_events(&mut self) -> Vec<ChatEvent> {
+        std::mem::take(&mut self.world_mut().resource_mut::<CrewState>().chat)
+    }
+
+    /// Crew events since the last call.
+    pub fn take_crew_events(&mut self) -> Vec<CrewEvent> {
+        std::mem::take(&mut self.world_mut().resource_mut::<CrewState>().events)
+    }
+
+    /// The manual priority a new order would get from the UI (§9.2).
+    pub fn new_order_priority(&self, recipient: Option<EntityId>, order: &Order) -> i32 {
+        match recipient {
+            Some(r) => orders::new_manual_priority(&self.character_orders(r), &order.prefab),
+            None => orders::HIGHEST_MANUAL_PRIORITY,
+        }
+    }
+
+    /// Quick assignment (§9.3, `ai-human.md` §12.6): the crew member the
+    /// order goes to when the player does not pick one; the giver when
+    /// nobody can hear it.
+    pub fn quick_assign(&mut self, order: &Order, giver: EntityId) -> EntityId {
+        let members = self.crew_members();
+        let giver_sub = self.member_state(giver).and_then(|m| m.sub);
+        let target = order.target_entity();
+        let operate = order.prefab.category == Some(OrderCategory::Operate);
+        // An operator already using the target item who can hear wins.
+        if operate && let Some(t) = target {
+            for &m in &members {
+                if m != giver
+                    && self.interaction(m).and_then(|v| v.selected) == Some(t)
+                    && self.can_hear(m, giver)
+                {
+                    return m;
+                }
+            }
+        }
+        let mut candidates = Vec::new();
+        for &m in &members {
+            if m == giver && order.identifier() == "follow" {
+                continue;
+            }
+            if m == giver {
+                continue;
+            }
+            let Some(state) = self.member_state(m) else {
+                continue;
+            };
+            let giver_team = self.member_state(giver).map(|g| g.team);
+            if giver_team.is_some_and(|t| t != state.team) {
+                continue;
+            }
+            let list = self.character_orders(m);
+            let job = state.job.clone().unwrap_or_default();
+            let has = |jobs: &[String]| jobs.iter().any(|j| j.eq_ignore_ascii_case(&job));
+            let skill = order
+                .prefab
+                .appropriate_skill
+                .as_deref()
+                .map_or(0.0, |s| self.skill_level(m, s));
+            let can_hear = self.can_hear(m, giver);
+            candidates.push(orders::Candidate {
+                id: m,
+                on_giver_sub: giver_sub.is_some() && state.sub == giver_sub,
+                operating_target: operate
+                    && target.is_some()
+                    && list.iter().any(|o| {
+                        o.identifier() == order.identifier() && o.target_entity() == target
+                    }),
+                appropriate_job: has(&order.prefab.appropriate_jobs),
+                has_order: list.iter().any(|o| o.identifier() == order.identifier()),
+                preferred_job: has(&order.prefab.preferred_jobs),
+                bot: Some(m) != self.controlled(),
+                objective_priority: 0.0,
+                skill,
+                can_hear,
+            });
+        }
+        orders::quick_assign(&candidates).unwrap_or(giver)
+    }
+
+    /// Issues an order (`crew-and-orders.md` §9.1). Crew-wide orders take
+    /// no recipient; targeted orders without one do nothing. `text` is the
+    /// chat line the giver speaks (composed by the client from the game
+    /// texts; empty = nothing is spoken). Returns whether the order took
+    /// effect.
+    pub fn issue_order(
+        &mut self,
+        recipient: Option<EntityId>,
+        order: Order,
+        text: &str,
+        is_new: bool,
+    ) -> bool {
+        let giver = order.giver;
+        if order.prefab.target_all_characters {
+            let applied = self.apply_crew_wide(order);
+            if let Some(g) = giver
+                && applied
+            {
+                self.speak(g, text, Some(ChatKind::Order), 0.0, None, 0.0);
+            }
+            return applied;
+        }
+        let Some(r) = recipient else {
+            return false;
+        };
+        let applied = self.set_character_order(r, order, false);
+        if let Some(g) = giver
+            && !text.is_empty()
+        {
+            self.speak(g, text, None, 0.0, None, 0.0);
+        }
+        let _ = is_new;
+        applied
+    }
+
+    /// Crew-wide orders (§9.1): reports become active orders on a hull;
+    /// ignore and deconstruct marks update the flags.
+    fn apply_crew_wide(&mut self, order: Order) -> bool {
+        let id = order.identifier().to_owned();
+        let linked = |_a: EntityId, _b: EntityId| false;
+        if order.prefab.is_report() {
+            let hull = match &order.target {
+                OrderTarget::Entity(h) => Some(*h),
+                _ => order
+                    .giver
+                    .and_then(|g| self.member_state(g))
+                    .and_then(|m| m.hull),
+            };
+            let Some(hull) = hull else {
+                return false;
+            };
+            let fade = order.prefab.fade_out_time;
+            let mut o = order;
+            o.target = OrderTarget::Entity(hull);
+            let mut state = self.world_mut().resource_mut::<CrewState>();
+            let ok = orders::add_active(&mut state.active, o, Some(fade), &linked);
+            // AI hook: the report goes to the AI's problem reporting
+            // (`ai-human.md` §5.4) so bots react.
+            return ok;
+        }
+        let Some(target) = order.target_entity() else {
+            return false;
+        };
+        let mut state = self.world_mut().resource_mut::<CrewState>();
+        match id.as_str() {
+            "deconstructthis" => {
+                if !state.deconstruct.contains(&target) {
+                    state.deconstruct.push(target);
+                }
+                true
+            }
+            "dontdeconstructthis" => {
+                state.deconstruct.retain(|d| *d != target);
+                true
+            }
+            "ignorethis" | "unignorethis" => {
+                let t = order.target.clone();
+                if id == "ignorethis" {
+                    if !state.ignored.contains(&t) {
+                        state.ignored.push(t);
+                    }
+                } else {
+                    state.ignored.retain(|i| *i != t);
+                }
+                orders::add_active(&mut state.active, order, None, &linked)
+            }
+            _ => orders::add_active(&mut state.active, order, None, &linked),
+        }
+    }
+
+    /// The recipient's set order (`ai-human.md` §12.6 steps 1–6).
+    /// `forced` skips the hearing check.
+    pub fn set_character_order(&mut self, recipient: EntityId, order: Order, forced: bool) -> bool {
+        // Step 1: the recipient must hear the giver.
+        if !forced
+            && let Some(g) = order.giver
+            && !self.can_hear(recipient, g)
+        {
+            tracing::debug!(
+                "order {} ignored: cannot hear the giver",
+                order.identifier()
+            );
+            return false;
+        }
+        // Step 2: option validity (no level connects two locations here).
+        if !orders::option_valid(&order.prefab, &order.option, false) {
+            tracing::debug!("order {} ignored: invalid option", order.identifier());
+            return false;
+        }
+        let Some(e) = entity_of(self.world(), recipient) else {
+            return false;
+        };
+        // Step 3: auto-dismiss.
+        if order.prefab.category == Some(OrderCategory::Operate)
+            && let Some(target) = order.target_entity()
+        {
+            let team = team_of(self.world(), e);
+            for m in self.crew_members() {
+                if m == recipient {
+                    continue;
+                }
+                let Some(me) = entity_of(self.world(), m) else {
+                    continue;
+                };
+                if team_of(self.world(), me) != team {
+                    continue;
+                }
+                let list = self.character_orders(m);
+                if let Some(o) = list.iter().find(|o| {
+                    o.prefab.auto_dismiss
+                        && o.identifier() == order.identifier()
+                        && o.target_entity() == Some(target)
+                }) && let Some(dismissal) = self.dismissal_of(o)
+                {
+                    self.apply_order(m, &dismissal);
+                }
+            }
+        }
+        if orders::is_movement(&order.prefab) {
+            let list = self.character_orders(recipient);
+            if let Some(o) = list
+                .iter()
+                .find(|o| orders::is_movement(&o.prefab) && o.identifier() != order.identifier())
+                && o.prefab.auto_dismiss
+                && let Some(dismissal) = self.dismissal_of(o)
+            {
+                self.apply_order(recipient, &dismissal);
+            }
+        }
+        // Steps 4–5.
+        self.apply_order(recipient, &order);
+        // Step 6: talents "on give order" and the giver's last ordered
+        // characters are hooks (`character-info.md`).
+        // AI hook (step 7): the bot's objective manager sets the order
+        // (`ai-human.md` §11.9); its reply line comes from there.
+        true
+    }
+
+    fn dismissal_of(&self, order: &Order) -> Option<Order> {
+        let prefab = self.order_prefabs().dismissal()?.clone();
+        Some(Order {
+            prefab,
+            option: order.dismissal_option(),
+            manual_priority: order.manual_priority,
+            giver: order.giver,
+            target: OrderTarget::None,
+        })
+    }
+
+    fn apply_order(&mut self, character: EntityId, order: &Order) {
+        let Some(e) = entity_of(self.world(), character) else {
+            return;
+        };
+        let mut list = self
+            .world()
+            .get::<CurrentOrders>(e)
+            .map(|o| o.0.clone())
+            .unwrap_or_default();
+        orders::apply_to_list(&mut list, order);
+        self.world_mut().entity_mut(e).insert(CurrentOrders(list));
+        self.world_mut()
+            .resource_mut::<CrewState>()
+            .events
+            .push(CrewEvent::OrdersChanged {
+                character,
+                incoming: Some(order.clone()),
+            });
+    }
+}

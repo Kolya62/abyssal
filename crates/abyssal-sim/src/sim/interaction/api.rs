@@ -15,6 +15,7 @@ use super::{InteractionEvent, InteractionEvents, InteractionInput, Interactor, l
 use crate::EntityId;
 use crate::sim::characters::{Character, LadderGrip};
 use crate::sim::{EntityIndex, GameId, Simulation};
+use abyssal_content::prefabs::interaction::ComponentRole;
 
 /// What the client needs to know about a character's interaction state.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -39,6 +40,17 @@ pub struct InteractionView {
     pub view_target: Option<EntityId>,
     /// Camera hook: target position (world px) and offset amount (px).
     pub camera: Option<([f32; 2], f32)>,
+}
+
+/// One focus text of an item component (`character-hud.md` §10.1.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    /// Component index.
+    pub component: usize,
+    /// The `msg` attribute (a text key, or the text itself).
+    pub msg: String,
+    /// The interaction is possible (else a requirement is missing).
+    pub visible: bool,
 }
 
 impl Simulation {
@@ -149,6 +161,111 @@ impl Simulation {
         let g = reach::item_geo(self.world(), i, &spaces)?;
         let r = |w: &WRect| [w.left, w.top, w.width, w.height];
         Some((r(&g.rect), g.triggers.iter().map(r).collect()))
+    }
+
+    /// The interactables in range of a character (§4.2) with their rects
+    /// (world px: left, top, width, height), in item list order: the
+    /// candidates of the interaction labels (`character-hud.md` §10.3).
+    pub fn interactables_in_range(&self, character: EntityId) -> Vec<(EntityId, [f32; 4])> {
+        let Some(c) = self.char_entity(character) else {
+            return Vec::new();
+        };
+        let spaces = Spaces::capture(self.world());
+        let Some(who) = reach::who(self.world(), c, &spaces) else {
+            return Vec::new();
+        };
+        super::focus::interactables_in_range(self.world(), &who, &spaces)
+            .into_iter()
+            .filter_map(|cand| {
+                let id = self.game_id(cand.entity)?;
+                let r = &cand.geo.rect;
+                Some((id, [r.left, r.top, r.width, r.height]))
+            })
+            .collect()
+    }
+
+    /// The focus texts of an item's components for a character
+    /// (`character-hud.md` §10.1.1): each component that can be picked or
+    /// selected and has a `msg`, with whether the interaction is visible
+    /// (required items present; a `Repairable` also needs the item below
+    /// its repair threshold) or only shown greyed (a requirement is
+    /// missing). Interactions through held items and the detach/rewire
+    /// conditions are hooks (always shown).
+    pub fn interaction_prompts(&self, character: EntityId, item: EntityId) -> Vec<Prompt> {
+        let (Some(c), Some(i)) = (self.char_entity(character), self.item_entity(item)) else {
+            return Vec::new();
+        };
+        let world = self.world();
+        let Some(ii) = world.get::<ItemInteract>(i) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (k, comp) in ii.components.iter().enumerate() {
+            if !(comp.can_be_picked || comp.can_be_selected) {
+                continue;
+            }
+            let mut visible = reach::has_required_items(world, c, i, k).0;
+            if visible && comp.role == ComponentRole::Repairable {
+                let percent = crate::sim::repair::percent_of_default_max(world, i);
+                let below = world
+                    .get::<crate::sim::repair::ItemRepair>(i)
+                    .and_then(|r| r.units.first())
+                    .zip(percent)
+                    .is_some_and(|(u, p)| u.def.below_threshold(p));
+                visible = below;
+            }
+            out.push(Prompt {
+                component: k,
+                msg: comp.msg.clone(),
+                visible,
+            });
+        }
+        out
+    }
+
+    /// Sets (or clears) the character a character drags or treats
+    /// (`interaction.md` §12; the health window closing deselects,
+    /// `character-hud.md` §7.1).
+    pub fn set_selected_character(&mut self, character: EntityId, other: Option<EntityId>) -> bool {
+        let Some(c) = self.char_entity(character) else {
+            return false;
+        };
+        let o = match other {
+            Some(id) => match self.char_entity(id) {
+                Some(o) => Some(o),
+                None => return false,
+            },
+            None => None,
+        };
+        let Some(mut st) = self.world_mut().get_mut::<Interactor>(c) else {
+            return false;
+        };
+        st.selected_character = o;
+        true
+    }
+
+    /// Can `character` drag `other` (§12, `GrabHint`)?
+    pub fn can_drag_character(&self, character: EntityId, other: EntityId) -> bool {
+        let (Some(c), Some(o)) = (self.char_entity(character), self.char_entity(other)) else {
+            return false;
+        };
+        let spaces = Spaces::capture(self.world());
+        reach::who(self.world(), c, &spaces).is_some_and(|w| w.can_interact)
+            && act::can_drag(self.world(), o)
+    }
+
+    /// Can `character` treat `other` (§12 "Treat": within 160 px and able
+    /// to interact; `HealHint`, the Health key)?
+    pub fn can_heal_character(&self, character: EntityId, other: EntityId) -> bool {
+        let (Some(c), Some(o)) = (self.char_entity(character), self.char_entity(other)) else {
+            return false;
+        };
+        if c == o {
+            return false;
+        }
+        let spaces = Spaces::capture(self.world());
+        reach::who(self.world(), c, &spaces)
+            .is_some_and(|w| w.can_interact && act::within(self.world(), &w, o, &spaces, 160.0))
     }
 
     /// The interaction events not yet taken.

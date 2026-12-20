@@ -100,6 +100,12 @@ pub struct PowerItem {
     pub condition: f32,
     /// Maximum condition.
     pub max_condition: f32,
+    /// Default max condition `M ÷ m` (the prefab's health, `repair.md`
+    /// §2): repair-threshold tests use the percentage of it.
+    pub default_max_condition: f32,
+    /// The item's `Indestructible` and `Invulnerable` flags (`repair.md`
+    /// §1.2): the condition setter refuses any write, or any decrease.
+    pub guard: (bool, bool),
     /// Tagged `junctionbox` or `dock` (§3.1 rule 4).
     pub joins_any: bool,
     /// Has a `Repairable` component (overload damage, §7.3).
@@ -181,6 +187,18 @@ impl View<'_> {
     /// Cached condition of an item.
     pub fn condition(&self, item: usize) -> f32 {
         self.items.get(item).map_or(0.0, |i| i.condition)
+    }
+
+    /// Cached condition as a percentage of the default max condition
+    /// (`repair.md` §2; can exceed 100 with a max-condition multiplier).
+    pub fn default_condition_percent(&self, item: usize) -> f32 {
+        self.items.get(item).map_or(0.0, |i| {
+            if i.default_max_condition > 0.0 {
+                i.condition / i.default_max_condition * 100.0
+            } else {
+                0.0
+            }
+        })
     }
 
     /// Cached condition ÷ max condition of an item (0 when the max is not
@@ -314,6 +332,23 @@ impl PowerNet {
     /// The voltage a powered component sees (§4.2).
     pub fn voltage(&self, device: &Device) -> f32 {
         device.voltage(&self.view())
+    }
+
+    /// Number of wires on an item's connection (by name, case ignored).
+    pub fn connection_wire_count(&self, id: EntityId, name: &str) -> usize {
+        let Some(item) = self.item_index(id) else {
+            return 0;
+        };
+        self.conns
+            .iter()
+            .filter(|c| c.item == item && c.name.eq_ignore_ascii_case(name))
+            .map(|c| c.wires.len())
+            .sum()
+    }
+
+    /// Power and load of the grid a connection belongs to (interfaces).
+    pub fn connection_grid(&self, c: ConnId) -> Option<(f32, f32, f32)> {
+        self.view().grid(c).map(|g| (g.power, g.load, g.voltage))
     }
 
     /// "Has power" of a powered component (§5.2).
@@ -512,11 +547,15 @@ impl PowerNet {
     /// Re-reads item conditions; a value that crossed 0 since the last tick
     /// flags the item's power connections (`game-loop.md` §3.4) for writers
     /// that did not report the change.
-    fn sync_conditions(&mut self, mut read: impl FnMut(Entity) -> Option<(f32, f32)>) {
+    fn sync_conditions(
+        &mut self,
+        mut read: impl FnMut(Entity) -> Option<(f32, f32, (bool, bool))>,
+    ) {
         for i in 0..self.items.len() {
-            let Some((value, max)) = read(self.items[i].entity) else {
+            let Some((value, max, guard)) = read(self.items[i].entity) else {
                 continue;
             };
+            self.items[i].guard = guard;
             let was_alive = self.items[i].condition > 0.0;
             self.items[i].condition = value;
             self.items[i].max_condition = max;
@@ -547,7 +586,15 @@ pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems(solve_power.in_set(TickSet::Power));
 }
 
-pub(crate) fn solve_power(mut net: ResMut<PowerNet>, conditions: Query<&ItemCondition>) {
-    net.sync_conditions(|e| conditions.get(e).ok().map(|c| (c.value, c.max)));
+pub(crate) fn solve_power(
+    mut net: ResMut<PowerNet>,
+    conditions: Query<(&ItemCondition, Option<&super::repair::Durability>)>,
+) {
+    net.sync_conditions(|e| {
+        conditions.get(e).ok().map(|(c, d)| {
+            let guard = d.map_or((false, false), |d| (d.indestructible, d.invulnerable));
+            (c.value, c.max, guard)
+        })
+    });
     net.solve(STEP);
 }

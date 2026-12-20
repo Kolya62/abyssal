@@ -3,7 +3,10 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ChatBox.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/crew/chat.rs"
+source = "reference"
+notes = "Abyssal: partial (chat.md): layout, entries, pop-ups, input, history, sounds; radio channel panel not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ComponentStyle.cs"
@@ -25,7 +28,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUI.cs"
 status = "studying"
 rust = "crates/abyssal-font/src/scale.rs"
 source = "reference"
-notes = "UI scale factors done; the rest of GUI.cs not yet (spec: docs/specs/ui-style.md)"
+notes = "UI scale factors done; the rest of GUI.cs not yet (spec: docs/specs/ui-style.md) Abyssal: PreventElementOverlap, indicator lights and digital display helpers implemented for machine interfaces (machine-interfaces.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIButton.cs"
@@ -65,7 +68,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIDragHandle.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/machines/"
+source = "reference"
+notes = "Drag handle with icon, settings button (reset/lock), invalid-drop flash with PickItemFail; offsets kept per item for the session, not saved. (spec: docs/specs/machine-interfaces.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIDropDown.cs"
@@ -192,7 +198,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/HUDLayoutSettings.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/machines/"
+source = "reference"
+notes = "Close rule for item interfaces implemented (machine-interfaces.md); the rest of the HUD layout todo."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/IMEPreviewText.cs"
@@ -227,7 +236,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/SpeechBubble.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/crew/bubbles.rs"
+source = "reference"
+notes = "Abyssal: implemented (chat.md §10)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/Store.cs"

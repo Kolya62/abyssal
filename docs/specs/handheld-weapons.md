@@ -63,6 +63,9 @@ default true for them); melee weapons read the same attribute (default true).
 
 ## 2. Holdable parts used by weapons
 
+Summary; the full holdable rules are `holdable.md` (hold requests of each weapon type
+§5.6, placement §6).
+
 - **Hold and aim positions** (`holdpos`, `aimpos`, pixels from the shoulder → sim) and
   angles (`holdangle`, `aimangle`): every holdable update (equipped, in a hand) calls the
   character's hold-item function with the aim position (plus swing noise) when the aim
@@ -148,7 +151,11 @@ The item is marked shootable; the component is character-usable. Client: `crossh
      0, 1))² × 20 × the round's (now advanced) pool value;
    - remove the round from the weapon; last projectile := the round (or none).
 5. **[client]** launch hook (particles, sound). Return true (so the item's OnUse effects
-   also apply). If no round is found, the reload still starts.
+   also apply). If no round is found, the reload still starts. Vanilla guns put a small
+   **recoil explosion** in those OnUse effects (no afflictions; e.g. revolver range 150,
+   force 1.5; harpoon gun range 150, force 5): it pushes nearby limbs (the shooter's
+   included) and loose items by `attacks-and-explosions.md` §9.3–§9.4, but never the
+   round just launched (active projectiles get no explosion force).
 
 Bots and players go through the same use; the item's required contained items (vanilla
 guns require their magazine/rounds) gate the whole use before step 1.
@@ -171,10 +178,15 @@ same weapon-deviated direction; the torque then uses the entry after the last ra
 
 For each item container of the weapon, in component order, each contained item (slot
 order): the item itself if it is a suitable projectile; otherwise each item inside it
-(one level): when applying OnUse and that sub-item's condition > 0, apply the sub-item's
-container item's OnUse effects (magazines react: lose condition, spawn the next round),
-then return it if it is a suitable projectile. Suitable = has a projectile component and,
-if the weapon lists suitable projectiles, its identifier or a tag matches one of them.
+(one level): when applying OnUse and that sub-item's condition > 0, apply the
+**sub-item's own** OnUse effects, but only if the sub-item itself has an item container
+component (a container nested in a container reacts to the shot: lose condition, spawn
+the next round); then return the sub-item if it is a suitable projectile. The outer
+contained item (e.g. the magazine holding the rounds) gets no OnUse from this lookup;
+vanilla magazines react through the weapon's own OnUse effect (target Contained,
+`<Use/>`: e.g. the SMG magazine loses 4.8 condition and spawns the next round). Suitable =
+has a projectile component and, if the weapon lists suitable projectiles, its identifier
+or a tag matches one of them.
 
 ### 3.6 Crosshair (client hook)
 
@@ -192,9 +204,19 @@ when the weapon is in a hand and the camera is not focused elsewhere.
 - **Rifle** (reload 2, no-skill reload 5, requirement 40): skill 20 → failure 0.5 → 3.5 s;
   skill ≥ 40 → 2 s. Its `launchimpulse` −10 has no effect on hitscan bullets.
 - **Harpoon gun** + spear: impulse 20 + 5 = 25 m/s (below the 60.8 cap); reload 1.75 s =
-  105 ticks (float countdown like `turrets.md` §15.1).
-- **SMG**: damage multiplier 1.3 × (1 + quality + talent), penetration 0.15 added to the
-  round's 0; reload 0.19 s.
+  **106** ticks (f32 countdown by 0.016666668: after 105 steps about 1e-6 s remains,
+  like `turrets.md` §15.1; 0.5 s → 30 ticks, 1 s → 61 ticks). Damage multiplier (1 + 0 + 0) ×
+  1 = 1, penetration 0 + 0. A spear in an unarmoured human limb: lacerations 35 × 0.5 =
+  **17.5**, bleeding 35 × 0.75 = **26.25**, stun 0.5, target force 20 N·s, momentum
+  0.48 kg × 25 m/s = 12 N·s (`projectiles.md` §8.4 step 8), then it sticks (characters
+  and deflective targets allowed).
+- **SMG**: damage multiplier (1 + quality "firepower" + `RangedAttackMultiplier` stat) ×
+  1.3; quality 1 (firepower 0.1 per level), no talent → (1 + 0.1 + 0) × 1.3 = **1.43**
+  (f32) → smg round structure 4 × 1.43 = **5.72**, gunshot wound on an unarmoured human
+  limb 12.5 × (1.43 × 0.5) = **8.9375**; penetration 0.15 added to the round's 0
+  (armour example: `attacks-and-explosions.md` §5.2 step 3); reload 0.19 s. The
+  multiplier is copied into the round's attack (and its OnImpact explosions, which reset
+  it, `attacks-and-explosions.md` §9.2); it never scales impulses.
 - **Recoil**: revolver body 72 × 40 px × 0.5 → 0.36 × 0.2 m, density 25 → 1.8 kg →
   impulse 90 N·s → −50 m/s on the gun body for that tick (≤ 64 cap).
 
@@ -209,8 +231,14 @@ when the weapon is in a hand and the camera is not focused elsewhere.
 | `AllowHitMultiple` | false | Hit several targets per swing. |
 | `HitOnlyCharacters` | false | Ignore walls, items and doors. |
 | `Swing` | true | Use the swing pose and body impulses. |
-| `SwingPos` | "2.0, 0.0" | Item position during the swing. |
+| `SwingPos` | "2.0, 0.0" | Item position during the swing, in **sim units (metres)**, used as written: no px→sim conversion and no item scale (unlike `aimpos`/`holdpos`, which are px ÷ 100). Same frame as `aimpos` (x forward, y up from the hold base, §4.4). |
 | `SwingForce` | "3.0, −1.0" | Per-limb impulse factors (§4.3). |
+
+Vanilla 1.15.40.0 sets none of `swing`, `swingpos`, `swingforce` on any item, so every
+melee weapon swings at the default (2.0, 0.0) m = 200 px forward of the hold base: the
+hand IK targets lie beyond the arm's reach, so the arm is stretched along the swing angle
+(`holdable.md` §6.2, reach clamp) while the item sits at the solved hand. Reading the
+default as px (0.02 m) would pull the weapon into the shoulder during every swing.
 | `preferredcontaineditems`, `UsableWhenEmpty` | — | Bot hints. |
 
 Child `<Attack>`: the weapon's attack. Its damage range is set to the body's max extent
@@ -270,11 +298,15 @@ ends after 16 ticks (0.25 rad per tick).
    friendly targets; without multiple hits ignore if any character was already hit, with
    multiple hits ignore that character again; record the character.
 5. A character's collider: ignored unless it is in simple physics and not the user
-   (only limbs take hits).
+   (only limbs take hits); a simple-physics collider is then handled like any other body
+   by steps 6–8 (so it is ignored by a weapon that hits only characters).
 6. If not hitting only characters: structures (body or fixture owner) — already hit (or,
    without multiple hits, any structure hit) → collide without a new impact; record;
-   items (body, fixture or trigger item) likewise; pushable holdables (unless owned by the
-   user) are recorded.
+   items (body, fixture or trigger item) likewise, counted separately from structures (so
+   one swing without multiple hits can damage one character, one structure and one item);
+   pushable holdables (unless in the user's own inventory tree → ignore) are recorded;
+   any other body (level walls, submarine bodies, simple-physics colliders) gets no
+   record.
 7. Otherwise (hitting only characters and not a limb) → ignore.
 8. Queue the impact and collide.
 
@@ -296,7 +328,9 @@ ends after 16 ticks (0.25 rad per tick).
    with the impact position, and a log line.
 5. With a target entity: apply the conditional type, then **OnUse**, with the target
    character and limb, use target = the entity, the user, and the damage multiplier as
-   the effects' attack multiplier.
+   the effects' attack multiplier (so afflictions in the weapon's own OnUse effects scale
+   with melee talents and quality too). Penetration of melee hits is the attack's own only
+   (no ranged weapon to add from, `attacks-and-explosions.md` §5.2 step 3).
 6. Delete-on-use items are queued for removal.
 
 ### 4.7 End of a hit
@@ -310,9 +344,16 @@ ends the hit first, then re-enables physics.
 
 Body 120 × 20 px × 0.5 → 0.6 × 0.1 m → damage range = √(0.3² + 0.05²) × 100 = 30.41 px.
 Attack: structure 8, item 8, target impulse 10, blunt trauma 10, stun 0.5. Reload 1 s.
-A swing that hits a wall applies 8 damage to every section intersecting a 30.41 px circle
-around the crowbar's position; a hit on a limb pushes it with impulse 10 along the
-crowbar's velocity (`attacks-and-explosions.md` §6.1).
+The damage range is always the body's max extent (an XML `damagerange` on the original
+attack is overwritten). A swing that hits a wall applies 8 damage to every section
+intersecting a 30.41 px circle (f32 30.413813) around the crowbar's position; a hit on a
+limb pushes it with impulse 10 along the crowbar's velocity (`attacks-and-explosions.md`
+§6.1). On an unarmoured human limb (own modifier blunt trauma × 0.5): blunt trauma 5,
+stun 0.5, result damage 5 → OnSuccess, then the attack's own OnUse effect (smack sound on
+a character use target). Quality 2 (striking power 0.1 per level), no talent: multiplier
+(1 + 0) × (1 + 0.2) = 1.2 → structure and item **9.6**, blunt trauma 10 × (1.2 × 0.5) =
+**6.0**, stun 0.6, impulse still 10. Reload 1 ÷ (1 + `MeleeAttackSpeed`) ÷ (1 + quality
+"striking speed"), i.e. 1 s here.
 
 ## 5. Throwables (grenades, flares)
 
@@ -548,14 +589,18 @@ Implemented (2026-12-20) from this spec only, in `crates/abyssal-sim/src/sim/wea
   impulses, OnSecondaryUse with the thrower — the frag grenade's `<Use/>` arms the fuse),
   flight until rest. Fuse and explosion are data (status effects).
 
-Abyssal approximation (documented in `hold.rs`): the animation's `HoldItem` placement
-(`animation.md` §12.2: handles, smoothing) is not implemented. A held item's centre is the
-aim source + its `aimpos` (aiming) or `holdpos` (px, forward/up in the facing frame,
-unscaled), its body angle points at the cursor; the barrel is the item centre + the
-rotated `BarrelPos` × scale (y of `BarrelPos` taken as up, UNVERIFIED). The holding hand
-is pulled toward it with the hand IK while aiming and the animation's `aiming` flag is
-set (one tick late). The melee swing places the weapon body at the aim source + the aim
-position length turned by the wind-up.
+Holding (2026-12-20): the approximation of the first implementation is replaced by
+`holdable.md` §5–§6 (`weapons/hold/`, status there): hold requests per weapon type,
+placement after physics at the solved hand anchor, rotation smoothing, IK of the holding
+hands, two-handed items on the left shoulder, swing noise and equip rotation. A shot uses the
+rotation of the last placement, so the gun must be raised (aimed) a few ticks before it
+points at the cursor. The barrel is the item centre + the rotated `BarrelPos` × scale (y of
+`BarrelPos` taken as up, UNVERIFIED). The melee weapon's own swing body follows the placed
+item; `SwingPos` is used as written in sim units, which is right (§4.1: no conversion in the
+original; vanilla always uses the default 2 m). Damage
+modifiers apply to weapon hits (`character-health.md` §5.5.1): armour, penetration
+(attack + launcher, 0 without a target limb), deflection of physical projectiles, and
+severance of the hit limb (`prosthetics.md` §2.1).
 
 Not yet (hooks): talents, stats and item quality (their terms are 0), recoil impulse on
 the held weapon (held items have no body), crosshair spread circle and charge particles
@@ -572,4 +617,9 @@ frag grenade fuse).
 
 Spec questions found while implementing:
 1. §3.7 harpoon gun: 1.75 s counted down by the single-precision step (1/60 as f32) takes
-   **106** ticks, not 105 (same rounding issue as `turrets.md` §15.1).
+   **106** ticks, not 105 (same rounding issue as `turrets.md` §15.1). Resolved: §3.7
+   now says 106.
+
+**Spec answer (2026-12-20):** `SwingPos` is in sim units (metres) and is used without
+conversion or item scale (§4.1); vanilla never sets it, so every swing uses (2, 0) m. The
+current code (sim units) is right; no change needed.

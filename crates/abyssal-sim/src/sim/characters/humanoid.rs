@@ -161,9 +161,13 @@ fn run(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll, anim: &mut Animato
     if cx.time > anim.flip_lock_until && anim.target_dir != rd.dir {
         flip(cx, rd, anim);
     }
-    // 15.
+    // 15. The placement flags are copied ("is aiming") and cleared
+    // (`holdable.md` §6.7).
     anim.clear_disabled(rd.limbs.len());
+    anim.was_aiming = anim.aiming;
+    anim.was_melee_aiming = anim.melee_aiming;
     anim.aiming = false;
+    anim.melee_aiming = false;
 }
 
 /// §5 step 7: re-enables a disabled collider above the limbs.

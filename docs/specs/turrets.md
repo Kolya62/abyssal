@@ -68,52 +68,71 @@ batteries wired to its power input (§10).
 
 ### 2.1 Turret attributes (XML `<Turret>`)
 
-Saved = written to and read from the submarine/save file ("instance value"); the others
-always come from the prefab. Angles in XML are degrees.
+Angles in XML are degrees. Instance values (`submarine-format.md` §3.3.2):
+- **Read**: when a sub or save loads, **every** attribute of the saved `<Turret>` element
+  that names a turret property is applied, whether the property is flagged saveable or not
+  (the component loader does not look at that flag). Exception: when "use prefab values"
+  applies (`submarine-format.md` §3.3 step 9) only `BaseRotation` and `RotationLimits`
+  (marked "always use instance values") are applied. So a saved `Reload`, `RecoilDistance`,
+  `Spread`, `BarrelPos`, … replaces the prefab value for that instance.
+- **Written** (column below): "always" = editable properties, written on every save even
+  when equal to the default; "≠ default" = saveable, non-editable properties, written only
+  when they differ from the property default; "no" = never written (a value can still
+  come from a hand-edited or modded sub and is then read).
+- Vanilla subs therefore carry `Reload`, `ShotsPerBurst`, `DelayBetweenBursts`,
+  `LaunchImpulse`, `Spread`, `MaxChargeTime`, `BarrelPos`, `FiringOffset`, the spring and
+  rotation speed values, `RecoilDistance`, `RecoilTime`, `RetractionDelay`,
+  `RetractionDurationMultiplier`, `SpinningBarrelDistance`, … on every turret saved by a
+  recent editor (older subs lack the newer ones). Some differ from the current prefabs and
+  win: R-29 `flakcannon` `Reload="1.7"` (prefab 2); searchlights `Reload="1000"` (Humpback,
+  R-29, Azimuth, …) or `"1E+09"` (prefab 999999999); Humpback `railgun` `RecoilDistance="100"`,
+  coilguns `"50"`, `turrethardpoint` and searchlight `"0"` (equal to their prefabs).
 
-| Attribute | Default | Saved | Meaning |
+| Attribute | Default | Written | Meaning |
 |---|---|---|---|
-| `Reload` | 5.0 | no | Seconds between shots (editable 0…1000). |
+| `Reload` | 5.0 | always | Seconds between shots (editable 0…1000). |
 | `ReloadWhenOutOfPower` | 0 | no | Reload imposed when a shot fails for lack of power. |
-| `ShotsPerBurst` | 1 | no | Shots before the burst delay is added (editable 1…100). |
-| `DelayBetweenBursts` | 0 | no | Extra reload added after each completed burst. |
+| `ShotsPerBurst` | 1 | always | Shots before the burst delay is added (editable 1…100). |
+| `DelayBetweenBursts` | 0 | always | Extra reload added after each completed burst. |
 | `ProjectileCount` | 1 | no | Launch iterations per trigger (§7.3). |
-| `LaunchImpulse` | 0 | no | Added to the projectile's own launch impulse. |
-| `Spread` | 0 | no | Degrees; random spread of the firing angle (§8). |
+| `LaunchImpulse` | 0 | always | Added to the projectile's own launch impulse. |
+| `Spread` | 0 | always | Degrees; random spread of the firing angle (§8). |
 | `DamageMultiplier` | 1 | no | Multiplies the projectile's attack (§8). |
-| `MaxChargeTime` | 0 | no | Seconds of charging before a shot is allowed (§6). |
+| `MaxChargeTime` | 0 | always | Seconds of charging before a shot is allowed (§6). |
 | `SingleChargedShot` | false | no | The charge drains after each shot (§6). |
 | `FiringRotationSpeedModifier` | 1 | no | Rotation speed factor at full charge (§5). |
-| `RotationLimits` | "0,0" | yes | Min and max barrel angle, degrees (§3.4). |
-| `BaseRotation` | 0 | yes | The item's rotation in degrees (reads/writes the item rotation). |
-| `BarrelPos` | "0,0" | no | Barrel pivot, pixels from the base sprite's top-left corner. |
-| `FiringOffset` | "0,0" | no | Spawn offset from the barrel pivot, pixels, barrel frame (§3.2). |
-| `AlternatingFiringOffset` | false | no | Mirror the offset's x on every shot. |
+| `RotationLimits` | "0,0" | always (always read) | Min and max barrel angle, degrees (§3.4). |
+| `BaseRotation` | 0 | ≠ default (always read) | The item's rotation in degrees (reads/writes the item rotation). |
+| `BarrelPos` | "0,0" | always | Barrel pivot, pixels from the base sprite's top-left corner. |
+| `FiringOffset` | "0,0" | always | Spawn offset from the barrel pivot, pixels, barrel frame (§3.2). |
+| `AlternatingFiringOffset` | false | always | Mirror the offset's x on every shot. |
 | `FixedFiringPos` | "0,0" | no | If the attribute is **present**, shots spawn here and fly along the base rotation instead of the barrel (§3.3). |
-| `SpringStiffnessLowSkill` / `HighSkill` | 5 / 2 | no | Spring constant of the aiming (§5). |
-| `SpringDampingLowSkill` / `HighSkill` | 50 / 10 | no | Damping of the aiming. |
-| `RotationSpeedLowSkill` / `HighSkill` | 1 / 5 | no | Max barrel angular speed, rad/s. |
+| `SpringStiffnessLowSkill` / `HighSkill` | 5 / 2 | always | Spring constant of the aiming (§5). |
+| `SpringDampingLowSkill` / `HighSkill` | 50 / 10 | always | Damping of the aiming. |
+| `RotationSpeedLowSkill` / `HighSkill` | 1 / 5 | always | Max barrel angular speed, rad/s. |
 | `LaunchWithoutProjectile` | false | no | Fire (effects, animation) without ammunition. |
 | `LaunchWithoutRequiredItemsInLoaders` | true | no | §7.2. |
 | `MaxActiveProjectiles` | −1 | no | Refuse to fire while this many own projectiles are active (−1 = no limit). |
-| `AIMaxActiveProjectiles` | −1 | yes | Same limit for bots only. |
+| `AIMaxActiveProjectiles` | −1 | ≠ default | Same limit for bots only. |
 | `AIRange` | 3500 | no | Pixels; auto-operate/bot shooting range. |
 | `MaxAngleOffset` | 10 | no | Degrees; bot aiming tolerance, clamped to [0, 180]. |
 | `AICurrentTargetPriorityMultiplier` | 1.1 | no | Bot preference for the current target. |
 | `AIKeepAimingWhenProjectilesActive`, `AIMinAimDistance` (−1) | false, −1 | no | Bot hints (AI spec). |
-| `AutoOperate` | false | yes | Turret aims and fires by itself (§12). |
-| `AllowAutoOperateWithWiring` | false | yes | Whether the auto-operate inputs work (§11). |
-| `RandomAimAmount`, `RandomAimMinTime`, `RandomAimMaxTime` | 0 | yes | Auto-operate random aim (degrees, seconds). |
-| `RandomMovement`, `AimDelay` | false | yes | Auto-operate idle movement / random aim enable. |
-| `TargetCharacters`, `TargetMonsters`, `TargetHumans`, `TargetSubmarines`, `TargetItems` | true | yes | Auto-operate target classes. |
-| `FriendlyTag` | "" | yes | Group or species the auto-operate ignores. |
-| `FriendlyTeamType` | `OwnSub` | yes | `OwnSub`, `Team1`, `Team2`, `FriendlyNPC`, `NoneTeam`. Legacy `FriendlyTeam` attribute: `None`→`OwnSub`, other names map 1:1. |
-| `HudTint` | "0,0,0,0" | yes | Client screen tint while operated. |
-| `PowerConsumption` (from powered) | 0 | yes | **Energy cost of one shot** (§10), not a continuous draw. |
+| `AutoOperate` | false | always | Turret aims and fires by itself (§12). |
+| `AllowAutoOperateWithWiring` | false | always | Whether the auto-operate inputs work (§11). |
+| `RandomAimAmount`, `RandomAimMinTime`, `RandomAimMaxTime` | 0 | always | Auto-operate random aim (degrees, seconds). |
+| `RandomMovement`, `AimDelay` | false | always | Auto-operate idle movement / random aim enable. |
+| `TargetCharacters`, `TargetMonsters`, `TargetHumans`, `TargetSubmarines`, `TargetItems` | true | always | Auto-operate target classes. |
+| `FriendlyTag` | "" | always | Group or species the auto-operate ignores. |
+| `FriendlyTeamType` | `OwnSub` | always | `OwnSub`, `Team1`, `Team2`, `FriendlyNPC`, `NoneTeam`. Legacy `FriendlyTeam` attribute: `None`→`OwnSub`, other names map 1:1. |
+| `HudTint` | "0,0,0,0" | always | Client screen tint while operated. |
+| `PowerConsumption` (from powered) | 0 | always | **Energy cost of one shot** (§10), not a continuous draw. |
 
-Client-only attributes (rendering hooks, §13): `RecoilDistance` (0, pixels),
-`RecoilTime` (0.1 s), `RetractionDelay` (0 s), `RetractionDurationMultiplier` (1),
-`SpinningBarrelDistance` (0), `ShowChargeIndicator`, `ShowProjectileIndicator`,
+Attributes used only by the client drawing (§13); all are read from the sub like the
+others: `RecoilTime` (0.1 s), `RetractionDelay` (0 s), `RetractionDurationMultiplier` (1)
+(shared properties, editable → always written), `RecoilDistance` (0, pixels) and
+`SpinningBarrelDistance` (0) (client-defined properties, editable → always written by the
+client editor), `ShowChargeIndicator`, `ShowProjectileIndicator`,
 `HideBarrelWhenBroken`, `UseFiringOffsetForMuzzleFlash`, `ChargeSoundWindupPitchSlide`,
 crosshair sprites.
 
@@ -793,3 +812,48 @@ Spec questions found while implementing:
 2. §18 item 2, target 90° with limits 180–360: in single precision 90° − 270° is
    −3.1415925, slightly above −π, so `WrapAngle` keeps it negative and the target clamps
    to the **min** (180°), not the max as the spec says.
+
+Client drawing (2026-12-20, from §3 and §13 only; `crates/abyssal/src/view/items/turret.rs`,
+`crates/abyssal/src/view/turrets.rs`, `sim/item_view.rs::TurretView`; data in
+`abyssal-content` `TurretDef`):
+- Turret items are drawn per frame: base sprite, rail and barrel at the §3.2 pivot turned to
+  the simulated barrel rotation (+ π/2), depths relative to the base sprite, broken
+  barrel/rail sprites and `HideBarrelWhenBroken`, recoil (timer = retraction time on each
+  `Fired` event, counted down every tick; the §13 three-phase offset along the firing
+  rotation, the fixed firing rotation of §3.3), charge sprites and barrel/rail charge offsets
+  (`ChargeOffset`/`chargetarget`, `ChargeRotation`) by the charge ratio.
+- Searchlights: `LightComponent` children of the turret element (parsed into
+  `TurretDef::lights`; the loader drops them from the item's component list) are per-frame
+  lights at the item position, texture origin from `LightTexture`, rotated by −barrel
+  rotation; background ("draw behind subs") lights are drawn with the scene's background
+  lights. The renderer's lights without shadows gained origin and rotation
+  (`world-rendering.md` §4.4).
+- Crosshair of the operated turret (user = controlled character, actively used): along the
+  barrel at the cursor's distance, dimmed to 20 % while reloading, uncharged or at
+  `MaxActiveProjectiles`; the cursor is hidden; the pointer is drawn at the cursor with the
+  crosshair scale (pointer size UNVERIFIED, not in this spec).
+- Recoil attributes are read from the `.sub` instance when present (vanilla subs save
+  `RecoilDistance`, `RecoilTime`, `RetractionDelay`, `RetractionDurationMultiplier`,
+  `Reload`; correct per §2.1, which now says every saved turret attribute is read).
+
+Not yet (client): spinning barrels (constants UNVERIFIED), the ammunition check of the
+crosshair dimming, HUD power/charge/ammo indicators and their flashes, `HudTint`, the
+rotation-limit indicator (not in §13), light flicker of the searchlight (per-frame lights have
+brightness 1), shadowed directional lights (volumes ignore origin and rotation), the
+instance values of nested light components (e.g. Humpback's coilgun saves `Range="2048"`;
+the prefab's 2500 is used).
+
+Client questions (settled 2026-12-20):
+3. Settled: §2.1 was wrong. Every attribute of the saved `<Turret>` element that names a
+   turret property is read, saveable or not (editable ones are always written), so instance
+   values win for `Reload`, `RecoilDistance`, `RecoilTime`, `RetractionDelay`,
+   `RetractionDurationMultiplier`, `BarrelPos`, `Spread`, … (Humpback: railgun
+   `RecoilDistance="100"`, coilguns `"50"`, `turrethardpoint` and searchlight `"0"`,
+   searchlight `Reload="1000"`). **Required change**: the simulation must also take the
+   instance values (today only the drawing does; e.g. R-29's flak cannon fires every 1.7 s,
+   not 2 s).
+4. Settled: components are matched over the item's full component list with nested
+   components before their parent (`submarine-format.md` §3.3.2). **Required change**: the
+   loader must keep the turret's nested `LightComponent` in the item's component list (in
+   front of `Turret`) and match saved elements against that list, so the saved light values
+   (`Range="2048"` on Humpback's coilgun) replace the prefab's.

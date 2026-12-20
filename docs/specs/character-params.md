@@ -536,7 +536,11 @@ Waist, Jaw. "Leg parts" = LeftFoot, LeftLeg, LeftThigh, RightFoot, RightLeg, Rig
 | `canentersubmarine` | true | only with ragdoll `Partial` | Sim |
 | `severedfadeouttime` | 10 | s | Sim/Vis |
 | `healthindex` | 0 | `character-health.md` | Sim |
-| `attackpriority`, `attackforcemultiplier`, `minseverancedamage`, `minseverancedamagebelowzerovitality`, `canbeseveredalive`, `isamputable` | | `attacks-and-explosions.md`, `character-health.md` | Sim |
+| `attackpriority`, `attackforcemultiplier` | 1, 1 | AI spec; force on attack (`attacks-and-explosions.md`) | Sim |
+| `minseverancedamage` | 1 | damage after resistances a hit must reach to sever this limb (`prosthetics.md` §2.1) | Sim |
+| `minseverancedamagebelowzerovitality` | −1 | replaces the above while vitality < 0, only when ≥ 0 | Sim |
+| `canbeseveredalive` | true | may be cut off while alive (never the main limb; leg parts and waist of a walking character only with `allowseveringlegs`, `prosthetics.md` §1.2) | Sim |
+| `isamputable` | false | deliberate removal allowed; also lifts the limb-level alive block (`prosthetics.md` §2.1 step 4) | Sim |
 | `blinkfrequency` (0), `blinkdurationin`/`out`, `blinkholdtime`, `blinkrotationin`/`out`, `blinkforce`, `onlyblinkinwater`, blink texture fields | | blinking (UNVERIFIED physical effect, §11) | Vis |
 | `name`, `notes`, `spriteorientation`, `mirrorvertically`, `mirrorhorizontally`, `inheritlimbdepth`, `inherithiding` | | | Vis/Meta |
 
@@ -556,9 +560,10 @@ Limb children (names only): `sprite`, `damagedsprite`, `deformablesprite`,
 | `stiffness` | 0.25 | revolute motor max torque |
 | `scale` | 1 | anchor scale |
 | `weldjoint` | false | weld instead of revolute |
-| `canbesevered`, `canbeseveredalive` | true | |
-| `severanceprobabilitymodifier` | 0 | `character-health.md` |
-| `breaksound` | `gore` | client |
+| `canbesevered` | true | the joint can break at all |
+| `canbeseveredalive` | true | the joint can break while the character lives (any source) |
+| `severanceprobabilitymodifier` | 0 | multiplies the sever probability of **damage** while alive (0 → damage never breaks it alive); `prosthetics.md` §2.1 |
+| `breaksound` | `gore` | damage sound type on breaking (`world-audio.md` §8.5); `none`/empty = silent |
 | `name`, `clockwiserotation` | | editor |
 
 ---
@@ -624,6 +629,17 @@ type lookups return the lowest id. Total ≈ 23.10 kg.
 | steertorque | | | 10 | 10 |
 | waveamplitude / wavelength | | | 5.6943 / 40.9427 | 17.9574 / 36.3912 |
 | mirror / rotatetowardsmovement | | | false / true | false / true |
+
+Severance data (`prosthetics.md` §2.1; worked example `attacks-and-explosions.md` §11
+item 8): no `<health>` `allowseveringlegs` (false) → leg parts cannot be severed alive
+however the limbs are set. `minseverancedamage`: head and torso 8, tail limb 2 (id 2) 4,
+others 3; no below-zero values; `canbeseveredalive` true on every limb; `severedfadeouttime`
+10. Joints (limb1 → limb2, `canbeseveredalive`, modifier): head 0 → torso 1 (false, 0.25);
+torso → tail 2 (false, 0); tail 2 → 3 (false, 0.1); 3 → 4, 4 → 5, 5 → 6, 6 → 7 (true; 0.2,
+0.3, 0.4, 0.5); head → jaw 8 (true, 1); both legs torso → thigh (9, 13), thigh → shin
+(10, 12), shin → claw (15, 11) (all false, 1 except 9 → 10 with 0); the three attack limbs
+→ head have `canbesevered` false. The head has id 0, so hits on it sever the joints whose
+**limb1** is the head (head–torso, head–jaw).
 
 ### 7.3 Mudraptor
 

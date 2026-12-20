@@ -47,7 +47,7 @@ use abyssal_content::characters::params::CharacterParams;
 use bevy_ecs::prelude::{Component, Entity, Resource, World};
 
 pub use act::Force;
-pub use api::InteractionView;
+pub use api::{InteractionView, Prompt};
 pub use data::{ControllerUse, ItemInteract, Ladders};
 
 use super::characters::Character;
@@ -93,6 +93,12 @@ pub struct InteractionInput {
     pub cursor_over_ui: bool,
     /// The primary mouse button is down (the focus is kept, §4.1).
     pub primary_mouse_held: bool,
+    /// Label mode (§2.2 step 5, §4.6): `ShowInteractionLabels` held; the
+    /// focused item is then [`InteractionInput::label_focus`] instead of
+    /// the item under the cursor, and no character is focused.
+    pub label_mode: bool,
+    /// The item whose label is under the cursor (client, label mode).
+    pub label_focus: Option<crate::EntityId>,
 }
 
 /// A timed pick in progress (`inventory.md` §7.2, `doors.md` §5.3).

@@ -123,6 +123,9 @@ fn human_body() -> BodyView {
         ignore_collisions: false,
         mass: 5.0,
         position: [x, 0.0],
+        sim_position: [x / 100.0, 0.0],
+        dir: 1.0,
+        angle: 0.0,
     };
     BodyView {
         limbs: vec![
@@ -232,7 +235,8 @@ fn max_vitality_formula() {
 }
 
 #[test]
-fn example_a_bite_on_a_human_arm() {
+fn unarmoured_bite_on_a_human_arm() {
+    // No modifiers at all: the templates land unchanged.
     let mut f = Fixture::new();
     let mut h = f.human();
     let templates = [f.t("bitewounds", 20.0), f.t("bleeding", 10.0)];
@@ -242,6 +246,257 @@ fn example_a_bite_on_a_human_arm() {
     assert!(near(result.damage, 21.0, 1e-4), "{}", result.damage);
     assert!(near(h.vitality, 89.0, 1e-4), "{}", h.vitality);
     assert_eq!(f.strength(&h, "bitewounds", Some(2)), 20.0);
+}
+
+/// A `<damagemodifier>` from XML.
+fn modifier(xml: &str) -> std::sync::Arc<abyssal_content::damage_modifier::DamageModifier> {
+    let doc = Document::parse(xml).expect("modifier");
+    let mut errors = Vec::new();
+    std::sync::Arc::new(abyssal_content::damage_modifier::DamageModifier::parse(
+        &doc.root,
+        &mut errors,
+    ))
+}
+
+/// The vanilla human limb modifiers (§5.5.1).
+fn human_modifiers() -> Vec<std::sync::Arc<abyssal_content::damage_modifier::DamageModifier>> {
+    vec![
+        modifier(
+            r#"<damagemodifier afflictionidentifiers="gunshotwound,lacerations,blunttrauma" damagemultiplier="0.5"/>"#,
+        ),
+        modifier(
+            r#"<damagemodifier afflictionidentifiers="bleeding,bitewounds" damagemultiplier="0.75"/>"#,
+        ),
+    ]
+}
+
+/// The diving suit's modifiers (§5.5.1 vanilla data).
+fn suit_modifiers() -> Vec<std::sync::Arc<abyssal_content::damage_modifier::DamageModifier>> {
+    vec![
+        modifier(
+            r#"<damagemodifier afflictionidentifiers="blunttrauma,gunshotwound,bitewounds,lacerations,bleeding,explosiondamage" damagemultiplier="0.9" damagesound="LimbArmor" deflectprojectiles="true"/>"#,
+        ),
+        modifier(
+            r#"<damagemodifier afflictiontypes="burn" damagemultiplier="0.75" deflectprojectiles="true"/>"#,
+        ),
+        modifier(
+            r#"<damagemodifier afflictionidentifiers="huskinfection" probabilitymultiplier="0.5" damagesound="LimbArmor"/>"#,
+        ),
+    ]
+}
+
+fn with_modifiers(
+    body: &mut BodyView,
+    per_limb: Vec<std::sync::Arc<abyssal_content::damage_modifier::DamageModifier>>,
+) {
+    body.modifiers = std::sync::Arc::new(vec![per_limb; body.limbs.len()]);
+}
+
+#[test]
+fn example_a_bite_on_a_human_arm() {
+    // §5.6 A: k = 0.75 → 15 and 7.5; result 15.75; vitality 91.75.
+    let mut f = Fixture::new();
+    with_modifiers(&mut f.body, human_modifiers());
+    let mut h = f.human();
+    let templates = [f.t("bitewounds", 20.0), f.t("bleeding", 10.0)];
+    let result = h.damage_limb(
+        &f.reg, &mut f.rng, &f.body, &mut f.out, 2, &templates, 0.0, 1.0, None, true,
+    );
+    assert!(near(result.damage, 15.75, 1e-4), "{}", result.damage);
+    assert!(near(h.vitality, 91.75, 1e-4), "{}", h.vitality);
+    assert!(near(f.strength(&h, "bitewounds", Some(2)), 15.0, 1e-5));
+    assert!(near(f.strength(&h, "bleeding", Some(2)), 7.5, 1e-5));
+    assert_eq!(result.applied_modifiers.len(), 2);
+}
+
+#[test]
+fn example_d_diving_suit_vs_a_crawler_bite() {
+    // §5.6 D: k = 0.75 × 0.9 = 0.675 → 8.1; front and back alike.
+    for point in [[20.0, 0.0], [0.0, 0.0]] {
+        let mut f = Fixture::new();
+        let mut mods = human_modifiers();
+        mods.extend(suit_modifiers());
+        with_modifiers(&mut f.body, mods);
+        let mut h = f.human();
+        let mut bleed = f.t("bleeding", 12.0);
+        bleed.probability = 1.0;
+        let templates = [f.t("stun", 0.25), f.t("bitewounds", 12.0), bleed];
+        let hit = super::LimbHit {
+            point: Some(point),
+            ..super::LimbHit::default()
+        };
+        let r = h.damage_limb_hit(
+            &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &templates, 0.0, 1.0, None, true, &hit,
+        );
+        let bite = r
+            .afflictions
+            .iter()
+            .find(|(i, _)| f.reg.prefabs[*i].identifier == "bitewounds")
+            .map(|a| a.1)
+            .expect("bite");
+        assert!(near(bite, 8.1, 1e-5), "{bite}");
+        assert!(near(r.damage, 8.91, 1e-3), "{}", r.damage);
+        // The first collected modifier with a sound is the suit's.
+        let sound = r
+            .applied_modifiers
+            .iter()
+            .find(|m| !m.damage_sound.is_empty())
+            .map(|m| m.damage_sound.clone());
+        assert_eq!(sound.as_deref(), Some("LimbArmor"));
+    }
+}
+
+#[test]
+fn example_f_impact_on_a_foot() {
+    // §5.6 F: blunt trauma 10 → × 0.5 = 5 on a leg health (× 0.5) → −2.5;
+    // with a suit 0.45 → 4.5.
+    let mut f = Fixture::new();
+    with_modifiers(&mut f.body, human_modifiers());
+    let mut h = f.human();
+    let t = [f.t("blunttrauma", 10.0)];
+    let r = h.damage_limb(
+        &f.reg, &mut f.rng, &f.body, &mut f.out, 4, &t, 0.0, 1.0, None, true,
+    );
+    assert!(near(r.damage, 5.0, 1e-5));
+    assert!(near(h.vitality, 97.5, 1e-4), "{}", h.vitality);
+    let mut f = Fixture::new();
+    let mut mods = human_modifiers();
+    mods.extend(suit_modifiers());
+    with_modifiers(&mut f.body, mods);
+    let mut h = f.human();
+    let t = [f.t("blunttrauma", 10.0)];
+    let r = h.damage_limb(
+        &f.reg, &mut f.rng, &f.body, &mut f.out, 4, &t, 0.0, 1.0, None, true,
+    );
+    assert!(near(r.damage, 4.5, 1e-5), "{}", r.damage);
+    assert!(near(h.vitality, 97.75, 1e-4), "{}", h.vitality);
+}
+
+#[test]
+fn penetration_against_body_armour() {
+    // `attacks-and-explosions.md` §5.2 step 3: revolver 24 × 0.5 × 0.37 =
+    // 4.44; SMG 12.5 × 1.3 × 0.5 × 0.405 = 3.2906253; without armour 12
+    // and 8.125; without a target limb penetration 0 → 0.3.
+    let armour = modifier(
+        r#"<damagemodifier afflictionidentifiers="gunshotwound" damagemultiplier="0.3" deflectprojectiles="true"/>"#,
+    );
+    let own = modifier(
+        r#"<damagemodifier afflictionidentifiers="gunshotwound" damagemultiplier="0.5"/>"#,
+    );
+    let cases = [
+        (24.0, 1.0, 0.1, true, 4.44),
+        (12.5, 1.3, 0.15, true, 3.290_625_3),
+        (24.0, 1.0, 0.1, false, 12.0),
+        (12.5, 1.3, 0.15, false, 8.125),
+        (24.0, 1.0, 0.0, true, 3.6),
+    ];
+    for (strength, mult, pen, armoured, want) in cases {
+        let mut f = Fixture::new();
+        let mods = if armoured {
+            vec![own.clone(), armour.clone()]
+        } else {
+            vec![own.clone()]
+        };
+        with_modifiers(&mut f.body, mods);
+        let mut h = f.human();
+        let t = [f.t("gunshotwound", strength)];
+        let hit = super::LimbHit {
+            penetration: pen,
+            point: Some([10.0, 5.0]),
+            ..super::LimbHit::default()
+        };
+        let r = h.damage_limb_hit(
+            &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &t, 0.0, mult, None, true, &hit,
+        );
+        let got = r.afflictions[0].1;
+        assert!(
+            near(got, want, 1e-5),
+            "{strength} × {mult}, p {pen}: {got} vs {want}"
+        );
+    }
+}
+
+#[test]
+fn example_e_sectored_armour() {
+    // §5.6 E: "0,180" × 0.1 deflecting, penetration 0.25: 6.5 from the
+    // armoured side, 20 from the other.
+    let m = modifier(
+        r#"<damagemodifier afflictiontypes="damage,bleeding" armorsector="0,180" damagemultiplier="0.1" deflectprojectiles="true"/>"#,
+    );
+    for (dir, from, want) in [
+        (1.0, 50.0, 6.5),
+        (1.0, -50.0, 20.0),
+        (-1.0, -50.0, 6.5),
+        (-1.0, 50.0, 20.0),
+        (1.0, 0.0, 20.0),
+    ] {
+        let mut f = Fixture::new();
+        with_modifiers(&mut f.body, vec![m.clone()]);
+        f.body.limbs[1].dir = dir;
+        let mut h = f.human();
+        let t = [f.t("gunshotwound", 20.0)];
+        let hit = super::LimbHit {
+            penetration: 0.25,
+            point: Some([10.0 + from, 0.0]),
+            ..super::LimbHit::default()
+        };
+        let r = h.damage_limb_hit(
+            &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &t, 0.0, 1.0, None, true, &hit,
+        );
+        assert!(
+            near(r.afflictions[0].1, want, 1e-4),
+            "dir {dir} from {from}: {:?}",
+            r.afflictions
+        );
+    }
+}
+
+#[test]
+fn probability_zero_armour_blocks_the_affliction() {
+    // `probabilitymultiplier="0"` makes the wearer immune.
+    let mut f = Fixture::new();
+    with_modifiers(
+        &mut f.body,
+        vec![modifier(
+            r#"<damagemodifier afflictionidentifiers="burn" probabilitymultiplier="0"/>"#,
+        )],
+    );
+    let mut h = f.human();
+    let t = [f.t("burn", 10.0)];
+    let r = h.damage_limb(
+        &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &t, 0.0, 1.0, None, true,
+    );
+    assert!(r.afflictions.is_empty());
+    assert_eq!(f.strength(&h, "burn", Some(1)), 0.0);
+}
+
+#[test]
+fn last_damage_is_recorded_and_impacts_clear_the_source() {
+    let mut f = Fixture::new();
+    let mut h = f.human();
+    let t = [f.t("blunttrauma", 10.0)];
+    let hit = super::LimbHit {
+        source: Some(crate::EntityId(9)),
+        ..super::LimbHit::default()
+    };
+    h.damage_limb_hit(
+        &f.reg,
+        &mut f.rng,
+        &f.body,
+        &mut f.out,
+        1,
+        &t,
+        0.0,
+        1.0,
+        Some(crate::EntityId(7)),
+        true,
+        &hit,
+    );
+    let last = h.last_damage.clone().expect("recorded");
+    assert_eq!(last.attacker, Some(crate::EntityId(7)));
+    assert_eq!(last.source, Some(crate::EntityId(9)));
+    h.clear_last_damage_source();
+    assert_eq!(h.last_damage.as_ref().and_then(|l| l.source), None);
 }
 
 #[test]
@@ -414,9 +669,23 @@ fn bleeding_feeds_bloodloss_after_its_own_decay() {
     let mut f = Fixture::new();
     let mut h = f.human();
     f.apply(&mut h, "bleeding", 30.0, Some(1));
-    for _ in 0..3600 {
+    // §8.2 first tick: 30 → 29.998333, bloodloss +29.998333 / 3600.
+    f.tick(&mut h);
+    assert!(near(f.strength(&h, "bleeding", Some(1)), 29.998_333, 1e-5));
+    assert!(near(h.bloodloss(), 0.008_332_9, 1e-6), "{}", h.bloodloss());
+    // Bloodloss reaches 5 after 240 − √51600 ≈ 12.84 s.
+    let mut reached = None;
+    for tick in 2..=3600 {
         f.tick(&mut h);
+        if reached.is_none() && h.bloodloss() >= 5.0 {
+            reached = Some(tick as f32 * DT);
+        }
     }
+    let reached = reached.expect("bloodloss 5");
+    assert!(
+        near(reached, 240.0 - 51_600f32.sqrt(), 2.0 * DT),
+        "{reached}"
+    );
     let bleeding = f.strength(&h, "bleeding", Some(1));
     assert!(near(bleeding, 24.0, 0.01), "{bleeding}");
     assert!(near(h.bloodloss(), 21.0, 0.1), "{}", h.bloodloss());
@@ -444,18 +713,29 @@ fn removal_on_the_next_tick_and_durations() {
     assert_eq!(h.afflictions().count(), 4, "zero strength is not admitted");
 }
 
+/// §9.4 exact run: a hull at 0 % oxygen, oxygen available easing from 100
+/// (the oxygen-available step before the health update), dt 1/60: vitality
+/// ≤ 0 first at tick 1583 (26.383 s), killed at tick 6084 (101.400 s), the
+/// cause Affliction/`oxygenlow` in or out of water (§11.1: never
+/// Suffocation or Drowning in 1.15.40.0).
 #[test]
 fn suffocation_timeline() {
     for in_water in [false, true] {
         let mut f = Fixture::new();
         f.body.in_water = in_water;
         let mut h = f.human();
-        h.oxygen_available = 0.0;
+        let mut hull = HullAir {
+            oxygen: 0.0,
+            volume: 1_000_000.0,
+            water_percentage: 0.0,
+            lethal: 0.0,
+        };
         let mut unconscious = None;
         let mut dead = None;
         for tick in 1..=7000 {
+            h.update_oxygen_available(Some(&mut hull), &f.body, DT, 0.0);
             f.tick(&mut h);
-            if unconscious.is_none() && h.unconscious(&f.reg) {
+            if unconscious.is_none() && h.vitality <= 0.0 {
                 unconscious = Some(tick);
             }
             if h.dead {
@@ -463,17 +743,12 @@ fn suffocation_timeline() {
                 break;
             }
         }
-        let unconscious = unconscious.expect("goes unconscious") as f32 * DT;
-        let dead = dead.expect("dies") as f32 * DT;
-        assert!(near(unconscious, 25.0, 2.0 * DT), "{unconscious}");
-        assert!(near(dead, 100.0, 2.0 * DT), "{dead}");
+        assert_eq!(unconscious, Some(1583), "in water: {in_water}");
+        assert_eq!(dead, Some(6084), "in water: {in_water}");
+        assert!(h.unconscious(&f.reg));
         let cause = h.cause_of_death.as_ref().expect("cause");
-        let expected = if in_water {
-            CauseOfDeathType::Drowning
-        } else {
-            CauseOfDeathType::Suffocation
-        };
-        assert_eq!(cause.kind, expected);
+        assert_eq!(cause.kind, CauseOfDeathType::Affliction);
+        assert_eq!(cause.affliction, f.reg.index("oxygenlow"));
         assert!(f.out.killed.is_some());
     }
 }
@@ -504,30 +779,45 @@ fn oxygen_available_eases_and_uses_hull_oxygen() {
     assert!(h.oxygen_available < a, "no air with the head under water");
 }
 
+/// §12.5: lethal 100 → implosion on tick 300 with organ damage 24.916113
+/// (f32), vitality 75.08 just before; lethal 80 → tick 375, 31.166264.
+/// The cause is Affliction/`pressure` (§12.3).
 #[test]
 fn pressure_implodes_after_five_seconds() {
+    for (lethal, at, organ_damage) in [(100.0, 300, 24.916_113), (80.0, 375, 31.166_264)] {
+        let mut f = Fixture::new();
+        let mut h = f.human();
+        let hull = HullAir {
+            oxygen: 0.0,
+            volume: 1.0,
+            water_percentage: 100.0,
+            lethal,
+        };
+        let mut imploded = None;
+        for tick in 1..=600 {
+            let mut out = HealthOut::default();
+            if h.update_pressure(&f.reg, &mut f.rng, &f.body, Some(&hull), 1.0, DT, &mut out) {
+                imploded = Some(tick);
+                assert!(out.effects.contains(&HealthEffect::Implode));
+                break;
+            }
+        }
+        assert_eq!(imploded, Some(at), "lethal {lethal}");
+        // The implosion tick's own organ damage is in.
+        let organ = f.strength(&h, "organdamage", None);
+        assert_eq!(organ, organ_damage, "lethal {lethal}");
+        assert!(h.dead);
+        let cause = h.cause_of_death.as_ref().expect("cause");
+        assert_eq!(cause.kind, CauseOfDeathType::Affliction);
+        assert_eq!(cause.affliction, f.reg.index("pressure"));
+    }
     let mut f = Fixture::new();
-    let mut h = f.human();
     let hull = HullAir {
         oxygen: 0.0,
         volume: 1.0,
         water_percentage: 100.0,
         lethal: 100.0,
     };
-    let mut imploded = None;
-    for tick in 1..=400 {
-        let mut out = HealthOut::default();
-        if h.update_pressure(&f.reg, &mut f.rng, &f.body, Some(&hull), 1.0, DT, &mut out) {
-            imploded = Some(tick);
-            assert!(out.effects.contains(&HealthEffect::Implode));
-            break;
-        }
-    }
-    let tick = imploded.expect("implodes");
-    assert!((299..=301).contains(&tick), "{tick}");
-    let organ = f.strength(&h, "organdamage", None);
-    assert!(near(organ, 24.92, 0.1), "{organ}");
-    assert!(h.dead);
     // A protected character never accumulates the timer.
     let mut h = f.human();
     h.set_pressure_protection(6000.0, 0.0);
@@ -679,4 +969,78 @@ fn stun_decays_and_regeneration_heals() {
         f.tick(&mut h);
     }
     assert!(near(f.strength(&h, "burn", Some(2)), 0.925, 1e-3));
+}
+
+/// `fire.md` §18.5 / the damage audit: a vanilla human has 15 visible
+/// limbs; per limb per tick w 100 → 0.011111111, w 200 → 0.0157135 (14.142
+/// HP/s in total), w ≥ 500 → 0.024845202, w 50 → 0.0078567425.
+#[test]
+fn fire_burn_per_human_limb() {
+    let per_limb = |w: f32| super::fire_burn_per_limb(w.min(500.0).sqrt(), DT, 15);
+    assert_eq!(per_limb(100.0), 0.011_111_111);
+    assert_eq!(15.0 * per_limb(100.0), 0.166_666_67);
+    assert!((per_limb(200.0) - 0.015_713_5).abs() < 1e-7);
+    assert!((per_limb(200.0) * 15.0 * 60.0 - 14.142).abs() < 1e-3);
+    assert_eq!(per_limb(600.0), 0.024_845_202);
+    assert_eq!(per_limb(50.0), 0.007_856_742_5);
+}
+
+/// `afflictions.md` §7.2 step 6: the husk final damage lands on the first
+/// call and then on every 8th tick (f32 cooldown 0.1 s at dt 1/60).
+#[test]
+fn husk_final_damage_every_eighth_tick() {
+    let mut timer = 0.0f32;
+    let hits: Vec<u32> = (1..=40)
+        .filter(|_| super::tick::husk_final_due(&mut timer, DT))
+        .collect();
+    assert_eq!(hits, [1, 9, 17, 25, 33]);
+}
+
+#[test]
+fn explosion_sectors_face_the_explosion() {
+    // `attacks-and-explosions.md` §9.3 step 4 with the §5.6 E limb: the
+    // hit point 0.01 px towards the centre, mirrored by DamageLimb.
+    use crate::sim::weapons::explosion::explosion_hit_point;
+    let m = modifier(
+        r#"<damagemodifier afflictiontypes="damage" armorsector="0,180" damagemultiplier="0.1"/>"#,
+    );
+    let strength = |limb_world: [f32; 2], centre: [f32; 2]| {
+        let mut f = Fixture::new();
+        with_modifiers(&mut f.body, vec![m.clone()]);
+        f.body.limbs[1].position = limb_world;
+        f.body.limbs[1].sim_position = [limb_world[0] / 100.0, limb_world[1] / 100.0];
+        let mut h = f.human();
+        let point = explosion_hit_point(limb_world, centre, &mut f.rng);
+        let hit = super::LimbHit {
+            point: Some(point),
+            ..super::LimbHit::default()
+        };
+        let t = [f.t("gunshotwound", 20.0)];
+        let r = h.damage_limb_hit(
+            &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &t, 0.0, 1.0, None, true, &hit,
+        );
+        r.afflictions[0].1
+    };
+    assert!(
+        near(strength([10.0, 0.0], [110.0, 0.0]), 2.0, 1e-5),
+        "right: armoured"
+    );
+    assert!(
+        near(strength([10.0, 0.0], [-90.0, 0.0]), 20.0, 1e-5),
+        "left"
+    );
+    assert!(
+        near(strength([10.0, 0.0], [10.0, 100.0]), 20.0, 1e-5),
+        "above: π/2"
+    );
+    // Far from the origin the 0.01 px offset vanishes in f32 (grid
+    // 0.03125 px at 262 144 px): w = 0 → no sectored modifier.
+    let far = [262_144.0, 262_144.0];
+    assert!(
+        near(strength(far, [far[0] + 100.0, far[1]]), 20.0, 1e-5),
+        "quantised away"
+    );
+    // At 65 536 px the grid is 0.0078 px: the offset survives.
+    let mid = [65_536.0, 0.0];
+    assert!(near(strength(mid, [mid[0] + 100.0, 0.0]), 2.0, 1e-5));
 }

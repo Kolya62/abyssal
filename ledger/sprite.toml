@@ -7,9 +7,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/DecorativeSprite.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal/src/view/items/"
 source = "reference"
-notes = "Attributes, random groups by entity id, conditionals, resting animation values (random and noise not reproducible). (spec: docs/specs/map-entity-prefabs.md §4.7) Unsynced random factors. (spec: docs/specs/level-resources.md §7.2, §11)"
+notes = "Attributes, random groups by entity id, conditionals, resting animation values (random and noise not reproducible). (spec: docs/specs/map-entity-prefabs.md §4.7) Unsynced random factors. (spec: docs/specs/level-resources.md §7.2, §11) Abyssal: per-tick decorative state implemented (random groups, show/animate conditionals, shared blink timer per prefab, all animation formulas, culling 50 px / 0.25 s). Constants: noise factor 0.1, blink half 0.5, offset rotation threshold 0.01. Upgrade decorative sprites and the engine propeller sheet todo (none in vanilla). (spec: docs/specs/item-sprites.md §3-§5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/DeformAnimations/CustomDeformation.cs"

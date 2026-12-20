@@ -61,12 +61,33 @@ pub(crate) fn use_component(
         // Rounds are launched by weapons, not used by hand.
         return Some(false);
     }
+    if let Some(h) = defs
+        .defs
+        .holdables
+        .iter()
+        .find(|h| h.component == k && h.name == "holdable")
+    {
+        // `holdable.md` §7.1.
+        if h.disable_when_ranged_weapon_equipped && disabled_by_ranged(world, user, item) {
+            return Some(false);
+        }
+        if h.attach.attachable {
+            let attached = world.get::<ItemInteract>(item).is_some_and(|i| i.attached);
+            if !attached {
+                return Some(super::hold::attach::use_attachable(world, user, item));
+            }
+        }
+        let aim = world
+            .get::<crate::sim::interaction::Interactor>(user)
+            .is_some_and(|i| i.input.aim.held);
+        return Some(aim && c.character_usable);
+    }
     None
 }
 
 /// `DisableWhenRangedWeaponEquipped` (§2): any held item has a ranged
 /// weapon.
-fn disabled_by_ranged(world: &World, user: Entity, item: Entity) -> bool {
+pub(crate) fn disabled_by_ranged(world: &World, user: Entity, item: Entity) -> bool {
     let disabled = world.get::<Weapon>(item).is_some_and(|w| {
         w.defs
             .defs

@@ -195,6 +195,28 @@ pub struct ControllerDef {
     pub force_user_to_stay_attached: bool,
     /// `NonInteractableWhenFlippedX`, `…Y`.
     pub non_interactable_when_flipped: [bool; 2],
+    /// The controller allows its user to aim held items (`holdable.md`
+    /// §6.9): no `limbposition` child (exact lower-case name) for an arm,
+    /// forearm or hand (exact enum name) without `allowusinglimb="true"`.
+    pub allows_aiming: bool,
+}
+
+/// `holdable.md` §6.9: the "allows aiming" flag of a controller element.
+/// The element name and the limb names are compared case-sensitively.
+pub fn controller_allows_aiming(el: &Element) -> bool {
+    const ARMS: [&str; 6] = [
+        "RightHand",
+        "RightForearm",
+        "RightArm",
+        "LeftHand",
+        "LeftForearm",
+        "LeftArm",
+    ];
+    !el.children.iter().any(|c| {
+        c.name == "limbposition"
+            && ARMS.contains(&str_or(c, "limb").trim())
+            && !bool_or(c, "allowusinglimb", false)
+    })
 }
 
 impl ControllerDef {
@@ -481,6 +503,7 @@ fn parse_controller(el: &Element, errors: &mut Vec<String>) -> ControllerDef {
         })
         .collect();
     ControllerDef {
+        allows_aiming: controller_allows_aiming(el),
         user_pos: vec2_or(el, "userpos", [0.0; 2]),
         direction,
         limb_positions,
@@ -540,7 +563,13 @@ pub fn parse_component(
         pick_key: key(el, "pickkey", errors),
         select_key: key(el, "selectkey", errors),
         picking_time: f32_or(el, "pickingtime", 0.0),
-        character_usable: bool_or(el, "characterusable", false),
+        // `holdable.md` §2.1: holdables (and the components derived from
+        // them) default to character-usable.
+        character_usable: bool_or(
+            el,
+            "characterusable",
+            matches!(name.as_str(), "holdable" | "meleeweapon" | "throwable"),
+        ),
         auto_activate_on_use: bool_or(el, "autoactivateonuse", true),
         delete_on_use: bool_or(el, "deleteonuse", false),
         msg: str_or(el, "msg").to_owned(),
@@ -765,6 +794,31 @@ mod tests {
         assert_eq!(d.components[0].required[0].kind, RequirementKind::Picked);
         assert_eq!(d.errors.len(), 2, "{:?}", d.errors);
         assert_eq!(d.triggers, vec![[-40.0, 20.0, 90.0, 0.0]]);
+    }
+
+    #[test]
+    fn controllers_that_allow_aiming() {
+        // `holdable.md` §16 15b (i)–(v).
+        let allows = |xml: &str| {
+            let doc = Document::parse(xml).expect("xml");
+            controller_allows_aiming(&doc.root)
+        };
+        assert!(allows("<Controller/>"));
+        assert!(!allows(
+            r#"<Controller><limbposition limb="RightHand" position="0,0"/></Controller>"#
+        ));
+        assert!(allows(
+            r#"<Controller><limbposition limb="RightHand" position="0,0" allowusinglimb="true"/></Controller>"#
+        ));
+        assert!(allows(
+            r#"<Controller><limbposition limb="RightFoot" position="0,0"/></Controller>"#
+        ));
+        assert!(allows(
+            r#"<Controller><LimbPosition limb="RightHand" position="0,0"/></Controller>"#
+        ));
+        assert!(allows(
+            r#"<Controller><limbposition limb="righthand" position="0,0"/></Controller>"#
+        ));
     }
 
     #[test]

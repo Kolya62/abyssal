@@ -27,6 +27,7 @@
 //!   ([`contact`]); queued impacts and stairs are written back after it.
 
 pub mod anim;
+pub mod armour;
 pub mod build;
 pub mod contact;
 pub mod control;
@@ -36,7 +37,9 @@ pub mod health;
 pub mod humanoid;
 pub mod ladder;
 pub mod math;
+pub mod prosthetics;
 pub mod ragdoll;
+pub mod sever;
 pub mod sub_contact;
 pub mod update;
 
@@ -126,6 +129,9 @@ pub struct Character {
     /// Lock timer of the controlled character's ragdolling (`ragdoll.md`
     /// §9.3).
     pub ragdoll_lock: f32,
+    /// Damage modifiers of every limb, own then worn
+    /// (`character-health.md` §5.5.1; [`armour`]).
+    pub armour: health::LimbModifiers,
 }
 
 impl Character {
@@ -316,6 +322,13 @@ pub struct CharacterSnapshot {
     pub limbs: Vec<LimbSnapshot>,
     /// Health (`character-health.md`); `None` without a health container.
     pub health: Option<health::HealthSnapshot>,
+    /// Character info (`character-info.md`): name, job, head, team.
+    pub info: Option<crate::sim::info::InfoSnapshot>,
+    /// Items worn as wearables, in equip order (`character-rendering.md`
+    /// §5.6).
+    pub worn: Vec<crate::sim::weapons::hold::WornItemSnapshot>,
+    /// Items in the hands, right hand first (`character-rendering.md` §4.4).
+    pub held: Vec<crate::sim::weapons::hold::HeldItemSnapshot>,
 }
 
 /// Registers the character systems.
@@ -330,6 +343,11 @@ pub fn add_systems(schedule: &mut Schedule) {
         )
             .chain()
             .in_set(TickSet::Characters),
+    );
+    schedule.add_systems(
+        (prosthetics::reconcile, armour::refresh)
+            .chain()
+            .in_set(TickSet::Level),
     );
     schedule.add_systems(capture_previous.in_set(TickSet::CapturePrevious));
     schedule.add_systems((controllers, ragdolls).chain().in_set(TickSet::Animation));
@@ -350,6 +368,8 @@ pub fn add_systems(schedule: &mut Schedule) {
 pub fn insert_resources(world: &mut World, statics: CharacterStatics) {
     world.insert_resource(statics);
     world.insert_resource(CharacterEvents::default());
+    world.insert_resource(prosthetics::Prostheses::default());
+    world.insert_resource(prosthetics::ProstheticEvents::default());
     world.insert_resource(Builds::default());
     world.insert_resource(CharacterSession::default());
     sub_contact::insert_resources(world);
@@ -687,6 +707,7 @@ pub fn spawn(
         input: None,
         cursor: None,
         ragdoll_lock: 0.0,
+        armour: Default::default(),
     };
     let e = world.spawn((GameId(id), ch, rd)).id();
     world.resource_mut::<EntityOrder>().characters.push(e);
@@ -773,6 +794,9 @@ pub fn snapshot(world: &World) -> Vec<CharacterSnapshot> {
                     })
                     .collect(),
                 health: health::snapshot_of(world, ch, rd),
+                info: crate::sim::info::snapshot_of(world, e),
+                worn: crate::sim::weapons::hold::worn_snapshot(world, ch.id),
+                held: crate::sim::weapons::hold::held_snapshot(world, ch.id),
             })
         })
         .collect()

@@ -22,6 +22,8 @@ pub struct HealthHearing {
     pub oxygen: f32,
     /// Unconscious.
     pub unconscious: bool,
+    /// The head preset is tagged `female` (`character-info.md` §1).
+    pub female: bool,
 }
 
 /// Heartbeat and drowning state of the controlled character.
@@ -36,8 +38,8 @@ pub struct HealthSounds {
 }
 
 impl HealthSounds {
-    /// One tick: the sound kinds to play now (`drownmale`,
-    /// `heartbeatsystole`, `heartbeatdiastole`). `None` = no living
+    /// One tick: the sound kinds to play now (`drownmale` or
+    /// `drownfemale`, `heartbeatsystole`, `heartbeatdiastole`). `None` = no living
     /// controlled character.
     pub fn step(&mut self, c: Option<HealthHearing>, dt: f32) -> Vec<&'static str> {
         let Some(c) = c else {
@@ -52,11 +54,11 @@ impl HealthSounds {
             };
         }
         let mut play = Vec::new();
-        // Oxygen crossing from > 0 to ≤ 0. The character's gender is not
-        // known to the client yet: always the male set (UNVERIFIED which
-        // set the original picks; `character-health.md` §9.3).
+        // Oxygen crossing from > 0 to ≤ 0: the set of the head's gender
+        // (`character-info.md` §1: gendered sounds follow the head preset
+        // tags; UNVERIFIED which set a head without either tag gets).
         if self.prev_oxygen > 0.0 && c.oxygen <= 0.0 {
-            play.push("drownmale");
+            play.push(if c.female { "drownfemale" } else { "drownmale" });
         }
         self.prev_oxygen = c.oxygen;
         if c.unconscious || c.oxygen >= LOW_OXYGEN {
@@ -93,6 +95,7 @@ mod tests {
             id: EntityId(1),
             oxygen,
             unconscious: false,
+            female: false,
         })
     }
 
@@ -105,6 +108,17 @@ mod tests {
         // A new character does not drown on its first tick.
         let mut s = HealthSounds::default();
         assert!(!s.step(hearing(-5.0), DT).contains(&"drownmale"));
+        // A female head drowns with the female set.
+        let mut s = HealthSounds::default();
+        let female = |oxygen| {
+            Some(HealthHearing {
+                female: true,
+                ..hearing(oxygen).expect("hearing")
+            })
+        };
+        assert!(!s.step(female(5.0), DT).contains(&"drownfemale"));
+        let played = s.step(female(0.0), DT);
+        assert!(played.contains(&"drownfemale") && !played.contains(&"drownmale"));
     }
 
     #[test]
@@ -137,6 +151,7 @@ mod tests {
             id: EntityId(1),
             oxygen: 10.0,
             unconscious: true,
+            female: false,
         });
         assert!(s.step(c, DT).is_empty());
     }

@@ -56,7 +56,7 @@ fn components_cause_deterioration(world: &World, e: Entity) -> bool {
                     }),
                 PoweredKind::Consumer(ConsumerKind::Engine) => world
                     .get::<EngineState>(e)
-                    .is_some_and(|s| s.target_force.abs() > ENGINE_IN_USE_FORCE),
+                    .is_some_and(|s| s.force().abs() > ENGINE_IN_USE_FORCE),
                 PoweredKind::Consumer(ConsumerKind::OxygenGenerator) => world
                     .get::<OxygenGeneratorState>(e)
                     .is_some_and(|g| g.current_flow > IN_USE_EPSILON),
@@ -116,7 +116,7 @@ fn delay_multiplier(world: &World, e: Entity) -> f32 {
         }
     };
     if let Some(s) = world.get::<EngineState>(e) {
-        consider(s.component, s.target_force.abs() / 100.0);
+        consider(s.component, s.force().abs() / 100.0);
     }
     if let Some(p) = world.get::<PumpState>(e) {
         consider(p.component, p.flow_percentage.abs() / 100.0);
@@ -129,7 +129,7 @@ fn delay_multiplier(world: &World, e: Entity) -> f32 {
 
 /// Stress values of the item's reporting components in component order
 /// (§4.3): a pump reports |flow %| ÷ 100 while active (power not needed),
-/// an engine |target force ÷ 100 × v| with v = 1 without a min voltage,
+/// an engine |smoothed force ÷ 100 × v| with v = 1 without a min voltage,
 /// else min(voltage, 1).
 fn stress_reports(world: &World, e: Entity) -> Vec<f32> {
     let Some(id) = world.get::<GameId>(e).map(|g| g.0) else {
@@ -153,7 +153,7 @@ fn stress_reports(world: &World, e: Entity) -> Vec<f32> {
             Some(d) if d.min_voltage() > 0.0 => net.voltage(d).min(1.0),
             _ => 1.0,
         };
-        out.push((s.component, (s.target_force / 100.0 * v).abs()));
+        out.push((s.component, (s.force() / 100.0 * v).abs()));
     }
     out.sort_by_key(|(k, _)| *k);
     out.into_iter().map(|(_, s)| s).collect()

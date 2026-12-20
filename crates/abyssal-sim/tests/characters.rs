@@ -85,6 +85,26 @@ const OUTSIDER_RAGDOLL: &str = r#"<Ragdoll canentersubmarine="False" canwalk="fa
   <joint limb1="0" limb2="1" limb1anchor="-20,0" limb2anchor="20,0" lowerlimit="-45" upperlimit="45"/>
 </Ragdoll>"#;
 
+/// Human-sized collider and floor reach (vanilla human after its 0.5
+/// scale: r 0.15 m, h 0.55 m, collider height from the floor 0.70 m,
+/// impact tolerance 7.5, head 1.6 m above the floor), for falls.
+/// Its OnImpact effect drains its hull's oxygen, to see the effect run.
+const FALLER: &str = r#"<Character SpeciesName="Faller" humanoid="true">
+  <health vitality="100"/>
+  <ragdolls folder="default"/>
+  <animations folder="default"/>
+  <StatusEffect type="OnImpact" target="Hull" oxygen="-5000"/>
+</Character>"#;
+
+const FALLER_RAGDOLL: &str = r#"<Ragdoll limbscale="1" jointscale="1" colliderheightfromfloor="70" impacttolerance="7.5" mainlimb="Torso">
+  <collider radius="15" height="55"/>
+  <limb id="0" type="Torso" radius="12" height="40"/>
+  <limb id="1" type="Head" radius="10"/>
+  <joint limb1="0" limb2="1" limb1anchor="0,32" limb2anchor="0,-10" lowerlimit="-30" upperlimit="60"/>
+</Ragdoll>"#;
+
+const FALLER_WALK: &str = r#"<FallerWalk animationtype="Walk" movementspeed="1" headposition="1.6" torsoposition="1.25"/>"#;
+
 fn characters() -> CharacterPrefabs {
     let files = [
         ("/Content/Characters/Dummy/Dummy.xml", DUMMY),
@@ -101,6 +121,15 @@ fn characters() -> CharacterPrefabs {
             "/Content/Characters/Outsider/Ragdolls/OutsiderDefaultRagdoll.xml",
             OUTSIDER_RAGDOLL,
         ),
+        ("/Content/Characters/Faller/Faller.xml", FALLER),
+        (
+            "/Content/Characters/Faller/Ragdolls/FallerDefaultRagdoll.xml",
+            FALLER_RAGDOLL,
+        ),
+        (
+            "/Content/Characters/Faller/Animations/FallerWalk.xml",
+            FALLER_WALK,
+        ),
     ];
     let fs = MemFs(
         files
@@ -108,13 +137,13 @@ fn characters() -> CharacterPrefabs {
             .map(|(p, c)| ((*p).to_owned(), (*c).to_owned()))
             .collect(),
     );
-    let docs: Vec<&'static Document> = [DUMMY, OUTSIDER]
+    let docs: Vec<&'static Document> = [DUMMY, OUTSIDER, FALLER]
         .iter()
         .map(|t| &*Box::leak(Box::new(Document::parse(t).expect("character"))))
         .collect();
     let list: Vec<CharacterFile<'_>> = docs
         .iter()
-        .zip([files[0].0, files[3].0])
+        .zip([files[0].0, files[3].0, files[5].0])
         .map(|(d, path)| CharacterFile {
             root: &d.root,
             priority: 0,
@@ -829,4 +858,201 @@ fn creatures_that_cannot_enter_collide_at_a_doorway() {
         .expect("spawn");
     run(&mut sim, 10);
     assert_eq!(snap(&sim, id).submarine, None);
+}
+
+/// A 400 × 800 room (x −200…200, y −400…400) with a floor at y −400.
+fn shaft() -> Simulation {
+    sim_of(
+        r#"<Hull ID="1" rect="-200,400,400,800"/>
+  <Structure ID="2" name="" identifier="wall" rect="-216,-400,432,32"/>"#,
+    )
+}
+
+/// One tick of a fall.
+#[derive(Debug, Clone, Copy)]
+struct FallTick {
+    /// Collider centre height above the floor (m) after the tick.
+    height: f32,
+    /// Collider vertical velocity (m/s) after the tick.
+    vy: f32,
+    on_ground: bool,
+    /// Impact damage reported during the tick.
+    damage: Option<(f32, Option<usize>)>,
+    /// Oxygen of the room after the tick.
+    oxygen: f32,
+}
+
+/// Spawns a `Faller` whose collider centre is `drop` m above its standing
+/// height (1.125 m above the floor), sets every body to an almost zero
+/// downward velocity (an exactly zero one reads as "stuck", §6.5) and
+/// records `ticks` ticks.
+fn fall(drop: f32, ticks: usize, prepare: impl FnOnce(&mut Simulation, EntityId)) -> Vec<FallTick> {
+    let prefabs = characters();
+    let mut sim = shaft();
+    let floor = -400.0;
+    let id = sim
+        .spawn_character(&prefabs, "Faller", [0.0, floor + 112.5 + drop * 100.0])
+        .expect("spawn");
+    {
+        let (_, rd) = sim.character(id).expect("character");
+        let bodies: Vec<_> = rd
+            .colliders
+            .iter()
+            .map(|c| c.body)
+            .chain(rd.limbs.iter().map(|l| l.body))
+            .collect();
+        let mut physics = sim.world_mut().resource_mut::<Physics>();
+        let solver = physics.0.solver_mut();
+        for b in bodies {
+            solver
+                .set_linear_velocity(b, Vec2::new(0.0, -1e-4))
+                .expect("velocity");
+        }
+    }
+    prepare(&mut sim, id);
+    let mut out = Vec::new();
+    for _ in 0..ticks {
+        sim.tick();
+        let damage = sim
+            .take_character_events()
+            .into_iter()
+            .find_map(|e| match e {
+                CharacterEvent::ImpactDamage { amount, limb, .. } => Some((amount, limb)),
+                _ => None,
+            });
+        let (_, rd) = sim.character(id).expect("character");
+        let vy = sim
+            .physics()
+            .solver()
+            .body(rd.colliders[rd.active_collider].body)
+            .expect("body")
+            .linear_velocity()
+            .y;
+        let c = snap(&sim, id);
+        let oxygen = sim
+            .world()
+            .iter_entities()
+            .find_map(|e| e.get::<HullState>().map(|h| h.oxygen))
+            .expect("hull");
+        out.push(FallTick {
+            height: (c.collider.position[1] - floor) * 0.01,
+            vy,
+            on_ground: c.on_ground,
+            damage,
+            oxygen,
+        });
+    }
+    out
+}
+
+/// The impact damage a fall should deal (§8.3 step 4): the closing speed is
+/// the collider's (or, ragdolled, the main limb's) fastest downward speed
+/// before the touch, the floor normal points up.
+fn expected_fall_damage(trace: &[FallTick], tolerance: f32) -> f32 {
+    let speed = trace
+        .iter()
+        .take_while(|t| t.damage.is_none())
+        .map(|t| -t.vy)
+        .fold(0.0f32, f32::max);
+    ((speed - tolerance) * 10.0).min(10.0)
+}
+
+/// `ragdoll.md` §6.5, §8.3 example E: a conscious human dropping one deck
+/// (2.56 m) is back on the ground before the collider reaches the floor;
+/// the levitation then sets the collider's fall speed to (target − y) × 5,
+/// so the collider never touches the floor and nothing is hurt.
+#[test]
+fn a_one_deck_fall_does_not_hurt() {
+    let trace = fall(2.56, 180, |_, _| {});
+    assert!(trace.iter().all(|t| t.damage.is_none()), "{trace:?}");
+    // No impact, no OnImpact effects.
+    let first = trace.first().expect("ticks").oxygen;
+    let last_oxygen = trace.last().expect("ticks").oxygen;
+    assert!((first - last_oxygen).abs() < 1.0, "{first} → {last_oxygen}");
+    let landed = trace
+        .iter()
+        .position(|t| t.on_ground)
+        .expect("back on the ground");
+    // Before the levitation took over it was falling below the tolerance.
+    assert!(trace[landed - 1].vy > -7.5, "{:?}", trace[landed - 1]);
+    // Caught at once: (target − y) × 5 with y at most 0.1 m above the
+    // reach of the floor check.
+    assert!(trace[landed].vy > -1.0, "{:?}", trace[landed]);
+    // Collider bottom 0.425 m below its centre: it never comes near the
+    // floor (it floats at 1.125 m).
+    let lowest = trace.iter().map(|t| t.height).fold(f32::MAX, f32::min);
+    assert!(lowest > 1.0, "the collider came down to {lowest} m");
+    let last = trace.last().expect("ticks");
+    assert!((last.height - 1.125).abs() < 0.05, "{last:?}");
+}
+
+/// §8.3 example E above the threshold (≈ 2.96 m): the character is on the
+/// ground again only when falling faster than the tolerance, the
+/// levitation is skipped and the collider hits the floor; the damage is
+/// min((impact − 7.5) × 10, 10), taken by the collider.
+#[test]
+fn a_fall_above_the_threshold_hurts() {
+    for drop in [3.0, 3.5] {
+        let trace = fall(drop, 180, |_, _| {});
+        let hits: Vec<_> = trace.iter().filter_map(|t| t.damage).collect();
+        assert_eq!(hits.len(), 1, "drop {drop}: {hits:?}");
+        let (amount, limb) = hits[0];
+        assert_eq!(limb, None, "the collider took it");
+        let expected = expected_fall_damage(&trace, 7.5);
+        assert!(
+            (amount - expected).abs() < 1e-4,
+            "drop {drop}: {amount} vs {expected}"
+        );
+        // No smooth ramp: just above the threshold it is already the cap.
+        assert!((amount - 10.0).abs() < 1e-4, "drop {drop}: {amount}");
+        // §8.3 step 4: the OnImpact effects run with the damage (delta
+        // time 1): the room loses 5000 oxygen in that tick.
+        let hit = trace.iter().position(|t| t.damage.is_some()).expect("hit");
+        let drained = trace[hit - 1].oxygen - trace[hit].oxygen;
+        assert!((drained - 5000.0).abs() < 1.0, "drop {drop}: {drained}");
+        let lowest = trace.iter().map(|t| t.height).fold(f32::MAX, f32::min);
+        assert!(lowest < 0.45, "drop {drop}: the collider reached the floor");
+    }
+}
+
+/// §5 step 12, `physics.md`: gravity (0, −9.82), no air drag on the
+/// collider. After a 2 m drop the speed is √(2 × 9.82 × 2) ≈ 6.27 m/s
+/// (the solver's semi-implicit Euler steps are a little slower).
+#[test]
+fn free_fall_speed_after_two_metres() {
+    let trace = fall(2.56, 60, |_, _| {});
+    let start = 1.125 + 2.56;
+    let i = trace
+        .iter()
+        .position(|t| start - t.height >= 2.0)
+        .expect("fell 2 m");
+    let (a, b) = (trace[i - 1], trace[i]);
+    let f = (start - 2.0 - a.height) / (b.height - a.height);
+    let speed = -(a.vy + (b.vy - a.vy) * f);
+    let ideal = (2.0f32 * 9.82 * 2.0).sqrt();
+    assert!((speed - ideal).abs() < 0.1, "{speed} vs {ideal}");
+    // Gravity is applied once per step: 9.82 / 60 per tick.
+    let dv = trace[10].vy - trace[11].vy;
+    assert!((dv - 9.82 / 60.0).abs() < 1e-4, "{dv}");
+}
+
+/// §8.3 example B: a stunned human (the ragdoll controls movement, the
+/// collider is disabled) uses half the tolerance (3.75) and its limbs'
+/// first touches count, with the main limb's speed. A drop the conscious
+/// human shrugs off hurts.
+#[test]
+fn a_stunned_fall_uses_half_the_tolerance_and_limb_contacts() {
+    let conscious = fall(0.1, 120, |_, _| {});
+    assert!(conscious.iter().all(|t| t.damage.is_none()));
+    let trace = fall(0.1, 120, |sim, id| {
+        assert!(sim.set_character_stun(id, 5.0, false));
+    });
+    let hits: Vec<_> = trace.iter().filter_map(|t| t.damage).collect();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let (amount, limb) = hits[0];
+    assert!(limb.is_some(), "a limb took it");
+    let expected = expected_fall_damage(&trace, 3.75);
+    // Impact ≈ 4.2 m/s: below the full tolerance, above half of it.
+    assert!(expected > 0.0 && expected < 10.0, "{expected}");
+    assert!((amount - expected).abs() < 1e-3, "{amount} vs {expected}");
 }

@@ -48,7 +48,7 @@ repairs all walls (`fixwalls`). Indoor water is drawn only at zoom > 0.6. Script
 (scripted runs ignore the real mouse and wheel). H spawns a human under the cursor and
 takes control of it (movement bindings, Run/Crouch/Ragdoll; it faces the cursor; the camera
 follows), J spawns a crawler, Q cycles control through spawned characters and the free
-camera, O opens/closes every door and hatch (free camera), K gives the controlled human a test kit (headset, jumpsuit, toolbelt, wrench, rounds), F5–F8 while controlling: oxygen 20 / next affliction / 15 blunt trauma / revive; the inventory HUD (slots, containers, drag and drop) and health screen effects are drawn; LOS follows the controlled character's head. R starts a fire under the cursor (flames, smoke, flickering shadowed light,
+camera, O opens/closes every door and hatch (free camera), K gives the controlled human a test kit (headset, jumpsuit, toolbelt, wrench, rounds), F5–F8 while controlling: oxygen 20 / next affliction / 15 blunt trauma / revive; the inventory HUD (slots, containers, drag and drop) and health screen effects are drawn; LOS follows the controlled character's head. `play --biome <id>` fixes the level-less biome (random otherwise, logged as `biome: X`; pass it in screenshot/parity runs), `play --dev` enables Q (cycle control / free camera) and middle-mouse pan; without it the camera follows the controlled character with the original's computed zoom (no wheel zoom, `camera.md`). While a character is controlled, H is the game's Health key (own health window); the debug H spawn works only with the free camera. The character HUD (portrait, health bar, affliction icons, health window, focus texts, Alt labels, progress bars, crosshair, cursor sprites) is drawn (`character-hud.md` §24). Y gives the controlled human a revolver with 6 rounds, U a harpoon gun with spears (aim RMB, fire LMB), X a debug explosion at the cursor; R starts a fire under the cursor (flames, smoke, flickering shadowed light,
 `fire.md` §14.1–§14.2; per-frame lights in `WorldFrame::dynamic_lights`). The viewer runs
 the original's level-less sub forces (§6.4.1) and draws everything in sub 0's frame
 (`sub_drift`: simulation world positions minus the sub's drift since load; cursor points
@@ -71,10 +71,10 @@ leaves slide via `BodyTransform::crop`. Not yet: pushing characters, signals, dy
 door occluders for light/LOS. **Power** (`sim/power/`, `docs/specs/power.md` §16,
 written by an implementation agent from the spec only): grids, solve, batteries,
 junction boxes, relays, distributors, reactor power side; signals go to an outbox.
-**Reactor, engines, steering, sonar** (`sim/machines/`, status sections of `reactor.md`, `engine-steering.md`, `sonar.md`) are simulated; vanilla subs saved with PowerOn false stay cold. **Shadow fix**:
-shadow masks are now an exact per-pixel wedge test (`light.wgsl` `fs_edge`); the old
-extruded quads leaked light through floors/ceilings (straight band in Humpback's
-medbay, present since phase 3).
+**Reactor, engines, steering, sonar** (`sim/machines/`, status sections of `reactor.md`, `engine-steering.md`, `sonar.md`) are simulated; vanilla subs saved with PowerOn false stay cold. **Shadows**: each
+shadow-casting light is the original's visibility polygon built on the CPU and drawn as a
+fan plus the 25-unit soft rim into the light map at screen resolution (ADR 0016,
+`abyssal-render/src/world/light_volume.rs`); smooth edges at any zoom, no floor leaks.
 **Submarine body vs characters** (`sim/characters/sub_contact.rs`, `physics.md` §6.7,
 status §6.7.8a): characters enter a sub through open gaps on contact (deferred entry),
 cannot-enter creatures collide, limb impacts knock the crew about (`ApplyImpact`).
@@ -115,7 +115,7 @@ each with an "Implementation status" section at the end; ADR 0010):
   comes in phase 4 and is filled from them.
 - `abyssal-render/src/world/`: `WorldScene` (static, uploaded once), `WorldFrame`,
   `WorldRenderer` (targets and passes of `world-rendering.md` §3.2, light map with
-  GPU shadow masks in an atlas, water/air, LOS, chromatic aberration).
+  CPU light volumes (ADR 0016), water/air, LOS, chromatic aberration).
 - `crates/abyssal/src/view/`: `scene.rs` builds the scene from the world and prefabs,
   `tiling.rs` (§2.8), `camera.rs` (free camera), `viewer.rs` (client thread of
   `play --sub`). The render thread's frame is now `play::render::Frame { ui, world }`.
@@ -320,6 +320,15 @@ Phase 2 so far:
 | Porting model | like the Horizon project (Minecraft in Rust): read the original as a reference, write our own implementation, port ledger, parity tests against the original |
 | Submarine view start | `play --sub` spawns the test-mode crew (captain, engineer, mechanic) and controls the captain, like the original's editor test (`character-info.md`, 2026-12-20); H stays as `spawn human` |
 | Circuit box (`circuit-box.md` §17) | "Filter" label gets an Abyssal i18n key in all languages; a wire that the full wire container (320) cannot take is not created (2026-12-20) |
+| Camera (`camera.md`) | no wheel zoom while controlling a character (free camera only via a `freecam` equivalent; the viewer's debug toggle behind a dev flag); a non-positive `camerashakerange` = no shake; shake toggle console-only (2026-12-20) |
+| Level-less view (ADR 0017) | random vanilla biome per run as in the original's test mode, `--biome <id>` to fix it (2026-12-20) |
+| Initial supplies (`initial-supplies.md` §16) | `play --sub` runs the placer by default (non-campaign rules, like the test mode), `--no-supplies`, `--supplies-seed <n>`, `--supplies=campaign`; the outpost seed stays language-dependent (2026-12-20) |
+| Loading screen readout strings (`loading-screen.md` D1) | the five original strings are read at runtime from the player's `Barotrauma.dll` `#US` heap by SHA-256 hash, never stored in the repo; fallback random characters (ADR 0018, 2026-12-20) |
+| Windows build, .NET and Steam API | one `abyssal.exe` (static CRT); C# mods use the install's .NET runtime via its `hostfxr`, Steam uses the install's `steam_api64.dll`/`libsteam_api.so` found by file name (no hash list); loaded as-is without Authenticode or emulator checks — Steam emulators are accepted (ADR 0019, updated 2026-12-20) |
+| Debug key H (`crew-and-orders.md`) | spawns a human at the cursor and adds it to the crew, no control switch; switch with the crew list / Z / X (2026-12-20) |
+| Objectives HUD in `play --sub` (`objectives-hud.md`) | empty as in the original; implemented now, tested with console `objective add|complete|fail|remove <id>` (2026-12-20) |
+| Performance pass (phase 9, user decision 2026-12-20) | deferred to phase 9 "Release": PGO, mimalloc, fat LTO for release builds, FPS/frame-time counter + Tracy first; free CPU texture copies after upload, atlases/one vertex buffer, load only needed textures, incremental light/shadow updates (later on GPU), deterministic parallel sim (islands, subs, particles, pathfinding), no per-frame allocations; BC7 texture compression allowed by the user (2026-12-20): on by default with a setting to turn it off; textures encoded once and cached in Abyssal's own cache folder (never in the install), encoder crate must be GPL-compatible (e.g. MIT). Nothing that changes the image. Target CPU: baseline x86-64 for every build (no v2/v3/v4 builds; user decision 2026-12-20). |
+| Debug console (`debug-console.md` §18) | viewer debug keys only behind `--dev` and mapped to console commands; own commands prefixed `abyssal.`; own English help, verbatim short status/error lines, no cosmetic original bugs; ERROR opens the console and pauses SP, WARN yellow, DEBUG/TRACE only with `verboselogging`; debug-build commands only behind `--dev`; Steam cloud/analytics/translation tools/achievements not implemented; console log file per the original's settings (2026-12-20) |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
 | Copying original code / line-by-line translation | forbidden (`AGENTS.md` §2.2) |
 | Renderer | Vulkan via `wgpu` 30, Vulkan backend only (vulkano rejected: its draw calls are `unsafe`) |
@@ -395,6 +404,39 @@ Phase 2 so far:
 
 ## Next steps
 
+0a. **Machine agent queue** (running): status monitor DONE (`sim/minimap.rs`, `hud/machines/monitor.rs`; gaps: blueprint bake,
+   crew cards/report buttons, turret indicators, docked subs, handhelds, side-by-side with nav) → machine damage audit
+   fixes DONE (tests/machine_damage.rs, ignored humpback_timeline_start) → monitor mismatches DONE (blueprint bake on the CPU,
+   `view/blueprint.rs`; finder clear button still a gap) → nav terminal + sonar (running, complete per specs) → remaining machine
+   gaps (in-game check of battery/engine/terminal/custom interface, fabricator quality bonus,
+   reactor infographic/item-in-use warning/alternative layouts, `linkuitocomponent`, fabricator in
+   component order).
+0c. **Holding fixes from the spec answers** (weapons-sim agent, running): controller aiming
+   rule (`holdable.md` §6.9), holdable family = Holdable/MeleeWeapon/Throwable only (§2.2), drop hand = any left-hand
+   slot decided before the slot is cleared (§10), explosion armour-sector hit point (`attacks-and-explosions.md` §9.3 step 4).
+0d. **Component loading fix** (weapons-client agent, running): build each item's component list depth-first with nested
+   components before their parent (turret LightComponent before Turret) and match saved `.sub` elements against it
+   (first not-yet-loaded component with the exact name, `submarine-format.md` §3.3.2); apply every serializable
+   attribute on load, not only saveable ones, in the sim too (R-29 flak `Reload=1.7`); "use prefab values" keeps only
+   alwaysUseInstanceValues (§3.3 step 9). Test: Humpback coilgun 584 light Range = 2048.
+   Same task: turret lights must live in the sim with their saved state (`IsOn`, range, colour) and react to signals:
+   the light's own `toggle`/`set_state` inputs and the turret's `toggle_light`/`set_light` (`turrets.md` §11).
+   User-visible bug: Humpback searchlight 478 is toggled by periscope 535 `trigger_out` → searchlight `toggle`
+   (wire 1011); it does nothing now. `view/turrets.rs` must draw from the sim light state, not the prefab
+   (`world-rendering.md` §4.5/§15). Give it to the weapons-client agent (owns `view/turrets.rs`).
+0b. **Crew list, character switching, orders, chat, objectives** DONE (`sim/crew/`, `hud/crew/`, `view/crew.rs`):
+   test-mode crew of 3, Z/X switching, command wheel (middle mouse), reports, chat (T/R/B), bubbles; gaps in the
+   specs' status sections (contextual orders, target minimap, radio channel panel, AI hooks).
+
+0. **Queued (agreed with the user 2026-12-20), in order as agent slots free up** (done since: item sprites +
+   highlight + dynamic items, camera + biome, character HUD, weapons sim + client, holding, armour, severance,
+   prosthetics, machine interfaces, fabricators, status monitor): repair tools (`repair-tool.md`, apply its §20
+   fixes first); initial supplies (`initial-supplies.md`); debug console (`debug-console.md`, incl. `objective`
+   for `objectives-hud.md`) and loading screen (`loading-screen.md`, ADR 0018); then AI (ai-core, pathfinding,
+   human AI with orders, enemy AI), wiring and circuit boxes, docking/ropes/medical/CPR/dragging/misc components,
+   decals and upgrades. Phase 4 also still needs: wall damage shader, breach glow and character halo
+   (`world-rendering.md` §8.3, §15), monitor blueprint bake, physics parity scenes against the original.
+
 1. **Finish phase 3** (gaps are listed at the end of each phase 3 spec):
    parity checks against the original (entity id dump of Dugong/Humpback/Remora in
    the original, screenshot comparison in test mode under Wine); biome background
@@ -436,18 +478,20 @@ Phase 2 so far:
 
 ## Open questions for the user
 
+- Spec questions (sent to the fabricators spec session; not for the user), from the machine agent:
+  `fabricators.md` §1.8 recipe counts (fabricator 303/329, medical fabricator 66/82) count raw
+  elements incl. the empty `<Fabricate/>` variants use to clear a parent's recipe; the merged
+  tables have 299 and 44. `fabricators.md` §12.3 step 1 (item reaches the last slot on the
+  first update) contradicts §4.10 (one slot per update).
+
 - **Open rendering issue (user report, 2026-12-20):** below an open hatch (Humpback,
   room with junction box "B", ladder and WARNING panel under hatch 395) a diagonal
   shadow appears. Not reproduced by opening hatch 395 with the debug key E (no character).
   Waiting for a full screenshot; suspects: controlled character on the ladder / focus
   highlight, a partially open hatch's closed-part occluder, or the set of active lights.
   The junction box "D" wedge was explained (lamp 324 through the stairwell).
-- **Stair-stepped shadow edges (user report, 2026-12-20, agreed plan):** shadow masks live
-  in per-light atlas tiles (512² at 4096 for Humpback's 19 shadowed lights + 32 dynamic
-  slots; a 2048-range lamp gets 8 world px per texel). Mitigation done: `ATLAS` = 8192.
-  Planned fix (after the screen-effects agent leaves `renderer.rs`): draw each shadowed
-  light's volume at light-map (screen) resolution like the original (`world-rendering.md`
-  §4.4), with the 25-unit soft rim, instead of atlas tiles.
+- Stair-stepped shadow edges (user report): fixed by ADR 0016 (light volumes at screen
+  resolution).
 
 - Where Abyssal-hosted servers keep `serversettings.xml` (the original's
   dedicated server writes it into the install; `host-server-menu.md` §9).
@@ -473,6 +517,26 @@ Phase 2 so far:
 
 ## Gotchas
 
+- `play --sub`: debug keys C, B, R and X work only with the free camera; while a character is
+  controlled they are CrewOrders / ChatBox / ToggleChatMode / SelectPreviousCharacter. H spawns a
+  crew human without switching. Objectives debug hook: `ABYSSAL_OBJECTIVES="add:a,add:b/a,complete:b"`.
+- Items spawned at runtime have no `LogicParts`, so wifi/radio state comes from the prefab
+  (`RadioLibrary` in `sim/crew/`).
+
+- Turrets and everything outside the hull look almost black with lighting on in the level-less
+  view (checked by the LOS spec session); turrets themselves are drawn (`view/items/turret.rs`).
+- `.sub` stores nested components (turret `LightComponent`) as separate elements before
+  `<Turret>`; the loader's top-level order matching drops their saved values (rule settled in
+  `submarine-format.md` §3.3.2, fix queued as 0d).
+
+- Weapons tests must aim for ~30 ticks before firing: a shot uses the gun's last *placed*
+  rotation (`weapons/hold/`), which smooths in over several ticks.
+- Character armour lists (`characters/armour.rs`) and prosthesis fitting
+  (`characters/prosthetics.rs`) are rebuilt/reconciled once per tick in `TickSet::Level`, so
+  they lag one tick behind an equip change.
+- Runtime items get physics bodies through `sim/item_bodies.rs` (`PhysicsScene::add_item_body`);
+  held items have no enabled body, their angle lives in `HoldState::rotation`.
+
 - `bevy_ecs` query order is not creation order: walk `EntityOrder` lists for anything
   the original does in list order. New systems must go into the right `TickSet`.
 - `hull-water.md` §7.5's wave velocities assume flat edges; coupling across the gap
@@ -483,9 +547,9 @@ Phase 2 so far:
   view opens, plus the map prefabs (≈1 s).
 - The scene is static: `WorldScene.generation` must change for the render thread to
   re-upload textures, sprites, lights and shadow masks.
-- Shadow masks live in a 4096² R8 atlas: 8×8 tiles for ≤ 64 shadow lights, 16×16 up
-  to 256, 32×32 above (lights beyond 1,024 get no mask). `ATLAS` in `light.wgsl`
-  must match `renderer.rs`.
+- Light volumes (ADR 0016) are cached: static ones built at upload, a moved door
+  rebuilds only the lights it reaches, `dynamic_lights` rebuild every frame; the
+  original's 5-per-frame recalculation budget is not reproduced (ADR 0010 Q2).
 - `target` is a reserved word in WGSL (the camera uniform field is `viewport`).
 
 - Spec follow-ups found by the spec agents, not applied yet: `xml-reading.md`
@@ -554,7 +618,7 @@ Phase 2 so far:
   fine as a data source, but Steam auth, P2P and the DLC ownership check will
   not behave like a genuine install, so multiplayer compatibility tests need a
   genuine Steam install (Steam is installed in `~/.local/share/Steam`).
-  Abyssal must not rely on or support emulators (`AGENTS.md` §2.3).
+  Abyssal accepts Steam emulators (`AGENTS.md` §2.3, ADR 0019).
 - The install ships HarmonyX, MonoMod, Roslyn (Microsoft.CodeAnalysis) and
   ICSharpCode.Decompiler: vanilla supports C# plugins itself. Lua comes from the
   LuaCs Workshop mod, not vanilla.

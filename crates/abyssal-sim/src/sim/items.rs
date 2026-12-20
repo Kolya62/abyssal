@@ -19,6 +19,7 @@
 //! own" by plugging into [`deliver`] after the slot of its powered part.
 
 use abyssal_content::prefabs::MapPrefabs;
+use abyssal_content::status_effects::conditional;
 use abyssal_xml::values::parse_serialized_bool;
 use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, World};
 use bevy_ecs::schedule::Schedule;
@@ -34,7 +35,7 @@ use super::power::{ConnId, PowerNet, PoweredKind};
 use super::signals::generic::{GenericInput, GenericInputs, generic_input};
 use super::signals::logic::{self, LogicParts};
 use super::signals::{self, Signal, SignalBus};
-use super::{Disabled, EntityIndex, EntityOrder, ItemCondition, TickCount, TickSet, Unsynced};
+use super::{Disabled, EntityIndex, EntityOrder, TickCount, TickSet, Unsynced};
 use crate::EntityKind;
 
 /// One tick in seconds (`f32` view of [`super::STEP`]).
@@ -202,6 +203,29 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                     push(Part::Logic(index));
                 }
             }
+            // Component active-state conditionals (`conditionals.md` §8.1).
+            let mut active_when = ActiveConditionals::default();
+            for (k, def) in prefab.components.iter().enumerate() {
+                let mut list = Vec::new();
+                let mut errors = Vec::new();
+                for c in def.element.children.iter().filter(|c| {
+                    c.is("isactive") || c.is("isactiveconditional") || c.is("activeconditional")
+                }) {
+                    list.extend(conditional::parse_conditional(c, &mut errors));
+                }
+                if !list.is_empty() {
+                    let op = conditional::LogicOp::parse(
+                        def.element
+                            .attr("isactiveconditionalcomparison")
+                            .unwrap_or(""),
+                        conditional::LogicOp::And,
+                    );
+                    active_when.0.push((k, list, op));
+                }
+            }
+            if !active_when.0.is_empty() {
+                world.entity_mut(entity).insert(active_when);
+            }
             if slots.is_empty() {
                 continue;
             }
@@ -251,6 +275,9 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
         let power = power.flatten();
         // Step 4: Always, OnContained / OnNotContained.
         effects::item_pre_components(world, e);
+        // Component active states from their conditionals, before the
+        // components update (`conditionals.md` §8.1).
+        apply_active_conditionals(world, e);
         // Step 5: components in component order; each component's
         // OnActive effects run right after its update.
         let components = effects::component_count(world, e);
@@ -273,6 +300,48 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
         }
         // Step 8: InWater / NotInWater.
         effects::item_post_components(world, e);
+    }
+}
+
+/// Active-state conditionals of an item's components: component index,
+/// comparisons and their combination (`conditionals.md` §8.1).
+#[derive(bevy_ecs::prelude::Component, Debug, Clone, Default)]
+pub struct ActiveConditionals(pub Vec<(usize, Vec<conditional::Comparison>, conditional::LogicOp)>);
+
+/// Sets each conditioned component's active flag (its powered part, e.g. a
+/// light, and its signal part) from item matching over its conditionals.
+/// All of the item's components are evaluated before the first one
+/// updates (the original evaluates each right before its own update; no
+/// vanilla conditional reads a sibling that changes in between).
+fn apply_active_conditionals(world: &mut World, e: Entity) {
+    let Some(list) = world.get::<ActiveConditionals>(e).cloned() else {
+        return;
+    };
+    let results: Vec<(usize, bool)> = {
+        let env = effects::WorldEnv { world };
+        list.0
+            .iter()
+            .map(|(k, conds, op)| {
+                (
+                    *k,
+                    conditional::item_matches_all(&env, effects::Target::Item(e), conds, *op),
+                )
+            })
+            .collect()
+    };
+    let id = world.get::<super::GameId>(e).map(|g| g.0);
+    for (k, on) in results {
+        if let Some(id) = id {
+            let mut net = world.resource_mut::<PowerNet>();
+            if let Some(dev) = net.device_of_mut(id, k) {
+                dev.set_active(on);
+            }
+        }
+        if let Some(mut parts) = world.get_mut::<LogicParts>(e) {
+            for slot in parts.0.iter_mut().filter(|s| s.component == k) {
+                slot.active = on;
+            }
+        }
     }
 }
 
@@ -344,10 +413,10 @@ fn update_device(world: &mut World, power: Option<usize>, d: usize, round_time: 
             .collect();
         (sends, writes)
     });
+    // Through the item's condition setter: durability flags, door welds
+    // and OnBroken right away (`repair.md` §1.2, `power.md` §7.3).
     for (entity, value) in writes {
-        if let Some(mut c) = world.get_mut::<ItemCondition>(entity) {
-            c.set(value);
-        }
+        super::repair::set_condition(world, entity, value);
     }
     for (connection, value) in sends {
         signals::send_named(world, item, &connection, Signal::new(value));
@@ -413,6 +482,18 @@ pub(crate) fn deliver(
             Part::Logic(index) => logic::receive(world, item, entity, index, conn, &name, signal),
             Part::Machine(part) => devices::signal(world, entity, part, &name, signal),
         }
+    }
+    // Status monitors take detector data (`status-monitor.md` §3.3).
+    if world.get::<super::minimap::MiniMapState>(entity).is_some() {
+        let source = signal.source.and_then(|s| {
+            world
+                .resource::<PowerNet>()
+                .items()
+                .get(s)
+                .map(|i| i.entity)
+        });
+        let now = super::minimap::total_time(world);
+        super::minimap::signal(world, entity, &name, &signal.value, source, now);
     }
     // Turrets take their own inputs (`turrets.md` §11).
     if world

@@ -1,0 +1,824 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! What the machine interfaces show, filled by the client from the
+//! simulation every frame, and the actions they return.
+
+use std::sync::Arc;
+
+use super::frame::{GuiFrameDef, HudProps};
+use crate::color::Color;
+use crate::draw::UiImage;
+use crate::hud::inventory::{Icon, InvKey, ItemId};
+use crate::rect::Rect;
+
+/// Game texts of the shared frame machinery (§2.2).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FrameTexts {
+    /// `item.resetuiposition`.
+    pub reset_position: String,
+    /// `item.lockuiposition`.
+    pub lock_position: String,
+    /// `item.unlockuiposition`.
+    pub unlock_position: String,
+}
+
+/// The selected item's active interfaces.
+#[derive(Debug, Clone)]
+pub struct MachineModel {
+    /// The selected item.
+    pub item: ItemId,
+    /// Its display name (titles).
+    pub title: String,
+    /// Active interfaces in active order (`HudLayer` descending).
+    pub panels: Vec<PanelModel>,
+    /// The item HUD area (clamp area of the layout, §1).
+    pub hud_area: Rect,
+    /// Disallowed areas (crew list, chat box; §2.4 step 2).
+    pub disallowed: Vec<Rect>,
+    /// Active language identifier (punctuation rule, §1).
+    pub language: String,
+    /// Frame machinery texts.
+    pub texts: FrameTexts,
+}
+
+/// One active interface.
+#[derive(Debug, Clone)]
+pub struct PanelModel {
+    /// Index of the component among the item's components.
+    pub component: usize,
+    /// Its `<GuiFrame>`.
+    pub frame: GuiFrameDef,
+    /// Its HUD properties.
+    pub props: HudProps,
+    /// What it shows.
+    pub kind: PanelKind,
+}
+
+/// The interface contents of a component.
+#[derive(Debug, Clone)]
+pub enum PanelKind {
+    /// `Reactor` (§5).
+    Reactor(Box<ReactorModel>),
+    /// `Fabricator` (`fabricators.md` §8).
+    Fabricator(Box<FabricatorModel>),
+    /// `Deconstructor` (`fabricators.md` §9).
+    Deconstructor(Box<DeconstructorModel>),
+    /// `Pump` (§3).
+    Pump(PumpModel),
+    /// `Engine` (§4).
+    Engine(EngineModel),
+    /// `PowerTransfer` / `RelayComponent` (§10).
+    Transfer(TransferModel),
+    /// `PowerContainer` (§9).
+    Battery(BatteryModel),
+    /// `Terminal` (§13).
+    Terminal(Box<TerminalModel>),
+    /// `CustomInterface` (§12).
+    Custom(Box<CustomModel>),
+    /// `MiniMap` (`status-monitor.md`).
+    Monitor(Box<MonitorModel>),
+    /// `Steering` (§6).
+    Steering(Box<SteeringModel>),
+    /// `Sonar` (§7, §8).
+    Sonar(Box<SonarModel>),
+}
+
+impl PanelKind {
+    /// A small tag identifying the variant (rebuild key).
+    pub fn tag(&self) -> u8 {
+        match self {
+            Self::Reactor(_) => 1,
+            Self::Fabricator(_) => 2,
+            Self::Deconstructor(_) => 3,
+            Self::Pump(_) => 4,
+            Self::Engine(_) => 5,
+            Self::Transfer(_) => 6,
+            Self::Battery(_) => 7,
+            Self::Terminal(_) => 8,
+            Self::Custom(_) => 9,
+            Self::Monitor(_) => 10,
+            Self::Steering(_) => 11,
+            Self::Sonar(_) => 12,
+        }
+    }
+}
+
+/// A sprite of the item XML (meters, bars) with its texture size.
+pub type PanelSprite = Option<Icon>;
+
+/// The reactor's own sprites (§5.1).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReactorSprites {
+    /// `FissionRateMeter`.
+    pub fission_meter: PanelSprite,
+    /// `TurbineOutputMeter`.
+    pub turbine_meter: PanelSprite,
+    /// `MeterPointer`.
+    pub pointer: PanelSprite,
+    /// `SectorSprite`.
+    pub sector: PanelSprite,
+    /// `TempMeterFrame`.
+    pub temp_frame: PanelSprite,
+    /// `TempMeterBar`.
+    pub temp_bar: PanelSprite,
+    /// `TempRangeIndicator`.
+    pub temp_range: PanelSprite,
+    /// `GraphLine`.
+    pub graph_line: PanelSprite,
+}
+
+/// A reactor's state for its interface (§5.3).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReactorModel {
+    /// Temperature 0…100.
+    pub temperature: f32,
+    /// Fission rate 0…100.
+    pub fission_rate: f32,
+    /// Turbine output 0…100.
+    pub turbine_output: f32,
+    /// Target fission rate.
+    pub target_fission: f32,
+    /// Target turbine output.
+    pub target_turbine: f32,
+    /// Output (kW, −current consumption).
+    pub output: f32,
+    /// Grid load share (kW).
+    pub load: f32,
+    /// `PowerOn`.
+    pub power_on: bool,
+    /// `AutoTemp`.
+    pub auto_temp: bool,
+    /// Optimal fission range.
+    pub optimal_fission: [f32; 2],
+    /// Allowed fission range.
+    pub allowed_fission: [f32; 2],
+    /// Optimal turbine range.
+    pub optimal_turbine: [f32; 2],
+    /// Allowed turbine range.
+    pub allowed_turbine: [f32; 2],
+    /// Optimal temperature range.
+    pub optimal_temperature: [f32; 2],
+    /// Allowed temperature range.
+    pub allowed_temperature: [f32; 2],
+    /// Available fuel captured at the start of the update.
+    pub previous_fuel: f32,
+    /// Meltdown timer (s).
+    pub meltdown_timer: f32,
+    /// Meltdown delay (s).
+    pub meltdown_delay: f32,
+    /// Item condition (meltdown light).
+    pub condition: f32,
+    /// The fuel container (drawn in the fuel window).
+    pub fuel_inventory: Option<InvKey>,
+    /// Sprites.
+    pub sprites: ReactorSprites,
+}
+
+/// A reactor control change (§5.3, `reactor.md` §6–§7.1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReactorAction {
+    /// Fission target := value (0…100); the user becomes the last user.
+    SetFission(f32),
+    /// Turbine target := value (0…100).
+    SetTurbine(f32),
+    /// Power button.
+    TogglePower,
+    /// Auto-temp switch.
+    ToggleAutoTemp,
+    /// Temperature boost up (true) or down.
+    Boost(bool),
+    /// The HUD update sets the reactor active.
+    KeepActive,
+}
+
+/// Fabrication state (`fabricators.md` §3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FabState {
+    /// Idle.
+    #[default]
+    Stopped,
+    /// Fabricating.
+    Active,
+    /// Paused for low voltage.
+    Paused,
+}
+
+/// One ingredient requirement of a recipe as the interface shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequirementView {
+    /// Candidate prefabs: identifier, name, icon, icon colour.
+    pub candidates: Vec<(String, String, Option<Icon>, Color)>,
+    /// Index of the `defaultitem` among the candidates.
+    pub default_index: Option<usize>,
+    /// Amount.
+    pub amount: u32,
+    /// `mincondition`.
+    pub min_condition: f32,
+    /// `maxcondition`.
+    pub max_condition: f32,
+    /// `usecondition`.
+    pub use_condition: bool,
+    /// Identifier requirement (else a tag requirement).
+    pub identifier: Option<String>,
+    /// Tag requirement.
+    pub tag: Option<String>,
+    /// Tooltip text (already built: header override or candidate names).
+    pub tooltip: String,
+}
+
+/// One recipe of a fabricator (static part, `fabricators.md` §8.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecipeView {
+    /// Recipe hash.
+    pub hash: u32,
+    /// Row text (display name, with the amount format when > 1).
+    pub label: String,
+    /// Display name (sorting, filtering).
+    pub name: String,
+    /// Target description (tooltip).
+    pub description: String,
+    /// Target identifier.
+    pub target: String,
+    /// Target icon and colour.
+    pub icon: Option<Icon>,
+    /// Icon colour.
+    pub icon_color: Color,
+    /// Category flags of the target (bit i = category i of
+    /// [`CATEGORY_NAMES`]).
+    pub categories: u32,
+    /// `requiresrecipe`.
+    pub requires_recipe: bool,
+    /// `hideifnorecipe`.
+    pub hide_if_no_recipe: bool,
+    /// `hidefornontraitors`.
+    pub hide_for_non_traitors: bool,
+    /// Required skills: (display name, scaled level).
+    pub skills: Vec<(String, i32)>,
+    /// Sum of the required levels (Skill requirement sort).
+    pub skill_sum: f32,
+    /// Default price of the target (Price sort).
+    pub price: i32,
+    /// `requiredmoney`.
+    pub money: i32,
+    /// Base `requiredtime`.
+    pub base_time: f32,
+    /// Ingredients.
+    pub requirements: Vec<RequirementView>,
+    /// Amount slider maximum (§8.6).
+    pub max_amount: i32,
+    /// `amount` of the recipe.
+    pub amount: i32,
+}
+
+/// The fabricator category names in enum order (`fabricators.md` §8.2).
+pub const CATEGORY_NAMES: [&str; 15] = [
+    "Structure",
+    "Decorative",
+    "Machine",
+    "Medical",
+    "Weapon",
+    "Diving",
+    "Equipment",
+    "Fuel",
+    "Electrical",
+    "Material",
+    "Alien",
+    "Wrecked",
+    "ItemAssembly",
+    "Legacy",
+    "Misc",
+];
+
+/// Per-recipe state for the viewing character.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RecipeState {
+    /// §3.7 passes for the viewer.
+    pub can: bool,
+    /// Degree of success `d` for the viewer (§3.8).
+    pub degree: f32,
+    /// Required time for the viewer (§3.8).
+    pub time: f32,
+    /// The viewer (or the crew) has the recipe unlocked.
+    pub unlocked: bool,
+    /// Limit ≤ 0.
+    pub sold_out: bool,
+}
+
+/// A fabricator for its interface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FabricatorModel {
+    /// Recipes in table order (built once per opening).
+    pub recipes: Arc<Vec<RecipeView>>,
+    /// Viewer state per recipe (same order).
+    pub states: Vec<RecipeState>,
+    /// `showsortbydropdown`.
+    pub show_sort: bool,
+    /// `showavailableonlytickbox`.
+    pub show_available_only: bool,
+    /// `showcategorybuttons`.
+    pub show_categories: bool,
+    /// Text of the create button (`createbuttontext`).
+    pub create_text: String,
+    /// Text of sold-out rows.
+    pub limit_text: String,
+    /// State.
+    pub state: FabState,
+    /// The recipe being fabricated.
+    pub running: Option<u32>,
+    /// Progress 0…1.
+    pub progress: f32,
+    /// Time until ready (s).
+    pub remaining: f32,
+    /// Amount still to fabricate.
+    pub amount_remaining: i32,
+    /// Input container.
+    pub input: Option<InvKey>,
+    /// Input capacity.
+    pub input_capacity: usize,
+    /// Output container.
+    pub output: Option<InvKey>,
+    /// The output inventory holds items.
+    pub output_has_items: bool,
+    /// Identifiers of the items in the input, slot by slot (first item).
+    pub input_items: Vec<Option<String>>,
+    /// Tags of those items.
+    pub input_tags: Vec<Vec<String>>,
+    /// Number of items in each input slot.
+    pub input_counts: Vec<u32>,
+    /// Can the output probably take the target of each recipe (§3.9 step
+    /// 1); by recipe index.
+    pub output_fits: Vec<bool>,
+    /// Identifiers of available ingredient groups (input highlights).
+    pub available: Vec<String>,
+    /// The viewer is a traitor.
+    pub traitor: bool,
+    /// Has the viewer changed (rebuild the panel).
+    pub viewer: Option<ItemId>,
+}
+
+/// One output entry of the deconstructor preview (`fabricators.md` §9.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewEntry {
+    /// Output identifier ("?" for random outputs).
+    pub identifier: String,
+    /// Count.
+    pub amount: i32,
+    /// Icon.
+    pub icon: Option<Icon>,
+    /// Icon colour.
+    pub color: Color,
+    /// Tooltip (name and description).
+    pub tooltip: String,
+}
+
+/// A deconstructor for its interface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeconstructorModel {
+    /// Active.
+    pub active: bool,
+    /// Progress 0…1.
+    pub progress: f32,
+    /// Has power (no-power warning).
+    pub powered: bool,
+    /// Input container.
+    pub input: Option<InvKey>,
+    /// Output container.
+    pub output: Option<InvKey>,
+    /// The input is empty.
+    pub input_empty: bool,
+    /// Simultaneous (research station) mode.
+    pub simultaneous: bool,
+    /// Index of the first input slot holding a non-deconstructable item.
+    pub non_deconstructable_slot: Option<usize>,
+    /// Occupied input slots.
+    pub occupied: Vec<bool>,
+    /// Button text when idle (`activatebuttontext` or an output's).
+    pub button_text: String,
+    /// The button is enabled when idle.
+    pub button_enabled: bool,
+    /// Info text.
+    pub info_text: String,
+    /// `infoareawidth`.
+    pub info_area_width: f32,
+    /// `showoutput`.
+    pub show_output: bool,
+    /// Output preview.
+    pub preview: Vec<PreviewEntry>,
+}
+
+/// A pump for its interface (§3).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PumpModel {
+    /// Flow percentage −100…100.
+    pub flow: f32,
+    /// Active.
+    pub active: bool,
+    /// Has power and is not disabled.
+    pub powered: bool,
+    /// Auto-controlled (a lock timer runs).
+    pub auto_controlled: bool,
+    /// Power button lock timer > 0.
+    pub active_locked: bool,
+    /// Speed slider lock timer > 0.
+    pub speed_locked: bool,
+}
+
+/// An engine for its interface (§4).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EngineModel {
+    /// Target force.
+    pub target_force: f32,
+    /// Minimum thrust (−100 or 0).
+    pub min_thrust: f32,
+    /// Has power and is active.
+    pub powered: bool,
+    /// Control lock timer > 0.
+    pub locked: bool,
+}
+
+/// A junction box or relay for its interface (§10).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TransferModel {
+    /// Active.
+    pub active: bool,
+    /// Voltage of the first power connection's grid.
+    pub voltage: f32,
+    /// Power value shown.
+    pub power: f32,
+    /// Load value shown.
+    pub load: f32,
+}
+
+/// A battery or supercapacitor for its interface (§9).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BatteryModel {
+    /// Current consumption (kW).
+    pub consumption: f32,
+    /// Recharge speed.
+    pub recharge_speed: f32,
+    /// Max recharge speed.
+    pub max_recharge_speed: f32,
+    /// Charge (kW min).
+    pub charge: f32,
+    /// Effective capacity.
+    pub capacity: f32,
+    /// Recharge warning levels (low, high), 0 = none.
+    pub warning: [f32; 2],
+}
+
+/// A terminal for its interface (§13).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalModel {
+    /// History lines (text already localized) with their colours.
+    pub lines: Vec<(String, Color)>,
+    /// `Readonly`.
+    pub readonly: bool,
+    /// `UseMonospaceFont`.
+    pub monospace: bool,
+    /// `TextColor`.
+    pub text_color: Color,
+    /// `LineStartSymbol`.
+    pub line_start: String,
+    /// `marginmultiplier`.
+    pub margin_multiplier: f32,
+    /// `AutoScrollToBottom`.
+    pub auto_scroll: bool,
+}
+
+/// Kinds of custom interface elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomElementKind {
+    /// Button.
+    Button,
+    /// Tick box.
+    TickBox,
+    /// Text box or number input.
+    Text,
+}
+
+/// One custom interface element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomElement {
+    /// Kind.
+    pub kind: CustomElementKind,
+    /// Label (text key or literal).
+    pub label: String,
+    /// Shown (wired, has effects or a property).
+    pub visible: bool,
+    /// Tick box state.
+    pub state: bool,
+    /// Current signal (text inputs).
+    pub signal: String,
+}
+
+/// A custom interface for its interface (§12).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomModel {
+    /// Elements in order.
+    pub elements: Vec<CustomElement>,
+    /// Interactable.
+    pub enabled: bool,
+}
+
+/// One hull of a status monitor (`status-monitor.md` §9.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MonitorHull {
+    /// Sub-local rectangle: x, top y, width, height (y up).
+    pub rect: [f32; 4],
+    /// Display name (header of the tooltip).
+    pub name: String,
+    /// Wet room.
+    pub wet: bool,
+    /// Oxygen shown.
+    pub oxygen: Option<f32>,
+    /// Water shown.
+    pub water: Option<f32>,
+    /// The hull's own water for the fill.
+    pub fill_water: Option<f32>,
+    /// Breach sum.
+    pub breach: f32,
+    /// Linked hulls (indices), the hull included; empty when unlinked.
+    pub linked: Vec<usize>,
+    /// Distorted record.
+    pub distorted: bool,
+}
+
+/// A door point of interest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MonitorDoor {
+    /// Sub-local rectangle.
+    pub rect: [f32; 4],
+    /// Item name.
+    pub name: String,
+}
+
+/// A breach to the outside.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonitorGap {
+    /// Sub-local rectangle.
+    pub rect: [f32; 4],
+    /// Open amount.
+    pub open: f32,
+}
+
+/// A device of the electrical view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MonitorDevice {
+    /// Sub-local rectangle.
+    pub rect: [f32; 4],
+    /// Prefab name.
+    pub name: String,
+    /// `UpgradePreviewSprite`.
+    pub icon: Option<Icon>,
+    /// Durability percentage.
+    pub durability: i32,
+    /// Battery charge percentage.
+    pub battery: Option<i32>,
+    /// Junction box grid power and load.
+    pub junction: Option<(i32, i32)>,
+}
+
+/// One entry of the item finder's suggestion list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinderEntry {
+    /// Prefab key ("displayed as the same item" groups share it).
+    pub key: String,
+    /// Display name.
+    pub name: String,
+    /// Some item of it is visible to the finder.
+    pub present: bool,
+}
+
+/// The baked blueprint image of a status monitor: the image is the
+/// container size it was baked for plus a margin on every side.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blueprint {
+    /// The filtered image (straight alpha; tint alpha applied when drawn).
+    pub image: Arc<UiImage>,
+    /// The hull status container size it was baked for.
+    pub container: [f32; 2],
+}
+
+/// A status monitor for its interface (`status-monitor.md`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MonitorModel {
+    /// Has power.
+    pub powered: bool,
+    /// In a sub and allowed (§4.1).
+    pub in_sub: bool,
+    /// Modes enabled (hull status, electrical, item finder).
+    pub enable: [bool; 3],
+    /// `ShowHullIntegrity`.
+    pub show_hull_integrity: bool,
+    /// Sub borders: x, top, w, h.
+    pub borders: [f32; 4],
+    /// Hulls.
+    pub hulls: Vec<MonitorHull>,
+    /// Outer breaches.
+    pub gaps: Vec<MonitorGap>,
+    /// Doors.
+    pub doors: Vec<MonitorDoor>,
+    /// Devices.
+    pub devices: Vec<MonitorDevice>,
+    /// "You are here": hull index and sub-local position.
+    pub you_are_here: Option<(usize, [f32; 2])>,
+    /// Suggestion entries (built once).
+    pub suggestions: Arc<Vec<FinderEntry>>,
+    /// Items visible to the finder: prefab key and position in the hull
+    /// status container's unscaled frame (container fractions × size are
+    /// applied by the interface — here: sub-local centre).
+    pub finder_items: Vec<(String, [f32; 2])>,
+    /// The baked blueprint (`status-monitor.md` §7).
+    pub blueprint: Option<Blueprint>,
+    /// The item finder's blip sprite (`pingCircle.png`, origin centre).
+    pub ping: Option<Icon>,
+}
+
+/// The steering component for its interface (§6.3–§6.6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SteeringModel {
+    /// Has power.
+    pub powered: bool,
+    /// `AutoPilot`.
+    pub autopilot: bool,
+    /// `MaintainPos`.
+    pub maintain_pos: bool,
+    /// `LevelStartSelected`, `LevelEndSelected`.
+    pub level_selected: [bool; 2],
+    /// Start and end location names (none without a level).
+    pub level_names: [Option<String>; 2],
+    /// Descent velocity (km/h), velocity (km/h), depth (m) of the status box.
+    pub status: [f32; 3],
+    /// Docking mode (§6.4; never without docking targets).
+    pub docking_mode: bool,
+}
+
+/// Steering graphics drawn inside the sonar view (§6.6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SteeringView {
+    /// Has power.
+    pub powered: bool,
+    /// Autopilot.
+    pub autopilot: bool,
+    /// Maintain position with a position.
+    pub maintain: Option<[f32; 2]>,
+    /// Steering input S.
+    pub input: [f32; 2],
+    /// Target velocity V.
+    pub target_velocity: [f32; 2],
+    /// The controlled sub's world position.
+    pub sub_position: [f32; 2],
+    /// `SteeringIndicator`, `MaintainPosIndicator`,
+    /// `MaintainPosOriginIndicator`.
+    pub sprites: [Option<Icon>; 3],
+    /// The steering component (for its actions).
+    pub component: usize,
+}
+
+/// One active ping of a sonar.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SonarPingView {
+    /// State 0…1.
+    pub state: f32,
+    /// Directional.
+    pub directional: bool,
+    /// Direction (unit, y up).
+    pub direction: [f32; 2],
+}
+
+/// Something outside hulls the sonar can see (§7.6): a character or an
+/// item.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SonarContact {
+    /// World position (px, y up).
+    pub position: [f32; 2],
+    /// Blip scale factor from its size or mass.
+    pub scale: f32,
+    /// Fade (alpha) of its blip.
+    pub fade: f32,
+}
+
+/// The sprites of a sonar element (`<ScreenBackground>`, …).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SonarSprites {
+    /// `ScreenBackground`.
+    pub background: Option<Icon>,
+    /// `ScreenOverlay`.
+    pub overlay: Option<Icon>,
+    /// `PingCircle`.
+    pub ping: Option<Icon>,
+    /// `DirectionalPingCircle`.
+    pub directional_ping: Option<Icon>,
+    /// `DirectionalPingBackground`.
+    pub directional_background: Option<Icon>,
+    /// `DirectionalPingButton` 0, 1, 2.
+    pub directional_button: [Option<Icon>; 3],
+    /// `Blip`.
+    pub blip: Option<Icon>,
+    /// `LineSprite`.
+    pub line: Option<Icon>,
+}
+
+/// A sonar for its interface (§7, §8).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SonarModel {
+    /// Has power.
+    pub powered: bool,
+    /// Active mode.
+    pub active: bool,
+    /// Zoom 1…4.
+    pub zoom: f32,
+    /// Directional ping on.
+    pub directional: bool,
+    /// Ping direction (unit, y up).
+    pub direction: [f32; 2],
+    /// `HasMineralScanner`, `UseMineralScanner`.
+    pub mineral_scanner: [bool; 2],
+    /// Active pings.
+    pub pings: Vec<SonarPingView>,
+    /// Signal strength (1 without transducers).
+    pub signal: f32,
+    /// Range (px).
+    pub range: f32,
+    /// Transducer centre (world px, y up).
+    pub center: [f32; 2],
+    /// Distortion 0…1 (1 − condition ratio).
+    pub distortion: f32,
+    /// Hull outlines of the connected subs (world polygons, y up); empty
+    /// when the sonar detects sub walls or is not in a sub.
+    pub outlines: Vec<Vec<[f32; 2]>>,
+    /// Contacts outside hulls.
+    pub contacts: Vec<SonarContact>,
+    /// Sprites.
+    pub sprites: SonarSprites,
+    /// Steering drawn inside the view (nav terminal).
+    pub steering: Option<SteeringView>,
+}
+
+/// A change an interface asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MachineAction {
+    /// A reactor control (item, component).
+    Reactor(ItemId, ReactorAction),
+    /// Start fabricating `recipe` (`amount` times).
+    StartFabrication {
+        /// The fabricator.
+        item: ItemId,
+        /// Recipe hash.
+        recipe: u32,
+        /// Amount to fabricate.
+        amount: i32,
+    },
+    /// Cancel the fabrication.
+    CancelFabrication(ItemId),
+    /// Activate or stop the deconstructor.
+    Deconstruct(ItemId, bool),
+    /// Pump power button.
+    PumpToggle(ItemId),
+    /// Pump flow % := value.
+    PumpFlow(ItemId, f32),
+    /// Engine target force := value.
+    EngineForce(ItemId, f32),
+    /// Battery recharge speed := value.
+    RechargeSpeed(ItemId, f32),
+    /// Text entered on a terminal.
+    TerminalInput(ItemId, String),
+    /// A custom interface element: button pressed (`None`) or tick box
+    /// state.
+    InterfaceElement(ItemId, usize, Option<String>),
+    /// A sonar control (item, component).
+    Sonar(ItemId, usize, SonarAction),
+    /// A steering control (item, component).
+    Steering(ItemId, usize, SteeringAction),
+}
+
+/// Sonar controls (§7.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SonarAction {
+    /// Mode: active (true) or passive.
+    Active(bool),
+    /// Zoom := value (1…4).
+    Zoom(f32),
+    /// Directional ping on or off.
+    Directional(bool),
+    /// Ping direction (unit, y up).
+    Direction([f32; 2]),
+    /// Use the mineral scanner.
+    MineralScanner(bool),
+}
+
+/// Steering controls (§6.3, §6.6, `engine-steering.md` §14).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SteeringAction {
+    /// Autopilot on or off.
+    Autopilot(bool),
+    /// Maintain position on or off (off turns the autopilot off).
+    MaintainPos(bool),
+    /// Steering input S := value (px, y up; clamped by the setter).
+    Input([f32; 2]),
+    /// Position to maintain := value (world px).
+    Position([f32; 2]),
+    /// Keyboard steering: direction, run held, dt.
+    Keys([f32; 2], bool, f32),
+}

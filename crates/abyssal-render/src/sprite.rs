@@ -25,6 +25,10 @@ pub struct Sprite {
     pub uv: [f32; 4],
     /// Tint colour, straight alpha.
     pub color: [f32; 4],
+    /// Rotation: angle in radians (clockwise on screen), pivot x and y in
+    /// pixels, then the blend mode (0 = normal, 2 = "2× multiply" emulated
+    /// through the alpha blend for grey sources). All zero = not rotated.
+    pub rotation: [f32; 4],
 }
 
 impl Sprite {
@@ -34,6 +38,7 @@ impl Sprite {
             dst,
             uv: [0.0, 0.0, 1.0, 1.0],
             color: [1.0; 4],
+            rotation: [0.0; 4],
         }
     }
 }
@@ -187,7 +192,7 @@ impl SpriteRenderer {
         let instance_layout = wgpu::VertexBufferLayout {
             array_stride: size_of::<Sprite>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4],
         };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sprite pipeline"),

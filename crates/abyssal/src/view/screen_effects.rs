@@ -624,6 +624,9 @@ pub struct ViewerFx {
     health: Option<HealthSnapshot>,
     /// Next affliction of the debug cycle (F6).
     debug_next: usize,
+    /// The last tick brought an attack that counts (`character-hud.md`
+    /// §6.4: the health bar's shadow delay and pulsation).
+    attacked: bool,
 }
 
 /// Afflictions the debug key F6 applies in turn, with their strengths.
@@ -647,6 +650,7 @@ impl ViewerFx {
             owner: None,
             health: None,
             debug_next: 0,
+            attacked: false,
         }
     }
 
@@ -657,6 +661,7 @@ impl ViewerFx {
         sim: &mut abyssal_sim::Simulation,
         controlled: Option<abyssal_sim::EntityId>,
     ) {
+        self.attacked = false;
         if self.owner != controlled {
             self.fx = HealthFx::default();
             self.owner = controlled;
@@ -666,6 +671,9 @@ impl ViewerFx {
             return;
         };
         let attacks = sim.take_character_attacks(id);
+        self.attacked = attacks
+            .iter()
+            .any(|a| a.damage.abs() >= 0.01 && a.attacker != Some(id));
         let health = abyssal_sim::sim::characters::snapshot(sim.world())
             .into_iter()
             .find(|c| c.id == id)
@@ -693,6 +701,12 @@ impl ViewerFx {
     /// The damage overlay timer (LOS red flash).
     pub fn overlay_timer(&self) -> f32 {
         self.fx.overlay_timer()
+    }
+
+    /// The last tick brought an attack of at least 0.01 damage from
+    /// someone else (`character-hud.md` §6.4).
+    pub fn attacked(&self) -> bool {
+        self.attacked
     }
 
     /// Debug keys while controlling a character: F5 low oxygen, F6 the

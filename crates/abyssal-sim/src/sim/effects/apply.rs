@@ -1171,6 +1171,12 @@ pub(crate) fn core_apply(
             if authority {
                 hook(world, eff, entity, pos, HookKind::AuthorityActions(t));
             }
+            // `<GiveSkill>` (§11.6, `character-info.md` §4.6).
+            if !def.give_skills.is_empty()
+                && let Some(c) = t.character()
+            {
+                crate::sim::info::skills::give_skills(world, c, &def.give_skills, dt);
+            }
         }
     }
     // 11. Fire.

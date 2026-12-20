@@ -534,7 +534,7 @@ recorded in parallel on worker threads (one command pool per thread per frame).
 | Background, level walls, caves | GPU, instanced | CPU sprite batches |
 | Sprite batching (structures, items, characters) | GPU, bindless, instanced, depth-sorted | SpriteBatch |
 | Deformable sprites (limbs, monsters) | vertex shader | CPU deformation |
-| **Lighting + shadows** | **compute**: shadow geometry from hull/structure edges, light maps | CPU shadow mesh generation (the original's main CPU cost) |
+| **Lighting + shadows** | light map on the GPU; light-volume polygons on the CPU like the original, cached per light and rebuilt only on change, meshes rasterised on the GPU (ADR 0016) | CPU shadow mesh generation (the original's main CPU cost; recalculated every few frames there) |
 | **Line of sight** | compute / fragment | CPU LOS polygons + `losshader` |
 | Water surface and distortion | fragment, compute for the height field | `watershader` |
 | Particles | **compute** simulation + instanced draw | CPU particles |

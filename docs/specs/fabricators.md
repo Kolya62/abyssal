@@ -210,18 +210,33 @@ reproduces some run of the original).
 
 ### 1.8 Vanilla survey (1.15.40.0 + Home & Harbor)
 
-463 recipe elements on 392 items (328 with one recipe, 60 with two, 1 with three —
-`weldingfueltank` —, 3 with four). Attributes: `suitablefabricators` 425, `requiredtime`
-424, `requiresrecipe` 157, `displayname` 65, `amount` 47 (values 2–12), `requiredmoney`
-and `fabricationlimitmin/max` 13 (all `vendingmachine`), `quality` 3, `movetoslot` 2
-(`Any`), `hidefornontraitors` 2, `outcondition` 2 (one `0.0`). Children: `RequiredItem`
-961, `RequiredSkill` 314, `Item` 12. Requirement attributes: `identifier` 830, `amount`
-329, `tag` 141, `description` 135, `mincondition`/`usecondition` 51, `maxcondition` 49,
-`header` 31, `defaultitem` 30, `count` 10. Suitable fabricators: `fabricator` 276 (+14
-with `electricianfabricator`, +1 with `medicalfabricator`), `medicalfabricator` 43,
-`descendantfabricator` 46, `chefsworkstation` 31, `vendingmachine` 13,
-`biofuelfabricator` 1. Recipes offered: `fabricator` 303 vanilla / 329 with H&H;
-`medicalfabricator` 66 / 82.
+**Counting rule.** A fabricator's effective recipe list is its table (§3.2): every recipe
+of every item prefab **after variant merging** (§1.6, `content-packages.md` §5.3) and
+overrides, whose suitable fabricators name the fabricator's identifier or one of its tags,
+whose requirements all have a candidate prefab, and whose hash is not already in the
+table. Raw `<Fabricate>` elements in the files are **not** recipes: an empty
+`<Fabricate/>` in a variant deletes the parent's recipe at that position, a variant's
+non-empty `<Fabricate>` merges into the parent's (often without its own
+`suitablefabricators`), and a variant without `<Fabricate>` inherits all of the parent's.
+Counting raw elements (with an absent `suitablefabricators` read as "every fabricator")
+overcounts; the numbers below are on merged prefabs.
+
+Merged, vanilla + H&H: 434 recipes on 365 items (303 with one recipe, 58 with two, 1 with
+three — `weldingfueltank` —, 3 with four: `depletedfuel`, `grainbowlmeat`, `potroast`).
+Raw files hold 14 empty `<Fabricate/>` elements (all in variants). Every merged recipe has
+`suitablefabricators`. Attributes: `requiredtime` 433, `requiresrecipe` 157,
+`displayname` 65, `amount` 47 (values 1–12), `requiredmoney` and
+`fabricationlimitmin/max` 14 (all `vendingmachine`), `quality` 3, `movetoslot` 2
+(`Any`), `hidefornontraitors` 2, `outcondition` 2 (`oxygentank` 0.0, `oxygenitetank`
+1.0). Children: `RequiredItem` 965, `RequiredSkill` 321, `Item` 12. Requirement
+attributes: `identifier` 836, `amount` 329, `tag` 144, `description` 138,
+`mincondition`/`usecondition` 51, `maxcondition` 49, `header` 31, `defaultitem` 30,
+`count` 10. Suitable fabricators: `fabricator` 284 (+14 with `electricianfabricator`, +1
+with `medicalfabricator`), `descendantfabricator` 46, `medicalfabricator` 43,
+`chefsworkstation` 31, `vendingmachine` 14, `biofuelfabricator` 1.
+
+Table sizes (no recipe is dropped by §3.2 steps 2–3 in vanilla): `fabricator` **285**
+vanilla / **299** with H&H; `medicalfabricator` **43** / **44**.
 
 ---
 
@@ -273,14 +288,16 @@ deconstructors) produce it; the research station (`geneticresearchstation`) does
 
 ### 2.4 Vanilla survey
 
-616 elements. `time`: 10 (291), 5 (84), 20 (76), 1 (47), 15 (42), 30 (28), 0.5 (27), 35,
-40, 25, 2, 45. `chooserandom` 5 items (`scrap` amount 2 of 9, `diversremains` 2 of 5,
-`brokendivingsuit` 1 of 4, `geneticmaterial_unresearched` 1 of 36, `alienblueprint` 1 of
-3); `requireddeconstructor` on the element 3 (genetic items, alien blueprint);
-`timeinoutposts` 1 (`unidentifiedbiologicalmaterial`, 40/60 s, no outputs). Output
-attributes: `amount` 100, `mincondition` 82, `commonness` 57, `activatebuttontext` /
-`infotext` 40, `requiredotheritem` / `infotextonotheritemmissing` 37, `outconditionmin/max`
-36, `copycondition` 10.
+Counted on merged prefabs, as in §1.8 (variants inherit and merge `<Deconstruct>`), vanilla
++ H&H: 652 elements. `time`: 10 (298), 5 (97), 20 (85), 0.5 (68), 15 (44), 30 (30), 1
+(9), 35 (9), 40 (7), 2 (2), 25 (2), 45 (1). `chooserandom` 5 items (`scrap` amount 2 of
+9, `diversremains` 2 of 5, `brokendivingsuit` 1 of 4, `geneticmaterial_unresearched` 1 of
+36, `alienblueprint` 1 of 3); `requireddeconstructor` on the element 14 (the genetic
+items, most of them inherited by variants, and the alien blueprint); `timeinoutposts` 1
+(`unidentifiedbiologicalmaterial`, 40/60 s, no outputs). Output attributes: `identifier`
+1030, `amount` 101, `mincondition` 82, `commonness` 57, `activatebuttontext` / `infotext`
+51, `requiredotheritem` / `infotextonotheritemmissing` 48, `outconditionmin/max` 36,
+`copycondition` 10, `multiplier` 1 (ignored, §2.2).
 
 ---
 
@@ -801,10 +818,17 @@ to the output).
 
 ### 4.10 Input queue
 
-For slot i from capacity − 2 down to 0: while slot i has an item that can go into slot
-i + 1 (INV §3.4) and the put succeeds (no swapping, no combining, no user, network
-event), move it. Items therefore slide towards the **last** slot, which is the one being
-processed.
+For slot i from capacity − 2 down to 0: while the **first** item of slot i (the
+lowest-condition one, INV §2.2) can go into slot i + 1 (INV §3.4) and the put succeeds
+(no swapping, no combining, no user, network event), move it. Items therefore slide
+towards the **last** slot, which is the one being processed — but **one slot per call**:
+because the loop runs from the high slots down, an item moved from slot i to i + 1 is
+not looked at again in the same call. With the vanilla capacity 3, an item put into
+slot 0 is in slot 1 after the first update and in slot 2 after the second. This does not
+delay processing: the target (§4.4 step 9) is the last item of the last **non-empty**
+slot, so the item is the target from the first update on, and the progress timer does
+not depend on the slot. When slot i + 1 can take only part of a stack, the
+lowest-condition items move and the highest-condition ones stay.
 
 ### 4.11 Power, wear, broken
 
@@ -875,6 +899,11 @@ Outer frame: the component's `<GuiFrame>` (`interaction.md` §14.1; placement, d
 and overlap rules: `machine-interfaces.md`, HUD §4.3). Contents are built when the item
 loads and rebuilt on resolution change (the inventories are re-bound then). Relative
 sizes are of the parent (GL §2.2); "LG" = layout group (GL §3).
+
+The title is the item's prefab name only; neither the fabricator nor the deconstructor
+(§9) shows the hull (room) name or a container type line. Their `ItemContainer`s have no
+`<GuiFrame>` and fewer than 8 slots, so the container window label and type line of
+`inventory-hud.md` §4.2/§4.5 never appear for them.
 
 ### 8.1 Widget tree
 
@@ -1274,7 +1303,9 @@ Deconstructor 497 (unlinked), voltage 1, user without talents, input: 1 `scrap`
 0.6, aluminium 0.6, titaniumaluminiumalloy 0.3, copper 0.8, rubber 0.5, carbon 0.6, lead
 0.7; total weight 5.1).
 
-1. The scrap put into slot 0 slides to slot 2 (§4.10) on the first update.
+1. The scrap put into slot 0 moves to slot 1 on the first update and to slot 2 on the
+   second (§4.10: one slot per update). It is the target from the first update on (the
+   last item of the last non-empty slot), so the timer below starts on tick 1.
 2. Valid outputs: all 9 (default required deconstructor `deconstructor` = tag of 497).
    Time = 10 ÷ (1 × 1) = 10 s; progress timer += 1/60 per tick; first > 10 on tick
    **600** (float32 sum 10.000019). At voltage 0.6: 1000 ticks; above 2: 300 ticks.
@@ -1343,8 +1374,8 @@ Unit tests (hand-written fixtures):
     per AGENTS §5.2).
 
 Parity tests (`abyssal-parity`, install, `#[ignore]`):
-- Load all vanilla + H&H recipes: counts of §1.8, per-fabricator recipe counts (303/329,
-  66/82), hashes compared against values extracted from the original (debug console /
+- Load all vanilla + H&H recipes: counts of §1.8, per-fabricator recipe counts on merged prefabs (285/299,
+  43/44), hashes compared against values extracted from the original (debug console /
   network capture), category sets of §8.2.
 - Humpback: §12.1 and §12.3 tick counts and outputs (with the unsynced stream seeded).
 - Saves: a campaign save made by the original mid-fabrication resumes in Abyssal
@@ -1410,3 +1441,92 @@ load order, which matches some run of the original.)
   `S/Characters/AI/Objectives/AIObjectiveDeconstructItem(s).cs`,
   `S/Characters/Talents/Abilities/CharacterAbilityRemoveRandomIngredient.cs`: note
   "hook in docs/specs/fabricators.md §10" (status unchanged).
+
+---
+
+## Implementation status (Abyssal)
+
+Code:
+- Content (`crates/abyssal-content/src/prefabs/recipes.rs`): `<Fabricate>` recipes (§1.1–§1.5:
+  defaults, `count` alias, merge-and-append of repeated requirements, identifier-before-tag
+  order, `fabricationlimit` defaults, integer skill levels, old-format errors, the recipe
+  hash string and hash with 0 → 1, duplicate hashes dropped with a warning), the identifier
+  hash of `xml-reading.md` §4.8, `<Deconstruct>` outputs (§2.1–§2.3, inherited and explicit
+  empty `requireddeconstructor`), category flags (§8.2) and the default price. `ItemPrefab`
+  gained `recipes`, `deconstruct`, `categories`, `default_price`, `has_quality`,
+  `recipe_errors` (added to the package errors) and `recipe_warnings`.
+- Simulation (`crates/abyssal-sim/src/sim/fabricators/`): `logic.rs` (degree of success and
+  time §3.8, ingredient order §3.6, greedy check §3.7, quality chances and roll §3.12,
+  distinct weighted picks §4.6), `mod.rs` (library of prefab facts, per-fabricator table in
+  ascending signed-hash order with unsynced limits §3.2, component states and their saved
+  attributes), `run.rs` (ingredient gathering §3.5 incl. links, deconstructor outputs,
+  nested containers, the user's inventory and characters at linked cabinets; start §3.9
+  with ingredient moves and inventory locks; update §3.10 with power pause, overvoltage cap,
+  in-use time, removed-ingredient cancel; completion §3.11 with partial use, limits,
+  overflow into the world, quality, skill gain through `info::skills::apply_skill_gain` with
+  `GainKind::FabricatorRequiredSkill`; cancel §3.13; deconstructor §4.3–§4.10 sequential and
+  simultaneous modes, 1 s flat rule, random distinct outputs, condition windows, copy
+  condition, pass-through, contents to the output, linked-container emptying). The power
+  rule of §3.14 (repair factor) is in `sim/power/device.rs`. `Simulation` API:
+  `fabrication_library`, `fabricator_view`, `fabricator_recipe_states`,
+  `fabricator_available`, `start_fabrication`, `cancel_fabrication`, `deconstructor`,
+  `set_deconstructor_active`, `take_fabrication_events`, `fabricator_resume_recipe`.
+- Interfaces (`crates/abyssal-ui/src/hud/machines/fabricator.rs`, `deconstructor.rs`) and
+  the client (`crates/abyssal/src/view/machines.rs`): §8.1 tree (category column, filter
+  text box with clear button, sort dropdown, "only available" tick box, recipe list, output
+  and input holders with the inventory grids of the two containers laid out in them, amount
+  slider, start/cancel button, no-power warning), §8.3 rows, §8.4 sort/filter/labels,
+  §8.5 ghost icons, counts and condition bars, §8.6 output progress and target ghost,
+  description and requirement panel, §8.7–§8.8; §9.1–§9.4 for the deconstructor (progress
+  overlay, preview, refused start highlight). Sounds: the fabricator's and deconstructor's
+  `OnActive` loops follow the powered component's active flag (`world-audio.md`), UI sounds
+  of buttons, list and tick box.
+
+Tests: `recipes.rs` unit tests (hashes of §12.1 incl. 4003955798, 1740014172, 2062382660;
+merging; deconstruct outputs), `fabricators/logic.rs` (7.69 s / 462 ticks at mechanical 50,
+600 / 2963 / 334 ticks, 600-tick scrap timer, greedy order, quality 1 for the stackable
+tank, distinct picks), `crates/abyssal-sim/tests/fabricators.rs` (signed-hash table and
+suitability, fabrication from a linked cabinet in exactly 600 ticks, locks and unlocks,
+cancel, crowbar → 2 steel in 600 ticks, scrap → 2 distinct outputs, empty deconstructor),
+ignored `fabricators_install.rs` (every vanilla + H&H recipe and deconstruct entry loads with
+zero errors, tank hashes, table order; Humpback: a human with mechanical 50 fabricates a
+welding fuel tank from its own inventory and deconstructs a crowbar).
+
+Assumptions and deviations:
+1. Talents, money, recipe unlocks, traitors, stolen flags, network events, saving/resume of a
+   running fabrication and the analytics are hooks (§10): `requiresrecipe` recipes are never
+   available to a character; purchases never pass §3.7 rule 3.
+2. Locked linked cabinets (required items) are not checked in §3.5 step 2.
+3. Outputs spawn at once in the item stage instead of the spawn queue; items spawned into the
+   world get no physics body (spawner gap). Quality is stored in an `ItemQuality` component;
+   its max-condition bonus is not applied (no quality system yet).
+4. The fabricators run in one system after the item loop of `TickSet::Items` (not in
+   component order).
+5. Tinkering strength is 0 (no tinkering yet); the last-active time is written.
+6. `SecondsToReadableTime` is rendered as "N s", "N min N s", "N h …" (UNVERIFIED text form).
+7. The ingredient tooltip joins candidate names with ", " (the
+   `DialogRequiredTreatmentOptionsFirst/Last` formats are not used yet).
+8. Row sort ties use a stable sort over the table order (§15 item 2).
+9. §4.10 moves an item one slot per update (slots from capacity − 2 down to 0); the
+   crowbar of the test reaches the last slot on the second update. This matches the
+   original (§12.3 step 1 was wrong and is fixed).
+
+Settled spec questions (no change needed unless listed below):
+- §1.8 counts: the effective lists are the merged tables; `fabricator` 285 / 299 with H&H,
+  `medicalfabricator` 43 / 44. The 299 and 44 of Abyssal's tables are right; the old
+  303/329 and 66/82 counted raw elements.
+- §12.3 step 1 vs §4.10: §4.10 is right (one slot per update).
+
+Code changes required by this revision:
+- `run.rs` `move_queue`: take the **first** item of slot i (`slots[i].first()`, the
+  lowest-condition one, INV §2.2), not `last()`. With `last()` a partly fitting stack moves
+  its highest-condition items instead of the lowest ones, and equal-condition stacks end up
+  reversed in slot i + 1, so a different item becomes the next target. Add a test: slot 0
+  holds two items of different condition and slot 1 has room for one → the
+  lower-condition one moves.
+
+Not yet: the research station's genetic hooks, characters inside the deconstructor
+(`LinkedControllerCharacterComponent`), `movetoslot`, the side-by-side linked window
+placement (§9.4 select), fabricator save/resume, network bodies, the 1 s linked-inventory
+ingredient highlight of §8.5 step 2 (the output highlight and refused-start flash exist),
+screenshot parity against the original.

@@ -3,7 +3,10 @@
 
 //! GPU side of the character draw lists: frame textures cached by path,
 //! per-frame instance buffers and the draws of each pass
-//! (`docs/specs/character-rendering.md` §3, §6.2, §10.1; ADR 0015).
+//! (`docs/specs/character-rendering.md` §3, §6.2, §10.1; ADR 0015), plus
+//! the per-frame item sprites over water and the highlight map
+//! (`docs/specs/item-sprites.md` §8, §17.3), which use the same frame
+//! textures.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -13,12 +16,13 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 use super::characters::{
-    CharacterFrame, CharacterSprite, DeformMesh, FRAME_TEXTURE_BASE, MeshInstance,
+    CharacterFrame, CharacterSprite, DeformMesh, FRAME_TEXTURE_BASE, HighlightFrame, MeshInstance,
 };
 use super::{WHITE_TEXTURE, WorldSprite};
 use crate::{GpuContext, Texture};
 
 pub(crate) const CHARACTER_SHADER: &str = include_str!("../../shaders/character.wgsl");
+pub(crate) const HIGHLIGHT_SHADER: &str = include_str!("../../shaders/highlight.wgsl");
 
 /// A loaded frame texture: clamp sampler group (base) and wrap sampler
 /// group (masks, §5.4 sampling).
@@ -41,6 +45,13 @@ struct FrameBuffers {
     deferred: Range<u32>,
     silhouettes: Range<u32>,
     silhouette_queued: Range<u32>,
+    /// Items over water; highlight silhouettes and blurred copies.
+    front: Range<u32>,
+    highlight_solid: Range<u32>,
+    highlight_blur: Range<u32>,
+    /// The highlight map is drawn this frame; its raster texture.
+    highlight: bool,
+    raster: Option<u32>,
     /// Ranges into `meshes`: deferred, silhouettes.
     deferred_meshes: Range<u32>,
     silhouette_meshes: Range<u32>,
@@ -56,10 +67,17 @@ pub(crate) struct CharacterPass {
     grid_layout: wgpu::BindGroupLayout,
     sprite_pipeline: wgpu::RenderPipeline,
     mesh_pipeline: wgpu::RenderPipeline,
+    /// Highlight map passes (`item-sprites.md` §17.3): silhouettes
+    /// (Additive), blurred black (NonPremultiplied), scanlines.
+    highlight_solid: wgpu::RenderPipeline,
+    highlight_blur: wgpu::RenderPipeline,
+    highlight_raster: wgpu::RenderPipeline,
     linear: wgpu::Sampler,
     wrap: wgpu::Sampler,
     white: FrameTexture,
     loaded: HashMap<Arc<Path>, Option<FrameTexture>>,
+    /// Versions of the uploaded generated textures.
+    generated: HashMap<Arc<Path>, u64>,
     /// This frame's texture list (ids `FRAME_TEXTURE_BASE + i`).
     current: Vec<Arc<Path>>,
     frame: FrameBuffers,
@@ -213,6 +231,8 @@ impl CharacterPass {
             &mesh_attrs,
             wgpu::PrimitiveTopology::TriangleList,
         );
+        let (highlight_solid, highlight_blur, highlight_raster) =
+            highlight_pipelines(gpu, camera_layout, &texture_layout, format);
         let sampler = |mode: wgpu::AddressMode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("character sampler"),
@@ -237,10 +257,14 @@ impl CharacterPass {
             grid_layout,
             sprite_pipeline,
             mesh_pipeline,
+            highlight_solid,
+            highlight_blur,
+            highlight_raster,
             linear,
             wrap,
             white,
             loaded: HashMap::new(),
+            generated: HashMap::new(),
             current: Vec::new(),
             frame: FrameBuffers::default(),
         }
@@ -279,6 +303,25 @@ impl CharacterPass {
     /// Loads textures seen for the first time (decoded in parallel) and
     /// uploads this frame's instances.
     pub(crate) fn prepare(&mut self, gpu: &GpuContext, frame: &CharacterFrame) {
+        // Client-made textures: uploaded when new or changed.
+        for g in &frame.generated {
+            if self.generated.get(&g.key) == Some(&g.version)
+                || g.rgba.len() != (g.size[0] as usize * g.size[1] as usize * 4)
+            {
+                continue;
+            }
+            let texture = Texture::from_rgba(
+                gpu,
+                g.size[0],
+                g.size[1],
+                &g.rgba,
+                &g.key.display().to_string(),
+            );
+            let texture =
+                Self::frame_texture(gpu, &self.texture_layout, &self.linear, &self.wrap, texture);
+            self.loaded.insert(Arc::clone(&g.key), Some(texture));
+            self.generated.insert(Arc::clone(&g.key), g.version);
+        }
         let missing: Vec<Arc<Path>> = frame
             .textures
             .iter()
@@ -333,6 +376,11 @@ impl CharacterPass {
         let deferred = push_sprites(&frame.deferred_sprites);
         let silhouettes = push_sprites(&frame.silhouettes.sprites);
         let silhouette_queued = push_sprites(&frame.silhouettes.mesh_sprites);
+        let front = push_sprites(&frame.front);
+        let empty = HighlightFrame::default();
+        let highlight = frame.highlight.as_ref().unwrap_or(&empty);
+        let highlight_solid = push_sprites(&highlight.silhouettes);
+        let highlight_blur = push_sprites(&highlight.blurred);
         let mut meshes: Vec<MeshInstance> = Vec::new();
         let mut mesh_keys = Vec::new();
         let mut push_meshes = |list: &[DeformMesh]| {
@@ -396,6 +444,11 @@ impl CharacterPass {
             deferred,
             silhouettes,
             silhouette_queued,
+            front,
+            highlight_solid,
+            highlight_blur,
+            highlight: frame.highlight.is_some(),
+            raster: highlight.raster,
             deferred_meshes,
             silhouette_meshes,
             sprite_keys,
@@ -487,6 +540,65 @@ impl CharacterPass {
         self.draw_sprites(pass, camera, r);
     }
 
+    /// A part of the items over water (indices into
+    /// [`CharacterFrame::front`]).
+    pub(crate) fn draw_front(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+        range: Range<usize>,
+    ) {
+        let s = self.frame.front.start;
+        let r = (s + range.start as u32).min(self.frame.front.end)
+            ..(s + range.end as u32).min(self.frame.front.end);
+        self.draw_sprites(pass, camera, r);
+    }
+
+    /// The frame has a highlight map.
+    pub(crate) fn has_highlight(&self) -> bool {
+        self.frame.highlight
+    }
+
+    /// The highlight map passes 1, 3 and 4 into a target cleared to opaque
+    /// black (`item-sprites.md` §17.3); `camera` is the light map camera.
+    pub(crate) fn draw_highlight(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
+        let Some(buffer) = &self.frame.sprites else {
+            return;
+        };
+        for (range, pipeline, wrap) in [
+            (
+                self.frame.highlight_solid.clone(),
+                &self.highlight_solid,
+                false,
+            ),
+            (
+                self.frame.highlight_blur.clone(),
+                &self.highlight_blur,
+                true,
+            ),
+        ] {
+            if range.is_empty() {
+                continue;
+            }
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, camera, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            for i in range {
+                let Some(t) = self.texture(self.frame.sprite_keys[i as usize].0) else {
+                    continue;
+                };
+                pass.set_bind_group(1, if wrap { &t.wrap } else { &t.clamp }, &[]);
+                pass.draw(0..4, i..i + 1);
+            }
+        }
+        if let Some(t) = self.frame.raster.and_then(|r| self.texture(r)) {
+            pass.set_pipeline(&self.highlight_raster);
+            pass.set_bind_group(0, camera, &[]);
+            pass.set_bind_group(1, &t.wrap, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
     /// The deferred batch: meshes as they come, then the queued sprites
     /// (§3.1).
     pub(crate) fn draw_deferred(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
@@ -505,4 +617,111 @@ impl CharacterPass {
         self.draw_meshes(pass, camera, self.frame.silhouette_meshes.clone());
         self.draw_sprites(pass, camera, self.frame.silhouette_queued.clone());
     }
+}
+
+/// The highlight map pipelines (`item-sprites.md` §17.3): solid colour with
+/// the XNA Additive state, solid colour blur and scanlines with the XNA
+/// NonPremultiplied state (alpha blended like colour, so the map's alpha
+/// follows §17.3).
+fn highlight_pipelines(
+    gpu: &GpuContext,
+    camera_layout: &wgpu::BindGroupLayout,
+    texture_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> (
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+) {
+    use wgpu::VertexFormat::{Float32, Float32x2, Float32x4};
+    let device = &gpu.device;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("highlight shader"),
+        source: wgpu::ShaderSource::Wgsl(HIGHLIGHT_SHADER.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("highlight"),
+        bind_group_layouts: &[Some(camera_layout), Some(texture_layout)],
+        immediate_size: 0,
+    });
+    let attrs = [
+        attr(Float32x2, 0, 0),
+        attr(Float32x2, 8, 1),
+        attr(Float32x2, 16, 2),
+        attr(Float32, 24, 3),
+        attr(Float32x4, 32, 4),
+        attr(Float32x4, 48, 5),
+        // `pad[2]` of `WorldSprite`: the blur distance.
+        attr(Float32, 76, 6),
+    ];
+    let component = |src, dst| wgpu::BlendComponent {
+        src_factor: src,
+        dst_factor: dst,
+        operation: wgpu::BlendOperation::Add,
+    };
+    use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha};
+    let additive = wgpu::BlendState {
+        color: component(SrcAlpha, One),
+        alpha: component(SrcAlpha, One),
+    };
+    let non_premultiplied = wgpu::BlendState {
+        color: component(SrcAlpha, OneMinusSrcAlpha),
+        alpha: component(SrcAlpha, OneMinusSrcAlpha),
+    };
+    let make = |label: &str, vs: &str, fs: &str, sprites: bool, blend: wgpu::BlendState| {
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<WorldSprite>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attrs,
+        })];
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some(vs),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: if sprites { &buffers } else { &[] },
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: if sprites {
+                    wgpu::PrimitiveTopology::TriangleStrip
+                } else {
+                    wgpu::PrimitiveTopology::TriangleList
+                },
+                ..wgpu::PrimitiveState::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(fs),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    (
+        make("highlight solid", "vs_sprite", "fs_solid", true, additive),
+        make(
+            "highlight blur",
+            "vs_sprite",
+            "fs_blur",
+            true,
+            non_premultiplied,
+        ),
+        make(
+            "highlight raster",
+            "vs_screen",
+            "fs_raster",
+            false,
+            non_premultiplied,
+        ),
+    )
 }

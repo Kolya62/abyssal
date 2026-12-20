@@ -174,7 +174,7 @@ pub(crate) fn interaction_update(world: &mut World, e: Entity) {
 
 /// Draggable by the character (§12: knocked down, ragdolled or hands
 /// locked; pets and bots need AI).
-fn can_drag(world: &World, other: Entity) -> bool {
+pub(crate) fn can_drag(world: &World, other: Entity) -> bool {
     let (Some(ch), Some(rd)) = (world.get::<Character>(other), world.get::<Ragdoll>(other)) else {
         return false;
     };
@@ -193,7 +193,7 @@ fn can_eat_dead(world: &World, e: Entity, other: Entity) -> bool {
     dead && eater
 }
 
-fn within(world: &World, who: &Who, other: Entity, spaces: &Spaces, px: f32) -> bool {
+pub(crate) fn within(world: &World, who: &Who, other: Entity, spaces: &Spaces, px: f32) -> bool {
     let Some(physics) = world.get_resource::<Physics>() else {
         return false;
     };
@@ -582,7 +582,7 @@ fn door_access(world: &World, e: Entity, item: Entity, k: usize) -> bool {
     else {
         return false;
     };
-    if !reach::generic_required_items(world, e, c).0 {
+    if !reach::generic_required_items(world, e, item, c).0 {
         return false;
     }
     if c.integrated_buttons {
@@ -671,7 +671,7 @@ fn door_pick(world: &mut World, e: Entity, item: Entity, k: usize) -> bool {
     if c.required.is_empty() || door_access(world, e, item, k) {
         return false;
     }
-    if !reach::holds_equipped_requirement(world, e, &c) {
+    if !reach::holds_equipped_requirement(world, e, item, &c) {
         return false;
     }
     picking::start(world, e, item, k, c.picking_time);

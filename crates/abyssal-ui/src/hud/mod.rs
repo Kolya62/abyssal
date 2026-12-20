@@ -3,4 +3,7 @@
 
 //! The in-game HUD drawn over the world.
 
+pub mod character;
+pub mod crew;
 pub mod inventory;
+pub mod machines;

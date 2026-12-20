@@ -273,8 +273,9 @@ Loader steps:
 8. `linked` (§3.1).
 9. `isoverride` (bool): "use prefab values" = (`isoverride` ≠ "the prefab currently
    comes from an `<Override>`"). When true, component attributes are ignored except
-   those marked "always use instance values" (e.g. light `Range`, `IsOn`,
-   `LightColor`), and the scale is taken from the prefab.
+   those marked "always use instance values" (turret `BaseRotation`, `RotationLimits`;
+   light `IsOn`, `LightColor`, `CastShadows`, `DrawBehindSubs` — not `Range`), and the
+   scale is taken from the prefab.
 10. Children, in order (names compared lowercase for the special ones):
     - `upgrade identifier level` → applied (unknown → warning).
     - `itemstats` → item stat values.
@@ -309,17 +310,60 @@ Observed: every vanilla campaign sub has at least one `hidden` item; only
 
 #### 3.3.2 Component elements
 
-- An item has a list of components built from its **prefab**. Each component element
-  in the sub file is matched to the **first not-yet-loaded** prefab component whose
-  name equals the element name **exactly, case-sensitively**, where a component's name
-  is the element name **as spelled in the prefab XML** (the game writes the same name
-  back). Two `LightComponent` elements fill the item's two light components in order.
-  Unmatched elements are ignored; prefab components without an element keep prefab
-  values.
-- The component's attributes set its properties (case-insensitive) unless "use prefab
-  values" applies (§3.3 step 9). Child `requireditem` elements replace the prefab's
-  required items (not drawing-relevant).
+**The item's component list** (order matters for matching). It is built when the item is
+created from the prefab (after the variant merge), depth-first, **children before their
+parent**:
+1. For each child element of the prefab `<Item>` in document order that is not one of the
+   item's own special elements (sprites, `Body`, `Deconstruct`, `Fabricate`, `Price`,
+   `Upgrade`, `trigger`, `aitarget`, …, `map-entity-prefabs.md` §1–§4): if its name equals
+   (ignoring case) the name of a component class, that component is constructed.
+2. While a component is constructed, each of **its** child elements that is not one of the
+   generic component children (`requireditem(s)`, `requiredskill(s)`, `statuseffect`,
+   `isactive`/`isactiveconditional`/`activeconditional`) and not consumed by the
+   component itself (client: `guiframe`, `sound`, `itemsound`, `hudoverlay`, …; turret
+   sprites, propeller sprite, …) is tried as a component class name the same way; a match
+   is constructed (recursively, same rule), marked as a child of the component, and
+   **appended to the item's list immediately**. Other names are dropped silently.
+3. The component itself is appended when its construction has finished, i.e. **after** all
+   of its nested components.
+4. Plugin components of DLC extension prefabs (for the item's identifier and tags, tags
+   sorted) are appended last (none in vanilla 1.15.40.0).
+
+A component's **name** is its element name **as spelled in the prefab XML** (case kept).
+Example lists: `coilgun` (prefab `<Turret>` containing `<LightComponent>`, then
+`<ConnectionPanel>`) → [`LightComponent`, `Turret`, `ConnectionPanel`]; `searchlight` the
+same; `singularityreactor` (H&H: `<SingularityReactor>` with two nested lights, then two
+top-level lights) → [`LightComponent`×2 (nested), `SingularityReactor`,
+`LightComponent`×2 (top level), `ConnectionPanel`, `ItemContainer`, `Repairable`];
+`pipeweakpoint1_water`: a `TriggerComponent` nested in a `TriggerComponent`.
+
+**Saving** writes one element per component in this list order (so nested lights come
+before their turret: every vanilla turret with a light is saved as `LightComponent`,
+`Turret`, `ConnectionPanel`; 23 vanilla subs checked). Properties written: editable ones
+always, other saveable ones when they differ from the property default.
+
+**Loading** (component child elements of the saved `<Item>`, in document order):
+- Each element is matched to the **first not-yet-loaded** component **of the whole list
+  above** (nested components included) whose name equals the element name **exactly,
+  case-sensitively**. Two `LightComponent` elements fill the item's light components in
+  list order; matching by the prefab's top-level children only is wrong (it drops or
+  misplaces the values of nested components: Humpback coilgun 584 saves its turret light
+  with `Range="2048"`, which must replace the prefab's 2500). Only the order among
+  components of the same name matters.
+- Unmatched elements are ignored; components without an element keep prefab values.
+- Every attribute whose name (case-insensitive) is a serializable property of the
+  component is applied — **whether or not the property is flagged saveable** (the flag
+  only controls writing). So `Reload`, `RecoilDistance`, `Spread`, `BarrelPos` of a saved
+  `<Turret>` replace the prefab values (R-29 flak cannon: `Reload="1.7"` vs prefab 2;
+  `turrets.md` §2.1). If "use prefab values" applies (§3.3 step 9), only properties marked
+  "always use instance values" are applied (turret `BaseRotation`, `RotationLimits`;
+  light `IsOn`, `LightColor`, `CastShadows`, `DrawBehindSubs`); in an item swap, also editable properties marked
+  "transfer to swapped item".
+- Child `requireditem` elements replace the prefab's required items (not on item swaps;
+  not drawing-relevant).
 - Component legacy upgrades by `gameversion` (§8.3) run after the attributes.
+- Item swaps (campaign): if the old element has a different number of `LightComponent`
+  elements than the new item has light components, saved lights are skipped.
 - Observed component elements (top 10): `Holdable` 27 988, `ConnectionPanel` 21 193,
   `LightComponent` 16 447, `Wire` 16 300, `Repairable` 5 453, `ItemContainer` 5 015,
   `Door` 2 763, `Vent` 1 884, `MotionSensor` 1 559, `Controller` 1 258; 80+ kinds in
@@ -892,6 +936,13 @@ Implemented (`crates/abyssal-formats/src/sub_file.rs`, `crates/abyssal-sim/src/i
   `Item::contained` the first; `Submarine::containers` reports what happened. Install:
   5065 containers, 2846 contained items, all inserted (no legacy slots, no refusals).
   Legacy container upgrades (`maxstacksize`, containables) apply by `gameversion`.
+
+Required change (§3.3.2, settled 2026-12-20): component matching must walk the item's
+**full component list** in the order of §3.3.2 (nested components before their parent,
+e.g. a turret's `LightComponent` before `Turret`), not the prefab's top-level children;
+today nested lights lose their saved values (Humpback coilgun 584 `Range="2048"` falls back
+to the prefab's 2500). Every attribute naming a component property must be applied, not
+only properties flagged saveable (turret `Reload`, `RecoilDistance`, `BarrelPos`, …).
 
 Not yet: hidden position H (§5 step 3, physics), cross-sub link resolution (§4.5 step
 3), docking placement of linked subs (placed at their `pos`), vent conversion (§3.3.1),

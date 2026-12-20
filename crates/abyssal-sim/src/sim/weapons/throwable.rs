@@ -19,7 +19,7 @@ use bevy_ecs::prelude::{Entity, World};
 
 use super::attack::capped_impulse;
 use super::{DT, MAX_VELOCITY, Weapon, gid, to_space};
-use crate::physics::category;
+use crate::physics::{DISPLAY_TO_SIM, category};
 use crate::sim::Physics;
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::effects::{ApplyArgs, apply_component_effects};
@@ -121,6 +121,8 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         {
             t.in_flight = false;
             t.ignored.clear();
+            // At rest: an ordinary item that can be picked up again.
+            crate::sim::item_bodies::adopt_weapon_body(world, e);
         }
         return;
     }
@@ -168,8 +170,31 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         }
         _ => st.angle = -FRAC_PI_2,
     }
+    let winding = st.phase != Phase::None || aiming;
     if let Some(mut w) = world.get_mut::<Weapon>(e) {
         w.throwable = Some(st.clone());
+    }
+    // `holdable.md` §5.6: the aim position with the throw angle while
+    // winding up or throwing, else the hold pose (unscaled handles, no
+    // relative angle).
+    if let Some(h) = super::hold::holdable_def(world, e) {
+        let px = |v: [f32; 2]| Vec2::new(v[0] * DISPLAY_TO_SIM, v[1] * DISPLAY_TO_SIM);
+        let (position, hold_angle) = if winding {
+            (px(h.aim_pos), st.angle)
+        } else {
+            (px(h.hold_pos), h.hold_angle.to_radians())
+        };
+        let req = super::hold::HoldRequest {
+            dt: DT,
+            handles: super::hold::hold_handles(world, e, picker, false),
+            position,
+            aim: false,
+            hold_angle,
+            relative_angle: 0.0,
+            melee_aim: false,
+            target: None,
+        };
+        super::hold::queue(world, picker, e, req);
     }
     if release {
         throw(world, e, picker, def.throw_force, def.component);

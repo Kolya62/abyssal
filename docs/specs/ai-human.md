@@ -1326,6 +1326,10 @@ changed field are separate instances.
 | `reporttraitor` | — | — | — | 100 | report; jobs `security` (no such job id; matches nobody); traitor mode only; fade 20 |
 
 Categories: emergency, movement, power, maintenance, operate (icons and colours).
+No vanilla order uses `power`; `chargebatteries`, `pumpwater` and `refuelitems` have no
+category, so `chargebatteries` cannot be given from the vanilla UI at all and the other two
+only contextually (`crew-and-orders.md` §13.1). The UI side of orders (crew list icons,
+command interface, reports, chat lines) is `crew-and-orders.md`.
 
 ### 12.4 Which objective each order creates
 
@@ -1396,7 +1400,7 @@ operateweapons 0.3, repairsystems 0.2, cleanupitems 0.1)) follow the same rules.
 clients; on clients for received order messages):
 
 1. Not forced, the order has a giver and the character cannot hear the giver (chat
-   distance and radio rules, `chat` spec hook) → ignored.
+   distance and radio rules, `chat.md` §3.4) → ignored.
 2. Invalid option (§12.2) → ignored.
 3. **Auto-dismiss**: an `Operate` order with a target makes every other active same-team
    human-AI character with info dismiss its own auto-dismissing operate order with the

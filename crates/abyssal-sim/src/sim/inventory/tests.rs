@@ -65,6 +65,8 @@ const PREFABS: &str = r#"<Items>
   </Item>
   <Item identifier="fuel" health="100"><Pickable slots="Any"/><Repairable canbecombined="true" removeoncombined="true"/></Item>
   <Item identifier="handcuffs"><Wearable slots="Any,RightHand+LeftHand" autoequipwhenfull="false"/></Item>
+  <Item identifier="cap"><Wearable slots="Any,Head"/></Item>
+  <Item identifier="headset"><Wearable slots="Any,Headset"/></Item>
 </Items>"#;
 
 const HUMAN: &str = "Card, Headset, Head, InnerClothes, OuterClothes, LeftHand, RightHand, Bag, \
@@ -826,4 +828,37 @@ fn drop_onto_a_restricted_sub_slot_is_refused() {
     let out = s.drop_on_slot(&f, &rounds, cab_inv, 35, CHAR);
     assert!(out.moved.is_empty(), "{out:?}");
     assert!(s.get(cab_inv).unwrap().slots[35].is_empty());
+}
+
+/// Worn items in equip order (`character-rendering.md` §5.5 step 4), with
+/// the §6.9 wearable rule: only items in all slots of a non-`Any`
+/// combination count.
+#[test]
+fn worn_items_in_equip_order() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let cap = f.add(1, "cap", 100.0);
+    let headset = f.add(2, "headset", 100.0);
+    let suit = f.add(3, "divingsuit", 100.0);
+    let cuffs = f.add(4, "handcuffs", 100.0);
+    assert!(s.put_at(&f, cap, ch, 2, PutOptions::default()));
+    assert!(s.put_at(&f, headset, ch, 1, PutOptions::default()));
+    assert_eq!(
+        s.worn_items(&f, CHAR),
+        vec![(cap, slot::HEAD), (headset, slot::HEADSET)]
+    );
+    // A suit held in both hands is not worn; in the outer clothes slot it is.
+    assert!(s.put_at(&f, suit, ch, 5, PutOptions::default()));
+    assert_eq!(s.worn_items(&f, CHAR).len(), 2);
+    assert!(s.put_at(&f, suit, ch, 4, PutOptions::default()));
+    assert_eq!(s.worn_items(&f, CHAR)[2], (suit, slot::OUTER_CLOTHES));
+    // Re-equipping moves an item to the end; general slots do not count.
+    assert!(s.put_at(&f, cap, ch, 8, PutOptions::default()));
+    assert_eq!(s.worn_items(&f, CHAR).len(), 2);
+    assert!(s.put_at(&f, cap, ch, 2, PutOptions::default()));
+    assert_eq!(s.worn_items(&f, CHAR).last(), Some(&(cap, slot::HEAD)));
+    // Handcuffs are worn in both hands.
+    assert!(s.put_at(&f, cuffs, ch, 5, PutOptions::default()));
+    assert!(s.worn_items(&f, CHAR).iter().any(|&(i, _)| i == cuffs));
 }

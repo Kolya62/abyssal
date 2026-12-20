@@ -148,6 +148,13 @@ impl Humpback {
             self.sim
                 .create_character_inventory(&self.characters, id, "")
         );
+        let job = abyssal_content::jobs::Job::bare(std::sync::Arc::new(
+            abyssal_content::jobs::JobPrefab::new("tester"),
+        ));
+        assert!(self.sim.set_character_info(
+            id,
+            abyssal_content::jobs::CharacterInfo::with_job("Human", "Tester", Some(job)),
+        ));
         assert!(
             self.sim
                 .set_character_input(id, Some(MovementInput::default()))
@@ -562,4 +569,84 @@ fn humpback_failed_electrical_repair_shocks() {
         .collect();
     eprintln!("afflictions after the shock: {names:?}");
     assert!(names.iter().any(|n| n == "burn"), "{names:?}");
+}
+
+/// `repair.md` §15.5 and `power.md` §7.7: the Humpback's twelve junction
+/// boxes share one grid with `OverloadVoltage` 1.7 and `FireProbability`
+/// 0.15; each box, the oxygen generator and the status monitor start
+/// wearing at the first deterioration step after their drawn delay runs
+/// out (delay × 60 ticks, steps every 10 ticks), never earlier. Runs
+/// 752 s, past the longest delay (≈ 20 s in release).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn humpback_timeline_start() {
+    use abyssal_sim::sim::power::Role;
+    let mut h = humpback();
+    // In use from tick 1 needs a live grid: the reactor on automatic.
+    h.turn_reactors_on();
+    let boxes = h.items("junctionbox");
+    assert_eq!(boxes.len(), 12);
+    let mut grids = Vec::new();
+    for &jb in &boxes {
+        let dev = h.sim.power().first_device(jb).expect("transfer");
+        let Role::Transfer(t) = &dev.role else {
+            panic!("{}: not a junction box", jb.0);
+        };
+        assert_eq!(t.overload_voltage, 1.7, "{}", jb.0);
+        assert_eq!(t.fire_probability, 0.15, "{}", jb.0);
+        grids.push(dev.power_outs.first().copied());
+    }
+    h.sim.tick();
+    let grid_of = |h: &Humpback, c| h.sim.power().connection_grid(c).map(|g| g.2.to_bits());
+    let first = grids[0].and_then(|c| grid_of(&h, c));
+    assert!(first.is_some());
+    // One grid: every box's output reads the same grid state.
+    for g in &grids {
+        let g = g.expect("output");
+        assert_eq!(
+            h.sim.power().connection_grid(g),
+            h.sim.power().connection_grid(grids[0].expect("o"))
+        );
+    }
+    let mut watched: Vec<(EntityId, f32, (f32, f32))> = Vec::new();
+    for (name, range) in [
+        ("junctionbox", (120.0, 720.0)),
+        ("oxygenerator", (120.0, 750.0)),
+        ("statusmonitor", (120.0, 480.0)),
+    ] {
+        for id in h.items(name) {
+            let delay = h.sim.item_repair(id).expect("repairable").units[0].deterioration_timer;
+            assert!(
+                (range.0..=range.1).contains(&delay),
+                "{name} {}: delay {delay}",
+                id.0
+            );
+            watched.push((id, delay, range));
+        }
+    }
+    let mut first_wear: Vec<Option<u64>> = vec![None; watched.len()];
+    for _ in 0..60 * 752 {
+        h.sim.tick();
+        let t = h.sim.ticks();
+        for (k, (id, _, _)) in watched.iter().enumerate() {
+            if first_wear[k].is_none() && h.condition(*id) < 100.0 {
+                first_wear[k] = Some(t);
+            }
+        }
+    }
+    for (k, (id, delay, _)) in watched.iter().enumerate() {
+        let due = f64::from(*delay) * 60.0;
+        match first_wear[k] {
+            Some(t) => {
+                eprintln!(
+                    "{} {}: delay {delay:.2} s, first wear at tick {t}",
+                    h.identifier(*id),
+                    id.0
+                );
+                assert!(t as f64 >= due, "{}: wore at {t} before {due}", id.0);
+                assert!(t as f64 <= due + 40.0, "{}: wore at {t}, due {due}", id.0);
+            }
+            None => panic!("{}: never wore, due {due}", id.0),
+        }
+    }
 }

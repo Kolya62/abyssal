@@ -19,7 +19,8 @@
 //! Not done yet: docked submarines (impacts apply to this sub only), enemy
 //! AI attacks (impact mass and multiplier are the limb's mass and 1), limbs
 //! pinned against level cells (there are no level bodies yet), items and
-//! ranged structure damage of `ApplyImpact`, camera shake (client).
+//! ranged structure damage of `ApplyImpact`. Camera shake and spin are the
+//! client's ([`crate::sim::camera::CameraImpacts`]).
 
 use abyssal_physics::{BodyHandle, Vec2, World as Solver};
 use bevy_ecs::prelude::{Entity, Mut, Resource};
@@ -93,6 +94,7 @@ pub(crate) fn insert_resources(world: &mut World) {
     world.insert_resource(SubmarineImpacts::default());
     world.insert_resource(PendingEntries::default());
     world.insert_resource(CrewHits::default());
+    crate::sim::camera::insert_resources(world);
 }
 
 /// §6.7.3: the first gap of `list` adjacent to world point `q` (px) within
@@ -277,7 +279,14 @@ pub(crate) fn submarine_impacts(world: &mut World) {
                     * (mass / 300.0).min(1.0)
                     * multiplier;
                 apply_impact(
-                    world, solver, &order, sub, impact, dir, hit.point, &mut hits,
+                    world,
+                    solver,
+                    &order,
+                    (sub, sub_position),
+                    impact,
+                    dir,
+                    hit.point,
+                    &mut hits,
                 );
                 // Limbs pinned against level cells (§6.7.6 steps 3–5): no
                 // level bodies exist yet.
@@ -297,7 +306,7 @@ fn apply_impact(
     world: &mut World,
     solver: &mut Solver,
     order: &[Entity],
-    sub: usize,
+    (sub, center): (usize, Vec2),
     impact: f32,
     dir: Vec2,
     point: Vec2,
@@ -315,6 +324,7 @@ fn apply_impact(
         tracing::warn!("submarine {sub}: invalid impact impulse");
         return;
     }
+    let mut camera_impacts = Vec::new();
     let mut q = world.query::<(&mut Character, &Ragdoll)>();
     for &e in order {
         let Ok((mut ch, rd)) = q.get_mut(world, e) else {
@@ -327,6 +337,15 @@ fn apply_impact(
             continue;
         }
         ch.knockback_cooldown = KNOCKBACK_COOLDOWN;
+        // The client camera's shake and spin (`camera.md` §11).
+        camera_impacts.push(crate::sim::camera::CameraImpact {
+            character: ch.id,
+            sub,
+            impact,
+            point: [point.x, point.y],
+            impulse: [impulse.x, impulse.y],
+            body_center: [center.x, center.y],
+        });
         for l in rd.limbs.iter().filter(|l| !l.severed) {
             push(solver, l.body, impulse);
         }
@@ -337,16 +356,33 @@ fn apply_impact(
         if let Some(c) = rd.collider() {
             push(solver, c.body, impulse);
         }
-        if impact >= DAMAGE_IMPACT {
-            let amount = ((impact - ch.impact_tolerance) * 10.0).min(0.1 * ch.max_vitality);
+        if let Some((amount, stun)) =
+            crew_damage(impact, len(impulse), ch.impact_tolerance, ch.max_vitality)
+        {
             hits.push(CrewHit {
                 character: ch.id,
                 amount,
-                stun: (len(impulse) * 0.2).min(2.0),
+                stun,
                 point: [point.x, point.y],
             });
         }
     }
+    if !camera_impacts.is_empty()
+        && let Some(mut out) = world.get_resource_mut::<crate::sim::camera::CameraImpacts>()
+    {
+        out.0.extend(camera_impacts);
+    }
+}
+
+/// §6.7.7 step 4: the crew damage and stun of a submarine impact, from
+/// impact 5 up (the tolerance is never halved, there is no impact timer).
+fn crew_damage(impact: f32, impulse: f32, tolerance: f32, max_vitality: f32) -> Option<(f32, f32)> {
+    (impact >= DAMAGE_IMPACT).then(|| {
+        (
+            ((impact - tolerance) * 10.0).min(0.1 * max_vitality),
+            (impulse * 0.2).min(2.0),
+        )
+    })
 }
 
 /// Adds `dv` to a body's velocity, capped at 10 m/s.
@@ -362,6 +398,17 @@ fn push(solver: &mut Solver, body: BodyHandle, dv: Vec2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// physics.md §6.7.7 examples (human: T 7.5, max vitality 100).
+    #[test]
+    fn crew_damage_examples() {
+        // Impulse: half the impact, at most 5 (8 → 4, 20 → 5).
+        let impulse = |impact: f32| (impact * 0.5).min(MAX_IMPULSE);
+        let hit = |impact: f32| crew_damage(impact, impulse(impact), 7.5, 100.0);
+        assert_eq!(hit(8.0), Some((5.0, 0.8)));
+        assert_eq!(hit(20.0), Some((10.0, 1.0)));
+        assert_eq!(hit(4.9), None, "knockback only");
+    }
     use crate::entities::Rect;
     use crate::sim::characters::env::{GapInfo, HullInfo, SubSpace};
     use abyssal_content::characters::CanEnterSubmarine as Can;

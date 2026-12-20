@@ -716,8 +716,12 @@ fn update_engine(world: &mut EcsWorld, e: Entity) {
         s.last_thrust = [0.0; 2];
         return;
     }
-    // Character skills do not exist yet: a user reads as `helm` 0.
-    let helm = s.user.map(|_| 0.0);
+    // The user's effective `helm` skill (`character-info.md` §4.5).
+    let user = s.user;
+    let helm = user.map(|u| crate::sim::info::skill_level(world, u, "helm"));
+    let Some(mut s) = world.get_mut::<EngineState>(e) else {
+        return;
+    };
     let f = s.thrust(info.voltage, info.min_voltage, ratio, helm, false);
     let v = s.direction(f, None);
     let force = [v[0] * dt * FORCE_RATE, v[1] * dt * FORCE_RATE];
@@ -912,6 +916,20 @@ fn update_sonar(world: &mut EcsWorld, e: Entity) {
                 sector: p.sector,
                 direction: p.direction,
             });
+        // sonar.md §4.2: the item is used without a character; every
+        // component's use succeeds, so their OnUse effects run (the item
+        // sounds of type OnUse play from the event on the client).
+        let count = crate::sim::effects::component_count(world, e);
+        let args = crate::sim::effects::ApplyArgs::new(1.0);
+        for k in 0..count {
+            crate::sim::effects::apply_component_effects(
+                world,
+                e,
+                k,
+                abyssal_content::status_effects::ActionType::OnUse,
+                &args,
+            );
+        }
     }
 }
 
@@ -1105,6 +1123,23 @@ impl Simulation {
     /// The engine of item `id`.
     pub fn engine(&self, id: EntityId) -> Option<&EngineState> {
         self.world.get::<EngineState>(self.machine_entity(id)?)
+    }
+
+    /// The engine of item `id`, for interface changes between ticks.
+    pub fn engine_mut(&mut self, id: EntityId) -> Option<bevy_ecs::world::Mut<'_, EngineState>> {
+        let e = self.machine_entity(id)?;
+        self.world.get_mut::<EngineState>(e)
+    }
+
+    /// The pump of item `id`.
+    pub fn pump(&self, id: EntityId) -> Option<&super::PumpState> {
+        self.world.get::<super::PumpState>(self.machine_entity(id)?)
+    }
+
+    /// The pump of item `id`, for interface changes between ticks.
+    pub fn pump_mut(&mut self, id: EntityId) -> Option<bevy_ecs::world::Mut<'_, super::PumpState>> {
+        let e = self.machine_entity(id)?;
+        self.world.get_mut::<super::PumpState>(e)
     }
 
     /// The steering of item `id`.

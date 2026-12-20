@@ -193,7 +193,8 @@ truncation of relative sizes (GL §2.2).
 | health bar, affliction row | §6 |
 | messages | top-centre message line (§10.5) |
 | chat box | chat box, single-player report buttons (§17); health window y (§7.2); item interface overlap avoidance (IH §4.3) |
-| objective anchor, tutorial list | objective/tutorial lists (§17) |
+| objective anchor | only the crew area height (§2.2); nothing is placed there |
+| tutorial list | the top-right objective list (`objectives-hud.md`); PvP score display |
 | crew area | crew list (§17) |
 | lower inventory | inventory (IH); health window x for another character (§7.2) |
 | voting | vote interface (§17) |
@@ -1182,7 +1183,7 @@ the stairs). Position = draw position + (0, HUD info height).
   above that height): outline (0.5, 0.57, 0.6) × alpha, filled inner rectangle inset 2
   with width int(96 × V'/M), height 11, colour lerp(`gui.Red`, `gui.Green`, V'/M) × 0.8 ×
   alpha.
-- Textless speech bubble (hook, `SpeechBubbleIcon`).
+- Textless speech bubble (`SpeechBubbleIcon`, `chat.md` §10.4).
 
 ---
 
@@ -1340,6 +1341,10 @@ goggles: range 3000, red overlay (176, 0, 0, 120), no texts, dead hidden; botani
   (§5) or the health bar hovered (§6.2) → `Hand`; inventory states (IH §8.10); then GL §6.
 - There is no aim cursor: aiming keeps the normal cursor unless a crosshair hides it
   (§13.3, §13.4, turrets).
+- Observed by the user in the original (not found in the derivation; **UNVERIFIED** U10):
+  while the controlled character has a focused item in the world and the mouse is on no
+  GUI component, the cursor is `Hand`. Abyssal applies it after the HUD and inventory
+  states.
 
 ---
 
@@ -1400,16 +1405,16 @@ goggles: range 3000, red overlay (176, 0, 0, 120), no texts, dead hidden; botani
 
 | Element | Where | Recommended spec |
 |---|---|---|
-| Top-left buttons: crew list toggle (`CrewListToggleButton`, tooltip `hudbutton.crewlist`, `CrewOrders` key), command interface (`CommandButton`, `hudbutton.commandinterface`, `Command`), info tab (`TabMenuButton`, `hudbutton.tabmenu`, `InfoTab`) with talent/event-log notification dots; respawn/death choice info frame | horizontal group in the top button area, spacing p, button size from the session (toggle button size) | `game-hud.md` (with the crew list) |
-| Crew list (character entries, order icons, voice indicators) | crew area | `crew-command.md` |
-| Command interface (order wheel, contextual orders, dragged order symbol) | full-screen command frame, order key 1 | `crew-command.md` |
-| Chat box (single player: inside the crew manager frame with report buttons; multiplayer: client HUD), radio channel, jam warning | chat box area (§2.4) | `chat-box.md` |
+| Top-left buttons: crew list toggle (`CrewListToggleButton`, tooltip `hudbutton.crewlist`, `CrewOrders` key), command interface (`CommandButton`, `hudbutton.commandinterface`, `Command`), info tab (`TabMenuButton`, `hudbutton.tabmenu`, `InfoTab`) with talent/event-log notification dots; respawn/death choice info frame | horizontal group in the top button area, spacing p, button size from the session (toggle button size) | `crew-and-orders.md` §3 (notification dots, death frame: later) |
+| Crew list (character entries, order icons, voice indicators) | crew area | `crew-and-orders.md` §4–§6 |
+| Command interface (order wheel, contextual orders, dragged order symbol), report buttons | full-screen command frame, order key 1 | `crew-and-orders.md` §7–§8 |
+| Chat box (single player: inside the crew manager frame with report buttons; multiplayer: client HUD), radio channel, jam warning | chat box area (§2.4) | `chat.md` §5–§9 |
 | Tab menu (crew, mission, reputation, talents, event log) | session | `tab-menu.md` |
-| Objective and tutorial lists | objective anchor, tutorial list area | `objectives-hud.md` |
+| Objective list (tutorial, campaign-tutorial and event objectives) | tutorial list area | `objectives-hud.md` |
 | Vote interface | voting area | `voting.md` |
 | Death prompt (respawn/spectate choices) | session | `death-prompt.md` |
 | Campaign end-round / ready-check buttons | campaign mode | campaign HUD spec |
-| Speech bubbles | world | `chat-box.md` |
+| Speech bubbles | world | `chat.md` §10 |
 | Machine interfaces, container windows | item HUD area | `machine-interfaces.md`, IH |
 | Repair interface and QTE | interface frame | `repair.md` |
 
@@ -1651,6 +1656,102 @@ same camera (masking the world where noted). Each scene lists the regions to com
 
 ---
 
+## 24. Implementation status (Abyssal)
+
+Code: `crates/abyssal-ui/src/hud/character/` (layout `layout.rs`, model `model.rs`, health
+bar and icons `health.rs`, limb figure maths and treatments `limbs.rs`, health window
+`window.rs`, prompts and labels `focus.rs`, bars/messages/name tags/crosshair `world.rs`,
+draw helpers `paint.rs`, state and draw layers `mod.rs`, tests `tests.rs`); client glue
+`crates/abyssal/src/view/hud.rs` (model from the simulation, Health key, events → bars and
+messages); simulation side `abyssal-sim/src/sim/hud.rs` (progress requests),
+`sim/interaction/api.rs` (`interactables_in_range`, `interaction_prompts`,
+`set_selected_character`, `can_drag_character`, `can_heal_character`),
+`InteractionInput::{label_mode, label_focus}` (label focus in `focus.rs`),
+`Simulation::ranged_aim` (crosshair), `WeaponEvent::Impact::user`.
+
+Done:
+- §2 all areas (unit test: every column of §2.3, inventory-top trigger, ⌊1/g⌋ edge,
+  ultrawide affliction row §2.4); `hudscale` changes rebuild the layout.
+- §3/§4 gates and order in `play --sub`: name tags (§12) → projectiles → prompts, labels,
+  progress bars, crosshair (§4.4 steps 3–6) → portrait (step 7) → inventories, machine
+  frames, containers → health bar/icons or window (§4.2 item 4) → inventory front layer →
+  top message → health/portrait tooltips → cursor (§14).
+- §5 portrait: background, job icon (job `uicolor`), head sprite flipped (the head limb's
+  cell; no hair/beard attachments, no skin tint mask yet), green `UIGlow`, `Hand` cursor,
+  "name (job)" tooltip, click opens the own window (0.2 s after closing).
+- §6.1–§6.7 bar (frame/fill styles, slider borders), shadow bar (1 s delay, 1/s), pulsation
+  (bottom anchored), colours, hover ×2, tooltip with `[key]`, click toggles; status list
+  (pressure = no hull, low oxygen < 50 % hull oxygen below the `oxygenlow` show threshold),
+  merged afflictions refreshed every 0.5 s, ascending sort, icon colours, tooltips with
+  descriptions and warning texts, 5 s hiding into the hidden row with the `GUIButtonCircular`
+  "+N" button and hover row, 1 s re-sort, dps > 1 flash (`UIGlowCircular` in `gui.Red`,
+  1 → 1.2 pulse). Locked HUD (controller `hidehud`) hides the portrait and moves the bar down.
+- §7.1 window state machine (unit test): Health key before the interaction update (opens the
+  own window, closes any window, passes to the interaction when a character is focused; a
+  character selected by that key gets its window on the left), click on bar/icons/portrait,
+  Escape, primary press / secondary click outside (not over the inventory), deselection
+  closes it, own window closes without input; the inventory's Right layout follows.
+- §7.2 frames for both alignments (unit test with §2.3 values; at 1280 × 720 and 2560 ×
+  1440 the code gets 252 / 504 px wide where the table says 251 / 503: 0.35 × 720 and
+  0.35 × 1440 are exact in single precision — U7); §7.3 rows proportional.
+- §7.4 limb figure: c1/c2 per limb health (unit test), the gradient evaluated per screen
+  row (strips of one pixel where it changes; same formula), the silhouette sheet ping-pong
+  (17 states, clamped frame) and the highlights through a new `DrawCmd::Multiply` ("2×
+  multiply": darkening exact for grey sources, brightening approximated toward white),
+  limb icons with the alpha ramp and "+n", the selection line; §7.5 hover (last match),
+  click/drag selection, auto-selection 1–3 (unit test); §7.6 list (ListBoxElement, frame,
+  strength bar in the effect colour, icon, ellipsised name, most severe pre-selected,
+  descending dps/strength order); §7.7 tooltip (name, strength text, "Vitality −n",
+  description); §7.8 suggestions from CH §15.3 (× 10 carried, cap 5 incl. skipped ids;
+  unit test), buttons with `SubtreeHeader` / `TalentBackgroundGlow`, tooltips; §7.10 CPR
+  button (visible, hover state, tooltip); §7.11 "Deceased".
+- §10.1 focus circle (`FocusIndicator` 4 × 2, 1 rad/s, 24 fps once) and texts with input
+  names resolved (`[[select]]` → `[Left mouse]`), cyan/grey lines, the contextual line;
+  §10.1.1 visibility from required items and the repair threshold (sim API); §10.2 hover
+  texts (name colour §12.2, `GrabHint`, `HealHint`); §10.3 labels (rectangles, overlap
+  removal with unit tests, lines, `InteractionLabelBackground`, hover colour, the hovered
+  label is the simulation's focus through `InteractionInput::label_focus`; the
+  `interactionlabeldisplaymode` setting filters); §10.4 bars (lifecycle unit test): timed
+  picks (`pickingmsg` / door opening/closing / detaching), item health bars from melee and
+  projectile hits of the controlled character (`showhealthbar` default true,
+  `shownameinhealthbar`), and `Simulation::request_progress` for repair tools, welding,
+  detaching, scanners, planters (the callers are hooks until those components exist);
+  §10.5 messages (queue, duplicates, centre/scroll, `UIMessage` sound) from missing
+  required items (`ItemMsgUnauthorizedAccess`, …) and insufficient skills.
+- §12 name tags (font, colour, shadow, zoom > 0.4, alpha by cursor distance) and health
+  bars of damaged friendly characters (< 98 %).
+- §13.3 crosshair maths (worked example as a unit test), `<Crosshair>` and
+  `<CrosshairPointer>` sprites, `crosshairscale`, reload dimming, cursor hidden while it
+  draws.
+- §14 the style's cursor drawn in the submarine view (system cursor hidden, the menus'
+  `Cursor` style sprites at g / 1.5): `Hand` over the portrait and the bar, the inventory's
+  §8.10 states (`Dragging`, `Move`, `Hand` over hovered slots and equip buttons), `Hand`
+  over a focused world item (U10), `Default` otherwise; hidden while a crosshair draws.
+  Machine interface frames do not report their hover cursor yet.
+
+Screenshots (scripted, `play --sub Humpback`, 1920 × 1080; F5–F8 health debug keys, H =
+the Health binding while controlling — the debug human spawn moved to the free camera —,
+Y revolver, `--step hold:LeftAlt` for label mode, `--step rdown:X,Y` to aim) compared by eye
+with the user's screenshots of the original: portrait box and bar match in place, size and
+look (job icon, flipped head, bar frame with its left tail); labels, focus texts and the
+crosshair match the structure of the references.
+
+Deviations and hooks:
+- §12 is drawn in the GUI list (screen space, above lighting and LOS), not in the world
+  pass; visibility is "inside the view" (no line-of-sight check, no floor rule).
+- Pressure: "in pressure" = no hull (the hull's lethal pressure is not read yet).
+- Treatment clicks, drops on the window (§7.9) and CPR clicks are reported to the client
+  and logged: the simulation has no treatment or CPR API yet. Prediction bars (§7.6) are
+  not drawn. The prosthesis tick box and panel are not built.
+- §8 overlays stay under the HUD (see §8.5). §9 give-in button, §11 world indicators,
+  §13.4–§13.7 (sprayer, attach prompt, status HUD, controllers/turret HUD parts), §15
+  boss/mission bars and §10.6–§10.7 world/floating messages are hooks (not drawn).
+- Multiplayer smoothing (displayed-vitality delay, strength spring) is not modelled
+  (single player).
+- Name colours use the info teams; disguises are not evaluated.
+
+---
+
 ## UNVERIFIED (running-game checks only)
 
 - **U1** Ultrawide area shrink (§2.4): at 2560 × 1080 the affliction row is 141 px wide
@@ -1668,6 +1769,14 @@ same camera (masking the world where noted). Each scene lists the regions to com
   next hit.
 - **U6** Silhouette frame 16 shows the last frame (§7.4). Check: frame-step the health
   window animation.
+- **U8** Item `showhealthbar` defaults to true (vanilla sets it only to false, on the alien
+  projectile; the user saw the bar over a door hit with a weapon). Check: hit a door with a
+  wrench and with a revolver.
+- **U9** The limb figure's "multiplicative" batch (§7.4 steps 2–3) is read as 2× multiply
+  (destination × source × 2: the grey 0.5 background of the highlight sprites is neutral,
+  the grey-tinted silhouette darkens). Check: compare the window figure with a screenshot.
+- **U10** `Hand` cursor over a focused world item (§14, user observation). Check: hover a
+  cabinet and a wall in the original and compare the cursor sprites.
 - **U7** All derived pixel positions of §2.3, §7.3 and §15 (rounding of stretched layouts).
   Check: the screenshot scenes of §23.2.
 

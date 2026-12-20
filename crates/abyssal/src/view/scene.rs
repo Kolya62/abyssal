@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/map-entity-prefabs.md` §2–§5, `world-rendering.md`
 //! §4; design: `docs/adr/0010-submarine-view-and-world-renderer.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -220,6 +220,14 @@ pub struct SceneBuilder<'a> {
     wall_sections: Vec<[f32; 2]>,
     /// Wall tag (index + 1) of the sprites being pushed.
     current_wall: f32,
+    /// Items drawn per frame (`view/items`): their main, broken and
+    /// decorative sprites and contained items stay out of the scene.
+    item_views: HashSet<EntityId>,
+    /// The item whose sprites are being pushed.
+    current_item: Option<EntityId>,
+    /// Copies of each item's scene sprites (the highlight map draws them,
+    /// `item-sprites.md` §17.3).
+    item_parts: HashMap<EntityId, Vec<SceneSprite>>,
 }
 
 impl<'a> SceneBuilder<'a> {
@@ -252,6 +260,9 @@ impl<'a> SceneBuilder<'a> {
             wall_ids: Vec::new(),
             wall_sections: Vec::new(),
             current_wall: 0.0,
+            item_views: HashSet::new(),
+            current_item: None,
+            item_parts: HashMap::new(),
         }
     }
 
@@ -340,9 +351,28 @@ impl<'a> SceneBuilder<'a> {
         }
     }
 
+    /// Items whose changing parts are drawn per frame (`view/items`).
+    pub fn set_item_views(&mut self, ids: &HashSet<EntityId>) {
+        self.item_views = ids.clone();
+    }
+
+    /// Takes the copies of each item's scene sprites (call before
+    /// [`Self::finish`]).
+    pub fn take_item_parts(&mut self) -> HashMap<EntityId, Vec<SceneSprite>> {
+        std::mem::take(&mut self.item_parts)
+    }
+
     fn push(&mut self, list: List, depth: f32, texture: u32, mut sprite: WorldSprite) {
         sprite.body = self.current_body;
         sprite.pad[0] = self.current_wall;
+        if let Some(id) = self.current_item
+            && matches!(list, List::Back | List::Front)
+        {
+            self.item_parts
+                .entry(id)
+                .or_default()
+                .push(SceneSprite { texture, sprite });
+        }
         self.lists[slot(list)].push(Part {
             depth,
             sprite: SceneSprite { texture, sprite },
@@ -460,7 +490,9 @@ impl<'a> SceneBuilder<'a> {
                 EntityKind::Item(item) => {
                     if item.container.is_none() {
                         self.current_body = self.dynamic.get(&e.id).copied().unwrap_or(0.0);
+                        self.current_item = Some(e.id);
                         self.item(sub, e, item, &by_id);
+                        self.current_item = None;
                         self.current_body = 0.0;
                     }
                 }
@@ -881,7 +913,8 @@ impl<'a> SceneBuilder<'a> {
             item.flipped[1] && sprite.can_flip[1],
         ];
         let is_wire = prefab.wire.is_some() && (!item.wire_nodes.is_empty() || item.wire_links > 0);
-        if !is_wire {
+        // Items drawn per frame keep only their other components here.
+        if !is_wire && !self.item_views.contains(&e.id) {
             if prefab.resize[0] || prefab.resize[1] {
                 let p = sub.position;
                 let tl = [p[0] + e.rect.x as f32, p[1] + e.rect.y as f32];
@@ -1131,8 +1164,11 @@ impl<'a> SceneBuilder<'a> {
                 color,
             );
         }
-        // Turret barrel and rail at the middle of the rotation limits.
-        if let Some(turret) = prefab.turret.clone() {
+        // Turret barrel and rail at the middle of the rotation limits
+        // (turrets drawn per frame turn them with the simulation instead).
+        if let Some(turret) = prefab.turret.clone()
+            && !self.item_views.contains(&e.id)
+        {
             let limits = item.rotation_limits.unwrap_or(turret.rotation_limits);
             let barrel_rot = ((limits[0] + limits[1]) / 2.0).to_radians();
             let r = e.rect;
@@ -1202,6 +1238,8 @@ impl<'a> SceneBuilder<'a> {
                         pulse_amount: def.pulse_amount,
                         blink_frequency: def.blink_frequency,
                     },
+                    origin: WorldLight::CENTRED,
+                    rotation: 0.0,
                 });
             }
             let has_light = self.lights.len() > light_index;
@@ -1231,6 +1269,7 @@ impl<'a> SceneBuilder<'a> {
         // Contained items (§4.8 ItemContainer).
         if let Some(container) = prefab.container.clone()
             && !container.hide_items
+            && !self.item_views.contains(&e.id)
         {
             let r = e.rect;
             let main_depth = prefab.sprite.as_ref().map_or(0.5, |s| s.depth);
@@ -1368,6 +1407,10 @@ impl<'a> SceneBuilder<'a> {
             .iter()
             .map(|p| p.depth)
             .collect();
+        let front_depths = self.lists[slot(List::Front)]
+            .iter()
+            .map(|p| p.depth)
+            .collect();
         let [back_structures, back, walls, front, light_sprites] = lists;
         WorldScene {
             generation,
@@ -1379,6 +1422,7 @@ impl<'a> SceneBuilder<'a> {
                 front,
                 light_sprites,
                 back_depths,
+                front_depths,
             },
             lights: self.lights,
             occluders: self.occluders,

@@ -601,8 +601,7 @@ component order (`Wearable`s receive the flag). Per component:
   equipper.
 - `Wearable`: only if, for **every** non-`Any` combination of this component, the item is
   in a slot of each type in that combination. Then: picker set; prosthesis handling if the
-  item is in a prosthetic slot (hook: `ragdoll.md`, `character-health.md`; may fail and
-  drop the item); wearable sprites attached to limbs (`character-rendering.md`; severed
+  item is in a prosthetic slot (`prosthetics.md` §5.3; may fail and drop the item); wearable sprites attached to limbs (`character-rendering.md`; severed
   limbs are queued); character "wearables changed" (stats, `character-health.md`). Equip
   effects `OnEquippedAsProsthetic` run unless disabled.
 - `ItemContainer`: IC §8.4.
@@ -610,7 +609,8 @@ component order (`Wearable`s receive the flag). Per component:
 
 **Unequip** (item, character): every component's unequip hook. `Holdable`: server log;
 if it has a picker: body physics enabled, body disabled, inactive. `Wearable`: if a
-picker exists and the character is alive: undo prostheses, detach sprites, inactive.
+picker exists and the character is not removed (dead characters included): undo prostheses
+(`prosthetics.md` §5.5), detach sprites, inactive.
 
 **Held items** of a character: the item in the first `RightHand` slot, then the item in
 the first `LeftHand` slot if different. **Has equipped** (item, optional type, optional
@@ -641,7 +641,7 @@ combination contains the matching prosthetic flag (§6.4 a).
 "Attempt to free hands" (before equipping into hands): every item in the inventory is
 asked, by slot index, to give up a hand slot it keeps forcibly (a swappable prosthetic's
 tool; it only yields to specific items such as handcuffs, or to any item when *forced*).
-Hook for the prosthetics spec; vanilla items without that behaviour do nothing.
+Rules: `prosthetics.md` §5.7; items without that behaviour do nothing.
 
 ### 6.12 Inventory contents from the character file
 

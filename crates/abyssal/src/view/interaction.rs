@@ -4,13 +4,13 @@
 //! The submarine view's side of character interaction: the player's key
 //! bindings turned into the controlled character's interaction input
 //! (`docs/specs/interaction.md` §2, `key-bindings.md` §3.2: keyboard hits
-//! on press, mouse hits on release), the starting equipment of a debug
-//! human, and a highlight of the focused item.
+//! on press, mouse hits on release). The focused item's highlight belongs
+//! to item drawing; the HUD's focus circle and texts are
+//! `character-hud.md` §10.1. Humans get their equipment from their job (`character-info.md` §8).
 
 use abyssal_config::ControlSettings as Controls;
 use abyssal_sim::sim::interaction::{InteractionInput, InteractionView, KeyState};
-use abyssal_sim::{EntityId, Simulation};
-use abyssal_ui::{MouseButton, UiDrawList};
+use abyssal_ui::MouseButton;
 
 /// The binding name of a mouse button (`key-bindings.md` §3.1).
 pub fn mouse_code(button: MouseButton) -> Option<&'static str> {
@@ -76,29 +76,9 @@ impl InteractionKeys {
             use_like_shoot: same(&self.use_key, &self.shoot),
             cursor_over_ui: false,
             primary_mouse_held: held("PrimaryMouse"),
+            label_mode: false,
+            label_focus: None,
         }
-    }
-}
-
-/// The equipment of a debug human: its inventory and an ID card (doors
-/// with buttons need one, `doors.md` §5.3).
-pub fn equip_human(
-    sim: &mut Simulation,
-    characters: &abyssal_content::characters::CharacterPrefabs,
-    id: EntityId,
-) {
-    if !sim.create_character_inventory(characters, id, "") {
-        tracing::warn!("character {}: no inventory", id.0);
-        return;
-    }
-    match sim.spawn_item_in_inventory(id, "idcard") {
-        Some(card) => {
-            // Job ID cards spawn equipped (`inventory.md` §6.10): in the
-            // Card slot.
-            sim.equip_item(id, card);
-            tracing::info!("character {}: ID card {}", id.0, card.0);
-        }
-        None => tracing::warn!("character {}: no ID card prefab", id.0),
     }
 }
 
@@ -114,21 +94,6 @@ pub fn log_changes(previous: &InteractionView, now: &InteractionView) {
     if previous.picking.is_some() != now.picking.is_some() {
         tracing::info!("timed pick: {:?}", now.picking.map(|(i, p)| (i.0, p)));
     }
-}
-
-/// Outlines the focused item (screen pixels from a world rect through
-/// `to_screen`).
-pub fn highlight(ui: &mut UiDrawList, rect: [f32; 4], to_screen: &dyn Fn([f32; 2]) -> [f32; 2]) {
-    let a = to_screen([rect[0], rect[1]]);
-    let b = to_screen([rect[0] + rect[2], rect[1] - rect[3]]);
-    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
-    let (x1, y1) = (a[0].max(b[0]), a[1].max(b[1]));
-    let t = 2.0;
-    let color = [1.0, 0.85, 0.35, 0.8];
-    ui.rect([x0 - t, y0 - t, x1 - x0 + 2.0 * t, t], color);
-    ui.rect([x0 - t, y1, x1 - x0 + 2.0 * t, t], color);
-    ui.rect([x0 - t, y0, t, y1 - y0], color);
-    ui.rect([x1, y0, t, y1 - y0], color);
 }
 
 #[cfg(test)]

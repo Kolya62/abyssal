@@ -208,7 +208,7 @@ const COMPONENT_BAG: &[(&[&str], Bag)] = &[
             "repairtool",
             "throwable",
         ],
-        ("cameraaimoffset", T::Vec2, V([0.0; 2])),
+        ("cameraaimoffset", T::Float, F(0.0)),
     ),
     (
         &[
@@ -605,6 +605,10 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
                 _ => {}
             },
             Role::Relay(_, r) if name == "ison" => return b(r.is_on),
+            // `power.md` §7.6: the junction box's warning lights read it.
+            role if name == "overload" && role.transfer().is_some() => {
+                return b(role.transfer().is_some_and(|t| t.overload));
+            }
             Role::Consumer(_) if name == "ison" && (comp == "lightcomponent" || comp == "pump") => {
                 return b(dev.is_active());
             }
@@ -703,7 +707,12 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
                 },
                 |s| s.ignore_signals,
             )),
-        _ => None,
+        // Visual properties of decorative-sprite conditionals
+        // (`item-sprites.md` §4.4).
+        _ => match crate::sim::item_view::visual_property(world, e, k as usize, name)? {
+            crate::sim::item_view::VisualValue::Float(v) => f(v),
+            crate::sim::item_view::VisualValue::Bool(v) => b(v),
+        },
     }
 }
 

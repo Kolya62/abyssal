@@ -111,11 +111,72 @@ fn held_ranged(world: &World, user: Entity) -> usize {
         .count()
 }
 
-/// The weapons skill of a character (0 without a skill store).
+/// The effective weapons skill of a character (`character-info.md` §4.5).
 pub(crate) fn weapons_skill(world: &World, user: Entity) -> f32 {
-    world
-        .get::<crate::sim::repair::RepairStats>(user)
-        .map_or(0.0, |s| s.skill("weapons"))
+    crate::sim::info::skill_level(world, user, "weapons")
+}
+
+/// The first suitable round of a weapon without side effects (the
+/// crosshair's spread, `character-hud.md` §13.3).
+fn peek_round(world: &World, weapon: Entity, def: &RangedWeaponDef) -> Option<Entity> {
+    let id = gid(world, weapon)?;
+    let store = world.get_resource::<Inventories>()?;
+    for &inv in store.owned_by(id) {
+        for item_id in store.get(inv)?.all_items() {
+            let item = super::entity_of(world, item_id)?;
+            if suitable(world, item, def) {
+                return Some(item);
+            }
+            for &inner in store.owned_by(item_id) {
+                for sub_id in store.get(inner).map(|i| i.all_items()).unwrap_or_default() {
+                    if let Some(sub) = super::entity_of(world, sub_id)
+                        && suitable(world, sub, def)
+                    {
+                        return Some(sub);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Where a held ranged weapon points, for the crosshair
+/// (`character-hud.md` §13.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RangedAim {
+    /// Barrel position (world px).
+    pub barrel: [f32; 2],
+    /// The body's aim rotation (rad, counter-clockwise, y up).
+    pub rotation: f32,
+    /// Spread without the random factor (rad): the weapon's skill spread
+    /// (§3.4) plus the round's `spread`.
+    pub spread: f32,
+    /// Reload timer (s).
+    pub reload: f32,
+}
+
+/// The aim state of a held ranged weapon (`None` when not held).
+pub(crate) fn aim(world: &World, item: Entity) -> Option<RangedAim> {
+    let w = world.get::<Weapon>(item)?;
+    let def = w.defs.defs.ranged.clone()?;
+    let reload = w.ranged.map_or(0.0, |r| r.reload_timer);
+    let holder = w.hold.holder?;
+    let pose = super::hold::pose(world, holder, item)?;
+    let dual = held_ranged(world, holder) > 1;
+    let degree = super::degree_of_success(world, item, def.component, Some(holder));
+    let round_spread = peek_round(world, item, &def)
+        .and_then(|r| world.get::<Weapon>(r))
+        .and_then(|r| r.defs.defs.projectile.as_ref().map(|p| p.spread))
+        .unwrap_or(0.0);
+    let scale = super::item_scale(world, item);
+    let barrel = pose.point(def.barrel_pos, scale);
+    Some(RangedAim {
+        barrel: super::to_world(world, pose.space, barrel),
+        rotation: pose.aim_angle(),
+        spread: spread_degrees(&def, degree, dual).to_radians() + round_spread.to_radians(),
+        reload,
+    })
 }
 
 /// Ranged weapon use (§3.3). Returns true when the shot happened (the
@@ -404,8 +465,8 @@ mod tests {
 
     #[test]
     fn harpoon_reload_ticks() {
-        // §3.7 says 105 ticks; counted down by the single-precision step
-        // it takes 106 (reported as a spec question).
+        // §3.7: 1.75 s counted down by the single-precision step takes 106
+        // ticks (about 1e-6 s remains after 105).
         let mut t = 1.75f32;
         let mut ticks = 0;
         while t > 0.0 {

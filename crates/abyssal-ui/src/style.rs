@@ -46,7 +46,8 @@ const SPRITE_SLOTS: [&str; 28] = [
     "IconOverflowIndicator",
 ];
 
-/// Sprite-sheet slots (`ui-style.md` §1.2); not used by the menus yet.
+/// Sprite-sheet slots (`ui-style.md` §1.2); the HUD's focus indicator
+/// (`character-hud.md` §10.1) uses one.
 const SPRITE_SHEET_SLOTS: [&str; 4] = [
     "RadiationAnimSpriteSheet",
     "SavingIndicator",
@@ -479,7 +480,19 @@ pub struct StyleRegistry {
     styles: HashMap<String, Arc<ComponentStyle>>,
     colors: HashMap<String, Color>,
     sprites: HashMap<String, UiSprite>,
+    sheets: HashMap<String, SpriteSheet>,
     cursors: HashMap<CursorKind, CursorSprite>,
+}
+
+/// A sprite-sheet slot: the sprite and its grid (`columns`, `rows`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpriteSheet {
+    /// The whole sheet.
+    pub sprite: UiSprite,
+    /// Columns (at least 1).
+    pub columns: u32,
+    /// Rows (at least 1).
+    pub rows: u32,
 }
 
 /// The cursor states of the `Cursor` slot (`ui-style.md` §1.2).
@@ -620,6 +633,7 @@ impl StyleRegistry {
     pub fn build(files: &[StyleSource<'_>]) -> Self {
         let mut colors = Ranked::new();
         let mut sprites = Ranked::new();
+        let mut sheets = Ranked::new();
         let mut styles = Ranked::new();
         let mut cursors = Ranked::new();
         for (index, file) in files.iter().enumerate() {
@@ -631,7 +645,8 @@ impl StyleRegistry {
                     Slot::Sprite => sprites.add(index, file.priority, element, is_override),
                     Slot::Component => styles.add(index, file.priority, element, is_override),
                     Slot::Cursor => cursors.add(index, file.priority, element, is_override),
-                    Slot::Font | Slot::SpriteSheet => {}
+                    Slot::SpriteSheet => sheets.add(index, file.priority, element, is_override),
+                    Slot::Font => {}
                 },
             );
         }
@@ -652,6 +667,27 @@ impl StyleRegistry {
             .filter_map(|(key, (file, element))| {
                 let sprite = element.child("sprite").unwrap_or(element);
                 Some((key, UiSprite::parse(sprite, files.get(file)?.resolve)))
+            })
+            .collect();
+        let sheet_map = sheets
+            .winners()
+            .into_iter()
+            .filter_map(|(key, (file, element))| {
+                let count = |name: &str| {
+                    element
+                        .attr(name)
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                        .unwrap_or(1)
+                        .max(1)
+                };
+                Some((
+                    key,
+                    SpriteSheet {
+                        sprite: UiSprite::parse(element, files.get(file)?.resolve),
+                        columns: count("columns"),
+                        rows: count("rows"),
+                    },
+                ))
             })
             .collect();
         let style_map = styles
@@ -691,6 +727,7 @@ impl StyleRegistry {
             styles: style_map,
             colors: color_map,
             sprites: sprite_map,
+            sheets: sheet_map,
             cursors: cursor_map,
         }
     }
@@ -713,6 +750,11 @@ impl StyleRegistry {
     /// A sprite slot (`UIGlow`, …).
     pub fn sprite(&self, name: &str) -> Option<&UiSprite> {
         self.sprites.get(&name.to_ascii_lowercase())
+    }
+
+    /// A sprite-sheet slot by name.
+    pub fn sprite_sheet(&self, name: &str) -> Option<&SpriteSheet> {
+        self.sheets.get(&name.to_ascii_lowercase())
     }
 
     /// Parses a colour value with this registry's named UI colours.

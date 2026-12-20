@@ -349,8 +349,8 @@ screen is not added and plays no sound.
 | `Increase` | `UI/UI_labelCountPlus.ogg` | number-input plus buttons, Host Server max-players "+", Mods tab drop into enabled list | `Increase` (exists) |
 | `Decrease` | `UI/UI_labelCountMinus.ogg` | number-input minus buttons, Host Server max-players "−", Mods tab drop into disabled list | `Decrease` (exists) |
 | `PickItemFail` | `PickItemFail.ogg` | Server list: join/host attempted with an empty player name (name box flashes and gets focus) | add `PickItemFail` with the server list |
-| `PopupMenu` | `UI/PopupMenu.ogg` | lobby chat popups, crew/ready-check popups | later |
-| `ChatMessage`, `RadioMessage`, `DeadMessage` | `UI/ChatMsg.ogg`, `UI/RadioMsg.ogg`, `UI/DeadMsg.ogg` | lobby/in-game chat | later |
+| `PopupMenu` | `UI/PopupMenu.ogg` | lobby chat popups, crew/ready-check popups; in game: crew list key, command interface opened by key, radio channel buttons (`crew-and-orders.md` §11, `chat.md` §12) | later |
+| `ChatMessage`, `RadioMessage`, `DeadMessage` | `UI/ChatMsg.ogg`, `UI/RadioMsg.ogg`, `UI/DeadMsg.ogg` | lobby/in-game chat: one per message added to the chat box by type (`chat.md` §12) | later |
 | `UIMessage` | `UI/UImsg.ogg` | HUD messages (editors, in-game); not used by the main menu screens | later |
 | `UISwitch` | `UI/UIswitch1.ogg`, `UI/UIswitch2.ogg`, `UI/UIswitch3.ogg` (random) | in-game machine buttons | later |
 | `PickItem`, `DropItem` | `PickItem.ogg`, `DropItem.ogg` | inventory | later |

@@ -222,6 +222,9 @@ pub struct TickInputs<'a> {
     pub characters: &'a CharacterPrefabs,
     /// The weapon events of the tick (`Simulation::take_weapon_events`).
     pub weapon_events: &'a [abyssal_sim::sim::weapons::WeaponEvent],
+    /// The interaction events of the tick
+    /// (`Simulation::take_interaction_events`).
+    pub interaction_events: &'a [abyssal_sim::sim::interaction::InteractionEvent],
 }
 
 /// The world sounds of the submarine view.
@@ -514,6 +517,10 @@ impl WorldAudio {
                     id: c.id,
                     oxygen: h.oxygen,
                     unconscious: h.unconscious,
+                    female: c
+                        .info
+                        .as_ref()
+                        .is_some_and(|i| i.head_tags.iter().any(|t| t == "female")),
                 },
                 c.collider.position,
             ))
@@ -572,6 +579,37 @@ impl WorldAudio {
                 _ => None,
             })
             .collect();
+        // `holdable.md` §11: a successful use of a holdable component plays
+        // its `OnUse` (weapon components play theirs from the weapon
+        // events).
+        let used: Vec<(EntityId, usize)> = inputs
+            .interaction_events
+            .iter()
+            .filter_map(|e| match e {
+                abyssal_sim::sim::interaction::InteractionEvent::Used {
+                    item,
+                    component,
+                    secondary: false,
+                    ..
+                } => sim
+                    .world()
+                    .get::<abyssal_sim::sim::GameId>(*item)
+                    .map(|g| (g.0, *component)),
+                _ => None,
+            })
+            .collect();
+        // `prosthetics.md` §8: the install sound of a fitted prosthesis.
+        let fitted: Vec<(EntityId, usize)> = sim
+            .prosthetic_events()
+            .iter()
+            .map(|e| match e {
+                abyssal_sim::sim::characters::prosthetics::ProstheticEvent::Fitted {
+                    item,
+                    component,
+                    ..
+                } => (*item, *component),
+            })
+            .collect();
         for item in &mut self.items {
             let Some(audio) = sim.item_audio(item.id) else {
                 continue;
@@ -626,6 +664,26 @@ impl WorldAudio {
                         ActionType::OnUse
                     };
                     c.play(kind, None, &env, &cx, &mut out, decoder, rng);
+                }
+                if fitted.contains(&(id, k)) {
+                    c.play(
+                        ActionType::OnEquippedAsProsthetic,
+                        None,
+                        &env,
+                        &cx,
+                        &mut out,
+                        decoder,
+                        rng,
+                    );
+                }
+                if used.contains(&(id, k))
+                    && prefab
+                        .components
+                        .get(k)
+                        .is_some_and(|d| d.name.eq_ignore_ascii_case("holdable"))
+                {
+                    c.used = true;
+                    c.play(ActionType::OnUse, None, &env, &cx, &mut out, decoder, rng);
                 }
                 if pinged
                     && prefab
@@ -838,7 +896,7 @@ impl WorldAudio {
                             1.0,
                             0.0,
                             &sounds_of,
-                            None,
+                            c.info.as_ref().map(|i| i.head_tags.as_slice()),
                             c.collider.position,
                             c.hull.and_then(|h| hull_index.get(&h).copied()),
                             &cx,
@@ -932,6 +990,38 @@ impl WorldAudio {
         }
     }
 
+    /// A one-shot item sound at a world position (`world-audio.md` §5.5
+    /// form A), e.g. the reactor's temperature boost sounds.
+    pub fn play_at(
+        &mut self,
+        sound: &RoundSound,
+        position: [f32; 2],
+        engine: Option<&AudioEngine>,
+    ) {
+        let graph = HullGraph::default();
+        let cx = Cx {
+            listener: self.listener,
+            graph: &graph,
+            hearing: None,
+            controlled: None,
+            dt: abyssal_sim::sim::STEP as f32,
+        };
+        let mut out = EngineOut {
+            engine,
+            voices: &mut self.voices,
+        };
+        play_round(
+            sound,
+            None,
+            position,
+            None,
+            &cx,
+            &mut out,
+            &mut self.decoder,
+            &mut self.rng,
+        );
+    }
+
     /// The in-game music type (§14.1) as far as the view has inputs: no
     /// missions, ruins, wrecks, outposts, levels or enemy AI exist, so
     /// `flooded` when the controlled character's submarine is more than a
@@ -995,7 +1085,22 @@ fn step_sound(
         .limbs
         .iter()
         .find(|l| usize::try_from(l.id).ok() == Some(step.limb))?;
-    // Worn items' step sounds (§8.4 step 3) need wearables: not yet.
+    // Worn items' step sounds (§8.4 step 3): every wearable sprite worn on
+    // this limb type with a `sound`, with the tag's own volume and range.
+    for w in &c.worn {
+        let Some(prefab) = inputs.prefabs.items.get(w.prefab) else {
+            continue;
+        };
+        for sprite in prefab.wearables.iter().flat_map(|d| &d.sprites) {
+            if sprite.limb == Some(snapshot.limb_type)
+                && let Some(tag) = &sprite.sound
+            {
+                play_tag(
+                    tag, position, None, None, hull, cx, sx.sounds, out, sx.decoder, sx.rng,
+                );
+            }
+        }
+    }
     let (tag, volume) = limb_sound(&params.element)?;
     let floor_surface = c.hull.and_then(|h| {
         let h = flow.hulls.get(*hull_index.get(&h)?)?;

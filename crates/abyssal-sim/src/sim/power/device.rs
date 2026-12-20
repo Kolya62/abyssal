@@ -730,6 +730,8 @@ impl Device {
             Role::Consumer(
                 ConsumerKind::Engine | ConsumerKind::Sonar | ConsumerKind::SonarTransducer,
             ) => self.active = true,
+            // status-monitor.md §2.2: active from construction.
+            Role::Consumer(ConsumerKind::MiniMap) => self.active = true,
             Role::Consumer(_) => {}
         }
     }
@@ -870,16 +872,18 @@ impl Device {
                 return g.voltage;
             }
         } else {
-            let mut sum = 0.0f32;
+            // Matches original behaviour: the mean is summed in f64
+            // (`power.md` §4.2).
+            let mut sum = 0.0f64;
             let mut n = 0u32;
             for &o in &self.power_outs {
                 if let Some(g) = view.grid(o) {
-                    sum += g.voltage;
+                    sum += f64::from(g.voltage);
                     n += 1;
                 }
             }
             if n > 0 {
-                return sum / n as f32;
+                return (sum / f64::from(n)) as f32;
             }
         }
         if self.is_transfer() && view.condition(self.item) <= 0.0 {
@@ -933,7 +937,11 @@ impl Device {
             Role::Consumer(ConsumerKind::Pump) => {
                 if is_in && self.active && !self.machine.disabled {
                     let draw = pc * self.machine.flow_percentage.abs() / 100.0;
-                    let draw = draw * self.machine.repair_factor(view.condition_ratio(self.item));
+                    let draw = draw
+                        * self.machine.repair_factor(
+                            view.condition_ratio(self.item),
+                            view.default_condition_percent(self.item),
+                        );
                     self.curr_consumption = draw;
                     draw
                 } else {
@@ -943,7 +951,10 @@ impl Device {
             // pumps-vents-oxygen.md §5.4: constant while active.
             Role::Consumer(ConsumerKind::OxygenGenerator) => {
                 if is_in && self.active {
-                    pc * self.machine.repair_factor(view.condition_ratio(self.item))
+                    pc * self.machine.repair_factor(
+                        view.condition_ratio(self.item),
+                        view.default_condition_percent(self.item),
+                    )
                 } else {
                     0.0
                 }
@@ -954,7 +965,31 @@ impl Device {
                 if is_in && self.active {
                     self.machine.ratio
                         * pc
-                        * self.machine.repair_factor(view.condition_ratio(self.item))
+                        * self.machine.repair_factor(
+                            view.condition_ratio(self.item),
+                            view.default_condition_percent(self.item),
+                        )
+                } else {
+                    0.0
+                }
+            }
+            // status-monitor.md §3.1: × lerp(1.5, 1, condition ratio) at any
+            // condition.
+            Role::Consumer(ConsumerKind::MiniMap) => {
+                if has_any && is_in && self.active {
+                    pc * super::math::lerp(1.5, 1.0, view.condition_ratio(self.item))
+                } else {
+                    0.0
+                }
+            }
+            // fabricators.md §3.14: constant while active, with the repair
+            // factor (the deconstructor takes the generic rule).
+            Role::Consumer(ConsumerKind::Fabricator) => {
+                if has_any && is_in && self.active {
+                    pc * self.machine.repair_factor(
+                        view.condition_ratio(self.item),
+                        view.default_condition_percent(self.item),
+                    )
                 } else {
                     0.0
                 }
@@ -1237,11 +1272,12 @@ impl Device {
 }
 
 impl MachineDraw {
-    /// The repair adjustment (`power.md` §11): lerp(1.5, 1, ratio) while
-    /// the condition is below the repair threshold, else 1.
-    pub fn repair_factor(&self, ratio: f32) -> f32 {
+    /// The repair adjustment (`power.md` §5.1): lerp(1.5, 1, condition ÷
+    /// max) while the percentage of the default max condition (`percent`,
+    /// `repair.md` §2) is below the repair threshold, else 1.
+    pub fn repair_factor(&self, ratio: f32, percent: f32) -> f32 {
         match self.repair_threshold {
-            Some(t) if ratio * 100.0 < t => super::math::lerp(1.5, 1.0, ratio),
+            Some(t) if percent < t => super::math::lerp(1.5, 1.0, ratio),
             _ => 1.0,
         }
     }
@@ -1269,6 +1305,22 @@ fn apply_transfer(t: &mut Transfer, name: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `repair.md` §2: the threshold test uses the percentage of the
+    /// default max (M ÷ m): m 1.2, M 120, c 90 → 90 % ≥ 80 → factor 1.
+    #[test]
+    fn repair_factor_uses_the_default_max_percentage() {
+        let m = MachineDraw {
+            repair_threshold: Some(80.0),
+            ..MachineDraw::default()
+        };
+        let (c, max, mult) = (90.0f32, 120.0f32, 1.2f32);
+        assert_eq!(m.repair_factor(c / max, c / (max / mult) * 100.0), 1.0);
+        // Below the threshold of the default max: lerp(1.5, 1, c ÷ M).
+        let c = 60.0f32;
+        let f = m.repair_factor(c / max, c / (max / mult) * 100.0);
+        assert!((f - 1.25).abs() < 1e-6, "{f}");
+    }
 
     #[test]
     fn recharge_speed_rounds_to_ten_percent_steps() {

@@ -1287,8 +1287,9 @@ character), its character C.
      normal, so motion parallel to the wall is reduced too;
    - if c > 0.1: damage = c × sub body mass / C's mass (ragdoll mass, `ragdoll.md`
      §2.8); C's last damage source = this sub; damage L directly (at p in display px,
-     one impact-damage affliction of that strength, stun 0, sound on, no impulse;
-     `character-health.md`); if C is now dead and this is not a multiplayer client:
+     one impact-damage affliction (`blunttrauma`) of that strength, stun 0, sound on, no
+     impulse; L's damage modifiers apply, then the 200 cap; `character-health.md`); no
+     impact tolerance, no 0.1 × vitality cap, no impact-damage timer; if C is now dead and this is not a multiplayer client:
      sever every non-severed joint that has L as limb A or B, in joint order
      (`ragdoll.md` §9.5).
 
@@ -1321,7 +1322,15 @@ body (the solver does that).
      px** (the original passes the sim point; reproduce). Stun uses the never-lowering
      setter (`character-health.md` §10.1). A negative strength (5 ≤ impact < T) is passed
      on unchanged and handled by `character-health.md` §5 (dropped when the limb has no
-     instance, lowers an existing one).
+     instance, lowers an existing one). The affliction is `blunttrauma`; the hit limb's
+     damage modifiers apply (vanilla human limbs: × 0.5), then the strength is clamped
+     to 0..`maxstrength` (200). The 0.25 s impact-damage timer of `ragdoll.md` §8.3 is
+     neither read nor set here; the 5 s knockback cooldown is the only lockout.
+     Examples (human, T 7.5, max vitality 100, f32): impact 5.0 → damage
+     (5.0 − 7.5) × 10 = −25, a negative strength handled by `character-health.md` §5
+     (no new affliction), stun min(2.5 × 0.2, 2) = 0.5 s; impact 8.0 → I = 4.0
+     along dir, damage 5.0 → strength 2.5, stun 0.8 s; impact 20 → I clamped to 5,
+     damage min(125, 10) = 10 → strength 5, stun 1.0 s; impact 4.9 → knockback only.
 5. Items of this sub, item-list order (item spec hook): skip within the item's
    submarine-impact cooldown; items without a dynamic body that accept submarine
    impacts receive the impact; enabled dynamic bodies inside a hull with mass ≤ |I|
@@ -1391,7 +1400,7 @@ D. **Hammerhead ram** (`canentersubmarine` False → always contact). Head box
 10 × (119 / 300) × 3 = 11.9; I = 5.95 → clamped to 5 along dir. A human inside
 (T 7.5, max vitality 100, not holding on, cooldown 0): every limb and the collider
 get +5 m/s along dir (capped at 10 m/s); impact ≥ 5 → damage min((11.9 − 7.5) × 10,
-10) = 10, stun min(5 × 0.2, 2) = 1.0 s; cooldown 5 s, so a second ram 1 s later moves
+10) = 10 → `blunttrauma` 5 on the hit limb (× 0.5), stun min(5 × 0.2, 2) = 1.0 s; cooldown 5 s, so a second ram 1 s later moves
 nobody. Walls: ranged damage with amount 0 over 595 px. Same ram without an active
 attack: impact = 10 × 0.39667 = 3.97 → I = 1.98: knockback only (no damage, no stun).
 
@@ -1400,8 +1409,8 @@ sub and a cave cell, one level contact (N = 1) with oriented normal (−1, 0).
 Per-contact impact: ((−(2, 2)) · (−1, 0)) / 2 = 1 < 3 → nothing. c = (2, 2) · (1, 0) =
 2 → Δ = (0.70711, 0.70711) × 2 = (1.41421, 1.41421) → sub velocity (0.58579, 0.58579):
 the vertical motion is cut too. c > 0.1 → damage = 2 × 40 000 / 70 = 1 142.9 for a
-40 000 kg sub and a 70 kg ragdoll (the health path caps it at the affliction's
-maximum strength); if that kills the character, every joint of that limb is severed.
+40 000 kg sub and a 70 kg ragdoll; a human limb's × 0.5 gives 571.4, clamped to
+`blunttrauma`'s maximum strength 200; if that kills the character, every joint of that limb is severed.
 
 F. **Fully broken wall.** A wall fixture (A) whose sections are all holes: no gap is
 needed. If a probe finds H → entry as in A; if all three probes miss hulls (a thick

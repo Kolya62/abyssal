@@ -720,6 +720,24 @@ impl<'a> Loader<'a> {
                 links: Vec::new(),
                 kind: EntityKind::WayPoint(WayPoint {
                     spawn: el.attr("spawn").unwrap_or("Path").to_owned(),
+                    job: el
+                        .attr("job")
+                        .map(str::trim)
+                        .filter(|j| !j.is_empty())
+                        .map(str::to_owned),
+                    id_card_tags: el
+                        .attr("idcardtags")
+                        .map(|v| {
+                            v.split(',')
+                                .map(|t| t.trim().to_lowercase())
+                                .filter(|t| !t.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    id_card_desc: el.attr("idcarddesc").unwrap_or("").to_owned(),
+                    tags: values::identifier_list(el.attr("tags").unwrap_or(""))
+                        .map(str::to_owned)
+                        .collect(),
                 }),
             },
             Vec::new(),

@@ -6,17 +6,19 @@
 //!
 //! Rules: `docs/specs/map-entity-prefabs.md` §1, `content-packages.md` §5.
 
-mod attrs;
+pub(crate) mod attrs;
 pub mod decorative;
 pub mod interaction;
 pub mod inventory;
 pub mod inventory_ui;
 pub mod item;
 pub mod particles;
+pub mod recipes;
 pub mod repairable;
 pub mod sprite;
 pub mod structure;
 pub mod weapons;
+pub mod wearable;
 
 use std::collections::HashMap;
 
@@ -25,8 +27,8 @@ use abyssal_xml::variant::{merge_variant, parent_identifier};
 
 pub use decorative::{AnimKind, Condition, DecorativeSprite, candidates};
 pub use item::{
-    BodyDef, BrokenSprite, ComponentDef, Containable, ContainedSprite, ContainerDef, DoorDef,
-    ItemBodyType, ItemPrefab, LightDef, StaticBodyDef, TurretDef, WireDef,
+    BodyDef, BrokenSprite, ChargeMotion, ComponentDef, Containable, ContainedSprite, ContainerDef,
+    DoorDef, ItemBodyType, ItemPrefab, LightDef, StaticBodyDef, TurretDef, WireDef,
 };
 pub use sprite::{Resolve, SpriteDef, TextureContext, is_bare};
 pub use structure::{StairDirection, StructurePrefab};
@@ -279,6 +281,12 @@ impl MapPrefabs {
                 resolve: file.resolve,
             };
             let prefab = item::parse_item(element, c.identifier.clone(), ctx);
+            for e in &prefab.recipe_errors {
+                self.errors.push((file.priority, e.clone()));
+            }
+            for w in &prefab.recipe_warnings {
+                tracing::warn!("{w}");
+            }
             if prefab.sprite.is_none() {
                 self.errors.push((
                     file.priority,

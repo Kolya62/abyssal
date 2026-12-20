@@ -18,6 +18,8 @@ use abyssal_content::characters::{HealthConfig, HealthParams, LimbHealthParams, 
 use abyssal_core::random::{MtRandom, value};
 
 use super::instance::{Affliction, SetResult};
+use abyssal_content::damage_modifier::DamageModifier;
+
 use crate::EntityId;
 
 /// One tick (s): stuns shorter than this are ignored when not stunned.
@@ -70,6 +72,42 @@ pub struct LimbView {
     pub mass: f32,
     /// World position (px).
     pub position: [f32; 2],
+    /// Position in the limb's physics space (sim units); the mirrored
+    /// hit point is formed there (§5.5 step 2).
+    pub sim_position: [f32; 2],
+    /// Facing of the limb (−1 only for mirroring limbs facing left).
+    pub dir: f32,
+    /// Body angle (rad).
+    pub angle: f32,
+}
+
+/// The damage modifiers of each limb in limb order (own first, then worn,
+/// `character-health.md` §5.5.1).
+pub type LimbModifiers = std::sync::Arc<Vec<Vec<std::sync::Arc<DamageModifier>>>>;
+
+/// What a limb hit brings besides the afflictions (§5.5 steps 1–2).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LimbHit {
+    /// Armour penetration (0 without a target limb).
+    pub penetration: f32,
+    /// The hit position (world px); the armour sector test looks from the
+    /// limb towards it. `None` = no position (only full sectors apply).
+    pub point: Option<[f32; 2]>,
+    /// The item that dealt the damage (projectile, melee weapon).
+    pub source: Option<EntityId>,
+}
+
+/// The last damage a character took (§5.5 step 6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LastDamage {
+    /// The attack result.
+    pub result: AttackResult,
+    /// Game time of the hit (s).
+    pub time: f64,
+    /// The attacker.
+    pub attacker: Option<EntityId>,
+    /// The damage source item ("last damage source"); impacts clear it.
+    pub source: Option<EntityId>,
 }
 
 /// The character and body state health reads.
@@ -85,6 +123,10 @@ pub struct BodyView {
     pub head_in_water: bool,
     /// Ragdolled (the stun then reads 1).
     pub ragdolled: bool,
+    /// Damage modifiers per limb.
+    pub modifiers: LimbModifiers,
+    /// Game time (s), for the last-damage stamp.
+    pub time: f64,
 }
 
 /// Something health asks the character or body to do, or reports.
@@ -188,6 +230,9 @@ pub struct AttackResult {
     pub damage: f32,
     /// The kept afflictions (registry index, strength).
     pub afflictions: Vec<(usize, f32)>,
+    /// The damage modifiers collected for the afflictions (applied or
+    /// not; sounds, particles, deflection).
+    pub applied_modifiers: Vec<std::sync::Arc<DamageModifier>>,
 }
 
 /// One slot of the affliction map.
@@ -304,6 +349,8 @@ pub struct CharacterHealth {
     /// at most [`RECENT_ATTACKS`]); the client's "attacked" reaction
     /// (`character-hud.md` §6.4) reads them.
     pub(crate) recent_attacks: Vec<RecentAttack>,
+    /// The last damage taken (§5.5 step 6).
+    pub last_damage: Option<LastDamage>,
     next_id: u64,
 }
 
@@ -394,6 +441,7 @@ impl CharacterHealth {
             speech_impediment: 0.0,
             game_running: true,
             recent_attacks: Vec::new(),
+            last_damage: None,
             next_id: 0,
         };
         for (i, prefab) in [known.bloodloss, known.stun, known.pressure, known.oxygenlow]
@@ -802,14 +850,13 @@ impl CharacterHealth {
         &mut self,
         reg: &AfflictionPrefabs,
         rng: &mut MtRandom,
-        body: &BodyView,
         out: &mut HealthOut,
     ) {
         self.calculate_vitality(reg);
         if self.vitality <= self.min_vitality()
             && !self.has_flag(reg, names::CAN_NOT_DIE_TO_AFFLICTIONS)
         {
-            self.kill_by_afflictions(reg, rng, body, out);
+            self.kill_by_afflictions(reg, rng, out);
         }
     }
 
@@ -817,12 +864,7 @@ impl CharacterHealth {
     /// several limb healths summed into one copy (copies draw periodic
     /// timers), the largest vitality decrease wins (first unconditionally,
     /// later ones only when strictly larger).
-    pub fn cause_of_death(
-        &mut self,
-        reg: &AfflictionPrefabs,
-        rng: &mut MtRandom,
-        body: &BodyView,
-    ) -> CauseOfDeath {
+    pub fn cause_of_death(&mut self, reg: &AfflictionPrefabs, rng: &mut MtRandom) -> CauseOfDeath {
         let mut merged: Vec<Affliction> = Vec::new();
         for slot in self.slots() {
             let Some(e) = self.entry(slot) else { continue };
@@ -849,15 +891,9 @@ impl CharacterHealth {
                 affliction: None,
                 killer: None,
             },
-            Some((a, _)) if a.prefab == self.known.oxygenlow => CauseOfDeath {
-                kind: if body.in_water {
-                    CauseOfDeathType::Drowning
-                } else {
-                    CauseOfDeathType::Suffocation
-                },
-                affliction: Some(a.prefab),
-                killer: a.source,
-            },
+            // `oxygenlow` too: the original's Suffocation/Drowning rule
+            // compares the merged copy with the live instance by reference
+            // and never matches, so 1.15.40.0 records Affliction.
             Some((a, _)) => CauseOfDeath {
                 kind: CauseOfDeathType::Affliction,
                 affliction: Some(a.prefab),
@@ -872,13 +908,12 @@ impl CharacterHealth {
         &mut self,
         reg: &AfflictionPrefabs,
         rng: &mut MtRandom,
-        body: &BodyView,
         out: &mut HealthOut,
     ) {
         if self.unkillable || self.god_mode || self.dead {
             return;
         }
-        let cause = self.cause_of_death(reg, rng, body);
+        let cause = self.cause_of_death(reg, rng);
         self.kill(reg, cause, out);
         self.was_in_full_health = false;
     }
@@ -1109,7 +1144,7 @@ impl CharacterHealth {
                 }
             }
             if recalc || health.is_none() {
-                self.recalculate_vitality(reg, rng, body, out);
+                self.recalculate_vitality(reg, rng, out);
             }
             return;
         }
@@ -1125,7 +1160,7 @@ impl CharacterHealth {
         );
         self.insert(Entry { aff, limb: health });
         if recalc {
-            self.recalculate_vitality(reg, rng, body, out);
+            self.recalculate_vitality(reg, rng, out);
         }
     }
 
@@ -1145,10 +1180,8 @@ impl CharacterHealth {
         best.map(|(i, _)| i)
     }
 
-    /// `DamageLimb` for health (§5.5 steps 2–5): the legacy stun, limb
-    /// damage (one unsynced draw per template, probability, multipliers),
-    /// the attack result (copies draw periodic timers) and `ApplyDamage`.
-    /// Damage modifiers of limbs and worn items are not read yet.
+    /// `DamageLimb` for health (§5.5 steps 2–5) without penetration or hit
+    /// position (see [`Self::damage_limb_hit`]).
     #[allow(clippy::too_many_arguments)]
     pub fn damage_limb(
         &mut self,
@@ -1163,14 +1196,81 @@ impl CharacterHealth {
         attacker: Option<EntityId>,
         recalc: bool,
     ) -> AttackResult {
+        self.damage_limb_hit(
+            reg,
+            rng,
+            body,
+            out,
+            limb,
+            templates,
+            stun,
+            damage_multiplier,
+            attacker,
+            recalc,
+            &LimbHit::default(),
+        )
+    }
+
+    /// `DamageLimb` for health (§5.5 steps 2–6): the legacy stun, limb
+    /// damage (one unsynced draw per template, probability, damage
+    /// modifiers of the limb with armour sectors and penetration,
+    /// multipliers), the attack result (copies draw periodic timers),
+    /// `ApplyDamage` and the last-damage record.
+    #[allow(clippy::too_many_arguments)]
+    pub fn damage_limb_hit(
+        &mut self,
+        reg: &AfflictionPrefabs,
+        rng: &mut MtRandom,
+        body: &BodyView,
+        out: &mut HealthOut,
+        limb: usize,
+        templates: &[AttackAffliction],
+        stun: f32,
+        damage_multiplier: f32,
+        attacker: Option<EntityId>,
+        recalc: bool,
+        hit: &LimbHit,
+    ) -> AttackResult {
         self.set_stun(reg, stun, false, body, out);
+        let mods: &[std::sync::Arc<DamageModifier>] =
+            body.modifiers.get(limb).map_or(&[], Vec::as_slice);
+        // Step 2: the hit point mirrored through the limb centre, formed in
+        // sim units from the f32 world offset; the sector test vector is
+        // limb − mirrored point (it points towards the hit).
+        let (dir, angle, w) = body.limbs.get(limb).map_or((1.0, 0.0, [0.0; 2]), |l| {
+            let w = hit.point.map_or([0.0; 2], |q| {
+                let v = [l.position[0] - q[0], l.position[1] - q[1]];
+                let s = l.sim_position;
+                let mirrored = [s[0] + v[0] / 100.0, s[1] + v[1] / 100.0];
+                [s[0] - mirrored[0], s[1] - mirrored[1]]
+            });
+            (l.dir, l.angle, w)
+        });
         let mut kept: Vec<AttackAffliction> = Vec::new();
+        let mut applied_modifiers = Vec::new();
         for t in templates {
             let u = value(rng);
-            if u > t.probability {
+            let p = &reg.prefabs[t.prefab];
+            // §5.5 step 3: scan the modifiers.
+            let mut found = false;
+            let mut blocked = false;
+            let mut collected: Vec<&std::sync::Arc<DamageModifier>> = Vec::new();
+            for m in mods {
+                if !m.matches(&p.identifier, &p.affliction_type) {
+                    continue;
+                }
+                found = true;
+                if u > t.probability * m.probability_multiplier {
+                    blocked = true;
+                    continue;
+                }
+                if m.sector_hit(dir, angle, w) {
+                    collected.push(m);
+                }
+            }
+            if !found && u > t.probability {
                 continue;
             }
-            let p = &reg.prefabs[t.prefab];
             let mut k = if p.affected_by_attack_multipliers {
                 damage_multiplier
             } else {
@@ -1182,8 +1282,15 @@ impl CharacterHealth {
             if (p.is_type("poison") || p.is_type("paralysis")) && !self.params.poison_immunity {
                 k *= self.params.poison_vulnerability;
             }
+            for m in &collected {
+                k *= m.multiplier(hit.penetration);
+            }
             if t.multiply_by_max_vitality {
                 k *= self.max_vitality / 100.0;
+            }
+            applied_modifiers.extend(collected.into_iter().cloned());
+            if blocked {
+                continue;
             }
             let strength = if abyssal_content::afflictions::nearly_equal(k, 1.0) {
                 t.strength
@@ -1196,7 +1303,10 @@ impl CharacterHealth {
                 ..t.clone()
             });
         }
-        let mut result = AttackResult::default();
+        let mut result = AttackResult {
+            applied_modifiers,
+            ..AttackResult::default()
+        };
         for k in &kept {
             // The result holds fresh copies; they draw their periodic timers.
             let _copy = self.instance(reg, k.prefab, k.strength, k.source, rng);
@@ -1212,7 +1322,43 @@ impl CharacterHealth {
             damage: result.damage,
             attacker,
         });
+        // §5.5 step 6.
+        if result.damage > 0.0 {
+            self.last_damage = Some(LastDamage {
+                result: result.clone(),
+                time: body.time,
+                attacker,
+                source: hit.source,
+            });
+        }
         result
+    }
+
+    /// The result damage after resistances on a limb type (§5.5 step 6,
+    /// the severance gate): Σ vitality decrease at strength × (1 − R)
+    /// (M = 100).
+    pub fn damage_after_resistances(
+        &self,
+        reg: &AfflictionPrefabs,
+        result: &AttackResult,
+        limb_type: Option<LimbType>,
+    ) -> f32 {
+        result
+            .afflictions
+            .iter()
+            .map(|&(index, strength)| {
+                let p = &reg.prefabs[index];
+                let r = self.resistance(reg, p, limb_type);
+                p.vitality_decrease(p.effect_at(strength), strength * (1.0 - r), 100.0)
+            })
+            .sum()
+    }
+
+    /// Clears the last damage source (an impact, `ragdoll.md` §8.3).
+    pub fn clear_last_damage_source(&mut self) {
+        if let Some(l) = self.last_damage.as_mut() {
+            l.source = None;
+        }
     }
 
     /// Drains the attack results recorded since the last call.

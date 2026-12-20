@@ -655,10 +655,21 @@ stop climbing, stop. Set onGround = false and ignore platforms.
    when a foot's snapped y changed by more than one step since the last tick. Legs get
    a torque of −8·Dir (knee bend).
 9. Collider lift: mf = 0.8 + |sin(π·hy/step)|; F = (0, movement.y·mf), + 0.3·mf on y
-   when not in water. Above the ladder top (character y > top) F.y ≤ 0. Near the bottom
-   on solid floor (not stairs/platform), with minH = ColliderHeightFromFloor/2 +
-   collider height: if y < standOnFloorY + minH, F.y = clamp((standOnFloorY + minH −
-   y)·5, F.y, 1). Applied as a capped force (`physics.md` §6.6) of (F·20 +
+   when not in water. Above the ladder top (character y > top) F.y ≤ 0. Near the bottom,
+   with minH = ColliderHeightFromFloor/2 + collider height: if the floor fixture is set
+   and its collision category is neither Stairs nor Platform (so it is a Wall or Level
+   fixture), and y < standOnFloorY + minH, then F.y = clamp((standOnFloorY + minH −
+   y)·5, F.y, 1). The floor fixture is the one the last floor recompute stored
+   (`ragdoll.md` §6.1–§6.3): every recompute clears it and sets it only when the ray
+   found a stand candidate (and the character is neither hanging on a rope nor flying
+   with an item). The test is on the fixture's category, not on the `Stairs` field: a
+   stair fixture found while the character is not on the ground leaves `Stairs` empty
+   but still disables the clamp. Without a stand floor in ray reach the clamp does not
+   apply, although `standOnFloorY` keeps the value of a floor that is gone
+   (`ragdoll.md` §6.3). So a climber resting on a closed hatch keeps descending with
+   Down held once the hatch opens: the hatch forces a floor recompute (`doors.md` §4.5
+   step 3), the ray passes the disabled hatch body, and with no floor in reach the
+   fixture stays empty (worked case in §22 item 11). Applied as a capped force (`physics.md` §6.6) of (F·20 +
    subVelocity·50)·collider mass, subVelocity only when the character is in no hull but
    the ladder is in a sub. Gravity still acts: with no input the 6·mf upward
    acceleration (4.8–10.8 m/s²) roughly balances 9.82 (UNVERIFIED, §22).
@@ -710,6 +721,10 @@ mismatch (10, legs only), CPR target (1, legs only).
   position − half an arm length in y, not below the item's bottom edge.
 
 ### 12.2 Holding an item
+
+Summary only; the complete rules (hold requests and their callers, hanging vs hold pose,
+handles and two-handed items, the left-shoulder base, smoothing with the shared previous
+facing, pusher, IK targets, worked examples) are `holdable.md` §5–§6.
 
 `HoldItem` only queues per-item parameters (the latest call wins); placement runs in
 `TickSet::PostPhysics` so the drawn item matches the solved hand. Queued items no
@@ -1314,6 +1329,13 @@ Parity (needs the install and a probe in the original, `#[ignore]`):
    of a spawned hammerhead (collider 88.21 kg, tail1 12 kg, head 119 kg).
 10. Stun decay rate (`character-health.md`): decides how long impact stuns last.
     Answered by `character-health.md` §10.2: 1 per second (stun strength = seconds left).
+11. Settled from the reference (no longer open): the §10 step 9 clamp needs a floor
+    fixture of category Wall or Level from the last floor recompute; a recompute that
+    finds no stand candidate clears the fixture, so the stale `standOnFloorY` is not
+    used. Worked case for the parity run: on the Humpback, a climber resting on the
+    closed central hatch with Down held would otherwise hover ~0.8 m above where the
+    hatch was; after the hatch opens, the forced recompute's 3.2 m ray misses the deck
+    below by ~2 cm, the fixture stays empty and the character climbs on down.
 
 ## Ledger notes (to apply)
 
@@ -1365,6 +1387,15 @@ Install (`characters_stay_together_in_humpback`): vanilla human standing 600 tic
 0.2884 / 0.3840 / 0.5005 m (matches §7.3); walking right 300 ticks: 841 px relative to
 the sub (steady movement 1.7449 m/s), WalkPos −28.62, 9 step events, pose kept.
 
+Items (2026-12-20): only the §12.2 rule "item placed with its handle at the holding
+hand's pull anchor, then hand IK" is implemented, for handheld weapons
+(`sim/weapons/hold.rs`, see `handheld-weapons.md` status). Missing from §12.2 for the rest
+(spec session needed): how `holdpos`/`aimpos` and `holdangle`/`aimangle` give the hand
+target and item angle outside the aim branch (units, rotation by torso angle, facing
+mirror), `handle1`/`handle2` defaults and which hand takes which handle for two-handed
+items, the queued parameter list of `HoldItem`, the smoothing formula in full, and the
+placement of non-weapon holdables.
+
 Not implemented (hooks): items (§12: use, hold, aim, the `PostPhysics` placement, grab
 positions, handcuffs, pose-controlling controllers), CPR (§14.1), dragging (§14.2,
 §16.8), eating, ropes, the editor test pose (§12.4), temporary animation swaps (§3.9),
@@ -1404,7 +1435,9 @@ Assumptions (verify with the probe):
 16. §10: "unless both feet are severed" covers torso, head and collider pulls; the knee
     torque goes to the shins; the leg-angle skip compares the thigh with the waist/torso;
     the head's "moving down" is TargetMovement.y < 0; "collider height" is the capsule's
-    `height`; a platform floor is a floor fixture with the Platform category.
+    `height`; step 9's clamp needs a floor fixture whose category is neither Stairs nor
+    Platform (§22 item 11); `ladder.rs` tests the floor fixture's categories (fixed
+    2026-12-20).
 17. §4.3: crouching = Crouch held, updated only while on the ground.
 18. The debug control without a cursor faces the horizontal input (not the original's
     rule, which needs a cursor).

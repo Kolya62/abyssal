@@ -140,8 +140,8 @@ Attributes (health parameters; case-insensitive):
 | `poisonvulnerability` | 1 | multiplier of `poison`/`paralysis` strength (0 = immune) |
 | `empvulnerability` | 0 | ≤ 0: immune to `emp` type; > 0: multiplier |
 | `applymovementpenalties` | true | limb damage slows (animation) |
-| `diefrombeheading` | true | ragdoll spec |
-| `allowseveringlegs` | false | ragdoll spec |
+| `diefrombeheading` | true | losing the head kills (`ragdoll.md` §3.4, `prosthetics.md` §2.3) |
+| `allowseveringlegs` | false | walking characters may lose leg parts and the waist while alive (`prosthetics.md` §1.2) |
 | `applyafflictioncolors` | false | face/body tints (`afflictions.md` §6.1) |
 | `immunities` | "" | comma-separated affliction identifiers the character is immune to |
 
@@ -242,6 +242,11 @@ At construction from a `<Health>` element, vitality = max vitality = `vitality`.
 - Characters with a job: **−M**.
 - Others: the `minvitality` attribute (−100 for humans, 0 for other species by default).
 
+Examples: crew human with M = 94.38 (§21 test 1) dies at vitality ≤ −94.38; a jobless
+human NPC at ≤ −100 whatever its M; a crawler (M 80, no attribute) at ≤ 0, i.e. it dies as
+soon as it would fall unconscious; a husk (`minvitality` −100) at ≤ −100. While dead,
+vitality reads as the raw attribute value (−100 for every human, also with a job).
+
 ## 5. Admitting afflictions
 
 ### 5.1 Entry points
@@ -250,7 +255,8 @@ At construction from a `<Health>` element, vitality = max vitality = `vitality`.
 |---|---|---|
 | `ApplyAffliction(limb?, affliction, allowStacking, …)` | pressure, oxygen effects, CPR results, scripts, husk transfer, space herpes | limb-specific prefab: on the given limb's health, or on **every** limb health when no limb is given; otherwise whole body. Not through limb damage modifiers |
 | attack / status effect / fire → `DamageLimb` → limb damage → `ApplyDamage(limb, result)` | weapons, monsters, explosions, status effects, fire | §5.5; the result's afflictions are admitted on the hit limb's health (limb-specific) or whole body |
-| `SetAllDamage(damage, bleeding, burn)` | revive, cheats | removes all afflictions of the types of `internaldamage`, `burn`, `bleeding`; then adds per limb health `internaldamage`, `bleeding` (if it bleeds), `burn` of the given strengths (**unscaled**, unclamped by §5.3); recalculates (may kill) |
+| `Character.AddDamage(point, afflictions, stun 0)` → closest limb → `DamageLimb` | ragdoll impacts (`ragdoll.md` §8.3), attacks without a target limb (`Attack.DoDamage`), explosions (per affected limb, `attacks-and-explosions.md` §9.3), status effects **with a duration** on a character target (point = the character's position) | §5.5 from step 2 on, with the closest limb of step 1; penetration 0 |
+| `SetAllDamage(damage, bleeding, burn)` | revive, cheats | removes all afflictions of the types of `internaldamage`, `burn`, `bleeding` (types `damage`, `burn`, `bleeding`: also whole-body `organdamage`, `acidburn`, `bleedingnonstop`, …); then adds per limb health `internaldamage`, `bleeding` (if it bleeds), `burn` of the given strengths (**unscaled**, unclamped by §5.3); recalculates (may kill) |
 | load, network | §16, §17 | direct insertion, no admission rules |
 
 `ApplyAffliction` returns immediately in god mode, and for a non-buff when unkillable
@@ -277,7 +283,9 @@ A new affliction is dropped when:
 (§5.4), `M` = max vitality.
 
 1. `m = strength × (100 / M) × (1 − R)` — the **modified strength**.
-2. For a `stun`-type prefab: if `m <` one step (1/60) and the character's stun is 0 → drop.
+2. For a `stun`-type prefab: if `m <` one step (1/60) and the strength of the irremovable
+   stun affliction is ≤ 0 → drop (this reads the affliction itself, not the character's
+   `Stun`, so the 1.0 a ragdolled character reports in §10.1 does not count here).
 3. Find an existing instance of the **same prefab** on the same limb health (whole body:
    the whole-body slot), first in map order.
 4. If found: `new = m` (+ existing strength if stacking is allowed); `new = min(new, max
@@ -322,64 +330,171 @@ and impulses; the ragdoll spec owns severing):
 
 1. `Attack.DoDamage` / `DoDamageToLimb` → `Character.ApplyAttack`: affliction list =
    the attack's templates (plus talent-added ones, which come first); damage multiplier =
-   attack damage multiplier × talent multiplier; penetration = attack + ranged weapon +
-   talent. Without a target limb, the **closest limb** (squared distance from the hit
-   position to limb world positions, first minimum in limb order) is hit.
+   attack damage multiplier × talent multiplier. With a target limb (`DoDamageToLimb`):
+   penetration = attack + ranged weapon (the source item's, or its projectile launcher's)
+   + talent, and the talent "implode" flag is honoured. Without a target limb
+   (`DoDamage`): penetration is **0** (attack, weapon and talent penetration are all
+   ignored, so deflecting armour keeps its full multiplier) and the **closest limb**
+   (squared distance from the hit position to limb world positions, first minimum in limb
+   order; **every** limb counts, severed and hidden ones included) is hit.
 2. `DamageLimb(position, limb, afflictions, stun, …)`: first `SetStun(stun)` with the
    legacy attack `stun` (§10.1); friendly fire disabled on a server and attacker on the
    same team (player team) → nothing unless a buff is among the afflictions; impulses
-   (physics spec).
-3. **Limb damage** — for each template in order:
-   - draw `u = Value()` from the **unsynced** stream (always, one per template);
-   - for each damage modifier of the limb, then of each worn item on that limb, that
-     matches the affliction (modifier with no ids and no types matches everything; else
-     id or type listed): mark "found"; if `u > probability × modifier probability
-     multiplier` → the affliction will **not** be applied (keep scanning); else if the hit
-     is inside the modifier's armour sector (below) → collect the modifier;
-   - no matching modifier and `u > probability` → skip the template;
+   (physics spec). **Hit point passed on** (derived; certain): with v = limb world
+   position − hit world position (px), the limb receives the point limb position + v/100
+   (sim) — the hit point **mirrored through the limb centre** — and the attack impulse is
+   applied at that same mirrored point. Consequence for armour sectors: §5.5.1.
+3. **Limb damage** (`Limb.AddDamage`) — for each template in order (talent-added ones
+   first, then the attack's in XML order):
+   - draw `u = Value()` from the **unsynced** stream (always, one per template, even when no
+     modifier exists);
+   - scan the **modifier list** of the limb (§5.5.1): for each modifier that matches the
+     affliction: mark "found"; if `u > probability × modifier probability multiplier` → the
+     affliction will **not** be applied (keep scanning; this modifier is not collected);
+     else if the hit is inside the modifier's armour sector (§5.5.1) → collect it;
+   - no matching modifier and `u > probability` → skip the template entirely (no copy, no
+     collected modifiers);
    - multiplier `k` = damage multiplier (only if the prefab is affected by attack
      multipliers, else 1) × EMP vulnerability (if > 0 and type `emp`) × poison
-     vulnerability (type `poison`/`paralysis`, not immune) × each collected modifier's
-     damage multiplier, where a modifier that deflects projectiles and is < 1 is first
-     raised toward 1 by the penetration: `lerp(x, 1, penetration)`; × `M/100` if the
-     template multiplies by max vitality;
+     vulnerability (type `poison`/`paralysis`, not poison-immune) × each collected
+     modifier's damage multiplier in collection order, where a modifier that deflects
+     projectiles and is < 1 is first raised toward 1 by the penetration:
+     `lerp(x, 1, penetration)`; × `M/100` if the template multiplies by max vitality;
    - `k ≠ 1` (beyond float tolerance) → a scaled copy of the **non-clamped** strength ×
      `k`; otherwise the template itself with its strength reset to its non-clamped value;
-   - talents of the attacker may replace the affliction;
-   - if applied: keep it; its source defaults to the attacker. Collected modifiers are
-     remembered (for sounds/particles).
-   - Armour sector: `armorsector` (degrees, default "0,360") — (0, 0) never hits; a span of
-     ≥ 360° always hits; otherwise the angle between the limb's forward direction rotated
-     by the sector's mid-angle offset (mirrored by the facing direction) and the direction
-     from the hit point to the limb must be less than half the span.
+   - talents of the attacker may replace the affliction (even when it will not be applied);
+   - if applied: keep it; its source defaults to the attacker. The collected modifiers are
+     appended to the result's **applied modifiers** whether or not the affliction is
+     applied (for sounds, particles and projectile deflection).
+   - Probability semantics: a matching modifier with multiplier m turns the template's
+     chance into `probability × m` (the **smallest** product among matching modifiers
+     decides, since one failure blocks); `probabilitymultiplier="0"` on armour makes the
+     wearer immune to that affliction (vanilla: diving suits halve the husk infection
+     chance with 0.5).
 4. The **attack result** copies each kept affliction (fresh instances, strength as is,
    source kept; draws periodic timers), with `damage` = Σ nominal vitality decrease
-   (`afflictions.md` §3.4 with M = 100). **[client]** hit sounds/particles; blood decal of
-   size `clamp(bleeding damage / 5, 0.5, 1)` in the current hull when bleeding damage > 0.
+   (`afflictions.md` §3.4 with M = 100; no limb vitality multipliers, no resistances, no
+   100/M scaling: it is the damage as a 100-HP body would take it before resistances).
+   Strengths are **not** clamped here (a copy may exceed max strength; the decrease is
+   evaluated at the clamped strength). **[client]** hit sounds/particles; if the character
+   bleeds: bleeding damage = Σ vitality decrease of the result's bleeding-class afflictions;
+   when > 0 and the character is in a hull and has a blood decal, a blood decal of size
+   `clamp(bleeding damage / 5, 0.5, 1)` at the limb's position.
 5. `ApplyDamage(limb, result)`: each affliction admitted by §5.3 on the hit limb's health
    (limb-specific) or whole body.
 6. Afterwards (`DamageLimb`): missions notified; attacked handlers (AI, karma, damage
    overlay); attacker skill gain (§15.4) if not already dead; if `damage > 0`: last
    damage = result, time stamp, attacker recorded, character **OnDamaged** status effects
    and the hit limb's OnDamaged effects (delta 1.0), which also run affliction OnDamaged
-   effects (`afflictions.md` §5.4). Then (`ApplyAttack`) world impulse, then severing with
-   the damage after resistances: Σ over the result's afflictions of their vitality
-   decrease at `strength × (1 − R)` (M = 100).
+   effects (`afflictions.md` §5.4). Then (`ApplyAttack`) world impulse, then severing only
+   if the result damage > 0, with the damage after resistances: Σ over the result's
+   afflictions of their vitality decrease at `strength × (1 − R(P, hit limb type))`
+   (M = 100; the effect is still the one selected by the unreduced strength,
+   `afflictions.md` §3.4); a sum ≤ 0 (everything resisted) severs nothing.
 
 Status effects deliver afflictions through the same `DamageLimb` path (one limb for
 non-limb-specific afflictions, every valid limb otherwise; strength × dt unless
 `disabledeltatime`; `setvalue` → no stacking; divide by limb count when asked) — the
-status-effect spec owns the details. The impulse-free burn from fire: §13.
+status-effect spec owns the details (`status-effects.md` §7.1). Two facts health depends
+on: the limb count divisor is computed once per target character (the number of its
+non-removed, non-severed limbs allowed by the effect's limb filter), so a
+**non-limb-specific** affliction with `dividebylimbcount` lands on one limb at 1/n of
+its strength; and the template's own `multiplybymaxvitality` is applied again by limb
+damage (step 3), independently of the status effect's flag of the same name.
+Example (human, 15 limbs, target Character, `burn` 30 per second with
+`dividebylimbcount="true"`, dt = 1/60, no armour): each limb receives 30/60/15 =
+0.0333 burn per tick (f32 ≈ 0.033333), i.e. 2 HP/s per limb: head health 2/s, torso
+(torso + waist) 4/s, each arm and leg health 6/s, 30 HP/s in all. Explosions divide by the
+number of **affected** limbs instead (`attacks-and-explosions.md` §9.3). The
+impulse-free burn from fire: §13.
+
+### 5.5.1 Damage modifiers
+
+**Data** (`<damagemodifier>`, case-insensitive attribute names; not saved):
+
+| Attribute | Default | Meaning |
+|---|---|---|
+| `damagemultiplier` | 1 | factor on the matched affliction's strength |
+| `probabilitymultiplier` | 1 | factor on the template's probability (editor range 0…1, not clamped on load) |
+| `armorsector` | "0.0,360" | two angles in **degrees** (a, b), converted to radians |
+| `deflectprojectiles` | false | penetration raises the multiplier toward 1 (step 3); projectiles may bounce (`projectiles.md` §8.4) |
+| `afflictionidentifiers` | "" | comma list of affliction identifiers |
+| `afflictiontypes` | "" | comma list of affliction types |
+| `damagesound` | "" | **[client]** damage sound type replacing `LimbSlash`/`LimbBlunt` (`world-audio.md` §8.5) |
+| `damageparticle` | "" | **[client]** particle replacing the damage emitter's particle |
+
+Loading: a legacy `afflictionnames` attribute is a content error (reported; the modifier
+still loads); a listed type that no affliction prefab has, an identifier that no prefab
+has, and a modifier with neither list are content **warnings** (the modifier is kept).
+
+**Matching**: both lists empty → matches every affliction; otherwise it matches when the
+affliction's identifier is in the identifier list **or** its prefab type is in the type list
+(an empty list matches nothing on its own).
+
+**Where a limb's modifier list comes from**, in this order:
+1. the limb's own `<damagemodifier>` children in the ragdoll file (document order);
+2. for each entry of the limb's **worn sprites** list: the full modifier list of that entry's
+   `Wearable` component (document order). A worn sprite is one `<sprite limb="…">` element
+   of a `<Wearable>` that is equipped (all of its slot flags filled, `inventory.md` §6.9);
+   it is attached to the **first** limb of its `limb` type (lowest id, severed limbs too;
+   while that limb is severed the change waits and is applied when it is restored). So a
+   wearable counts on exactly the limb types its sprites name, and a wearable with two
+   sprites on the same limb type counts **twice** (none in vanilla). Sprites hidden by
+   conditionals still count. Held items never count.
+   Order of the worn sprites list: entries without the `OuterClothes` slot first, then
+   outer clothes; inside each group by sprite depth, deeper first; equal keys keep equip
+   order (the original sorts with an introspective sort that is an insertion sort below 17
+   entries, i.e. stable for any realistic list). The order only decides which collected
+   `damagesound`/`damageparticle` wins and the rounding of the product.
+
+**Armour sector** (`SectorHit(sector, point)`), with (a, b) in radians and the **mirrored**
+hit point Q of step 2:
+1. (a, b) = (0, 0) → never hit; |b − a| ≥ 2π → always hit.
+2. Limb direction D = the limb's `Dir` (−1 only for limbs that mirror and currently face
+   left, `ragdoll.md` §4; limbs with `flip="false"` stay +1).
+3. Body angle β = limb body angle − π when D < 0, else the body angle.
+4. Mid angle μ = (a + b) / 2 (the original's mid-angle helper reduces to this for both
+   orders); offset = (π/2 − μ) × D.
+5. Axis = (cos(β + offset), sin(β + offset)); test vector w = limb position − Q, which
+   equals (hit point − limb position)/100: it points from the limb **towards where the hit
+   came from**. For explosions the hit point is 0.01 px from the limb towards the centre
+   (`attacks-and-explosions.md` §9.3 step 4), so w points towards the explosion.
+6. Hit iff the unsigned angle between axis and w (acos of the clamped dot product of the
+   normalised vectors) < |a − b| / 2. w = 0 (hit exactly at the centre) gives NaN → not hit.
+
+Examples: "0,360" → always. "−90,90" (μ 0): axis = body angle + 90° × D. "0,180" (μ 90°):
+axis = β, i.e. the limb's body +x when facing right and −x when facing left: hits from the
+side the limb faces are armoured.
+
+**Sounds and particles** (**[client]**, when the caller asks for a sound and at least one
+affliction was applied): `world-audio.md` §8.5 "Limb damage" — the first applied modifier
+with a non-empty `damagesound` names the sound type. Damage particles: amount =
+min(damage/5, 1) × D (0 when damage < 1), D = the product of the applied modifiers whose
+**type list** is empty or contains `damage` (the identifier list is not looked at, so the
+human limb modifiers count); the first applied modifier with a damage multiplier > 0 and a
+`damageparticle` replaces the emitted particle. Blood particles: amount min(bleeding/5, 1)
+× B, size clamp(bleeding/5, 0.1, 1), B = the product of the remaining applied modifiers
+whose type list contains `bleeding`. Particles are skipped while the character is invisible.
+
+**Vanilla data**: every human limb has two modifiers: × 0.5 for `gunshotwound`,
+`lacerations`, `blunttrauma` and × 0.75 for `bleeding`, `bitewounds` (full sector, no
+deflection, no sound). Diving suit (`divingsuit`, sprites on all 15 human limb types):
+× 0.9 for `blunttrauma`, `gunshotwound`, `bitewounds`, `lacerations`, `bleeding`,
+`explosiondamage` (sound `LimbArmor`, deflects); × 0.75 type `burn` (deflects); × 0.75
+`radiationsickness` (sound `LimbArmor`); `huskinfection` probability × 0.5 (sound
+`LimbArmor`); all "0,360". Sectored armour exists only on monster limbs (e.g. hammerhead
+× 0.1 for types `damage`, `bleeding`, "0,180", deflects; bonethresher × 0.1 "−90,90").
 
 ### 5.6 Worked examples
 
-**A — bite on a human arm.** Human (M = 100), attack with `bitewounds` 20 and `bleeding` 10,
-hits LeftForearm (health 2, `damage` ×0.5), no armour, multiplier 1.
-- Limb damage: two unsynced draws, k = 1 → result afflictions 20 and 10; result damage =
-  20 × 2/200 × 100 + lerp(0, 2, 10/20) = 20 + 1 = 21.
-- Admission: m = 20 × 100/100 × 1 = 20 (new instance on health 2); bleeding m = 10.
-- Vitality: bitewounds 0.2 × 100 × 0.5 = 10; bleeding 1 (no bleeding multiplier on arms)
-  → vitality 100 − 11 = **89**.
+**A — bite on a human arm.** Human (M = 100), attack with `bitewounds` 20 and `bleeding` 10
+(probability 1), hits LeftForearm (health 2, `damage` ×0.5), no worn armour, multiplier 1.
+The limb's own modifiers apply (§5.5.1 vanilla: × 0.75 for both).
+- Limb damage: two unsynced draws (both pass probability 1), k = 0.75 → result afflictions
+  15 and 7.5; result damage = 15 × 2/200 × 100 + lerp(0, 2, 7.5/20) = 15 + 0.75 = 15.75.
+- Admission: m = 15 (new instance on health 2); bleeding m = 7.5.
+- Vitality: bitewounds 0.15 × 100 × 0.5 = 7.5; bleeding 0.75 (no bleeding multiplier on
+  arms) → vitality 100 − 8.25 = **91.75**.
 
 **B — same bite on a Mudraptor (M = 150, no limb multipliers assumed).** bitewounds
 m = 20 × 100/150 = 13.333 → decrease 13.333/200 × 2 × 150 = **20**; bleeding m = 6.667 →
@@ -388,6 +503,57 @@ decrease 0.667 (absolute) → vitality 150 − 20.667 = 129.33.
 **C — resisted and reversed.** Human with `paralysisresistance` strength 400 (effect
 0–800, resistance 1→3, factor 0.5 → r = 2) receives `paralysis` 10 while having paralysis
 30: m = 10 × 1 × (1 − 2) = −10 → existing becomes 20.
+
+**D — diving suit vs a crawler bite, front and back.** Human in a diving suit, bitten on
+the torso by the crawler's water attack (`stun` 0.25 p 1, `bitewounds` 12 p 1, `bleeding` 12
+p 0.5; penetration 0; multiplier 1). Torso modifier list (§5.5.1): own × 0.5 (gunshot,
+lacerations, blunt), own × 0.75 (bleeding, bitewounds), suit × 0.9 (… bitewounds, bleeding …,
+deflects), suit burn × 0.75, suit radiation × 0.75, suit husk probability × 0.5.
+- `stun`: draw u₁; no modifier matches; u₁ ≤ 1 → kept, k = 1 → 0.25.
+- `bitewounds`: draw u₂; matches own × 0.75 and suit × 0.9 (probability 1 × 1); both sectors
+  "0,360" → collected; suit deflects but penetration 0 → 0.9; k = 0.675 → **8.1**.
+- `bleeding`: draw u₃; matches the same two. u₃ ≤ 0.5 → collected, **8.1**; u₃ > 0.5 → not
+  applied and nothing collected for it.
+- Result damage: 8.1 + lerp(0, 2, 8.1/20) = 8.1 + 0.81 = **8.91** (or 8.1 without bleeding);
+  sound type `LimbArmor` (first collected modifier with a sound: the suit's).
+- **Front vs back**: every sector is "0,360", so a bite from behind gives exactly the same
+  numbers. Without the suit: k = 0.75 → 9 and 9 → 9.9.
+
+**E — sectored armour, front and back.** A monster limb with body angle 0 carrying
+`armorsector="0,180"`, × 0.1 for types `damage`/`bleeding`, deflecting (hammerhead-style);
+a round with `gunshotwound` 20 and penetration 0.25. μ = π/2, offset 0, half span π/2.
+- Facing right (limb D = +1): axis = (1, 0). Shot hitting from the right (hit point
+  0.5 m to the right): w points right, angle 0 < π/2 → armoured: k = lerp(0.1, 1, 0.25) =
+  0.325 → 6.5. Shot from the left: angle π → not armoured → 20.
+- Facing left (the limb mirrors, D = −1): β = −π, axis = (−1, 0): now hits from the
+  **left** are armoured (6.5) and from the right are not (20).
+- A hit exactly at the limb centre is never armoured (NaN angle).
+
+**F — impact (fall) damage on a human.** The ragdoll (`ragdoll.md` §8.3) passes
+`blunttrauma` of strength `min((impact − T) × 10, 0.1 × M)` (T = 7.5 for humans, halved
+while stunned or ragdolled) through `Character.AddDamage` at the contact point: closest
+limb (§5.5 step 1), stun 0, no attacker, penetration 0, damage multiplier 1. It is an
+ordinary limb hit: the limb's own `blunttrauma` × 0.5 modifier and worn armour apply, the
+affliction lands on that limb's health (limb-specific), and the health's `damage`
+vitality multiplier applies.
+- impact 10, not stunned, closest limb LeftFoot (health 4, legs ×0.5): strength
+  min(25, 10) = 10 → k = 0.5 → 5 → result damage 5 → admitted 5 → vitality decrease
+  5 × 0.5 = **2.5** → vitality 97.5. Closest limb the torso (health 1): 5 → vitality 95;
+  the head: 5 × 2 = 10 → vitality 90.
+- impact 8, not stunned, LeftFoot: 0.5 × 10 = 5 → 2.5 → decrease **1.25**.
+- impact 10 while ragdolled (T = 3.75): min(62.5, 10) = 10, as above (capped).
+- with a diving suit: k = 0.5 × 0.9 = 0.45 → strength 4.5 (f32 ≈ 4.5) → LeftFoot
+  decrease 2.25.
+- A Mudraptor (M = 150, no blunt modifiers assumed): cap 15; impact 10 → 15 → admitted
+  15 × 100/150 = 10 → decrease 10/200 × 2 × 150 = 15 HP (before its limb multipliers).
+
+**G — strength caps.** `gunshotwound` (max 200) written as 250 in an attack (template
+strength clamped to 200, non-clamped 250). Human torso hit, own modifier × 0.5: k = 0.5 →
+copy 125 → admitted 125 → decrease 125. Without any modifier (k = 1): the template is
+reset to 250, the result copy keeps 250 (result damage evaluated at 200 → 200), the
+admitted instance is min(200, 250) = **200**. Hitting a limb health that already holds
+150: min(200, 150 + 125) = 200. A human (M = 100) receiving `stun` 40: m = 40 → stun
+affliction min(30, 40) = **30** s.
 
 ## 6. Vitality
 
@@ -414,7 +580,13 @@ character vitality.
 
 `multiplier = (x for the prefab's identifier, if listed) × (x for the prefab's type, if
 listed)` — both may apply. Only for afflictions on a limb health; whole-body afflictions
-(including organ damage, oxygenlow, bloodloss) are never multiplied.
+(including organ damage, oxygenlow, bloodloss) are never multiplied. The multiplier is
+applied to the decrease, not to the strength (strength queries, §15, and the cause of
+death, §11.1, see the raw values). Example: a limb health with `identifier="bleeding"
+multiplier="3"` and `type="bleeding" multiplier="2"` and a `bleeding` of 30 there →
+3 × 3 × 2 = 18 HP; vanilla human torso → 3 × 2 = 6, arm → 3. In the XML only one of
+`identifier`/`identifiers` is read (`identifier` wins when both exist); the same for
+`type`/`types`.
 
 ### 6.3 Damage per second (UI/AI estimate)
 
@@ -437,10 +609,14 @@ strength / max strength, buffs excluded) and HUD.
 
 ### 6.5 Worked example: human, three hits
 
-Hits on head (health 0): `blunttrauma` 15 → decrease 15 × 2 (head ×2) = 30. On torso
+Strengths below are the **admitted** ones (after limb damage modifiers and the 100/M
+scaling; e.g. `blunttrauma` 15 is what an attack of 30 leaves after the human × 0.5
+modifier). Hits on head (health 0): `blunttrauma` 15 → decrease 15 × 2 (head ×2) = 30. On torso
 (health 1): `bleeding` 25 → lerp(2, 4, (25 − 20)/20) = 2.5, × 2 (torso bleeding ×2) = 5.
 Whole body: `organdamage` 10 → 10. Vitality = 100 − 30 − 5 − 10 = **55**. A further
 `gunshotwound` 30 on the head → −60 → vitality −5: **unconscious** (not dead: min −100).
+Movement penalty (§15.1) of the torso health: (`damage` 0 + `bleeding` 25 + `burn` 0) =
+min(25, 50)/50 = 0.5.
 
 ## 7. Per-tick update
 
@@ -555,14 +731,22 @@ Example: burns of 0.02, 0.5, 1.0 on three limb healths, reduction 0.075 (human, 
   decay (`afflictions.md` §7.1).
 - Bloodloss itself (vanilla): decays 0.1/s whenever > 0; no effect below 5 (activation
   threshold); 5–45: 0→75 % of M; 45–100: 75→200 % of M.
-- Bleeding decays 0.1/s (vanilla effect), plus the species' bleeding reduction.
+- Bleeding decays 0.1/s (vanilla effect), plus the species' bleeding reduction. Both
+  decays (bleeding and bloodloss, negative `strengthchange`) are divided by
+  `1 + DebuffDurationMultiplier` (`afflictions.md` §5.2).
+- Bleeding only exists when an attack or status effect applies it (templates such as
+  `bleeding` in monster attacks and weapons); taking other damage never starts bleeding
+  by itself. Treatments and the species' bleeding reduction remove it through §7.5.
 
 ### 8.2 Worked example
 
 Human with one `bleeding` 30 on the torso, nothing else. Tick order: bloodloss update
 (decay), then bleeding (decay 0.1/s, then +30/60 = 0.5/s to bloodloss).
 - Net bloodloss rate ≈ 0.5 − 0.1 = 0.4/s, falling slowly as bleeding decays.
-- Bloodloss reaches 5 after ≈ 12.9 s (from 0: 0.4t − t²/1200 = 5). At t = 60 s: bleeding =
+- First tick (dt = 1/60): bleeding 30 → 29.998333, bloodloss 0 → +29.998333/3600 =
+  0.0083329 (bloodloss has no active effect at 0, so it does not decay on that tick).
+- Bloodloss reaches 5 after ≈ 12.84 s (from 0: 0.4t − t²/1200 = 5,
+  t = 240 − √51600). At t = 60 s: bleeding =
   24; bloodloss ≈ ∫(s(t)/60 − 0.1) = (30·60 − 0.05·60²)/60 − 6 = 27 − 6 = 21 → vitality
   decrease lerp(0, 0.75, 16/40) × 100 = 30; bleeding decrease lerp(2, 4, 4/20) = 2.4 × 2
   (torso) = 4.8 → vitality ≈ 65.
@@ -609,6 +793,9 @@ body):
 - **conscious**: if the hold-breath stat ≤ −1 → oxygen = −100 immediately; else, if oxygen
   available < 30: oxygen −= 5 × (1 − R) / (1 + hold-breath stat) × dt; else oxygen +=
   10 × (1 + R) × dt. Clamped −100..100.
+- Examples (per second): R = 0.5 → conscious loss 2.5, gain 15, unconscious loss 0.5;
+  R = 1 → no conscious loss, gain 20, unconscious loss 0.1 (the floor); hold-breath stat
+  1 and R = 0 → loss 2.5; R = 0 and stat 0: loss 5, gain 10, unconscious 1.
 - **[client]** drowning sound when oxygen crosses from > 0 to ≤ 0 for the controlled
   character; heartbeat sounds below 50 while conscious (interval lerps 0.18–0.3 s /
   0.3–0.5 s by oxygen / 30).
@@ -621,8 +808,16 @@ at 50/s). From then (t = 0):
 - vitality loss = (5t − 50)/150 × 2 × 100; vitality ≤ 0 when strength = 125 → **t = 25 s**
   (oxygen −25): unconscious; stun ≥ 5.
 - unconscious: strength +1/s → 200 after 75 s more: decrease 200 → vitality −100 =
-  min vitality → **killed at t = 100 s**, cause **Suffocation** (or **Drowning** if the
-  ragdoll is in water), since `oxygenlow` has the largest vitality decrease (§11.1).
+  min vitality → **killed at t = 100 s**, cause type **Affliction** with the `oxygenlow`
+  affliction (its largest vitality decrease wins, §11.1; the Suffocation/Drowning types
+  are never produced, §11.1).
+- Exact f32 run including the easing (oxygen available 100 at tick 0, hull oxygen 0 %,
+  dt = 1/60, health update after the oxygen-available step): first tick with oxygen
+  available < 30 is tick 84 (29.999937; exact arithmetic would give 30.0 there); vitality ≤ 0 first at **tick 1583 (26.383 s)**; killed at
+  **tick 6084 (101.400 s)** with oxygen −100.
+- Drowning is the same timeline: with the head under water the source is 0 (§9.1 step 2)
+  whatever the hull's oxygen, so oxygen available eases to 0 exactly as above; a diving
+  suit keeps it up through its tank's status effects and switches hull use off.
 - If oxygen available returns to ≥ 30 before t = 25 s, oxygen rises 10/s. After t = 25 s
   only CPR (§11.3) or removing other damage can help: an unconscious character keeps
   losing oxygen even in fresh air.
@@ -652,10 +847,18 @@ setter calls SetStun with "allow decrease" (ignored on clients).
 
 - **Stun-type afflictions** (attacks, status effects) via §5.3: scaled by 100/M and
   resistance, stacked on the irremovable stun (identifier `stun`), clamped to 30, then
-  SetStun(new, allow decrease). Other stun-type prefabs (`electricshock`,
+  SetStun(new, allow decrease, as network message — so it also runs on clients). Being a
+  template, it first passes limb damage (§5.5 step 3: attack damage multiplier, matching
+  limb/armour modifiers). Other stun-type prefabs (`electricshock`,
   `incrementalstun`, …) are separate afflictions that apply `stun` through their effects.
 - **Legacy attack `stun`** attribute: `SetStun(stun)` at the start of `DamageLimb`
-  (raises only; unscaled).
+  (raises only; not scaled by 100/M, no resistance, no limb modifiers; explosions pass
+  their attack's `stun` × the limb's distance factor, `attacks-and-explosions.md` §9.3).
+- **Impacts**: the strongest impact excess of a ragdoll step becomes a stun in the next
+  controller update — humanoids `SetStun(min(0.5 × excess, 5))` (raises only), fish
+  `Stun = clamp(0.5 × excess, current, 5)` (`ragdoll.md` §8.3 step 6, `animation.md`).
+  Not scaled by 100/M. Example: human landing at impact 10 (excess 2.5) → stun 1.25 s;
+  impact 20 → 5 s (capped). The impact's `blunttrauma` itself carries no stun.
 - **Incapacitated**: `Stun = max(5, Stun)` every tick (§7.1 step 10).
 - Husk (`afflictions.md` §7.2), space herpes (§7.4), scripts.
 - Decay: the vanilla `stun` effect (0–100, −1/s) — stun strength is seconds left,
@@ -682,10 +885,28 @@ implosion (§12.3); below the level's max entity depth (§7.1); scripts, disconn
 console. From health, the cause is computed from **merged** afflictions (same prefab on
 several limb healths summed into one copy, in first-appearance order; copies draw
 periodic timers, `afflictions.md` §11): the affliction with the largest vitality decrease
-(the first one is taken unconditionally, later ones only if strictly larger). Cause type:
-none → Unknown; the irremovable `oxygenlow` → **Drowning** if the ragdoll is in water else
-**Suffocation**; otherwise **Affliction**. Cause types: Unknown, Pressure, Suffocation,
-Drowning, Affliction, Disconnected (+ newer values the character spec lists).
+(the first one is taken unconditionally, later ones only if strictly larger). The merged
+copy starts at the first instance's strength (unclamped) and adds the others through the
+strength setter (so the sum is clamped to max strength); its decrease is evaluated with
+the character's max vitality but **without** limb vitality multipliers (a `blunttrauma`
+of 40 on the head, decrease 80 in §6.1, competes here as 40). Cause type: none →
+Unknown; otherwise **Affliction** with that merged copy (its prefab and source).
+
+The original also contains a rule "if the strongest one is the irremovable `oxygenlow`
+instance → Drowning when the ragdoll is in water, else Suffocation", but it compares the
+**merged copy** with the irremovable instance by reference, which can never be equal: in
+1.15.40.0 a death from oxygen loss is recorded as **Affliction / `oxygenlow`** (death text
+from the prefab's `causeofdeathdescription`, network status with the `oxygenlow` id).
+Derived from the source (certain: affliction instances have no custom equality); Abyssal
+reproduces it — no Suffocation/Drowning from health. Observation check (optional): let a
+crew member suffocate in the original, then read the cause type in the server's status
+message or the death log. Cause types: Unknown, Pressure, Suffocation, Drowning,
+Affliction, Disconnected (+ newer values the character spec lists); Suffocation and
+Drowning are never produced in 1.15.40.0.
+
+Example: human dead with `oxygenlow` 200 (decrease 200) and `blunttrauma` 60 on the head
+(§6.1 decrease 120; here 60) → cause Affliction/`oxygenlow`. Two `burn` instances of 120
+and 100 on two limb healths → merged copy 200 (setter clamp: 120 + 100 → 200), decrease 200.
 
 Health's kill: unkillable or god mode → nothing; else refresh tints/overlays, call
 `Character.Kill(type, affliction)`, "was in full health" = false.
@@ -772,9 +993,18 @@ Otherwise timer = 0.
 ### 12.3 Implosion
 
 Unkillable, god mode or dead → nothing. Multiplayer client without a network message →
-nothing. Apply `pressure` at its max strength (1) whole body (scaled: 100/M, resistance;
-vanilla effect: 10 × M vitality → certain death), then **kill (cause Pressure, no
-affliction)**; if dead: break joints — each non-severed limb gets a nominal 500
+nothing. Apply `pressure` at its max strength (1) whole body through `ApplyAffliction`
+(§5.3: m = 100/M × (1 − R), stacked on the irremovable `pressure` instance, capped at 1;
+vanilla effect: 10 × M vitality per strength point). That admission recalculates vitality
+**with the kill check**, so whenever the new vitality is ≤ min vitality (and the character
+lacks `CanNotDieToAfflictions`) the character dies **there**, with the cause of §11.1 —
+in vanilla the merged `pressure` copy has by far the largest decrease, so the recorded
+cause is **Affliction / `pressure`**. Only then comes the explicit **kill (cause
+Pressure, no affliction)**, which does nothing for an already dead character; it decides
+the cause only when the admission did not kill (e.g. `CanNotDieToAfflictions`, or a large
+M with resistance: decrease = 10 × M × min(1, 100/M × (1 − R))). Example: human
+(M = 100, R = 0) → m = 1 → decrease 1000 → vitality ≈ 75 − 1000 ≤ −100 → dead by
+Affliction/`pressure`; the Pressure kill is a no-op. If dead: break joints — each non-severed limb gets a nominal 500
 `internaldamage` limb hit that is **not** admitted to health (sounds/particles only),
 an impulse of 50 × (centre of mass − limb position), implosion effects **[client]**, and
 non-head revolute joint limits are disabled.
@@ -799,11 +1029,14 @@ Abyssal keeps the branch disabled the same way. The value is still read by monst
 
 ### 12.5 Worked example
 
-Human without suit in a hull with lethal pressure 100. Timer per tick +100/5/60 = 1/3.
-Organ damage on ticks with timer > 0.5 (from the 3rd tick on): `timer/10/60` = k/1800 at
-tick k. Timer reaches 100 after 300 ticks (5.0 s; float accumulation may shift one
-tick): total organ damage Σ_{k=2}^{299} k/1800 ≈ 24.9 → vitality ≈ 75 at the moment of
-implosion; then death by Pressure. At lethal pressure 80: 6.25 s, organ damage ≈ 31.
+Human without suit in a hull with lethal pressure 100 (M = 100, R = 0, dt = 1/60).
+Timer per tick +100/5/60 = 1/3. On tick n (1-based) the timer before the increment is
+(n − 1)/3, so organ damage (`timer/10 × dt` = (n − 1)/1800, whole body, stacked) starts on
+tick 3 (timer 2/3 > 0.5). The timer reaches 100 on tick 300 (5.0 s): total organ damage
+Σ_{k=2}^{299} k/1800 = 44849/1800 = 24.916 (f32 run: **tick 300, 24.916113**) → vitality
+75.08 just before implosion; then death (Affliction / `pressure`, §12.3). At lethal
+pressure 80: timer +4/15 per tick, **tick 375 (6.25 s), organ damage 31.166264** (f32).
+A hull below 80 (e.g. 79): no organ damage and the timer resets to 0 every tick.
 
 ## 13. Burns from fire (hook; `fire.md` owns the fire)
 
@@ -813,7 +1046,15 @@ with `n` = number of the character's limbs that are neither severed nor hidden; 
 non-severed limb gets `burn` of strength `dmg` via `DamageLimb` (attacker = the fire's
 source character, no impulse), then OnFire status effects. With the 100/M scaling and burn's
 1 HP per point, a fire 200 px wide costs a human ≈ sqrt(200) = 14.1 HP/s (spread over its
-limb healths), minus burn reduction.
+limb healths), minus burn reduction. The burn passes limb damage (§5.5 step 3): human limbs
+have no `burn` modifier (× 1), a diving suit × 0.75 (type `burn`, deflecting; fire
+penetration 0); vanilla human limb healths have no `burn` vitality multiplier.
+Example (human, 15 visible limbs, fire width 200, dt = 1/60): each limb gets
+√200/60/15 = 0.0157135 burn per tick; per second the head health gains 0.943, torso
+(torso + waist) 1.886, each arm and leg health 2.828 → 14.142 HP/s in all; the human's
+burn reduction removes 0.075 burn per second **in total** (spread over the burn instances,
+§7.5) → net ≈ 14.07 HP/s. In a diving suit: 10.607 HP/s before reduction. Fire width 600
+(> 500): √500 = 22.36 HP/s.
 
 ## 14. Paralysis, poison, EMP, husk, machines (summary of special rules)
 
@@ -867,7 +1108,8 @@ spec.)
 ### 15.5 Healing cooldown (hook)
 
 Clients may request healing (health interface) at most every 0.5 s; the server accepts one
-request per client per 0.4 s. UI/network spec.
+request per client per 0.4 s. The cooldown starts when another character's window opens
+(`character-hud.md` §7.1); network spec.
 
 ## 16. Network
 
@@ -1011,30 +1253,50 @@ Unit tests (hand-written character and affliction fixtures modelled on §2.3/§2
    original over-reduces when the first entry is consumed). Second case: 1, 0.1, 1 by 1.5
    → last 1 → 0.5; 0.1 → 0, surplus 0.4 spread over the one unvisited entry (r = 0.9);
    first 1 → 0.1. Result 0.1, 0, 0.5.
-6. Oxygen: §9.4 timeline (unconscious at 25 s ± 1 tick, dead at 100 s ± 1 tick, cause
-   Suffocation; in water → Drowning).
-7. Pressure: §12.5 (implode on tick 300 ± 1, organ damage 24.9 ± 0.1); protected
+6. Oxygen: §9.4 timeline (from a step to < 30: unconscious at 25 s ± 1 tick, dead at
+   100 s ± 1 tick; with the easing from 100: ticks 1583 and 6084), cause **Affliction /
+   `oxygenlow`** in air and in water (never Suffocation/Drowning, §11.1); §9.3 rate
+   examples.
+7. Pressure: §12.5 (implode on tick 300 ± 1, organ damage 24.9 ± 0.1; lethal 80: tick
+   375, 31.17), recorded cause Affliction / `pressure` (§12.3); protected
    character (protection ≥ depth) never accumulates; protection lapses 0.1 s after the
    last set.
-8. Stun: §10.4; stun-immune dropped; EMP exception; incapacitated → stun ≥ 5.
+8. Stun: §10.4; stun-immune dropped; EMP exception; incapacitated → stun ≥ 5; §5.6 G
+   (stun 40 → 30); impact stun min(0.5 × excess, 5) (§10.2).
+8a. Limb damage path: §5.6 F (impact on foot/torso/head, with and without suit), G
+   (caps), the `dividebylimbcount` example of §5.5, attacks without a target limb ignore
+   penetration (a deflecting × 0.1 modifier stays 0.1 at penetration 0.25), the closest
+   limb search includes severed limbs, severing skipped when the resisted damage is 0;
+   §13 fire numbers; §11.1 merged cause-of-death examples.
 9. Kill/revive: kill check uses min vitality (−M with job); OnDeath runs once; revive
    restores oxygen 100 and clears afflictions.
 10. Network: encode/decode a health block with 2 whole-body and 3 limb afflictions;
     unknown id skipping; periodic wrap triggers the effect.
 11. Save: round trip of `<health>` including empty `<LimbHealth>` elements,
     `resetbetweenrounds` asymmetry, unknown attributes preserved.
+11a. Damage modifiers (§5.5.1), fixture modifiers and a fixture wearable with two
+    sprites (torso, right arm): matching (ids or types, empty lists = all); examples A, D
+    (with fixed unsynced draws u ≤ 0.5 and u > 0.5), E (both facings, both sides, centre
+    hit); probability multiplier 0 → never applied; a wearable sprite on a severed limb
+    counts only after the limb is restored; two sprites of one wearable on the same limb
+    type apply its modifiers twice; collected modifiers kept for a skipped affliction;
+    first `damagesound` wins; the mirrored hit point (step 2) for the sector and impulse.
 
 Parity (install / original needed, `#[ignore]`):
 12. Load human and five monsters, compare §2.3.
 13. Probe in the original (debug console `damage`/`suffocate`-style commands or a test
     plugin): log vitality, oxygen and timers per tick for §9.4, §12.5, §8.2 and compare.
 14. Save files from the original with injured crew: load, save, diff (AGENTS.md §5.1).
+15. Armour sector orientation in the original: shoot a hammerhead's armoured head from
+    in front and from behind while it faces each way; compare the damage numbers with §5.6 E
+    (confirms the mirrored-hit-point reading of §5.5 step 2).
 
 ## Open questions / UNVERIFIED
 
 None open. Everything above was derived from the reference source and the install's
-data; §21 tests 12–14 confirm it against the shipped build (the §7.5 over-reduction and
-the §12.4 dead crush-depth branch are the two results most worth observing).
+data; §21 tests 12–15 confirm it against the shipped build (the §7.5 over-reduction,
+the §12.4 dead crush-depth branch and the §11.1 oxygen cause of death recorded as
+Affliction / `oxygenlow` are the results most worth observing).
 
 
 ## Ledger notes (to apply)
@@ -1048,9 +1310,16 @@ Ledger `ledger/characters.toml`, status `studying`, `source = "reference"`:
 - `C/Characters/Health/CharacterHealth.cs` — "Network read, blood particles, oxygen sounds,
   tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md
   §8.3, §9.3, §16.3; docs/specs/afflictions.md §6)"
-- `S/Characters/Health/DamageModifier.cs` — "Matching by id/type, probability and damage
-  multipliers, armour sector, deflection. (spec: docs/specs/character-health.md §5.5)"
-- `C/Characters/Health/DamageModifier.cs` — "Client part (sounds/particles), not covered."
+- `S/Characters/Health/DamageModifier.cs` — "Attributes and defaults, load warnings,
+  matching by id/type, probability and damage multipliers, armour sector, deflection.
+  (spec: docs/specs/character-health.md §5.5, §5.5.1)"
+- `C/Characters/Health/DamageModifier.cs` — "Damage sound and particle overrides. (spec:
+  docs/specs/character-health.md §5.5.1)"
+- `S/Items/Components/Wearable.cs` — append: "Worn sprites per limb (first limb of the type,
+  severed-limb queue, sort order) as the source of worn damage modifiers. (spec:
+  docs/specs/character-health.md §5.5.1)"
+- `C/Characters/Limb.cs` — append: "Limb damage sounds and damage/blood particle amounts
+  with applied modifiers. (spec: docs/specs/character-health.md §5.5.1)"
 - `V/Characters/Health/HealingCooldownServer.cs`,
   `C/Characters/Health/HealingCooldownClient.cs` — "Healing request cooldown 0.4 s / 0.5 s
   (hook). (spec: docs/specs/character-health.md §15.5)"
@@ -1059,8 +1328,12 @@ Ledger `ledger/characters.toml`, status `studying`, `source = "reference"`:
   docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12)"
 - `S/Characters/Attack.cs` — "Attack result and affliction templates as received by health.
   (spec: docs/specs/character-health.md §5.5; docs/specs/afflictions.md §10)"
-- `S/Characters/Limb.cs` — "Limb damage: probability draw, damage modifiers, multipliers.
-  (spec: docs/specs/character-health.md §5.5)"
+- `S/Characters/Limb.cs` — "Limb damage: probability draw, damage modifier list and
+  collection, multipliers, armour sector formula (limb Dir, transformed rotation, mid
+  angle). (spec: docs/specs/character-health.md §5.5, §5.5.1)"
+- `S/Characters/Character.cs` — append: "DamageLimb passes the hit point mirrored through
+  the limb centre (sector test and impulse point). (spec: docs/specs/character-health.md
+  §5.5 step 2)"
 - `S/Characters/CauseOfDeath.cs` — "Cause types. (spec: docs/specs/character-health.md
   §11.1)"
 - `S/Characters/Animation/HumanoidAnimController.cs` — append: "CPR oxygen, damage and
@@ -1104,10 +1377,26 @@ Implemented from this spec only (no reference source read):
   carries vitality, max vitality, oxygen, oxygen available, alive, unconscious and
   the afflictions (identifier, strength, limb health).
 
+Damage modifiers (2026-12-20, `damage_limb_hit` in `container.rs`,
+`crates/abyssal-content/src/damage_modifier.rs`, `sim/characters/armour.rs`): §5.5 step 3 in
+full (one unsynced draw per template, matching, probability multipliers that block, armour
+sectors with the hit point, penetration on deflecting modifiers, collected modifiers in the
+result), §5.5.1 data and the limb list (own modifiers, then worn sprites' wearables: non-outer
+clothes first, deeper sprites first, equip order; rebuilt every tick in `TickSet::Level` into
+`Character::armour`), penetration 0 and every limb for hits without a target limb, the last
+damage (§5.5 step 6: result, time, attacker, source item; impacts clear the source), the
+damage after resistances for severing (`damage_after_resistances`). Fire burns, impact and
+crew damage go through the same modifiers (fall damage on a human foot: blunt trauma × 0.5).
+Tests: §5.6 A (15.75, vitality 91.75), D (k 0.675 → 8.1, 8.91, `LimbArmor` first), E (sectors
+both facings), F (impact 5 → −2.5; suit 4.5), penetration examples of
+`attacks-and-explosions.md` §5.2 (4.44, 3.2906253, 12, 8.125, 3.6 without a target limb),
+probability 0 immunity, last damage; fixture `tests/weapons.rs` (worn vest halves gunshot
+wounds, own + worn lists); install `real_subs.rs::vanilla_human_limbs_have_their_damage_modifiers`.
+
 Hooks / not yet: status effects (OnDamaged, OnDeath, OnFire, eating regeneration),
-damage modifiers of limbs and worn items (armour sectors, deflection), talents,
-friendly fire, severing from damage, last-damage bookkeeping and attacker skill gain
-(§15.4), CPR (§11.3), suitable treatments for AI/HUD (§15.3), network (§16), saves
+talents, friendly fire, attacker skill gain (§15.4), client damage particles and blood
+decals from the collected modifiers (§5.5.1 "Sounds and particles"; the sound type is in the
+result), CPR (§11.3), suitable treatments for AI/HUD (§15.3), network (§16), saves
 (§17), client visuals (blood particles, oxygen sounds, tints), the level's max
 entity depth and real-world depth (no level: depth 1.0 m), joint-limit release on
 implosion.
@@ -1130,3 +1419,130 @@ at tick 300 ± 1 with organ damage 24.9, protection, job min vitality and revive
 Install: `cargo test --release -p abyssal-sim --test real_subs humans_suffocate --
 --ignored` (Humpback: 700 oxygen/s used, fire burn ≈ √w per second, no oxygen →
 unconscious 26.38 s and dead 101.40 s by suffocation, flooded → drowning).
+
+## Damage formula audit
+
+Audit of every damage formula in the specs against the reference (commit 0ff1b79,
+game 1.15.40.0) and the install data, done 2026-12-20. Verdicts: **confirmed** (the
+spec matched), **corrected** (the spec was wrong and is fixed in place), **added** (a
+missing rule or worked example). Examples are f32 where it matters, in the original's
+order of operations; each one is meant to become a unit-test assertion. Abbreviations:
+ch = this file, aff = `afflictions.md`, rd = `ragdoll.md`, ph = `physics.md`,
+ae = `attacks-and-explosions.md`, pr = `projectiles.md`, hw = `handheld-weapons.md`,
+fi = `fire.md`, re = `repair.md`, wd = `wall-damage.md`, rt = `repair-tool.md`,
+do = `doors.md`. Vanilla human: T 7.5 m/s, max vitality 100, 15 limbs, every limb
+`blunttrauma`/`gunshotwound`/`lacerations` × 0.5 and `bleeding`/`bitewounds` × 0.75,
+health-limb `damage` vitality multipliers head 2, torso 1, arms and legs 0.5.
+
+### Falls and collisions
+
+| Formula | Section | Verdict | Worked example |
+|---|---|---|---|
+| Impact trigger (begin-touch only, collider velocity at the collide phase, sub-relative) | rd §8.1–8.2 | corrected | A collider resting on a floor produces one handler call, never one per step |
+| Impact damage `min((impact − T) × 10, 0.1 × M)`, impact = v · (−n), strictly > T | rd §8.3 | confirmed | v (0, −8.0), n (0, 1) → 8.0 → 5.0; v (0, −8.2) → 6.999998; v (0, −7.5) → nothing |
+| Impact affliction, limb and modifiers | rd §8.3, ch §5.1, §5.6 F | corrected (was "an impact-damage affliction") | `blunttrauma` on the nearest limb (all limbs, severed included); 5.0 → × 0.5 = 2.5 on a foot → leg × 0.5 → vitality −1.25; impact 10 → 10 → 5 → −2.5 (torso −5, head −10) |
+| Tolerance halving | rd §8.3 | confirmed | Stun > 0 or ragdolled (stun reads 1.0): T 3.75; impact 5.0 → min(12.5, 10) = 10 |
+| Impact lockout | rd §8.3 step 1 | confirmed | 0.25 s after an impact or teleport, 0.15 s after a CPR pump; two impacts 0.2 s apart → one damage |
+| Impact stun | rd §8.3 step 6 | confirmed | excess 0.5 → 0.25 s; 4.5 → 2.25 s; 12 → 5 s (cap) |
+| Normal sign | rd §8.4 | settled from the source (was UNVERIFIED) | Reversed polygon–polygon pair: v (0, −12), n (0, −1) → −12 → nothing |
+| Fall height (conscious human) | rd §8.3 E | added | Levitation catches the collider while √(2 × 9.82 × (H − 0.1)) ≤ 7.5: H = 1 m → 4.20 m/s, 2 m → 6.11, a 2.56 m deck → ≈ 7.03 → no contact, 0 damage; H ≳ 2.96 m → ≈ 10 → 5 |
+| Sub `ApplyImpact` on the crew | ph §6.7.7 | confirmed + clarified | impact 8.0 → impulse 4.0, damage 5.0 → 2.5, stun 0.8 s; impact 20 → impulse 5, damage 10 → 5, stun 1.0 s; impact 4.9 → knockback only; T never halved; no 0.25 s timer |
+| Pinned-limb damage | ph §6.7.6 step 5 | confirmed + clarified | 40 000 kg sub, 70 kg ragdoll, c 2 → 1 142.9 → × 0.5 = 571.4 → capped at 200 |
+
+### Character health
+
+| Formula | Section | Verdict | Worked example |
+|---|---|---|---|
+| Hit limb and penetration without a target limb | ch §5.1, §5.5 step 1 | corrected | Without a target limb, penetration is 0, so a deflecting × 0.1 modifier stays × 0.1 |
+| Limb damage: probability, modifiers, armour sector, multiplier | ch §5.5 step 3, §5.5.1 | confirmed | Crawler bite on a suited torso: k = 0.75 × 0.9 = 0.675 → `bitewounds` 12 → 8.1 |
+| Attack-result damage | ch §5.5 step 4 | corrected | `bitewounds` 15 + `bleeding` 7.5 → 15.75 |
+| Strength caps and non-clamped template | ch §5.6 G | added | `gunshotwound` 250, k 1 → 200; k 0.5 → 125 |
+| Admission scaling `s × 100/M × (1 − R)` | ch §5.3–5.4 | confirmed | M 150: `bitewounds` 20 → 13.333 → 20 HP; R 2: 30 − 10 = 20 |
+| `dividebylimbcount`, `multiplybymaxvitality` | ch §5.5, aff §5.1 | added / corrected | Burn 30/s divided over 15 limbs: 0.0333 per limb per tick → 30 HP/s in total |
+| Severing gate | ch §5.5 step 6 | corrected | Result damage > 0 but everything resisted → no severing |
+| Max and min vitality | ch §4.1–4.2 | confirmed + example | (100 + 10) × 1.1 × 0.5 × 1.2 × 1.3 = 94.38; dies at ≤ −94.38 |
+| Vitality multipliers | ch §6.1–6.5 | confirmed + example | Head blunt 15 → 30; torso bleeding 25 → 5; vitality −5 → unconscious, not dead |
+| Per-affliction vitality decrease | aff §3.2–3.4 | confirmed + examples | `oxygenlow` 125 → M; `bloodloss` 21 → 0.3 M; `bleeding` 7.5 → 0.75 |
+| Strength decay | aff §5.2 | confirmed | `bleeding` 20 → 19.9 after 1 s |
+| Bleeding → bloodloss | aff §7.1, ch §8.1–8.2 | confirmed + corrected | 30 → 29.998333 after tick 1, `bloodloss` +0.0083329; reaches 5 at 12.84 s (was 12.9) |
+| Infection side effects of bleeding and burns | aff §2.4 | corrected | `bleeding` 20–40, 40–60, 60–100 → infection 5 every 5 s at p 0.025 / 0.05 / 0.08 |
+| Regeneration and reduction spreading | ch §7.3, §7.5 | confirmed | Burns 0.02 / 0.5 / 1.0 with reduction 0.075 → 0.0004167 each per tick |
+| Oxygen rates | ch §9.3 | confirmed | R 0.5: loss 2.5/s, gain 15/s, unconscious 0.5/s |
+| Suffocation and drowning timeline | ch §9.4 | corrected (cause) | Hull at 0 % oxygen: unconscious at tick 1583 (26.383 s), dead at tick 6084 (101.400 s) |
+| Cause of death | ch §11.1 | corrected | `oxygenlow` 200 vs head blunt 60 → Affliction/`oxygenlow` (never Suffocation or Drowning in 1.15.40.0) |
+| Pressure organ damage | ch §12.2, §12.5 | corrected (off by one tick) | Lethal 100: tick 300, organ damage 24.916113, vitality 75.08 |
+| Implosion | ch §12.3 | corrected | Pressure strength 1 → 1000 HP → killed during admission, cause Affliction/`pressure` |
+| Crush depth for creatures that don't need air | ch §12.4 | confirmed | unreachable |
+| Fire burns on characters | ch §13, fi §9.1 | corrected (fire.md used 16 limbs) | w 100: 0.011111111 per limb per tick; w 200: 0.0157135 → 14.142 HP/s; w 600 → 0.024845202 |
+| Stun | ch §10.1–10.4 | confirmed | Stun 3 → 3 s (2 s for a Mudraptor) |
+| Limb movement damage, damage overlay | ch §15.1, aff §6.3 | confirmed | Torso bleeding 25 → 0.5; head blunt 20 → overlay 0.1 |
+| Husk final damage | aff §7.2 | corrected | Lands every 8th tick (f32 cooldown), not every 0.1 s; ≈ 7.5 HP/s |
+
+### Attacks, explosions, projectiles, melee
+
+| Formula | Section | Verdict | Worked example |
+|---|---|---|---|
+| Damage multiplier (structure, item, level-wall damage; afflictions) | ae §3.1 | confirmed + added | Quality-2 crowbar: m 1.2 → structure 9.6, item 9.6 |
+| Per-dt rule | ae §3.3 | confirmed + exceptions added | 30 and 12 at dt 1/60, duration 0.25 → 0.5 and 0.20000002 |
+| Attack result, OnSuccess/OnFailure | ae §3.4, §4 | confirmed | Crowbar on a human arm → `blunttrauma` 5, damage 5 |
+| Penetration | ae §2, §5.2 | corrected | Only lifts deflecting modifiers < 1 toward 1, unclamped; explosions ignore it. Revolver round vs armoured torso → 4.44 |
+| Target impulse | ae §6.1 | added | Revolver 10 N·s; spear 20 N·s |
+| Item damage on a hit | ae §6.2 | confirmed | Coilgun bolt → condition −10; `itemdamagemultiplier` 0.5 → −5 |
+| Structure hit result | ae §6.3, pr §8.5 | corrected (was "the last section's damage") | Coilgun bolt: 42.57 px circle, 20 per section |
+| Destructible level wall hit | ae §6.4 | corrected (no per-dt rule) | Flak bolt → wall +100 |
+| Explosion range and multiplier | ae §9.2 | confirmed + added | Quality-1 frag grenade: range 825, m 1.1 |
+| Explosion limb falloff, cover, limb division | ae §9.3, §11.2 | confirmed + f32 order | Frag grenade: 9.0 / 4.5 / 22.500002 / 0.42000002; behind a wall 0.09 |
+| Explosion item damage | ae §9.4, §11.3, re §5.4 | corrected | Direct condition write, no `itemdamagemultiplier`, no OnDamaged; coilgun loader 60.000004; UEX at 100 px on a junction box → 20.0 left |
+| Ranged structure damage `d × (1 − dist/range)` | ae §9.5, wd §4.4 | corrected | Without falloff, every section within 3 × range takes the full damage; UEX at 120 px → 114.0, gap 0.27416667 |
+| EMP | ae §9.6, re §5.1 | confirmed + added | Strength 0.5, range 500, 250 px → −25.0 |
+| Ballast flora, cover multiplier | ae §9.7–9.8 | confirmed | 100 at 375 px, resistance 0.8 → 9.999999 |
+| Depth charge | ae §11.6 | corrected | The 700-range blast is the shell's own OnBroken effect, even when empty; limb → 5.0000005 |
+| Legacy explosion constructor | ae §7 | corrected | Flash, tinnitus and fire effects off; debris on |
+| Projectile bodies and round values | pr §7.1, §13 | corrected | Spear 0.80 × 0.05 m, 0.48 kg; revolver round penetration 0.1 |
+| Projectile hand-off, momentum push, skill roll | pr §8.4 | added | Spear 0.48 kg × 25 m/s → 12 N·s; hitscan → 0 |
+| Hitscan per ray | pr §9.1 | confirmed | 8 shotgun pellets on one limb → `gunshotwound` 32, `bleeding` 36 |
+| Ranged multiplier, spread, reload | hw §3.3–3.7 | confirmed / corrected | Quality-1 SMG → 1.43; revolver at skill 40 → 1.575°; harpoon reload 106 ticks (was 105) |
+| Melee hit detection | hw §4.5 | corrected | One swing can hit one character, one structure and one item |
+| Melee multiplier and impact | hw §4.6, §4.8 | confirmed | Quality-2 crowbar: 9.6 structure, 6.0 `blunttrauma`, 0.6 stun, impulse 10 |
+
+### Fire, items, walls, repair tools
+
+| Formula | Section | Verdict | Worked example |
+|---|---|---|---|
+| Burn range and path limit | fi §1.1, §9.1 | confirmed | w 100 → R 100, path ≤ 500 px |
+| Fire damage to items | fi §9.2, re §5.3 | corrected | Only the item's own refreshed `OnFire` effect: oxygen generator −0.008333334 per tick; does not grow with fire size or count |
+| Fire damage to walls | fi §9.3 | confirmed | none |
+| Extinguishing | fi §6.2, §18.3, rt §6.5 | corrected | 400 px fire gone on tick 599; tools run in `TickSet::Characters` |
+| Attack on an item | re §1.4 | corrected | Hammerhead bite 60 on `doorwbuttons` → 100 → 40, OnDamaged runs |
+| Welded door absorbs damage | re §1.2, do §6.1 | corrected | Weld 30, d 60 → condition 10 (drop 2d − weld, not d − weld) |
+| Deterioration | re §4.2, §15 | confirmed | Junction box: 1000 s; pump: first wear on tick 7220 |
+| Item impact damage | re §5.6 | corrected | Weak pipe, impact 9 → −18; impact 6.5 → nothing |
+| Wall attack damage | wd §4.2 | confirmed | Hammerhead 90, range 150 → sections 1–5 get 90 each |
+| Gap open from damage; leak and hole thresholds | wd §3.3–3.4, §6.6 | confirmed | 90/200 → 0.20416668; 180/200 → 0.6166667 |
+| Breach effect | wd §5, §6.7 | confirmed | From 0: triggers at ratio > 0.5286 |
+| Sub impact on walls | wd §4.5, §14.7 | added | Impact 12, section 200 px away → 23.999998 |
+| Depth damage | wd §4.5, §14.8 | corrected | Ratio 0.5 → chance 0.55, damage 275 / 143.0 / 11.000006 at 0 / 48 / 96 px from the wall centre |
+| Wall welding | rt §7.1, §18.1 | corrected | Quality-3 welder 1.43 per tick; a hole section 200 → 0 in 92 ticks (was 182) |
+| Level walls and objects | rt §7.2 | corrected | Level object: full amount per call, no dt (plasma cutter 10 ticks for 50 HP); destructible wall × dt (601 ticks) |
+| Tool burns and fire chance | rt §6.7, §7.3 | added | Welder 0.041666668 burn per tick; flamer ≈ one fire per 10 s |
+
+### Corrections made in this audit
+
+1. rd §8.1–8.4. The handler fires only on begin-touch. The velocity is the collider's, read at the collide phase, and the main limb's while the ragdoll controls movement. The impact affliction is `blunttrauma` on the nearest limb, with that limb's modifiers. The last damage source is cleared, and OnImpact runs with dt 1. An impact ≤ T does nothing. The normal-sign rule (§8.4) is settled from the physics library source. Worked examples A–E were added, including the ledge height at which a human starts taking damage.
+2. ph §6.7.6–6.7.7. Spelled out: the crew damage is `blunttrauma`, limb modifiers apply, then the 200 cap. There is no 0.25 s timer and no halved tolerance. Examples were added and the pinned-limb example corrected (571.4 → 200).
+3. ch §11.1, §9.4, §21: oxygen deaths are recorded as Affliction/`oxygenlow`, never Suffocation or Drowning. ch §12.3: the cause of an implosion is Affliction/`pressure`.
+4. ch §5.5 step 1: penetration is 0 when there is no target limb. ch §5.5 step 6: severing needs damage after resistances > 0. ch §5.3 step 2: the stun drop rule reads the stun affliction, not the character's stun.
+5. ch §8.2: bloodloss reaches 5 at 12.84 s (was 12.9 s). ch §12.5: the pressure ticks were off by one. aff §5.1: wrong cross-reference. aff §2.4: infection side effects. aff §7.2: husk final damage timing.
+6. fi §18.5: 15 human limbs, not 16. fi §9.1: the burn passes through limb modifiers. fi §6.2: tools run in `TickSet::Characters`. fi §18.3: tick 599.
+7. re §1.2, do §6.1: the weld-absorbs-damage remainder is subtracted twice. re §1.4: the attack-on-item formula. re §5.1: EMP distance. re §5.3: fire damage to items. re §5.4: explosion damage to items. re §5.6: item impact damage.
+8. wd §4.4–4.5: explosions and ranged damage, sub impacts, depth damage. wd §14.2: premise. rt §18.1: 92 ticks. rt §7.2: level walls and level objects.
+9. ae §2: penetration. ae §6.3: the structure-hit result. ae §6.4: level-wall hits. ae §7: legacy constructor. ae §9.2, §9.4, §9.5: explosions. ae §11.6: depth charge. Stale cross-references fixed.
+10. pr §7.1, §13: bodies scaled by the item scale; round values. pr §8.4: push, skill roll, impulse direction. hw §3.5: round lookup. hw §3.7: reload 106 ticks. hw §4.5: melee hit detection.
+
+Code that no longer matches the corrected specs (not changed here):
+- the oxygen cause of death and the install test `humans_suffocate`;
+- the harpoon reload tick count;
+- the spear mass;
+- the explosion f32 order of operations;
+- explosion item damage not using `itemdamagemultiplier`;
+- the impact-damage path, to be checked against rd §8.3 (OnImpact status effects and clearing the last damage source are missing in `characters/update.rs`).

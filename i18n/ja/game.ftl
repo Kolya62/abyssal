@@ -25,3 +25,6 @@ support-warning = USDT のみを、アドレスの横に表示されたネット
 mods-folder-readonly = Abyssal はゲームフォルダーを変更しません。オリジナルのゲームかファイルマネージャーで行ってください。
 # review
 mods-code-not-supported = この MOD にはコード（C# または Lua）が含まれています。Abyssal はまだ MOD のコードを実行しません。コンテンツファイルのみ読み込まれます。
+
+# review
+view-biome-unknown = 不明なバイオーム「{ $biome }」。有効なレベル生成の識別子: { $valid }

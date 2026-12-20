@@ -240,6 +240,28 @@ pub struct Gap {
 pub struct WayPoint {
     /// `spawn` as written (`Path` for plain waypoints).
     pub spawn: String,
+    /// `job`: the assigned job prefab identifier (`character-info.md` §7),
+    /// resolved against the jobs when the crew spawns.
+    pub job: Option<String>,
+    /// `idcardtags`: trimmed, lower-cased, empty entries dropped.
+    pub id_card_tags: Vec<String>,
+    /// `idcarddesc`.
+    pub id_card_desc: String,
+    /// `tags` (identifiers).
+    pub tags: Vec<String>,
+}
+
+impl WayPoint {
+    /// The spawn type is exactly `Human` (crew spawn points, §7.1): the
+    /// flag list (case-sensitive names) names `Human` and nothing else.
+    pub fn is_human_spawn(&self) -> bool {
+        let mut parts = self
+            .spawn
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        parts.next() == Some("Human") && parts.all(|p| p == "Human")
+    }
 }
 
 /// A linked submarine placeholder (§3.7).

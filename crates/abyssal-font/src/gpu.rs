@@ -164,6 +164,7 @@ impl TextRenderer {
                     ],
                     uv: [x / size, y / size, w / size, h / size],
                     color,
+                    rotation: [0.0; 4],
                 },
             );
         }

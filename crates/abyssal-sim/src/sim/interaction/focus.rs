@@ -35,6 +35,15 @@ pub(crate) fn refresh(world: &mut World, e: Entity, who: &Who, spaces: &Spaces) 
     if blocked {
         item = None;
         character = None;
+    } else if st.input.label_mode {
+        // §4.6: the hovered label is the focus (`character-hud.md` §10.3).
+        item = st
+            .input
+            .label_focus
+            .and_then(|id| world.get_resource::<crate::sim::EntityIndex>()?.get(id))
+            .filter(|_| who.can_interact)
+            .filter(|&i| reach::can_interact_with(world, who, i, spaces, true).is_some());
+        character = None;
     } else if timer <= 0.0 {
         let cursor = cursor.unwrap_or(who.pos);
         if st.input.primary_mouse_held {

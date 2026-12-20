@@ -565,7 +565,7 @@ An item instance first takes all `[Serialize]` properties from the **prefab elem
 | `flippedx`, `flippedy` | applied with force after the properties; the item's rotation is negated by each flip and then restored to the saved value; the sprite flips only if sprite `canflipx`/`canflipy` |
 | `conditionpercentage` | condition (broken sprites) |
 | `HiddenInGame` | editor: colour × 0.5; game: hidden |
-| component elements (`<LightComponent …/>`, `<Wire nodes=…/>`, `<Door IsOpen=…/>`, …) | §4.8 |
+| component elements (`<LightComponent …/>`, `<Wire nodes=…/>`, `<Door IsOpen=…/>`, `<Turret …/>`, …) | §4.8; matched to the item's components **including nested ones** (e.g. a turret's light) and every attribute naming a component property is applied, saveable or not (`submarine-format.md` §3.3.2) |
 | `<Holdable attached="…">` | attached holdables have no physics body (drawn like static items) |
 | `<upgrade identifier=… level=…/>` | upgrade decorative sprites |
 
@@ -654,7 +654,10 @@ Rules:
   file id).
 - A sprite is active only if all its active conditionals hold for the entity (item
   properties or component properties; for structures, conditionals naming an item
-  component are false). Evaluate them with the loaded state.
+  component are false). For items they are evaluated in the constructor, before the `.sub`
+  values are applied, so the resting picture uses the **prefab defaults** (full condition,
+  default component values); in the game the first tick re-evaluates them
+  (`item-sprites.md` §4.3; runtime animation and switching: that spec).
 - `ContainedSprite` behaviour: if the active contained sprite says `HideWhenVisible`, all
   decorative sprites are inactive; if any contained sprite with `HideWhenNotVisible` is not
   the active sprite, all decorative sprites are inactive.
@@ -687,7 +690,9 @@ that change the static picture. Each takes the item depth `d`.
 
 #### LightComponent
 
-Prefab/instance attributes (instance values from the `.sub` win for those marked "saved"):
+Prefab/instance attributes ("saved" = written by the game; **any** of them present in the
+`.sub` component element wins over the prefab when loading, `submarine-format.md` §3.3.2;
+a light nested in another component, e.g. inside `<Turret>`, is matched the same way):
 `range` (100, clamped 0–4096, saved), `lightcolor` (white, saved), `castshadows` (true,
 saved), `drawbehindsubs` (false, saved), `ison` (false, saved), `flicker`,
 `flickerspeed`, `pulsefrequency`, `pulseamount`, `blinkfrequency`, `lightoffset` (0,0,
@@ -789,7 +794,9 @@ scale, rect height), texture scale = item scale, colour = item colour, depth = i
 - Children read here: `<BarrelSprite>`, `<RailSprite>`, `<BarrelSpriteBroken>`,
   `<RailSpriteBroken>`, `<ChargeSprite>`, `<SpinningBarrelSprite>` (no folder); attributes
   `barrelpos` (pixels from the item's top-left, × scale), `rotationlimits` (degrees,
-  saved), `hidebarrelwhenbroken`; instance `BaseRotation` = item rotation.
+  saved), `hidebarrelwhenbroken`; instance `BaseRotation` = item rotation. Instance values
+  in the `.sub` `<Turret>` element (`BarrelPos`, `RecoilDistance`, `Reload`, …) replace the
+  prefab's (`turrets.md` §2.1).
 - Resting barrel rotation = midpoint of the rotation limits (radians). Barrel position =
   `barrelpos × scale` rotated about the rect centre by the item rotation, from the rect
   top-left.
@@ -1089,8 +1096,13 @@ the container's own rotation is added, UNVERIFIED).
 Decisions (ADR 0010): ties are broken with a deterministic texture index (§9 item 7);
 switched-on lights are drawn as powered in the submarine view (§4.8 brightness note).
 
-Not yet: damaged wall sections and the damage shader, fade-in broken sprites, conditions
-other than `IsOn`, `IsOpen`, condition and contents, upgrade decorative sprites,
-`<ContainedSprite>` decorative behaviour, hanging wire ends, welded door sprites, item
+Items whose picture can change at runtime (pickable, bodies, animated or conditional
+decorative sprites, broken and contained sprites, containers that show contents,
+battery indicators) are drawn per frame instead (`item-sprites.md`, status there),
+including fade-in broken sprites, conditionals evaluated against the simulation and the
+`<ContainedSprite>` decorative behaviour; the static resting picture above remains for
+the other items.
+
+Not yet: upgrade decorative sprites, hanging wire ends, welded door sprites, item
 labels, `usecontainedspritecolor`, old-light halving, the editor pass path (§5.4 batch
 order is used inside the game-screen passes instead).

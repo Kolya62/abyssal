@@ -348,12 +348,27 @@ fn characters(
         }
         let count = kept.len();
         let underwater = underwater_at(world, x.position);
+        // Per limb: its damage after resistances (step 6).
+        let mut results: Vec<(usize, f32, f32)> = Vec::new();
         for &(limb, factor, p) in &kept {
             if attack.def.hits_characters() {
                 let list = templates(world, attack, factor, Some((count, true)), attacker_id);
                 let stun = attack.def.stun * factor;
+                let centre_world = x.position;
                 with_healths(world, &[e], |hc, _, _, _, _| {
-                    hc.health.damage_limb(
+                    // §9.3 step 4: the hit point is 0.01 px from the limb
+                    // towards the centre, in f32 world px (armour sectors
+                    // then face the explosion).
+                    let point = hc
+                        .body
+                        .limbs
+                        .get(limb)
+                        .map(|l| explosion_hit_point(l.position, centre_world, hc.rng));
+                    let hit = crate::sim::characters::health::LimbHit {
+                        point,
+                        ..Default::default()
+                    };
+                    let r = hc.health.damage_limb_hit(
                         hc.reg,
                         hc.rng,
                         hc.body,
@@ -364,7 +379,13 @@ fn characters(
                         1.0,
                         attacker_id,
                         true,
+                        &hit,
                     );
+                    if r.damage > 0.0 {
+                        let lt = hc.body.limbs.get(limb).map(|l| l.limb_type);
+                        let d = hc.health.damage_after_resistances(hc.reg, &r, lt);
+                        results.push((limb, factor, d));
+                    }
                 });
             }
             // Attack status effects (§9.3 step 4).
@@ -439,6 +460,81 @@ fn characters(
                 }
             }
         }
+        // §9.3 step 6: severance, limb by limb.
+        if attack.def.sever_limbs_probability > 0.0 {
+            sever_limbs(
+                world,
+                e,
+                &results,
+                attack.def.sever_limbs_probability,
+                attacker,
+            );
+        }
+    }
+}
+
+/// The explosion's hit point on a limb (§9.3 step 4): limb + 0.01 × the
+/// unit vector towards the centre (a random unit vector from the unsynced
+/// stream when the squared distance is ≤ 0.001 px²), in f32 world px.
+pub(crate) fn explosion_hit_point(
+    limb: [f32; 2],
+    centre: [f32; 2],
+    rng: &mut abyssal_core::random::MtRandom,
+) -> [f32; 2] {
+    let d = [centre[0] - limb[0], centre[1] - limb[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    let n = if len2 <= 0.001 {
+        vector(rng, 1.0)
+    } else {
+        let l = len2.sqrt();
+        [d[0] / l, d[1] / l]
+    };
+    [limb[0] + 0.01 * n[0], limb[1] + 0.01 * n[1]]
+}
+
+/// §9.3 step 6 for one character: each limb with a result, in limb order,
+/// skipping severed limbs and (alive) limbs that cannot be severed alive.
+fn sever_limbs(
+    world: &mut World,
+    e: Entity,
+    results: &[(usize, f32, f32)],
+    probability: f32,
+    attacker: Option<Entity>,
+) {
+    use crate::sim::characters::sever;
+    let mut order: Vec<(usize, f32, f32)> = results.to_vec();
+    order.sort_by_key(|r| r.0);
+    for (limb, factor, damage) in order {
+        let alive = world.get::<Character>(e).is_some_and(|c| c.alive);
+        let legs = world
+            .get::<Character>(e)
+            .and_then(|c| {
+                world
+                    .get_resource::<crate::sim::characters::health::Healths>()?
+                    .0
+                    .get(&c.id)
+                    .map(|h| h.params.allow_severing_legs)
+            })
+            .unwrap_or(false);
+        let skip = world.get::<Ragdoll>(e).is_none_or(|rd| {
+            rd.limbs.get(limb).is_none_or(|l| l.severed)
+                || (alive && !sever::can_sever_alive(rd, limb, legs))
+        });
+        if skip || damage <= 0.0 {
+            continue;
+        }
+        sever::attempt(
+            world,
+            e,
+            &sever::Attempt {
+                limb,
+                probability: probability * factor,
+                damage,
+                allow_beheading: true,
+                by_damage: true,
+                attacker,
+            },
+        );
     }
 }
 
@@ -465,13 +561,11 @@ fn items(world: &mut World, x: &Explosion<'_>, range: f32) {
         };
         let held = in_inventory(world, e);
         let pos = super::item_world_position(world, e);
-        let extent = if held {
-            0.0
-        } else {
-            facts.body.as_ref().map_or(0.0, |b| {
-                shape_extent(b.width, b.height, b.radius) * facts.scale
-            })
-        };
+        // §9.4 step 1: a held or contained item keeps its (disabled) body,
+        // so its extent is subtracted too.
+        let extent = facts.body.as_ref().map_or(0.0, |b| {
+            shape_extent(b.width, b.height, b.radius) * facts.scale
+        });
         let d = ((pos[0] - x.position[0]).hypot(pos[1] - x.position[1]) - extent).max(0.0);
         if d > range {
             continue;
@@ -702,14 +796,32 @@ fn emp(world: &mut World, centre: [f32; 2], range: f32, strength: f32, falloff: 
         let Some(id) = gid(world, e) else {
             continue;
         };
-        let devices: Vec<usize> = world
-            .get_resource::<crate::sim::power::PowerNet>()
-            .and_then(|net| {
-                let i = net.item_index(id)?;
-                Some(net.items()[i].devices.clone())
-            })
-            .unwrap_or_default();
-        if devices.is_empty() {
+        // Only the first powered component (component order) decides
+        // (§9.6): not vulnerable → the item gets nothing at all.
+        let (first, battery) = {
+            let Some(net) = world.get_resource::<crate::sim::power::PowerNet>() else {
+                continue;
+            };
+            let Some(i) = net.item_index(id) else {
+                continue;
+            };
+            let mut devices: Vec<usize> = net.items()[i].devices.clone();
+            devices.sort_by_key(|&d| net.devices().get(d).map_or(usize::MAX, |x| x.component));
+            let Some(first) = devices
+                .first()
+                .and_then(|&d| net.devices().get(d))
+                .map(|d| d.vulnerable_to_emp)
+            else {
+                continue;
+            };
+            let battery = devices.into_iter().find(|&d| {
+                net.devices()
+                    .get(d)
+                    .is_some_and(|x| matches!(x.role, crate::sim::power::Role::Battery(_)))
+            });
+            (first, battery)
+        };
+        if !first {
             continue;
         }
         let repairable = world
@@ -722,15 +834,16 @@ fn emp(world: &mut World, centre: [f32; 2], range: f32, strength: f32, falloff: 
         if repairable && let Some(c) = world.get::<ItemCondition>(e).copied() {
             crate::sim::repair::set_condition(world, e, c.value - c.max * strength * factor);
         }
-        if let Some(mut net) = world.get_resource_mut::<crate::sim::power::PowerNet>() {
-            for d in devices {
-                if let Some(dev) = net.devices_mut().get_mut(d)
-                    && let crate::sim::power::Role::Battery(b) = &mut dev.role
-                {
-                    let c = b.charge() - b.effective_capacity() * strength * factor;
-                    b.set_charge(c);
-                }
-            }
+        // The first light's flicker (min(EMP × factor × 10, 10) s) is a
+        // client visual: hook until lights have a flicker timer.
+        // Only the first power container is drained.
+        if let Some(d) = battery
+            && let Some(mut net) = world.get_resource_mut::<crate::sim::power::PowerNet>()
+            && let Some(dev) = net.devices_mut().get_mut(d)
+            && let crate::sim::power::Role::Battery(b) = &mut dev.role
+        {
+            let c = b.charge() - b.effective_capacity() * strength * factor;
+            b.set_charge(c);
         }
     }
 }

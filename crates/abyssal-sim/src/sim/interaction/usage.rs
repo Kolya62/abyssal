@@ -186,8 +186,16 @@ pub(crate) fn secondary_use(world: &mut World, e: Entity, item: Entity) {
         return;
     }
     for (k, c) in ii.components.iter().enumerate() {
+        // §10.2: the component's contained requirements first.
+        if !crate::sim::weapons::item_use::has_contained(world, item, k) {
+            continue;
+        }
         let ok = match c.role {
             ComponentRole::Controller => controller::secondary_use(world, e, item, k),
+            // `holdable.md` §7.2: a holdable's secondary use always succeeds
+            // with a user (its OnSecondaryUse effects run every tick while
+            // aiming: the captain's pipe smokes this way).
+            _ if c.name == "holdable" => true,
             _ => false,
         };
         if ok {

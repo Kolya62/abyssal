@@ -355,7 +355,8 @@ A device's **voltage** is, in this order of rules:
 2. if it has a power-in: that connection's grid voltage when it has a grid (outputs are
    **not** consulted when the power-in exists but has no grid);
 3. else, if it has power-outs and at least one of them has a grid: the arithmetic mean
-   of the grid voltages of those outputs that have grids;
+   of the grid voltages of those outputs that have grids (summed in double precision in
+   output order, the quotient rounded to single precision: the .NET float average);
 4. else, if it is a junction-box-like component whose item has condition ≤ 0: 0;
 5. else: 1 if its power consumption ≤ 0, otherwise its stored voltage.
 
@@ -686,24 +687,56 @@ signals §12; overvoltage):
 
 1. Skip unless the item has a repairable component and "can be overloaded".
 2. overloaded := voltage > max(overload voltage, 1), **and not** (a game session exists
-   and the round has lasted < 5 s). Voltage = the box's grid voltage (§4.2).
-3. Stop if not overloaded, or on a client (clients never damage; condition arrives by
-   network).
-4. If the overload cooldown > 0: cooldown −= dt; stop.
-5. With probability 1 % (one unsynced `Range(0, 1)` draw < 0.01): condition −= dt ×
-   `Range(10, 500)` × lerp(5, 1, condition ÷ max condition) (a second unsynced draw;
-   damaged boxes break faster).
-6. If the condition went from > 0 to ≤ 0 in this tick: cooldown := 5 s; fire (below);
-   then, **in single player only**, the zap sound and 10 spark particles (multiplayer
-   clients leave the routine before this point and a dedicated server has no client
-   part, `repair.md` §5.1). Fire: if fire probability > 0 and an unsynced draw
-   < lerp(fire probability, fire probability × 0.1, current event intensity) (intensity
-   0.5 without an event manager) → a fire source at the item's world position (fire
-   spec).
+   and its round duration < 5 s). Voltage = the component's voltage (§4.2): the
+   junction box's grid voltage, the distributor's **input** grid voltage. The round
+   duration is a single-precision sum of the tick steps, so it is ≥ 5 (5.00001) from
+   the **300th** tick of the round on. The flag is stored (`Overload`, read by the
+   box's warning-light `<IsActive>` conditionals) every tick of this step, also on
+   clients.
+3. Stop if not overloaded, or on a multiplayer client (clients never damage; condition
+   arrives by network).
+4. If the overload cooldown > 0: cooldown −= dt; stop (no draw this tick).
+5. Remember the condition c₀. With probability 1 % (one unsynced `Range(0, 1)` draw
+   < 0.01): condition := c₀ − (dt × r) × k through the condition setter (`repair.md`
+   §1.2, so `Indestructible` and `InvulnerableToDamage` block it, and a crossing to 0
+   runs OnBroken inside the write), with r = a second unsynced `Range(10, 500)` draw and
+   k = lerp(5, 1, c₀ ÷ max condition) = 5 + (1 − 5) × ratio (damaged boxes break
+   faster). Single-precision, in that order.
+6. If c₀ > 0 and the condition is now ≤ 0: cooldown := 5 s; then, **in the client build
+   in single player only** (multiplayer clients left at step 3, a dedicated server has
+   no client part), the zap sound (`ZapSoundTag`) and 10 `spark` particles, which
+   consume unsynced draws (one 2-D direction, then per particle a direction and, when
+   the particle was created, a size factor); **then** the fire roll: if fire
+   probability p > 0 and an unsynced `Range(0, 1)` draw < lerp(p, 0.1 p, current event
+   intensity) (intensity 0.5 without an event manager) → a fire source at the item's
+   world position (`fire.md` §3.1: refused when the point has no hull or is below the
+   hull's water surface). Relays never start fires (§8.5).
 
-Average damage while overloaded: 0.01 × dt × 255 × factor per tick, i.e. about 2.55
+Average damage while overloaded: 0.01 × dt × 255 × k per tick, i.e. about 2.55
 condition points per second at full condition and up to 5 times that when nearly broken
-(derived; random).
+(derived; random). Mean-rate time from full condition to 0: ln 5 ÷ (2.55 × 0.04) ≈ 15.8 s.
+
+Only junction-box-like items take overvoltage damage: no consumer, battery, reactor or
+light has such a rule. Protection: `CanBeOverloaded="false"` (vanilla relay, docking
+ports), no `Repairable` component, or a higher `OverloadVoltage`. Vanilla subs may save
+their own value: every Humpback junction box saves `OverloadVoltage="1.7"`, so it is
+overloaded above 1.7, not 2. The upgrade `increaseovervoltageresistance` (category
+`junctionboxes`, i.e. junction boxes and distributors; max level 3) applies
+`overloadvoltage` +10 % and `fireprobability` −10 % per level (`upgrades.md`); the
+engineer talent that grants one level of it after 50 completed electrical repairs is the
+only talent that touches overvoltage.
+
+Worked examples (f32, dt = 0.016666668, max condition 100), given the draws:
+- condition 100, hit with r = 255: k = 1, damage 4.25 → **95.75**;
+- condition 50, r = 255: k = 3, damage 12.75 → **37.25**;
+- condition 100, r = 10: damage 0.16666667 → **99.833336**;
+- condition 10, r = 500: k = 4.6, damage 38.333336 → clamped to **0** → cooldown 5 s,
+  fire chance lerp(0.15, 0.015, 0.5) = **0.0825** (0.15 at intensity 0, 0.015000001 at
+  intensity 1).
+- Grid voltage exactly 2.0 with the default `OverloadVoltage` 2 → not overloaded (strict);
+  2.0001 → overloaded. Humpback box at voltage 1.7 → not; 1.71 → overloaded.
+- Tick 299 of a round at voltage 3 → not overloaded (round duration 4.9833); tick 300 →
+  overloaded.
 
 ### 7.4 Broken (condition 0)
 
@@ -726,7 +759,78 @@ the signal spec.
 
 - Deterioration: a junction box counts as "in use" while its voltage > 0.1.
 - EMP (§11): damages it if vulnerable and repairable.
-- Overload flag and voltage drive the junction box lights via status effects (content).
+- The overload flag drives the junction box's two lights through their `<IsActive>`
+  component conditionals (`overload="eq False"` / `"eq True"`, content), not through
+  status effects.
+- **Water** (content, `status-effects.md` §3.2 "item in water"): `junctionbox`,
+  `junctionbox_tutorial` and `powerdistributor` carry `InWater` `condition="-0.25"` with
+  `<Conditional voltage="gt 0.1"/>` on the power-transfer component. The conditional
+  passes when **any** property object of the item (the item and all its components)
+  has a voltage > 0.1: the transfer component (and the box's lights) read the grid
+  voltage (distributor: input grid). Consequences of §4.2: a box on a grid without any
+  supply reads 0 and is safe; a box with **no wires** on `power` has no grid and reads
+  **1** (rule 5, consumption 0), so a flooded unwired box still corrodes; a broken box
+  runs no `InWater` effects at all (condition > 0 required). Rate: −0.25 × dt per tick
+  (−0.004166667), 100 → 0 in **24 004** ticks (400.07 s) when submerged and powered the
+  whole time; the write goes through the condition setter (OnBroken at 0, not
+  OnDamaged).
+
+### 7.7 Worked example: the Humpback main grid (install data, derived)
+
+`Content/Submarines/Humpback.sub`: all twelve `junctionbox` items (ids 361–372) are wired
+into **one** grid (the `power` connections are chained through 370, 371, 368 and 369),
+each with `OverloadVoltage="1.7"`, `FireProbability="0.15"`. On that grid: the reactor's
+`power_out` (`MaxPowerOutput="3100"`, priority 1), the four batteries' `power_in` and
+`power_out` (capacity 500, full, recharge speed 0 → draw 0, output 0 while the reactor
+covers the load), both supercapacitors' `power_in` (full → 0; 400 kW each while
+recharging after a shot), the docking hatch's `power` (consumption 0) and the
+consumers below. Steady loads (kW) at full condition with the sub idle and dry:
+
+| Consumer | Load |
+|---|---|
+| `oxygenerator` 541 | 1000 |
+| `statusmonitor` 255 (mini map 100 + light 5) | 105 |
+| `navterminal` 254 (two lights 5 + 5, steering 10, passive sonar 100 × 0.1) | 30 |
+| `searchlight` 478 (light 50; the turret draws nothing) | 50 |
+| six lights on the boxes (350, 351, 320, 323, 324, 319) | 30 |
+| lights of `fabricator` (2 × 5), `deconstructor`, `medicalfabricator` (5 each) | 20 |
+| relay 354 input (its output grid: two shelves 30, two lockers 10, relay 357 → lights 295 and 322) | ≈ 90 |
+| relay 356 input (two shelves, two lockers, relay 355 → two shelves, two lockers, light 321) | ≈ 165 |
+| **idle total** | **1490** |
+| `largeengine` 475 (`PowerConsumption="1000"`, × (\|force\| ÷ 100)^1.5) | 0 … 1000 |
+| ballast `pump` 404, 405 (300 × \|flow\| ÷ 100 each) | 0 … 600 |
+| bilge `smallpump` 406–408 (60 each, active only while their water detector reports water) | 0 … 180 |
+| fabricators/deconstructor while working (500 each) | 0 … 1500 |
+
+The relays are `canbeoverloaded="false"` and only pass the voltage on (§8.3).
+
+With one reactor its output is clamp(load, min, max) (§10.2): min = 3100 ×
+clamp(min((t − tol) ÷ 100, T ÷ 50), 0, 1). The voltage exceeds 1 only when min > load,
+and the boxes are overloaded when min ÷ load > 1.7:
+
+- **Automatic control, steady load**: t follows the load (C ≈ load ÷ 31), min ≈ load −
+  31 (tol 1) → voltage 1. No overload, ever, in steady running.
+- **Manual turbine, idle load 1490, temperature ≥ 50**: min = 31 × (t − 1) (t outside
+  the optimal band, tol 1) → overloaded for t > 82.71 (t 83 → 1.706, t 90 → 1.852,
+  t 100 → 2.060). With the engine at full (load 2490) the maximum is 3069 ÷ 2490 = 1.233:
+  no overload is possible. Once overloaded, every box takes the §7.3 damage
+  independently (≈ 2.55/s each at full condition, mean ≈ 15.8 s to break); the first box
+  that breaks cuts the grid (§7.4), and what is left can go far higher (box 362 breaking
+  drops the oxygen generator: 3069 ÷ 490 = 6.3) or lose the reactor (box 372).
+- **Automatic control, sudden load drop** (f32 simulation of `reactor.md` §4.2–4.4 with
+  speed 2, no operator, T ≥ 50): from 3090 (engine and both ballast pumps at full, t ≈
+  99.7) to idle 1490: t* falls only 2 points/s, so the boxes are overloaded for **570
+  ticks (9.5 s)** starting with the first tick (voltage 2.05 at first). Mean-rate loss
+  per box over that time ≈ 41 condition (100 → ≈ 59); breaks are possible but not
+  expected. From 2490 (engine only) to 1490, or from 3090 to 2090: never above 1.7.
+
+Flooded devices on the same sub (water depth above the item's centre, hull height 208 or
+256 px; times from full condition while submerged): junction boxes need ≈ 52.7 % of their
+hull's height (electrical room: 57.2 %) and break after 400.07 s if powered; batteries
+(electrical room, 18.5 %) 200 s; supercapacitors (command room, 14.5 %) 200 s; loaders
+(34 %) 400 s; fabricator, deconstructor, medical fabricator, nav terminal 200 s; the
+large engine 100 s; the reactor stops at 9.993959 (10 801 ticks) and never breaks. Pumps,
+the oxygen generator, lights and monitors take no water damage.
 
 ## 8. Relays
 
@@ -812,9 +916,16 @@ Each tick while not broken: refresh the signal pass-through cache; signals `stat
 ("1"/"0"), `power_value_out` = round(−transfer load), `load_value_out` = round(output
 grid load, 0 without grid); if it was broken before, flag all connections; OnActive
 effects (not voltage-gated); if voltage (= its **input** grid voltage) > overload voltage
-(strict, no max with 1, no randomness), "can be overloaded" and it has a repairable
-component → condition := 0 at once (runs on clients too; UNVERIFIED whether the server's
-condition overrides it).
+(strict, no max with 1, no randomness, no start-of-round grace, no cooldown), "can be
+overloaded" and it has a repairable component → condition := 0 at once through the
+condition setter (OnBroken runs inside the write; no fire, no zap). On a multiplayer
+client the check runs too, but the setter ignores non-network writes there
+(`repair.md` §1.2), so only the server's condition update breaks the relay on clients.
+Vanilla: the `relaycomponent` item has `canbeoverloaded="false"` (immune); only content
+that saves `canbeoverloaded="True"` on a relay with a `Repairable` can break this way
+(the alien pump assemblies' relays save it but have no `Repairable`, so they are immune
+too). Example: such a relay at input voltage 2.0 with `OverloadVoltage` 2 → intact;
+2.0001 → condition 0 in that tick.
 
 Signal inputs: `signal_inN` → forwarded to `signal_outN` while on (the `power_in` →
 `power_out` pair is in the same table but signals on power connections are ignored);
@@ -914,7 +1025,7 @@ run by a player is adjusted rapidly to avoid start-up overvoltage (reactor spec)
 
 | System | Power fields it touches | Rule (numbers here; mechanics in the other spec) |
 |---|---|---|
-| EMP explosions (explosion spec) | first powered component's `VulnerableToEMP`; condition; light flicker; battery charge | For each item within range whose first powered component is vulnerable: if repairable, condition −= max condition × EMP strength × distance factor; its light flickers for min(strength × factor × 10, 10) s; a battery loses effective capacity × strength × factor charge. Distance factor = 1 − distance ÷ range with falloff, else 1. Vanilla reactor meltdown EMP strength 1.25. |
+| EMP explosions (explosion spec) | first powered component's `VulnerableToEMP`; condition; light flicker; battery charge | For each item within range whose first powered component is vulnerable: if repairable, condition −= max condition × EMP strength × distance factor; its first light component flickers for min(strength × factor × 10, 10) s; its first battery component loses effective capacity × strength × factor charge. An item whose first powered component is **not** vulnerable gets nothing at all (no damage, flicker or drain): vanilla `reactor1` (its `Reactor` comes first, `vulnerabletoemp="false"`) and `relaycomponent` are immune. Distance factor = 1 − distance ÷ range with falloff, else 1. Vanilla reactor meltdown EMP strength 1.25. |
 | Deterioration (repair spec) | "in use" predicates | Full list in `repair.md` §4.1. Plain powered: has power (voltage ≥ min voltage). Pump: \|target flow %\| > 1 and active and has power. Engine: \|target force\| > 1 (no power needed). Oxygen generator: current flow > 0.1. Junction box, distributor, docking port: voltage > 0.1. Battery: \|current consumption\| > 0.1 or \|current output\| > 0.1. Reactor: temperature > 0.1. Lights, fabricators, deconstructors: never. |
 | Repair tinkering (repair spec) | powered by tinkering | Sets it on every powered component of the item except batteries while tinkering (if the repairable allows it): voltage reads 1, input load 0. |
 | Repair threshold (repair spec) | consumption | × lerp(1.5, 1, condition ratio) for engines, pumps, fabricators, oxygen generators below the threshold. |
@@ -1093,6 +1204,17 @@ parity traces).
    precedes the output grid.
 9. **NaN/edge.** Grid with load 0 and power 100 → 1000; cold reactor (range 0, 0) →
    output 0, no NaN; signals: junction box hysteresis 10.4 → 10.7 keeps "10".
+10. **Overvoltage damage** (§7.3) with an injected unsynced stream: the four f32
+    examples; tick 299 vs 300 grace; cooldown 5 s after the break (no draws while it
+    counts down); an `Indestructible` or `InvulnerableToDamage` box keeps its condition;
+    a box at `OverloadVoltage` 1.7 overloads at 1.71; a relay with
+    `canbeoverloaded="True"` and a `Repairable` goes to 0 at input 2.0001, without a fire
+    request; the box's OnBroken effects run before the fire roll.
+11. **Junction box in water** (§7.6): submerged, powered grid → −0.004166667 per tick,
+    0 after 24 004 ticks; on a grid without supply → no loss; unwired → loss.
+12. **Humpback** (§7.7, `#[ignore]`, install): grid membership of the twelve boxes; idle
+    load 1490 ± the relay smoothing; manual turbine 100 at T ≥ 50 → voltage ≈ 2.06 and
+    `Overload` set on all twelve boxes from tick 300.
 
 Parity checks against the original (`crates/abyssal-parity`, `#[ignore]`, need
 `ABYSSAL_GAME_DIR`):
@@ -1117,8 +1239,6 @@ Parity checks against the original (`crates/abyssal-parity`, `#[ignore]`, need
   output with the power trace on a save with charged batteries.
 - Relay with input but no output grid / vice versa, previous voltage −1 (§8.6): confirm
   with the power trace.
-- Relay condition set to 0 on clients by overvoltage (§8.5): check whether the server's
-  condition message restores it.
 - Charge clamp at load time vs talent capacity (§13.1): load a save with a talent-boosted
   battery charged above base capacity.
 - Extra attributes on vanilla batteries (`rechargeadjustspeed`, warning indicators):
@@ -1127,6 +1247,18 @@ Parity checks against the original (`crates/abyssal-parity`, `#[ignore]`, need
   the power trace.
 
 ## 16. Implementation status (Abyssal)
+
+Machines audit fixes (2026-12-20): the repair adjustment tests the percentage of the
+default max condition (`PowerItem::default_max_condition`, `View::default_condition_percent`;
+lerp still on condition ÷ max); junction-box and relay condition writes honour the item's
+Indestructible/Invulnerable flags (`PowerItem::guard`, synced every solve) and are applied
+through `repair::set_condition`; the voltage of an item without `power_in` is the f64 mean
+of its output grids; `overload` is readable as a property of transfer components, and
+component `<IsActive>` conditionals (`conditionals.md` §8.1) switch the junction boxes'
+warning lights. Relays never start fires (none requested). Accepted divergence: on a box
+breaking from overvoltage the fire roll draws from the unsynced stream before the zap
+sparks' draws (the original draws the sparks first); only the unsynced sequence differs.
+EMP: `attacks-and-explosions.md` §9.6 (first powered component decides).
 
 Implemented in `crates/abyssal-sim/src/sim/power/` (`mod.rs` resource `PowerNet`,
 systems and read-only API; `build.rs` building from records; `device.rs` component

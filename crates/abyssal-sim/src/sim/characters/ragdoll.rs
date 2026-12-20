@@ -361,6 +361,12 @@ impl Ragdoll {
         self.collider().map(|c| pose(solver, c.body))
     }
 
+    /// Makes the next floor check recompute (§6.1: a forced refresh resets
+    /// the last checked position to the origin).
+    pub fn force_floor_refresh(&mut self) {
+        self.floor_check_position = Vec2::ZERO;
+    }
+
     /// Whether a limb is valid as the main limb (§2.6).
     fn valid_main(&self, i: usize) -> bool {
         self.limbs

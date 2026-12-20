@@ -207,9 +207,9 @@ Errors: dormant > active; active > transition.
 | `internaldamage` | generic | damage | yes | 200 | 0 | 0–200: 0→2 ×MaxV |
 | `blunttrauma`, `lacerations`, `bitewounds`, `gunshotwound`, `explosiondamage` | generic | damage | yes | 200 | 0 | same as internaldamage |
 | `organdamage` | generic | damage | **no** (Torso) | 200 | 0 | same; `affectmachines` false |
-| `bleeding` | bleeding | bleeding | yes | 100 | 0 | 0–20: 0→2; 20–40: 2→4; 40–60: 4→6; 60–100: 6→10 (absolute); −0.1 in all; ≥20: infection status effect every 5 s |
+| `bleeding` | bleeding | bleeding | yes | 100 | 0 | 0–20: 0→2; 20–40: 2→4; 40–60: 4→6; 60–100: 6→10 (absolute); −0.1 in all; above 20 each effect has a Limb status effect (interval 5 s, no delta time; humans in a world hostility ≥ high only) adding `infection` 5 with probability 0.025 / 0.05 / 0.08 |
 | `bleedingnonstop` | bleeding | bleeding | yes | 100 | 0 | 0–100: 0→10; change 0 |
-| `burn` | generic | burn | yes | 200 | 0 | 0–30: 0→0.3; 30–60: 0.3→0.6; 60–200: 0.6→2 (×MaxV); no decay |
+| `burn` | generic | burn | yes | 200 | 0 | 0–30: 0→0.3; 30–60: 0.3→0.6; 60–200: 0.6→2 (×MaxV); no decay; above 30 the same `infection` 5 status effect as bleeding with probability 0.015 / 0.03 |
 | `oxygenlow` | generic | oxygenlow | no (Torso) | 200 | 1 | 1–50: none; 50–200: 0→2 ×MaxV; treatment threshold 100 |
 | `bloodloss` | generic | bloodloss | no (Torso) | 100 | 5 | 0–5: −0.1; 5–45: 0→0.75 ×MaxV, −0.1; 45–100: 0.75→2 ×MaxV, −0.1 |
 | `stun` | generic | stun | no (Head) | 30 | 0 | 0–100: none, −1.0 |
@@ -229,7 +229,14 @@ Notes taken from the data, relevant to the formulas of `character-health.md`:
   100/MaxV scaling at application (`character-health.md` §5.3) a hit of strength `s`
   costs `s` vitality on any species (before limb vitality multipliers).
 - Bleeding's vitality loss is **absolute** (not ×MaxV): 0.1 vitality per strength point
-  up to 60, then 0.1 per point (6→10 over 60–100).
+  over the whole range (the four effects are one straight line 0→10 over 0–100), so a
+  high-vitality character loses the same HP per point of bleeding but receives fewer
+  points (100/M scaling). Examples: bleeding 7.5 → 0.75; 25 → 2.5; 100 → 10; on a human
+  torso (×2 `bleeding` vitality multiplier) 25 → 5.
+- `oxygenlow`: no loss up to 50, then (s − 50)/150 × 2 × M: s = 125 → M; s = 200 → 2M
+  (human 200, i.e. exactly min vitality −100 from 100).
+- `bloodloss`: s = 21 → lerp(0, 0.75, 16/40) × M = 0.3M; s = 45 → 0.75M; s = 100 → 2M.
+- `pressure` (max 1): any active strength → 10 × M (human 1000).
 - `CPRSettings` in vanilla: revive chance per skill 0.007, exponent 2, min 0.05, max 0.5;
   stabilization per skill 0.02, min 0.5, max 2; damage skill threshold 50, multiplier
   0.05, insufficient-skill affliction `internaldamage` (§9).
@@ -388,7 +395,7 @@ Per tick (§5.2 step 1), for each periodic effect in order:
 | non-clamped strength | no | the first positive value set through the property, or set by `SetStrength`; used when an attack/status-effect template is multiplied (`CreateMultiplied` uses it), so template strengths above max strength survive scaling |
 | probability | template | chance to apply (attacks, status effects); default 1 |
 | divide-by-limb-count | template | default **true** for templates read as serialisable properties (attacks), **false** for status-effect children (§10) |
-| multiply-by-max-vitality | template | default false: when true, the strength is scaled by `M / 100` when applied (character-health.md §5.2) |
+| multiply-by-max-vitality | template | default false: when true, limb damage scales the strength by `M / 100` (`character-health.md` §5.5 step 3), which the 100/M admission scaling then cancels: the admitted strength equals the template strength on any species (a "damage" affliction then costs `M/100` HP per point, i.e. a fixed fraction of max vitality) |
 | penetration | template | armour penetration (0..1) |
 | source | no | character that caused it (kill credit, karma) |
 | duration | no | seconds left (§2.2 `duration`); reset to the prefab's duration whenever strength increases |
@@ -508,6 +515,12 @@ non-zero burn or damage overlay alpha: `b = s / min(maxstrength, 100) × burnove
 valid gets `+b` and `+d` if it belongs to the affliction's limb health or the affliction
 is not limb-specific, else only `+b/2`.
 
+Example (vanilla human): `blunttrauma` 20 on the head health (`damageoverlayalpha` 0.5,
+max 200 → divisor 100): the head gets d = 20/100 × 0.5 = 0.1, no other limb gets damage
+overlay. `burn` 30 on the left-arm health (`burnoverlayalpha` 1): LeftArm, LeftForearm and
+LeftHand get b = 0.3, every other limb 0.15. `bitewounds` 50 (alpha 2): 1.0 on its health's
+limbs. Values are not clamped here (the renderer clamps).
+
 ## 7. Special classes
 
 ### 7.1 Bleeding
@@ -517,6 +530,13 @@ After the generic update (§5.2), the bleeding instance adds to the character's
 `bloodloss += s × (1 − R_bl) / 60 × dt`, where `R_bl` is the resistance to the bloodloss
 prefab for the target limb's type. If the bleeding has a source, the bloodloss
 affliction's source becomes it. **[client]** Blood particles (`character-health.md` §8.3).
+The strength used is the one **after** this tick's decay, and the bloodloss is written
+through its setter (clamped 0..100).
+
+Example (human, R_bl = 0, dt = 1/60, no stats): bleeding 30 → after the generic update
+29.998333 → bloodloss += 29.998333 / 60 / 60 = 0.0083329 (0.5 per second at 30). With a
+bloodloss resistance of 0.5 on that limb: 0.0041664. Bleeding 100 adds 1.667/s; at
+`bleedingreduction` 0 and no treatment it takes 1000 s to decay to 0.
 
 Bleeding is not added to characters that do not bleed (`character-health.md` §5.2).
 
@@ -562,7 +582,14 @@ happen for husk.)
    `internaldamage` of strength `dmg` to that limb with impulse
    `Vector(dmg × limb mass × 5)` (unsynced), no stun, no sound, no damage overlay, no
    vitality recalculation, last damage source cleared; afterwards recalculate vitality
-   once (which may kill).
+   once (which may kill). Each hit is an ordinary limb hit (`character-health.md` §5.5:
+   one more unsynced probability draw, the limb's and armour's matching modifiers — none
+   for `internaldamage` in vanilla — then the 100/M admission scaling).
+   Timing: the cooldown is set to 0.1 and then lowered by dt on each following call while
+   it is > 0; with dt = 1/60 in f32 it needs 7 decrements to reach ≤ 0, so damage lands
+   on every **8th** tick (0.1333 s), not every 6th. Expected strength per hit = n × E[r]
+   × 2/n = 1 in total, so a human in the final stage takes about 7.5 HP/s on average
+   (before the head/arm/leg `damage` vitality multipliers), plus stun 5 every tick.
 
 Messages: if `sendmessages` and the stage changed since the last message and
 `highest ≤ s` (not decreasing): Dormant (only once `s ≥ dormant/2`, and only if the

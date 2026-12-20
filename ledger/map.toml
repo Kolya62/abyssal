@@ -7,9 +7,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Explosion.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal/src/view/weapons.rs"
 source = "reference"
-notes = "Particles, flash light, tinnitus hooks. (spec: docs/specs/attacks-and-explosions.md §10)"
+notes = "Particles, flash light, tinnitus hooks. (spec: docs/specs/attacks-and-explosions.md §10) Abyssal: particles (view/weapons.rs explosion_spawns), flash light, camera shake; tinnitus, decals, screen colour not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/FireSource.cs"
@@ -109,13 +110,13 @@ notes = "Shadow-casting rectangles, LOS centre-line segments and their merging, 
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/LightManager.cs"
 status = "studying"
 source = "reference"
-notes = "Light map composition (ambient clear, background lights, hull darkening, wall blackout, sprites, volumes, halo), light priority and limit, LOS texture, multiplicative 2x blend. (spec: docs/specs/world-rendering.md §4.5, §5.2)"
+notes = "Light map composition (ambient clear, background lights, hull darkening, wall blackout, sprites, volumes, halo), light priority and limit, LOS texture, multiplicative 2x blend. (spec: docs/specs/world-rendering.md §4.5, §5.2) Abyssal: highlight map pass implemented (LightBlue (173,216,230) silhouettes, pulsing blurred black k = lerp(0.5,0.9,(sin 3T+1)/2), blur 0.02 with 0.1 decorative cap, HighlightRaster scanlines 127/255, added after light sprites, before character silhouettes; no outline). (spec: docs/specs/item-sprites.md §17, world-rendering.md §15)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/LightSource.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Light parameters, blink/pulse/flicker, light volume visibility polygon with 25-unit rim, UVs, non-shadow sprites, recalculation triggers and budget. (spec: docs/specs/world-rendering.md §4.1-4.4, §10) Prefab/drawing side: Light sprite, LightTexture and DeformableSprite children of light elements. (spec: docs/specs/map-entity-prefabs.md §4.8)"
+notes = "Light parameters, blink/pulse/flicker, light volume visibility polygon with 25-unit rim, UVs, non-shadow sprites, recalculation triggers and budget. (spec: docs/specs/world-rendering.md §4.1-4.4, §10) Prefab/drawing side: Light sprite, LightTexture and DeformableSprite children of light elements. (spec: docs/specs/map-entity-prefabs.md §4.8) Abyssal: light volumes (visibility polygon, fan, 25-unit rim) on the CPU, cached (ADR 0016, world/light_volume.rs). Abyssal: non-shadow lights at the override texture origin, rotated (WorldLight::origin/rotation); per-frame background lights before the hull fill."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/LinkedSubmarine.cs"
@@ -253,7 +254,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Explosion.cs"
 status = "studying"
 source = "reference"
-notes = "Explosions create no fire sources; they run OnFire effects (dt 1) of items within half the display range. (spec: docs/specs/fire.md §3.2) RangedStructureDamage (3 × range broad check, per-section linear falloff, wall-list order) and wall cover factors 0.01 / 0.1 / none by section state, as hooks. (spec: docs/specs/wall-damage.md §4.4, §7.3) Explosion data, multipliers reset, structure/level/ballast flora/EMP/repair/character/item passes, falloff, cover multipliers, limb-count division with cap 15, forces. (spec: docs/specs/attacks-and-explosions.md §7–§9) Abyssal: ranged structure damage implemented (Simulation::damage_walls_in_range); the explosion itself and wall cover not yet."
+notes = "Explosions create no fire sources; they run OnFire effects (dt 1) of items within half the display range. (spec: docs/specs/fire.md §3.2) RangedStructureDamage (3 × range broad check, per-section linear falloff, wall-list order) and wall cover factors 0.01 / 0.1 / none by section state, as hooks. (spec: docs/specs/wall-damage.md §4.4, §7.3) Explosion data, multipliers reset, structure/level/ballast flora/EMP/repair/character/item passes, falloff, cover multipliers, limb-count division with cap 15, forces. (spec: docs/specs/attacks-and-explosions.md §7–§9) Abyssal: ranged structure damage implemented (Simulation::damage_walls_in_range); the explosion itself and wall cover not yet. Abyssal: machine damage audit fixed 2026-12-20 (smoothed engine force wear, repair increment order, default-max repair factor, EMP first-powered rule, power-net writes via the condition setter, eased-surface/waterproof InWater, junction box warning lights); tests/machine_damage.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/FireSource.cs"

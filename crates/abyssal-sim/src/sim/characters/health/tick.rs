@@ -45,6 +45,19 @@ pub const CONVULSION_CAP: f32 = 0.5 * 64.0;
 /// Seconds between husk final-stage damage ticks.
 const HUSK_FINAL_INTERVAL: f32 = 0.1;
 
+/// The husk final-damage cooldown (`afflictions.md` §7.2 step 6): a hit
+/// when the timer is ≤ 0 (then it is set to 0.1 s), else the timer is
+/// lowered by dt. In f32 at dt 1/60 it takes 7 decrements, so hits land on
+/// every 8th tick.
+pub(crate) fn husk_final_due(timer: &mut f32, dt: f32) -> bool {
+    if *timer > 0.0 {
+        *timer -= dt;
+        return false;
+    }
+    *timer = HUSK_FINAL_INTERVAL;
+    true
+}
+
 /// The hull values breathing and pressure read and write.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HullAir {
@@ -316,7 +329,7 @@ impl CharacterHealth {
         }
         // 7.
         if !self.god_mode {
-            self.recalculate_vitality(reg, rng, body, out);
+            self.recalculate_vitality(reg, rng, out);
         }
     }
 
@@ -682,11 +695,9 @@ impl CharacterHealth {
         let Some(state) = self.aff_mut(slot).and_then(|a| a.husk.as_mut()) else {
             return;
         };
-        state.final_timer -= dt;
-        if state.final_timer > 0.0 {
+        if !husk_final_due(&mut state.final_timer, dt) {
             return;
         }
-        state.final_timer = HUSK_FINAL_INTERVAL;
         let Some(internal) = self.known.internaldamage else {
             return;
         };
@@ -713,7 +724,7 @@ impl CharacterHealth {
             let t = AttackAffliction::new(internal, dmg);
             self.damage_limb(reg, rng, body, out, i, &[t], 0.0, 1.0, None, false);
         }
-        self.recalculate_vitality(reg, rng, body, out);
+        self.recalculate_vitality(reg, rng, out);
     }
 }
 

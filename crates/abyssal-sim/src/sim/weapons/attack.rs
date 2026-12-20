@@ -19,7 +19,7 @@ use bevy_ecs::prelude::{Entity, World};
 
 use super::{CompiledAttack, Weapon, WeaponLibrary, gid, to_space, to_world};
 use crate::EntityId;
-use crate::sim::characters::health::{AttackAffliction, with_healths};
+use crate::sim::characters::health::{AttackAffliction, LimbHit, with_healths};
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::effects::{ApplyArgs, EffectRef, StateKey, Target, apply_effect_list};
 use crate::sim::walls::{WallAttack, WallState};
@@ -65,7 +65,8 @@ pub struct Hit<'a> {
 pub struct Outcome {
     /// Damage (afflictions' vitality decrease, or condition/section damage).
     pub damage: f32,
-    /// A damage modifier deflected the projectile (never yet: no armour).
+    /// A damage modifier applied by the attack deflects projectiles
+    /// (`projectiles.md` §8.4 step 10).
     pub deflected: bool,
     /// Character hits: vitality decrease of the applied damage-type and
     /// bleeding-type afflictions (the limb damage sound, `world-audio.md`
@@ -152,7 +153,7 @@ pub(crate) fn templates(
                 tracing::debug!("attack: unknown affliction \"{}\"", a.identifier);
                 return None;
             };
-            let mut strength = a.strength * factor;
+            let mut n = None;
             if let Some((count, cap)) = divisor
                 && a.divide_by_limb_count
                 && count > 0
@@ -160,13 +161,13 @@ pub(crate) fn templates(
                 // §9.3 step 4: the count is capped at 15 for limb-specific
                 // afflictions of the damage type.
                 let p = &reg.prefabs[index];
-                let n = if cap && p.limb_specific && p.is_type("damage") {
+                n = Some(if cap && p.limb_specific && p.is_type("damage") {
                     count.min(15)
                 } else {
                     count
-                };
-                strength /= n as f32;
+                });
             }
+            let strength = scaled_strength(a.strength, factor, n);
             Some(AttackAffliction {
                 prefab: index,
                 strength,
@@ -176,6 +177,18 @@ pub(crate) fn templates(
             })
         })
         .collect()
+}
+
+/// A template affliction's strength (§9.3 step 4): the multiplier is the
+/// factor, divided by the limb count first when the affliction divides,
+/// then multiplied into the strength. The f32 order matters: 150 × (0.6 ÷
+/// 10) = 9.0 but 0.42000002 for 7.
+pub(crate) fn scaled_strength(strength: f32, factor: f32, divisor: Option<usize>) -> f32 {
+    let multiplier = match divisor {
+        Some(n) => factor / n as f32,
+        None => factor,
+    };
+    strength * multiplier
 }
 
 /// The impulse direction (§5.1 step 4): target − hit position, replaced by
@@ -211,13 +224,28 @@ fn impulse_direction(world: &World, hit: &Hit<'_>, target: [f32; 2], at: [f32; 2
     d
 }
 
-/// Attacks one limb of a character (§5.2, §6.1).
+/// Attacks one limb of a character (§5.2, §6.1): a targeted limb, with the
+/// attack's and the launcher's penetration.
 pub fn attack_limb(
     world: &mut World,
     hit: &Hit<'_>,
     character: Entity,
     limb: usize,
     at: [f32; 2],
+) -> Outcome {
+    let penetration = hit.attack.def.penetration + hit.penetration;
+    attack_limb_with(world, hit, character, limb, at, penetration)
+}
+
+/// [`attack_limb`] with the penetration given (0 without a target limb,
+/// `character-health.md` §5.5 step 1).
+fn attack_limb_with(
+    world: &mut World,
+    hit: &Hit<'_>,
+    character: Entity,
+    limb: usize,
+    at: [f32; 2],
+    penetration: f32,
 ) -> Outcome {
     let Some(ch) = world.get::<Character>(character).cloned() else {
         return Outcome::default();
@@ -250,8 +278,15 @@ pub fn attack_limb(
     let mut sound = (0.0f32, 0.0f32);
     let stun = def.stun;
     let multiplier = hit.multiplier;
+    let limb_hit = LimbHit {
+        penetration,
+        point: Some(at),
+        source: hit.source.and_then(|s| gid(world, s)),
+    };
+    let mut deflected = false;
+    let mut sever_damage = 0.0f32;
     with_healths(world, &[character], |hc, _, _, _, _| {
-        let r = hc.health.damage_limb(
+        let r = hc.health.damage_limb_hit(
             hc.reg,
             hc.rng,
             hc.body,
@@ -262,8 +297,14 @@ pub fn attack_limb(
             multiplier,
             attacker_id,
             true,
+            &limb_hit,
         );
         damage = r.damage;
+        deflected = r.applied_modifiers.iter().any(|m| m.deflect_projectiles);
+        if r.damage > 0.0 {
+            let lt = hc.body.limbs.get(limb).map(|l| l.limb_type);
+            sever_damage = hc.health.damage_after_resistances(hc.reg, &r, lt);
+        }
         for &(index, strength) in &r.afflictions {
             let p = &hc.reg.prefabs[index];
             if p.is_type("bleeding") {
@@ -315,6 +356,27 @@ pub fn attack_limb(
             }
         }
     }
+    // Severance attempt (§6.1; `prosthetics.md` §2.1–§2.2 attack route):
+    // only with damage left after resistances.
+    if sever_damage > 0.0 {
+        let beheading = hit.attacker.is_none_or(|a| {
+            world
+                .get::<Character>(a)
+                .is_none_or(|c| c.species.eq_ignore_ascii_case("human") || c.input.is_some())
+        });
+        crate::sim::characters::sever::attempt(
+            world,
+            character,
+            &crate::sim::characters::sever::Attempt {
+                limb,
+                probability: def.sever_limbs_probability,
+                damage: sever_damage,
+                allow_beheading: beheading,
+                by_damage: true,
+                attacker: hit.attacker,
+            },
+        );
+    }
     attack_effects(
         world,
         hit,
@@ -325,7 +387,7 @@ pub fn attack_limb(
     );
     Outcome {
         damage,
-        deflected: false,
+        deflected,
         limb_sound: Some(sound),
     }
 }
@@ -338,13 +400,14 @@ pub fn attack_character(
     character: Entity,
     at: [f32; 2],
 ) -> Outcome {
+    // `character-health.md` §5.5 step 1: every limb counts (severed and
+    // hidden too); penetration is 0.
     let closest = world.get::<Ragdoll>(character).and_then(|rd| {
         let physics = world.get_resource::<Physics>()?;
         let p = to_space(world, rd.sub, at);
         rd.limbs
             .iter()
             .enumerate()
-            .filter(|(_, l)| !l.severed)
             .filter_map(|(i, l)| {
                 let b = physics.0.solver().body(l.body)?.position();
                 Some((i, (b - p).length_squared()))
@@ -353,7 +416,7 @@ pub fn attack_character(
             .map(|(i, _)| i)
     });
     match closest {
-        Some(limb) => attack_limb(world, hit, character, limb, at),
+        Some(limb) => attack_limb_with(world, hit, character, limb, at, 0.0),
         None => Outcome::default(),
     }
 }
@@ -496,6 +559,25 @@ pub(crate) fn is_leg(t: LimbType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `attacks-and-explosions.md` §11 examples 2 and 6 in f32: the
+    /// factor is divided by the limb count before it scales the strength.
+    #[test]
+    fn explosion_strengths_in_f32_order() {
+        // Frag grenade, limb 300 px into a 750 px range, 10 kept limbs.
+        let factor = 1.0f32 - 300.0 / 750.0;
+        assert_eq!(scaled_strength(150.0, factor, Some(10)), 9.0);
+        assert_eq!(scaled_strength(100.0, factor, Some(10)) * 0.75, 4.5);
+        assert_eq!(scaled_strength(50.0, factor, None) * 0.75, 22.500_002);
+        assert_eq!(scaled_strength(7.0, factor, Some(10)), 0.420_000_02);
+        // Behind an intact wall (cover 0.01).
+        let covered = factor * 0.01;
+        assert!((scaled_strength(150.0, covered, Some(10)) - 0.09).abs() < 1e-7);
+        // Depth charge: factor 0.5, 15 limbs.
+        assert_eq!(scaled_strength(150.0, 0.5, Some(15)), 5.000_000_5);
+        // Without a divisor: strength × factor.
+        assert_eq!(scaled_strength(20.0, 0.5, None), 10.0);
+    }
 
     #[test]
     fn per_dt_rule() {

@@ -29,8 +29,9 @@ use layout::{
     character_slot, inflate, int, intersects, item_grid, offset, union,
 };
 pub use model::{
-    DropResult, FrameSpec, HudAtlas, HudCharacter, HudContainer, HudItem, HudModel, HudTexts,
-    HudWindow, Icon, Indicator, InvKey, InventoryBackend, ItemId, QuickKind, QuickResult, QuickUse,
+    DropResult, FrameSpec, HudAtlas, HudCharacter, HudContainer, HudEmbedded, HudItem, HudModel,
+    HudTexts, HudWindow, Icon, Indicator, InvKey, InventoryBackend, ItemId, QuickKind, QuickResult,
+    QuickUse,
 };
 
 /// One frame of mouse and keyboard input for the interface.
@@ -221,12 +222,25 @@ struct WindowView {
     frame: Rect,
     content: Rect,
     label: Option<(String, [i32; 2], f32)>,
+    /// Container type line and tooltip (§4.5).
+    type_line: Option<(String, String)>,
+    /// Where the type line was drawn (tooltip hover).
+    type_rect: Option<Rect>,
     buttons: Vec<(Rect, bool)>,
     grid: Grid,
     style: String,
     margin: [i32; 2],
     draggable: bool,
     screen: (i32, i32),
+}
+
+/// A container grid inside a machine interface.
+#[derive(Debug, Clone)]
+struct EmbeddedView {
+    inv: InvKey,
+    area: Rect,
+    capacity: usize,
+    grid: Grid,
 }
 
 /// Movable sub-inventory window state (§3.5).
@@ -313,6 +327,7 @@ pub struct InventoryHud {
     own: Option<CharView>,
     grabbed: Option<CharView>,
     window: Option<WindowView>,
+    embedded: Vec<EmbeddedView>,
     subs: Vec<OpenSub>,
     selected: Option<Selected>,
     dragged: Vec<ItemId>,
@@ -343,6 +358,7 @@ enum SlotOwner {
     Own,
     Grabbed,
     Window,
+    Embedded(usize),
     Sub(usize),
 }
 
@@ -357,6 +373,7 @@ impl InventoryHud {
             own: None,
             grabbed: None,
             window: None,
+            embedded: Vec::new(),
             subs: Vec::new(),
             selected: None,
             dragged: Vec::new(),
@@ -396,6 +413,7 @@ impl InventoryHud {
         self.own = None;
         self.grabbed = None;
         self.window = None;
+        self.embedded.clear();
         for s in &mut self.subs {
             if let Some(mv) = &mut s.movable {
                 mv.saved = mv.original;
@@ -423,6 +441,26 @@ impl InventoryHud {
     /// The mouse was on the inventory in the last update.
     pub fn mouse_on_inventory(&self) -> bool {
         self.mouse_on_inventory
+    }
+
+    /// The cursor the inventory asks for (§8.10), `None` when the mouse
+    /// is not on it: dragging while items or a window are dragged, move
+    /// over a movable handle, hand over a hovered slot or equip button.
+    pub fn cursor_kind(&self) -> Option<crate::style::CursorKind> {
+        use crate::style::CursorKind;
+        if !self.dragged.is_empty() || self.window_drag.is_some() {
+            return Some(CursorKind::Dragging);
+        }
+        if !self.mouse_on_inventory {
+            return None;
+        }
+        if self.sub_drag.is_some() {
+            return Some(CursorKind::Move);
+        }
+        if self.selected.is_some() || self.hovered_equip.is_some() {
+            return Some(CursorKind::Hand);
+        }
+        Some(CursorKind::Default)
     }
 
     /// Items whose sub-inventory is open and kept open while equipped, by
@@ -476,6 +514,9 @@ impl InventoryHud {
         if self.window.as_ref().is_some_and(|w| w.inv == inv) {
             return Some(SlotOwner::Window);
         }
+        if let Some(i) = self.embedded.iter().position(|e| e.inv == inv) {
+            return Some(SlotOwner::Embedded(i));
+        }
         self.subs
             .iter()
             .position(|s| s.inv == inv && s.layout.is_some())
@@ -497,6 +538,10 @@ impl InventoryHud {
                 let w = self.window.as_ref()?;
                 Some((*w.grid.slots.get(s.slot)?, [0.0; 2], -1))
             }
+            SlotOwner::Embedded(i) => {
+                let e = self.embedded.get(i)?;
+                Some((*e.grid.slots.get(s.slot)?, [0.0; 2], -1))
+            }
             SlotOwner::Sub(i) => {
                 let sub = &self.subs[i];
                 let l = sub.layout.as_ref()?;
@@ -513,6 +558,9 @@ impl InventoryHud {
         if let Some(c) = model.grabbed.as_ref().filter(|c| c.inv == s.inv) {
             return from(&c.slots);
         }
+        if let Some(e) = model.embedded.iter().find(|e| e.container.inv == s.inv) {
+            return from(&e.container.slots);
+        }
         model
             .items
             .values()
@@ -522,6 +570,9 @@ impl InventoryHud {
     }
 
     fn container_of_inv<'a>(&self, model: &'a HudModel, inv: InvKey) -> Option<&'a HudContainer> {
+        if let Some(e) = model.embedded.iter().find(|e| e.container.inv == inv) {
+            return Some(&e.container);
+        }
         model
             .items
             .values()
@@ -580,6 +631,7 @@ impl InventoryHud {
         // Container window: its buttons, frame drag and slot updates (tick
         // step 8, before the characters).
         self.update_window(input, model, backend, &mut out, double, on_sub_hover);
+        self.update_embedded(input, model, double);
 
         // Own inventory (§8.3–§8.11).
         if let Some(own) = &model.own {
@@ -671,6 +723,30 @@ impl InventoryHud {
                 }
             }
             None => self.grabbed = None,
+        }
+        // Containers inside machine interfaces (§3.1 with a target rect).
+        let stale = self.embedded.len() != model.embedded.len()
+            || self.embedded.iter().zip(&model.embedded).any(|(v, e)| {
+                v.inv != e.container.inv
+                    || v.area != e.area
+                    || v.capacity != e.container.slots.len()
+            });
+        if stale {
+            self.embedded = model
+                .embedded
+                .iter()
+                .map(|e| EmbeddedView {
+                    inv: e.container.inv,
+                    area: e.area,
+                    capacity: e.container.slots.len(),
+                    grid: item_grid(
+                        &self.m,
+                        e.container.slots.len(),
+                        e.container.slots_per_row,
+                        Some(e.area),
+                    ),
+                })
+                .collect();
         }
         // The window of the selected item's container.
         let wanted = model.window.as_ref().and_then(|w| {
@@ -784,6 +860,13 @@ impl InventoryHud {
                 g.interact.contains(mouse)
                     || self.m.equip_button(g.rect, -1, [0.0; 2]).contains(mouse)
             })
+        {
+            return (true, false);
+        }
+        if self
+            .embedded
+            .iter()
+            .any(|e| e.grid.slots.iter().any(|g| g.interact.contains(mouse)))
         {
             return (true, false);
         }
@@ -1433,6 +1516,8 @@ impl InventoryHud {
                 frame: screen,
                 content: screen,
                 label: None,
+                type_line: None,
+                type_rect: None,
                 buttons: Vec::new(),
                 grid,
                 style: String::new(),
@@ -1501,6 +1586,8 @@ impl InventoryHud {
             frame,
             content,
             label,
+            type_line: w.container_type.clone().filter(|_| !w.label.is_empty()),
+            type_rect: None,
             buttons,
             grid,
             style: spec.style.clone(),
@@ -1512,6 +1599,21 @@ impl InventoryHud {
 
     /// Re-lays the window's inventory area once the label height is known
     /// (the label is measured with the font while drawing).
+    /// Remembers where the type line was drawn.
+    fn set_type_rect(&mut self, r: Option<Rect>) {
+        if let Some(w) = &mut self.window {
+            w.type_rect = r;
+        }
+    }
+
+    /// The window's container type tooltip under the mouse (§4.5).
+    fn type_tooltip(&self) -> Option<(Rect, String)> {
+        let w = self.window.as_ref()?;
+        let r = w.type_rect?;
+        let (_, tip) = w.type_line.as_ref()?;
+        (!tip.is_empty() && r.contains(self.mouse)).then(|| (r, tip.clone()))
+    }
+
     fn set_label_height(&mut self, height: i32) {
         let Some(w) = &mut self.window else { return };
         let Some(label) = &mut w.label else { return };
@@ -1591,6 +1693,7 @@ impl InventoryHud {
         // Close by clicking outside the frame (`interaction.md` §14.3).
         if !out.mouse_on_inventory
             && !w.frame.contains(input.mouse)
+            && !model.other_frames.iter().any(|f| f.contains(input.mouse))
             && (input.primary_down || input.secondary_clicked)
             && self.dragged.is_empty()
         {
@@ -1616,6 +1719,54 @@ impl InventoryHud {
                 double,
             );
         }
+    }
+
+    fn update_embedded(&mut self, input: &HudInput, model: &HudModel, double: bool) {
+        for i in 0..self.embedded.len() {
+            let e = self.embedded[i].clone();
+            let locked = self
+                .container_of_inv(model, e.inv)
+                .is_some_and(|c| c.locked);
+            for (k, g) in e.grid.slots.iter().enumerate() {
+                let s = SlotRef {
+                    inv: e.inv,
+                    slot: k,
+                };
+                self.slot_update(
+                    s,
+                    g.interact,
+                    false,
+                    locked,
+                    Actor::Own,
+                    input,
+                    model,
+                    double,
+                );
+            }
+        }
+    }
+
+    /// The slot rectangles of a container drawn inside a machine
+    /// interface (overlays draw over them).
+    pub fn embedded_slots(&self, inv: InvKey) -> Vec<Rect> {
+        self.embedded
+            .iter()
+            .find(|e| e.inv == inv)
+            .map(|e| e.grid.slots.iter().map(|g| g.rect).collect())
+            .unwrap_or_default()
+    }
+
+    /// Starts a highlight flash on a slot (machine overlays: ingredient
+    /// and output highlights, refused starts).
+    pub fn flash_slot(&mut self, s: SlotRef, color: Color, fade_in: f32, fade_out: f32) {
+        if self.flashes.get(&s).is_none_or(|f| f.elapsed >= f.total()) {
+            self.flash(s, Flash::new(color, fade_in, fade_out));
+        }
+    }
+
+    /// Is a slot's highlight flash running?
+    pub fn slot_flashing(&self, s: SlotRef) -> bool {
+        self.flashes.contains_key(&s)
     }
 
     // ---- §8.5 release ----

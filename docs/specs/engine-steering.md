@@ -194,8 +194,17 @@ damage source := the engine item. Vanilla: lacerations 5, bleeding 10, target fo
   undoes the item's current flips on `PropellerPos` before writing, then restores it.
 - **Stress** (repair spec, deterioration under stress): current stress := |f ÷ 100 ×
   (1 if min voltage ≤ 0 else min(previous voltage, 1))|. "In use" for deterioration
-  while |f| > 1. Broken sound volume (client): 0 above 10 % condition, else |f*| ÷ 100 ×
-  (1 − condition % ÷ 10).
+  while |f| > 1; the deterioration delay runs down at |f| ÷ 100 per second. All three
+  use the **smoothed** force f, never the target f\* (an engine with f\* = 100 but no
+  power eases f to 0 and does not wear). Broken sound volume (client): 0 above 10 %
+  condition, else |f*| ÷ 100 × (1 − condition % ÷ 10).
+- **Condition and wear, worked** (repair spec §4.4, §15.5): `engine`/`largeengine` wear
+  0.125/s after a 120–300 s delay, × the stress multiplier (threshold 0.9, cap 6, +0.05/s,
+  −0.1/s). At full throttle with voltage ≥ 0.9 the multiplier reaches 6 after 100 s, so
+  with a delay ≥ 100 s the engine goes from 100 to 0 in 800 steps (133.3 s) at 0.75/s:
+  delay 120 s → below 80 % on tick 8820 (147.0 s), broken on tick 15 210 (253.5 s).
+  Thrust on the way: × lerp(0.5, 2, c ÷ M) (§4.2: 2.0 at 100 %, 1.6 at 80 %, 1.1 at
+  40 %), power draw × lerp(1.5, 1, c ÷ M) below the 80 % threshold (§3).
 
 ## 5. Engine signals
 
@@ -649,6 +658,10 @@ For `ledger/items.toml` (status `studying`, `source = "reference"`):
   delegation. (spec: docs/specs/engine-steering.md §4.4, §12)"
 
 ## Implementation status (Abyssal)
+
+Audit fix (2026-12-20): §4.6 wear, stress and delay use the smoothed force `f`
+(`repair.md` §4.1–§4.3). Tests: `tests/machine_damage.rs` (unpowered engine with a target
+does not wear; a powered engine's delay runs at |f| ÷ 100 while f eases up).
 
 Implemented from this spec only in `crates/abyssal-sim/src/sim/machines/engine.rs`
 (`EngineState`), `machines/steering.rs` (`SteeringState`, `steering_velocity`, the

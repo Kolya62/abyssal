@@ -169,6 +169,26 @@ fn vanilla_weapons_load_without_errors() {
     let p = get("spear").projectile.expect("spear");
     // projectiles.md §13: harpoon gun 20 + the spear's own 5.
     assert_eq!(p.launch_impulse, 5.0);
+    // projectiles.md §7.1, §13: the body is the XML size × the item scale,
+    // 160 × 10 px × 0.5 = 0.80 × 0.05 m at density 12 → 0.48 kg (the
+    // projectile and the body code build it the same way).
+    let spear = prefabs
+        .items
+        .iter()
+        .find(|p| p.identifier == "spear")
+        .expect("spear prefab");
+    let body = spear.body.as_ref().expect("spear body");
+    let (w, h) = (
+        body.width * spear.scale * 0.01,
+        body.height * spear.scale * 0.01,
+    );
+    assert_eq!(body.radius, 0.0);
+    assert!(
+        (w - 0.80).abs() < 1e-6 && (h - 0.05).abs() < 1e-6,
+        "{w} × {h}"
+    );
+    let mass = w * h * abyssal_sim::physics::item_density(body, EntityId(1));
+    assert!((mass - 0.48).abs() < 1e-5, "{mass}");
     assert!(p.stick_to_characters && p.stick_to_structures && !p.stick_to_doors);
     let p = get("railgunshell").projectile.expect("railgun shell");
     assert_eq!(p.max_targets_to_hit, 20);
@@ -196,6 +216,7 @@ fn vanilla_weapons_load_without_errors() {
 struct Humpback {
     sim: Simulation,
     characters: CharacterPrefabs,
+    prefabs: MapPrefabs,
 }
 
 fn humpback() -> Humpback {
@@ -208,7 +229,11 @@ fn humpback() -> Humpback {
         .load_submarine(&doc.root, &prefabs, [0.0; 2])
         .expect("loads");
     let sim = Simulation::new(&world, &prefabs, SimOptions::default());
-    Humpback { sim, characters }
+    Humpback {
+        sim,
+        characters,
+        prefabs,
+    }
 }
 
 impl Humpback {
@@ -516,4 +541,302 @@ fn humpback_thrown_frag_grenade_explodes() {
         .get(g)
         .is_none();
     assert!(gone, "the grenade is removed after exploding");
+}
+
+/// `holdable.md` §16 test 15: the vanilla holdables of §14 load with the
+/// spec's values; every vanilla item with a holdable gets one.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn vanilla_holdables_load_with_the_worked_example_values() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let (prefabs, _) = content(&install);
+    let holdable = |id: &str| {
+        let p = prefabs
+            .items
+            .iter()
+            .find(|p| p.identifier.eq_ignore_ascii_case(id))
+            .unwrap_or_else(|| panic!("{id}"));
+        WeaponDefs::parse(p)
+            .holdable()
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} has a holdable"))
+    };
+    let revolver = holdable("revolver");
+    assert_eq!(revolver.aim_pos, [70.0, 5.0]);
+    assert_eq!(revolver.hold_pos, [0.0, 0.0]);
+    assert_eq!(revolver.handle1, [-25.0, -7.0]);
+    assert!(revolver.control_pose);
+    let flashlight = holdable("flashlight");
+    assert_eq!(flashlight.hold_pos, [30.0, -50.0]);
+    assert_eq!(flashlight.aim_pos, [60.0, 0.0]);
+    assert_eq!(flashlight.handle1, [-20.0, 0.0]);
+    let wrench = holdable("wrench");
+    assert_eq!(wrench.name, "meleeweapon");
+    assert_eq!(wrench.aim_pos, [40.0, 5.0]);
+    assert_eq!(wrench.handle1, [-8.0, 0.0]);
+    assert_eq!(wrench.hold_angle, 60.0);
+    let smg = holdable("smg");
+    assert_eq!(smg.hold_pos, [40.0, -10.0]);
+    assert_eq!(smg.aim_pos, [45.0, -10.0]);
+    assert_eq!(smg.handle1, [-30.0, -15.0]);
+    assert_eq!(smg.handle2, Some([26.0, 5.0]));
+    assert_eq!(smg.hold_angle, -35.0);
+    let extinguisher = holdable("extinguisher");
+    assert!(extinguisher.control_pose);
+    assert_eq!(extinguisher.handle2, Some([-10.0, 40.0]));
+    for id in ["weldingtool", "plasmacutter"] {
+        let h = holdable(id);
+        assert!(h.aim_pos != [0.0; 2], "{id} aims");
+    }
+}
+
+/// The condition of an item.
+fn condition(sim: &Simulation, id: EntityId) -> Option<f32> {
+    let world = sim.world();
+    let e = world.resource::<abyssal_sim::sim::EntityIndex>().get(id)?;
+    world
+        .get::<abyssal_sim::sim::ItemCondition>(e)
+        .map(|c| c.value)
+}
+
+/// Every vanilla item with `OnUse`/`OnSecondaryUse` effects on a
+/// `Holdable`, `MeleeWeapon`, `Throwable`, `RangedWeapon`, `Pickable` or
+/// `Wearable` component, held (or worn) by a human with Aim + Use + Shoot
+/// held: does the use path trigger that component (`interaction.md` §10)?
+/// Melee weapons apply `OnUse` at impact (they need a target) and are only
+/// listed. The captain's pipe must smoke its tobacco.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn vanilla_usable_items_fire_their_use_effects() {
+    use abyssal_sim::sim::interaction::InteractionEvent;
+    let mut h = humpback();
+    let [left, bottom, width] = h.widest_hull();
+    let human = h.spawn("Human", [left + width * 0.5, bottom + 100.0], true);
+    for _ in 0..60 {
+        h.sim.tick();
+    }
+    const KINDS: [&str; 6] = [
+        "holdable",
+        "meleeweapon",
+        "throwable",
+        "rangedweapon",
+        "pickable",
+        "wearable",
+    ];
+    struct Case {
+        identifier: String,
+        component: usize,
+        kind: String,
+        secondary: bool,
+        contained: Vec<String>,
+    }
+    let mut cases = Vec::new();
+    for p in &h.prefabs.items {
+        for (k, c) in p.components.iter().enumerate() {
+            let kind = c.name.to_ascii_lowercase();
+            if !KINDS.contains(&kind.as_str()) {
+                continue;
+            }
+            for se in c.element.children.iter().filter(|e| e.is("statuseffect")) {
+                let t = se.attr("type").unwrap_or("").trim().to_ascii_lowercase();
+                let secondary = match t.as_str() {
+                    "onuse" => false,
+                    "onsecondaryuse" => true,
+                    _ => continue,
+                };
+                // Contained requirements of the effect and of the component
+                // (rounds of ranged weapons).
+                let contained = se
+                    .children
+                    .iter()
+                    .chain(c.element.children.iter())
+                    .filter(|r| r.is("requireditem") || r.is("requireditems"))
+                    .filter(|r| {
+                        r.attr("type")
+                            .is_some_and(|t| t.trim().eq_ignore_ascii_case("contained"))
+                    })
+                    .filter_map(|r| r.attr("items").or_else(|| r.attr("identifiers")))
+                    .filter_map(|v| v.split(',').next().map(|s| s.trim().to_lowercase()))
+                    .collect();
+                if !cases.iter().any(|x: &Case| {
+                    x.identifier == p.identifier && x.component == k && x.secondary == secondary
+                }) {
+                    cases.push(Case {
+                        identifier: p.identifier.clone(),
+                        component: k,
+                        kind: kind.clone(),
+                        secondary,
+                        contained,
+                    });
+                }
+            }
+        }
+    }
+    let (mut works, mut fails, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
+    let target = h.collider(human);
+    for case in &cases {
+        if case.kind == "meleeweapon" {
+            skipped.push(format!("{} (melee: OnUse at impact)", case.identifier));
+            continue;
+        }
+        // Earlier cases may have hurt the human (thrown grenades explode).
+        h.sim.revive_character(human, true);
+        let Some(item) = h.sim.spawn_item_in_inventory(human, &case.identifier) else {
+            skipped.push(format!("{} (does not fit)", case.identifier));
+            continue;
+        };
+        let _ = h.sim.equip_item(human, item);
+        for c in &case.contained {
+            // An identifier, else the first prefab with that tag.
+            let id = h
+                .prefabs
+                .items
+                .iter()
+                .find(|p| p.identifier.eq_ignore_ascii_case(c))
+                .or_else(|| {
+                    h.prefabs
+                        .items
+                        .iter()
+                        .find(|p| p.tags.iter().any(|t| t.eq_ignore_ascii_case(c)))
+                })
+                .map(|p| p.identifier.clone());
+            if let Some(id) = id {
+                let _ = h.sim.spawn_item_in_container(item, 0, &id);
+            }
+        }
+        h.sim.take_interaction_events();
+        // Events name the entity; a consumed item's id may be reused at
+        // once (a banana becomes a peel).
+        let entity = h
+            .sim
+            .world()
+            .resource::<abyssal_sim::sim::EntityIndex>()
+            .get(item);
+        let mut fired = false;
+        for _ in 0..90 {
+            h.sim
+                .set_character_cursor(human, Some([target[0] + 200.0, target[1]]));
+            h.sim.set_interaction_input(
+                human,
+                InteractionInput {
+                    aim: held(true),
+                    use_key: held(true),
+                    shoot: held(true),
+                    ..InteractionInput::default()
+                },
+            );
+            h.sim.tick();
+            for e in h.sim.take_interaction_events() {
+                if let InteractionEvent::Used {
+                    item: i,
+                    component,
+                    secondary,
+                    ..
+                } = e
+                    && Some(i) == entity
+                    && component == case.component
+                    && secondary == case.secondary
+                {
+                    fired = true;
+                }
+            }
+        }
+        let label = format!(
+            "{} [{} #{} {}] condition {:?}",
+            case.identifier,
+            case.kind,
+            case.component,
+            if case.secondary {
+                "OnSecondaryUse"
+            } else {
+                "OnUse"
+            },
+            condition(&h.sim, item)
+        );
+        if fired {
+            works.push(label);
+        } else {
+            fails.push(label);
+        }
+        h.sim
+            .set_interaction_input(human, InteractionInput::default());
+        h.sim.remove_item(item);
+        h.sim.tick();
+    }
+    eprintln!("works ({}): {works:#?}", works.len());
+    eprintln!("does not fire ({}): {fails:#?}", fails.len());
+    eprintln!("skipped ({}): {skipped:#?}", skipped.len());
+
+    // The captain's pipe smokes its tobacco: −4 per second.
+    let pipe = h
+        .sim
+        .spawn_item_in_inventory(human, "captainspipe")
+        .expect("pipe");
+    assert!(h.sim.equip_item(human, pipe));
+    let owned = h
+        .sim
+        .inventories()
+        .map(|s| {
+            s.owned_by(pipe)
+                .iter()
+                .map(|&i| s.get(i).map(|x| x.all_items()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let tobacco = h
+        .sim
+        .spawn_item_in_container(pipe, 0, "pipetobacco")
+        .unwrap_or_else(|| panic!("tobacco; containers {owned:?}"));
+    let before = condition(&h.sim, tobacco).expect("condition");
+    for _ in 0..60 {
+        h.sim.set_interaction_input(
+            human,
+            InteractionInput {
+                aim: held(true),
+                ..InteractionInput::default()
+            },
+        );
+        h.sim.tick();
+    }
+    let after = condition(&h.sim, tobacco).expect("condition");
+    assert!(
+        (before - after - 4.0).abs() < 0.2,
+        "tobacco {before} → {after} after 1 s of smoking"
+    );
+    assert!(
+        works.iter().any(|w| w.starts_with("captainspipe")),
+        "the pipe's secondary use fires"
+    );
+    // Food and drink with `characterusable="false"`: drinking runs the
+    // secondary use until the condition is ≤ 1, then `<Use/>` runs OnUse
+    // (afflictions on the drinker) and OnBroken removes the bottle.
+    h.sim.remove_item(pipe);
+    let drink = h
+        .sim
+        .spawn_item_in_inventory(human, "energydrink")
+        .expect("drink");
+    assert!(h.sim.equip_item(human, drink));
+    let e = h
+        .sim
+        .world()
+        .resource::<abyssal_sim::sim::EntityIndex>()
+        .get(drink)
+        .expect("entity");
+    let mut gone = false;
+    for _ in 0..600 {
+        h.sim.set_interaction_input(
+            human,
+            InteractionInput {
+                aim: held(true),
+                ..InteractionInput::default()
+            },
+        );
+        h.sim.tick();
+        if h.sim.world().get_entity(e).is_err() {
+            gone = true;
+            break;
+        }
+    }
+    assert!(gone, "the energy drink was drunk and removed");
 }

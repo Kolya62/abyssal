@@ -7,7 +7,8 @@ layout and overlap prevention, update/draw order), and the code-built contents o
 pump, engine, reactor, navigation terminal (steering + sonar), sonar monitor, batteries
 and supercapacitors (and their in-world charge indicator), junction boxes and relays, the
 `CustomInterface` and `Terminal` components, the repair interface frame, and the
-connection panel as a boundary. For each: element tree with anchors and relative sizes,
+connection panel as a boundary, and how wired automation overrides manual control
+(§2.9). For each: element tree with anchors and relative sizes,
 styles, what each control reads and writes in the simulation, update rates, texts
 (install localization keys), sounds (hooks) and opening/closing.
 
@@ -33,7 +34,8 @@ areas §2.11, container windows §4), `texts.md` (text lookup and fallbacks),
 (tick order), `physics.md` (units).
 
 Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
-`C/` = `Barotrauma/BarotraumaClient/ClientSource/`.
+`C/` = `Barotrauma/BarotraumaClient/ClientSource/`,
+`V/` = `Barotrauma/BarotraumaServer/ServerSource/`.
 
 ## Sources
 
@@ -68,6 +70,17 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - `C/Items/Components/Repairable.cs` (frame contents, should-draw rule)
 - `C/Items/Components/Signal/ConnectionPanel.cs` (frame, should-draw rule, label-overlap
   resize; boundary only)
+- Signal control (§2.9): `S/Items/Components/Machines/Engine.cs`,
+  `S/Items/Components/Machines/Reactor.cs`, `S/Items/Components/Door.cs`,
+  `S/Items/Components/ItemComponent.cs` (generic signal handler, `AllowInGameEditing`),
+  `S/Items/Item.cs` and `C/Items/Item.cs` (in-game editor gates),
+  `V/Items/Components/Machines/Pump.cs`, `Engine.cs`, `Steering.cs`,
+  `V/Items/Components/Power/PowerContainer.cs` (client-event reads),
+  `C/GUI/GUIScrollBar.cs` (disabled update, relative drag), `C/GUI/GUIComponent.cs`
+  (disabled colour), `S/Items/Components/Machines/Fabricator.cs`,
+  `C/Items/Components/Machines/Fabricator.cs`, `C/Items/Components/Machines/Deconstructor.cs`
+  (active-flag readers); install `Content/Tutorials/TutorialEvents.xml` (`DisableControls`
+  use), vanilla connection lists of the machines above
 - `S/Physics/Physics.cs` (display-to-real-world ratio), `S/Map/Submarine.cs` (depth
   without a level)
 - Build files `Barotrauma/BarotraumaClient/{Linux,Windows,Mac}Client.csproj`
@@ -141,6 +154,12 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - Contents are built by the component after the frame exists. Most components build them
   once at construction; components listed "rebuild" in §2.7 throw away and rebuild frame
   and contents on resolution change.
+- No machine frame shows the name of the hull (room) the item is in; a frame's title, if
+  any, is whatever the component builds (usually the item's prefab name). The dim line
+  under a container window's title is the container type from the item's container tags,
+  not a room name, and exists only in `ItemContainer` windows (`inventory-hud.md` §4.5).
+  The only item interface that shows hull names is the status monitor (hover header over
+  a room).
 
 ### 2.2 Drag handle
 
@@ -298,6 +317,193 @@ steering additionally disable character controls while the mouse is over their m
   box, sonar mode switch, passive/active indicators, directional frame, recharge slider,
   repair button carry ids so tutorials can flash them.
 
+### 2.9 Signal control versus manual control
+
+Wired automation never stops a character from opening a machine's interface or from
+interacting with the item. It acts in one of three ways, chosen per component; the
+simulation side of each input belongs to the machine's own spec (referenced in the
+table), this section covers what the interface does with it.
+
+#### 2.9.1 The three mechanisms
+
+1. **Lock timer** (pump, engine). An accepted control signal sets a per-component timer
+   (f32) to 0.1. The component's normal update subtracts the step (f32 1/60) at its
+   start. While the timer is > 0 the HUD disables the bound controls and lights the
+   auto-control light (§2.9.3). In f32 the timer is still positive after six
+   subtractions (0.1 − 6 × (1/60) = 3.7 × 10⁻⁹) and negative after the seventh. The HUD
+   reads it at the start of the next tick (`game-loop.md` §2 step 8, before the items in
+   step 13).
+   - If the receiver updates **after** the sender in the item list (`game-loop.md`
+     §3.3), the first subtraction happens in the signal's own tick. The lock is then seen
+     in the 6 HUD updates after that tick, and a circuit must send at least every 6 ticks
+     to keep it on without a gap.
+   - If the receiver updates **before** the sender, the lock is seen in 7 HUD updates,
+     and sending every 7 ticks is enough.
+
+   Only the **normal** update subtracts.
+   While the pump or engine is broken (its broken update leaves the timers alone), or
+   while the engine is inactive, the timer is frozen. Signals still arrive in that state
+   (`signals.md` §7) and restart it.
+2. **Time window** (steering `velocity_in`, reactor `set_fissionrate` /
+   `set_turbineoutput`). The receive time is stored on the simulation's **total time**
+   (double; it keeps advancing while a single-player game is paused, `game-loop.md`
+   §1.4). The steering autopilot is suspended while total time − last receive ≤ 1 s:
+   it runs only when last < now − 1. The reactor is signal-controlled while
+   now − last < 1 s (last > now − 1). Which tick near 60 ticks after the signal sits on
+   the boundary depends on the rounding of the accumulated double clock, so use the same
+   clock and the same strict and non-strict comparisons. A pause longer than 1 s ends
+   both windows; the first signal after the pause opens them again. Neither window
+   disables a HUD control.
+3. **Last writer wins** (no lock). The signal writes the same state the control writes.
+   The control stays enabled, a manual change applies at once, and the next signal
+   replaces it. This covers the battery's `set_rate` and `disable_output`, door
+   `toggle`/`set_state`, the custom interface's enabled flag, and the generic
+   `toggle`/`set_active`/`set_state` inputs of components that keep the default handler
+   (`signals.md` §7.1). After the lock or window ends, two pieces of state remain
+   **sticky**: the pump's target level and the engine's last received force. Both keep
+   steering the machine until a manual change clears them.
+
+#### 2.9.2 Per component
+
+| Component | Inputs that take control | Mechanism | Interface while controlled | Manual input while controlled | After the signals stop |
+|---|---|---|---|---|---|
+| Pump (`pumps-vents-oxygen.md` §3.4) | `set_speed`, `set_targetlevel` (only if the value parses) → speed lock; `toggle` (any value, "0" too), `set_active` → active lock. A hijacked pump ignores all of them. | Lock timers (two) | Auto-control light lit while either lock > 0. Speed slider disabled while the speed lock > 0 (and, independently, while the pump is off). Power button disabled while the active lock > 0. The speed text and the knob keep following the flow (§3.3). | Disabled controls take no input. Under the speed lock alone the power button still works, and its click also clears the target level; the next `set_targetlevel` restores the target level but not the active state. | `set_speed`: the flow % stays. `set_targetlevel`: the target level stays and keeps setting the flow every pump update, with no indicator. A slider move (the lock is then over) or a power-button click clears it. |
+| Engine (`engine-steering.md` §5) | `set_force` (if it parses) → lock, and last received force := clamped value; the signal's sender becomes the user | Lock timer + sticky force | Auto-control light lit and slider disabled while the lock > 0; the force text and the knob follow the target (§4.3) | None possible | The last received force is copied into the target force every engine update until a slider move or a client event (server) clears it: the engine keeps its last commanded thrust. The generic inputs also reach the engine (active flag only, no lock). |
+| Steering, nav terminal (`engine-steering.md` §8, §10) | `velocity_in` (any value; one that does not parse gives (0, 0)) | Manual mode: last writer wins. Autopilot: 1 s window | Nothing changes: no light, no text, mode switch and destination boxes keep their usual enabled state (§6.3) | **Manual**: mouse and keyboard write the steering input in the HUD update, which runs before the items in the tick (`game-loop.md` §2 steps 8 and 13). A `velocity_in` in the same tick sets the steering input **and** the target velocity and resets the adjust speed to 0.2 before anything is drawn or a client event is written. With a signal every tick the manual input is never seen, only "user := controlled character" survives. With sparser signals it shows and is sent in the ticks between them. **Autopilot**: clicks, nudges and destination changes are stored and sent, but path-following waits until 1 s after the last signal; until then the target velocity is the signal's. | Manual: the last signal's input stays the steering input until the user changes it. Autopilot: resumes 1 s after the last signal. |
+| Reactor (`reactor.md` §7.2) | `set_fissionrate`, `set_turbineoutput` (only while `PowerOn`, if the value parses) → window; `shutdown` → state | 1 s window; `shutdown` last writer wins | Sliders stay enabled. They are disabled only by power off or auto temp (§5.3), so a `shutdown` disables them by switching the power off. While controlled, every reactor update moves each signal-controlled target towards the signal value by at most 5/s (no overshoot) and places that slider at the target. | Accepted: a drag or a key sets the target, which is then pulled back towards the signal at 5 per second. | The targets stay where they are; the signal targets are forgotten. |
+| Sonar, sonar monitor (`sonar.md`) | none (`transducer_in` carries transducer data, not control) | — | — | — | — |
+| Battery, supercapacitor (`power.md` §6) | `set_rate` (parses and is finite), `disable_output` | Last writer wins | The slider stays enabled. `set_rate` also places the knob at the new ratio (client) without a move event. `disable_output` has no interface element. | A drag writes the recharge speed on each frame the mouse moves; the next `set_rate`, normally the next tick, writes it back. | The last signalled rate stays until the slider moves. |
+| Junction box, relay (§10) | — | — | No manual controls, so there is nothing to override. The relay's `toggle`/`set_state` (`power.md`) is not shown. | — | — |
+| Oxygen generator, fabricator, deconstructor (`fabricators.md` §8–§9) | Vanilla items have only `power_in` (plus `condition_out`). An input added by a mod gets the generic handler (`signals.md` §7.1), which sets the active flag directly instead of starting or cancelling a job. | Last writer wins | The interfaces read the active flag: the fabricator's activate button caption (`FabricatorCancel` while active), the deconstructor's activate button caption (`DeconstructorCancel` while active) and its input slots (locked while active), the insufficient-power warning. The oxygen generator has no interface (§11). | Accepted | Stays |
+| Door, also through buttons (`doors.md` §5.2–§5.4) | `toggle` (not "0"), `set_state` | Last writer wins, plus the toggle cooldown | No interface. A refused toggle shakes the door and plays `OnFailure` (`doors.md` §5.3). | A button press is a `toggle` sent by that character; an integrated-button door is toggled by selecting it. Either works unless the cooldown is running for a **different** last user. A `set_state` held by a circuit reverts it at the next signal, with no failure feedback. | Stays |
+| Custom interface (§12, `signal-components.md`) | `toggle` (not "0") flips enabled; `set_active`, `set_state`, `set_enabled` → enabled := value ≠ "0" | Last writer wins | Every element is disabled (§12.3: disabled colours, no clicks, no key bindings) while enabled is false; nothing is hidden | Ignored while disabled | The flag stays until the next such signal |
+| Terminal (§13) | `set_text`/`signal_in` (append a line), `clear_text`, `set_text_color` | Last writer wins | Input box unaffected | Typing and sending always work (unless the terminal is read-only, a property) | — |
+
+Signals reach **every** component of the receiving item (`signals.md` §7 step 2). One
+wire can therefore drive several of them at once. For example, `set_state` on the
+emergency siren switches its light and also the enabled flag of its custom interface
+(§2.9.6 example 8).
+
+#### 2.9.3 What the interface shows
+
+- The only "controlled elsewhere" indicator in vanilla is the **auto-control light** of
+  the pump and the engine (§3.2, §4.2): an `IndicatorLightYellow` tick box, always
+  disabled, labelled `PumpAutoControl` (fallback `ReactorAutoControl`), with the tooltip
+  `AutoControlTip`, which says the device is controlled elsewhere. It is lit (selected)
+  while the lock runs and fades between its sprites as the style says (0.5 s, ease-in).
+  No other machine has a text or light for signal control. The reactor's and the
+  battery's knobs visibly move to the signal-driven values; steering shows only the
+  indicator lines of §6.6.
+- A disabled control is drawn in its style's **disabled colour** (GL §4.3) with the
+  style's cross-fade: `DeviceSlider` frame 180,180,180,200 (1 s fade) and knob
+  180,180,180,200 (0.75 s); `PowerButton` 120,120,120,255 (0.75 s). It ignores clicks
+  and drags but still shows its tooltip (GL §4.6). A disabled scroll bar does no update
+  at all (GL §10.6).
+- The knob of a disabled slider still follows the value, but only while the primary
+  mouse button is **not** held anywhere (§3.3, §4.3).
+- A drag that is in progress when the lock starts freezes: the bar stays "the dragged
+  bar" but does not update. If the button is released while the bar is disabled, the
+  drag ends on the bar's first update after it is enabled again, or earlier when another
+  bar is pressed. Nothing else clears the dragged bar, not even closing the frame.
+- Signals never hide an element or close a frame. Custom-interface elements are hidden
+  by wiring (§12.3), not by signals.
+
+#### 2.9.4 Multiplayer
+
+- Circuits run on every machine (`signals.md` §2), so each client computes locks and
+  windows locally from its own copy of the circuit. The disabled controls are a
+  client-side gate only.
+- The server never checks a lock or window when it reads a client event. It applies the
+  change: the pump sets flow and active and clears the target level only if its own
+  speed lock ≤ 0; the engine clears the last received force and sets the target; the
+  battery, reactor and steering simply accept. The server's next signal then overwrites
+  the change, and its next state event corrects the clients (rates and formats: the
+  machine specs; delayed correction §2.8).
+- An unmodified client cannot send a pump or engine change while its local lock runs.
+  It can send steering, reactor and battery changes, which the server then reverts.
+
+#### 2.9.5 What does block interaction (not signals)
+
+- `NonInteractable` / `NonPlayerTeamInteractable` (item, INT §3.2): the item cannot be
+  selected, so no interface opens. If the flag is set while the item is selected, the
+  selection check fails (INT §14.2, §7.2) and the frames close.
+- `AllowInGameEditing` (component, default true, not saved): consulted only by the
+  generic in-game property editor (INT §14.1, `circuit-box.md`) and by the server when
+  it accepts in-game property changes. No machine interface reads it.
+- Custom interface: enabled flag false, or `DisableWhenOperatedByOther` while another
+  character uses one of the item's controllers (§12.3).
+- Steering `DisableControls` (a client-side component property; only status effects set
+  it, e.g. the tutorial events): disables the mode switch and the three destination
+  boxes (§6.3), ignores mouse steering and maintain-position clicks (§6.6), and forces
+  docking mode off (§6.4). Keyboard steering is **not** gated by it: in manual mode,
+  with the mouse over the steering area, the keys still steer (reproduce).
+- Reactor: sliders disabled with power off or auto temp on; the keyboard works only when
+  the reactor is on and manual (§5.3).
+- The pump's `Disabled` property changes only the power light (flicker, §3.3). The pump's
+  hijacked flag (`pumps-vents-oxygen.md` §3.4) blocks signals, not the interface.
+- The item-in-use warning (§2.5) is informational and blocks nothing.
+
+#### 2.9.6 Worked examples (60 Hz, 1920×1080)
+
+1. **Vanilla sub, nav terminal powered.** The nav terminal sends `velocity_x_out` →
+   engine `set_force` and `velocity_y_out` → ballast pump `set_targetlevel` every tick
+   (`engine-steering.md` §10), in manual and autopilot alike and with nobody
+   at the helm. Engine interface: auto-control light lit, force slider grey, knob and
+   text follow the target force. Ballast pump interface: light lit, speed slider grey;
+   the speed text changes as the pump regulates towards the target level. The pump's
+   power button stays usable. Switching the pump off sticks, because `set_targetlevel`
+   does not touch the active state. The click clears the target level, the next tick
+   restores it, and the slider is disabled anyway while the pump is off.
+2. **The nav terminal loses power at tick T** (steering stops before sending,
+   `engine-steering.md` §8 step 4). Say the last `set_force` was "40" at T − 1. The
+   engine's lock runs out within 7 ticks; the light goes out and the slider becomes
+   enabled at 40 %. The engine **keeps** pushing at 40 % (sticky force). Dragging the
+   slider to 0 clears the sticky value and sets the target to 0. The ballast pump keeps
+   regulating to the last target level with an enabled slider. Moving the slider clears
+   the target level, and the pump then runs at the chosen speed.
+3. **Pump on a circuit that sends `set_speed` "−100" periodically** (e.g. a delay or
+   oscillator chain):
+   - Every 5th tick: the signal comes back before the lock runs out (it lasts 6 or 7
+     HUD updates), so the light stays lit and the slider stays grey.
+   - Every 10th tick: the HUD sees the lock for 6 or 7 ticks after each signal
+     (§2.9.1). For the remaining 4 or 3 ticks of each period the slider is enabled and
+     the light is off; the light's 0.5 s sprite fade turns this into a dim flicker.
+   - The flow % stays at −100 in both cases.
+4. **Steering, manual mode, a circuit sends `velocity_in` "50,0" every tick.**
+   - The player drags in the steering view. Each tick the HUD update sets the steering
+     input to the mouse offset, and the same tick's signal (items run later) sets steering
+     input = target velocity = (50, 0).
+   - So the white indicator, the red square (drawn at the input point while the mouse
+     is inside) and the grey target line all stay at (50, 0). Client events carry
+     (50, 0), and the sub moves right as the signal commands.
+   - Switching to autopilot and clicking a maintain-position point stores it, and the
+     orange marker is drawn. The sub keeps following (50, 0) until 1 s after the
+     circuit stops; then the autopilot steers to the stored point.
+5. **Reactor, power on, auto temp off; a circuit sends `set_fissionrate` "30" every
+   tick.** The fission target slides to 30 at 5 per second (from 80: 10 s), with the
+   knob moving along. The player drags the fission knob up by 50: on each frame the
+   mouse moves, the target becomes position × 100. Between moves every update pulls it
+   back by 1/12 (5 × 1/60) and re-places the knob. Because the drag works on mouse
+   deltas relative to the knob (GL §10.6), a fast drag still lifts the target. After
+   release it returns to 30 within 10 s. With auto temp on, the sliders are disabled
+   and both controllers move the targets in the same tick (`reactor.md` §7.2).
+6. **Battery with `set_rate` "20" every tick.** The knob sits at 0.2. A drag moves it
+   only by the mouse movement since the last tick, because each tick's signal re-places it; the move writes the recharge speed, which
+   the next tick's signal resets to 20 %. To the player the knob snaps back, and the
+   rate stays at 20 %.
+7. **Door held open by a circuit (`set_state` "1" every tick), with a wall button wired
+   to `toggle`.** A player presses the button. The toggle is accepted (cooldown 1 s,
+   last user = the player) and the door's open flag becomes false. The next tick's
+   `set_state` makes it true again: the door twitches, with no failure shake. Opposite
+   case: a circuit (sender none) pulses `toggle` once, and a **different** player
+   presses the button within 1 s. That press fails (the cooldown blocks another user):
+   shake and `OnFailure` sound. If the circuit was itself started by that player's
+   button, the sender is the same character and the press is accepted.
+8. **Emergency siren with `set_state` "0".** The light component turns off and the
+   custom interface becomes disabled. The track-selection number input (§12) turns grey
+   and takes no clicks until a `set_state` other than "0" or a `toggle` other than "0"
+   arrives.
+
 ---
 
 ## 3. Pump (`Pump`)
@@ -342,6 +548,11 @@ Contents are built only when the frame exists (weak-point pumps have none).
   button is not held, the slider is snapped to the current flow % if it differs by > 0.01
   (so signal/AI changes show).
 - On item load: the slider is set from the loaded flow %.
+- Signal control (§2.9): `set_speed`/`set_targetlevel` start the speed lock, `toggle`/
+  `set_active` the active lock (0.1 s, seen by the HUD for 6–7 ticks). The power button
+  stays usable under the speed lock alone (worked example §2.9.6 #1). A target level set
+  by `set_targetlevel` outlives the lock and has no indicator; the first slider move or
+  power-button click clears it.
 - Network: `pumps-vents-oxygen.md` §7.1.
 
 ### 3.4 Rectangles (1920×1080; frame not moved)
@@ -391,6 +602,9 @@ button (725, 435, 22, 22).
   timer > 0 (`set_force` signal, `engine-steering.md` §5); slider enabled while the lock
   ≤ 0; when the primary button is not held, the slider follows the target force if they
   differ by > 0.01.
+- Signal control (§2.9): the last `set_force` value stays the target after the lock ends
+  (the engine keeps the signalled thrust, §2.9.6 #2) until a slider move clears it; on
+  the server a client's slider event clears it too (§2.9.4).
 
 ### 4.4 Rectangles
 
@@ -490,6 +704,11 @@ State changes and keyboard control: `reactor.md` §6–§7.1. Additionally:
   load graph (value load) by one sample (25 samples, newest at index 0) and reset the
   timer. With auto temp on, both sliders show the **actual** fission rate and turbine
   output. Broken update: both sliders show the actual values.
+- Signal control (`reactor.md` §7.2, §2.9 here): signals never disable the sliders.
+  While a target is signal-controlled, each reactor update moves it towards the signal
+  value by at most 5 per second and places that slider at the target (client), so a
+  manual change is pulled back (§2.9.6 #5). `shutdown` switches power and auto temp
+  off, and the UI state refresh then disables both sliders.
 - HUD update: sets the reactor **active** every HUD update. Blink phase "on" = (time mod
   0.5 < 0.25) and power on. Lights (lit when the condition holds and the phase is on):
   critical heat: temperature > allowed max; critical low temperature: temperature <
@@ -659,6 +878,13 @@ On the first HUD update, if the item's sub is flipped horizontally, the start bo
 to the end of its parent's child list (no visible change: the parent is not a layout
 group; only draw order — reproduce).
 
+Enabled state (refreshed when the autopilot flag or `DisableControls` changes and on a
+resolution change): mode switch selected = autopilot, autopilot light = autopilot,
+manual light = not autopilot. With `DisableControls` the mode switch and the three
+radio boxes are disabled; otherwise the switch is enabled and the radio boxes are
+enabled iff autopilot. `velocity_in` changes none of this: the interface shows no sign
+of signal control (§2.9.2, §2.9.6 #4).
+
 ### 6.4 Status box and docking box
 
 - **Status box**: relative size (0.33, 0.32) of the steering frame, anchor BottomRight,
@@ -818,6 +1044,10 @@ Simulation side and network: `sonar.md`. This section covers the client view.
   source and target ports in docking mode, back to 0 otherwise.
 
 ### 7.2 Controls
+
+No signal overrides any sonar control: `transducer_in` only feeds transducer data, and
+vanilla sonars have no control inputs (§2.9.2).
+
 
 - Mode switch: toggles selected; mode := active if selected else passive; multiplayer:
   unsent changes + correction delay. Setting the mode refreshes: switch selected, passive
@@ -1053,6 +1283,9 @@ together and the layout moves them apart (§9.4). (`ethanolpowergenerator` has n
   moving it: new speed = max × position; ignored if within 0.1 of the current; else
   recharge speed := value (setter rounds, `power.md` §6.1), client event + correction
   delay. Step 0.1 → 11 positions.
+- Signal control (§2.9): `set_rate` writes the recharge speed and places the knob
+  (client, no move event); the slider is never disabled, and a drag is overwritten by
+  the next `set_rate` (§2.9.6 #6). `disable_output` has no interface element.
 - Charge bar: progress = charge ÷ effective capacity (1 when capacity ≤ 0); colour each
   HUD update = gradient (XNA Red, Orange, Green) by that ratio.
 - Network: `power.md` §13.2.
@@ -1079,6 +1312,11 @@ filled bar of length (size − 2) × clamp(charge ÷ capacity, 0, 1) along the l
 when flipped), colour = gradient (XNA Red, Orange, Green). Then a 1 px black outline inside
 the rectangle. Vanilla: battery (65,33)/(34,46) vertical; shuttle battery (21,12)/(54,35)
 horizontal; supercapacitor (53,11)/(47,10) horizontal.
+
+Implementation status (Abyssal, 2026-12-20): drawn per frame with the item
+(`crates/abyssal/src/view/items/draw.rs`, `Indicator`, `charge_indicator`): white quads
+in front of the item, the charge from `Simulation::item_charge`. The "1 px" is one world
+unit scaled with the item (reading of the original's world-space rectangle, UNVERIFIED).
 
 ---
 
@@ -1115,6 +1353,8 @@ Content frame (frame size − margin, Center, offset (0, 3), not focusable):
 - Load value = round: relay → the load of the grid on its `power_out` (0 if unwired);
   others → the transfer load property (grid load when it has a grid), floored at 0.
 - When the language changes, the label normalizations are redone.
+- No controls: signals (relay `toggle`/`set_state`, `power.md`) have nothing to lock or
+  override in this interface (§2.9.2).
 
 ### 10.4 Rectangles
 
@@ -1132,6 +1372,9 @@ No interface of their own: `OxygenGenerator` and `Vent` define no frame. Selecti
 oxygen generator opens only its `ItemContainer` window (oxygen tank refill; `relativesize`
 0.25,0.2, Center, `ItemUI`; IH §4) — frame (720, 432, 480, 216). Repair and wiring as §14,
 §15.
+Vanilla oxygen generators have no control inputs; a mod-added `toggle`/`set_active`/
+`set_state` changes the generator's active flag through the generic handler, with
+nothing shown (§2.9.2).
 
 ---
 
@@ -1177,6 +1420,10 @@ is "true" (case-insensitive). Network events are suppressed while applying.
 
 - Interactable = component enabled and not (disabled-when-operated-by-other and another
   character operates a controller of the item). Every element's enabled := interactable.
+  "Component enabled" is the saved enabled flag that the `toggle` (not "0"),
+  `set_active`, `set_state` and `set_enabled` inputs write (§2.9.2); these inputs reach
+  every component of the item, so they can also switch e.g. a light (§2.9.6 #8). Disabled
+  elements stay visible.
 - Element **visible** iff in the sub editor, or it has status effects, or a property name,
   or its connection has at least one wire. Visible elements with a get-value interval
   refresh their signal from the property when their timer runs out (not during a
@@ -1244,6 +1491,8 @@ Signal side and history: `signal-components.md` §25.1.
 - Selecting the terminal requests keyboard focus for the input; the focus is taken when
   the frame is next added to the GUI update list (also on the very first selection),
   unless read-only.
+- Signals (`set_text`, `signal_in`, `clear_text`, `set_text_color`) only add to,
+  clear or recolour the history; the input box is never locked by them (§2.9.2).
 
 ### 13.3 Rectangles (writable `terminal`, ±1)
 
@@ -1322,6 +1571,17 @@ selected) item. Rectangles before layout: standard (760, 365, 400, 350); nav ter
 11. Engine slider steps are 5 % of the slider range (10 % for −100…100).
 12. Reactor sliders keep showing actual values while the reactor is off or automatic;
     keyboard control only when on and manual.
+13. Signal locks are client-side HUD gates only; the server accepts client changes
+    during a lock and lets the next signal overwrite them (§2.9.4).
+14. Steering and reactor signal control disable nothing in the interface; only pump and
+    engine show the auto-control light (§2.9.3).
+15. The pump's target level and the engine's last signalled force outlive their locks
+    (sticky) with no indicator (§2.9.1).
+16. The pump's power button clears the target level even while `set_targetlevel` holds
+    the speed lock (restored by the next signal).
+17. Steering `DisableControls` does not gate keyboard steering (§2.9.5).
+18. A drag in progress when a lock starts freezes and ends only on the first update after
+    the lock (§2.9.3).
 
 ---
 
@@ -1348,6 +1608,21 @@ selected) item. Rectangles before layout: standard (760, 365, 400, 350); nav ter
 - Terminal filler logic and the 60-line cap.
 - Sonar geometry: R, display scale, ring radii, steer radius selection, marker
   positioning/clamping/alpha, marker label side.
+- Signal control (§2.9), with a fixture circuit feeding the component every n ticks:
+  - lock timer f32 decay: positive after 6 steps, negative after 7; HUD lock seen for
+    6 vs 7 ticks depending on sender/receiver order; n = 6/7/10 → continuous vs gaps;
+  - pump: which inputs set which lock; a `toggle` "0" still toggles and locks; an
+    unparsable `set_speed` neither changes the flow nor locks; hijacked ignores all;
+    target level sticky until a slider move or power click;
+  - engine: sticky last force after the lock; a slider move clears it;
+  - steering: 1 s window with the non-strict comparison (autopilot resumes only when
+    last < now − 1); manual input in the HUD update replaced by a same-tick signal;
+  - reactor: strict 1 s window; pull-back at 5/s without overshoot; slider placement;
+    signals ignored while `PowerOn` is false;
+  - battery: `set_rate` places the knob without a move event; NaN/∞ ignored;
+  - custom interface: `toggle` "0" ignored, `set_enabled` "0" disables every element;
+  - server read of client events ignores locks (pump keeps the target level only while
+    its own speed lock runs).
 
 ### 19.2 Screenshot parity (1920×1080, `hudscale` = `inventoryscale` = `textscale` = 1,
 English)
@@ -1379,6 +1654,8 @@ or masked.
 | K | Pump below its repair threshold, wrench equipped | repair frame only (568, 741, 400, 180) |
 | L | Nav terminal below threshold, screwdriver equipped | connection panel (720, 295, 480, 450), repair (760, 761, 400, 180) |
 | M | Pump frame dragged to the right by 300 px and reopened | frame at x 1020; offset saved |
+| N | Vanilla sub, nav terminal powered (§2.9.6 #1): engine interface | engine frame as §4.4; auto-control light lit, force slider in the disabled colour |
+| O | Same, ballast pump interface, pump on | pump frame as §3.4; auto-control light lit, speed slider disabled, power button enabled |
 
 Also once each at 1280×720 and 2560×1440 for A, C, D (values derived by the same rules;
 the test computes them from our implementation and compares to the original's screenshot).
@@ -1389,6 +1666,10 @@ Slider steps (pump 21, engine, battery 11, reactor 1/255), keyboard reactor/stee
 control rates, nudge buttons (500 ÷ zoom), maintain-position click mapping, sonar wheel
 zoom, directional ring drag, docking button flows in single player, custom interface
 button press → signal on the wired output.
+Signal control (§2.9.6): examples 1–8 built in the sub editor's test mode. Record per
+tick the auto-control light, slider enabled state and the controlled value; compare the
+lock length (6/7 ticks), the sticky force/target level after cutting the nav terminal's
+power, the reactor pull-back at 5/s, and the door/siren behaviour.
 
 ---
 
@@ -1404,6 +1685,10 @@ button press → signal on the wired output.
    campaign level.
 5. Text auto-scale results that depend on font rasterisation (normalized label groups):
    compare scenario A–I label sizes.
+6. Signal control timings and visuals (§2.9; all derived from the source): the 6/7-tick
+   lock, the flicker of example 3 with a 10-tick circuit, the disabled-colour fade on
+   the engine slider, and the frozen drag of quirk 18. Check: §19.3 signal-control
+   recordings, plus a screen recording of example 3.
 
 ## Decisions for the user
 
@@ -1425,6 +1710,13 @@ None.
   drag handle component (§2.2).
 - `inventory-hud.md` §4.3: the full placement rules are now §2.2–§2.4 here (validation runs
   on every drag update, not only on drop; invalid drops play `PickItemFail`).
+- `reactor.md` §7.2 "Generic inputs (`signals.md` §7.1) are handled first by the base
+  component": wrong. The reactor's base handler handles only `shutdown` and does not
+  forward to the generic handler, so `toggle`/`set_active`/`set_state`/`activate` do
+  nothing on a reactor. `signals.md` §7.1 is right; fix the sentence in `reactor.md`.
+- `engine-steering.md` §5 (`set_force`): add that the last received force is sticky after
+  the 0.1 s lock and keeps the engine at the last signalled thrust when the nav terminal
+  stops sending (e.g. unpowered); §17 could take §2.9.6 #2 here as a worked example.
 
 ## Ledger notes (to apply)
 
@@ -1462,6 +1754,15 @@ For `ledger/items.toml` (`source = "reference"`):
   rule. (spec: docs/specs/machine-interfaces.md §14)"
 - `.../Items/Components/Signal/ConnectionPanel.cs` (append) — "Frame/should-draw boundary.
   (spec: docs/specs/machine-interfaces.md §15)"
+- Signal control versus manual control (append to the entries above, same spec §2.9):
+  `Pump.cs` (S, C, server) — "lock timers, sticky target level, server read ignores
+  locks"; `Engine.cs` (S, C, server) — "control lock, sticky last force";
+  `Steering.cs` (S, C, server) — "velocity_in window and manual override, DisableControls
+  enabled rules"; `Reactor.cs`, `ReactorBase.cs` (S) — "signal window, 5/s pull-back,
+  slider placement"; `PowerContainer.cs` (S, C, server) — "set_rate writes the knob, no
+  lock"; `CustomInterface.cs` (S) — "enabled-flag inputs"; `Door.cs` (S) — "button vs
+  signal, cooldown (doors.md)"; `ItemComponent.cs` (S) — "generic inputs,
+  AllowInGameEditing". (spec: docs/specs/machine-interfaces.md §2.9)
 
 For `ledger/gui.toml`:
 
@@ -1475,3 +1776,95 @@ For `ledger/gui.toml`:
   docs/specs/machine-interfaces.md §2.4, §2.8, §6.4)"
 - `Barotrauma/BarotraumaClient/ClientSource/GUI/GUITextBlock.cs` (append) — "Auto-scale and
   normalize. (spec: docs/specs/machine-interfaces.md §2.8)"
+- `Barotrauma/BarotraumaClient/ClientSource/GUI/GUIScrollBar.cs` (append) — "Disabled bar
+  skips its update (frozen drag), relative drag by mouse delta. (spec:
+  docs/specs/machine-interfaces.md §2.9.3)"
+
+---
+
+## Implementation status (Abyssal)
+
+Code:
+- `crates/abyssal-ui/src/hud/machines/` — the interfaces are built with their own `Ui` tree
+  (styles, layout groups, sliders, buttons, tick boxes, list boxes, text boxes) from a model
+  the client fills every frame; they return `MachineAction`s. `frame.rs`: `<GuiFrame>`
+  parsing (§2.1: defaults, `rect` error, sentinel offsets, `color`, `draggable`,
+  `hidedragicons`), HUD properties (§2.3), item frame margin/offset (§1), overlap
+  prevention (§2.4 step 3: size order, clamp, 100 rounds, axis lock, outside-side rule,
+  disallowed areas), the close rule (§2.6), normalize and limit-string helpers (§2.8), the
+  French punctuation rule. `widgets.rs`: drag handle with icon and settings button
+  (§2.2: drag inside the item HUD area, icon-overlap validation with flash, refused drop
+  with `PickItemFail`, reset/lock context menu; offsets and locks are kept per item and
+  component for the session), indicator lights, lines, rotated sprites and lines.
+  `mod.rs`: `MachineHud` (build on a change of the active set or resolution, active-HUD
+  layout with saved offsets and clamp-only frames, update/draw order with custom-drawn
+  components, overlays over container slots, tooltips last).
+- Interfaces: reactor (§5: tree, lights and buttons with the blink phase and the meltdown
+  precedence, sliders bound to the targets or the actual values, keyboard control over the
+  padded area with run/crouch rates, auto-temp switch, power button, boost buttons with the
+  boost sounds of §5.3, meters with sectors, jitter and pointer, temperature meter with
+  bars, blink fill and range indicators, the 25-sample graph, the fuel window with the
+  reactor's container laid out in it), pump (§3), engine (§4), batteries/supercapacitors
+  (§9.1–§9.3, recharge warning fill), junction boxes and relays (§10, digital displays),
+  custom interface (§12: buttons, tick boxes, text rows; shown when the element has a
+  property or a wired connection; frame hidden with nothing shown), terminal (§13:
+  history with filler, 60-line cap, input box with focus on selection, Enter sends),
+  fabricator and deconstructor (`fabricators.md` §8–§9).
+- Inventory interface (`hud/inventory/`): containers inside interfaces (`HudEmbedded`: §3.1
+  with a target rectangle, slot input, drag and drop, drawing), draw phases split for the
+  order characters → frames → container slots → overlays → front layer → tooltips; clicks
+  inside other interface frames do not close a container window.
+- Rendering: `DrawCmd::Rotated` (rotated quads; sprite instances gained a rotation, used by
+  the meters, pointers and graph lines).
+- Client (`crates/abyssal/src/view/machines.rs`, `viewer.rs`): which components of the
+  selected item show (selectable with a `<GuiFrame>`, ordered by `HudLayer`), models from
+  the simulation (reactor state and ranges, power devices, pumps, engines, batteries,
+  junction boxes/relays incl. the relay's `power_out` load, terminals, custom interfaces,
+  fabricators, deconstructors), actions applied through `Simulation` (reactor targets,
+  power, auto temp, boost with last user and degree of success from the character's
+  skills; pump active/flow; engine force and user; recharge speed; terminal text; custom
+  interface buttons and tick boxes), the container window suppressed when an interface draws
+  the container, mouse consumption, controls disabled over the reactor, Escape closing, and a
+  focused text box taking the keyboard. Debug key M gives the controlled human a fuel rod,
+  materials, a crowbar and scrap.
+
+Tests (`hud/machines/tests.rs`, `frame.rs`, `devices.rs`, `widgets.rs`): frame rectangles of
+the pump fixture and the reactor (§5.4: frame, padded, help, drag icon, settings, fuel
+inventory area exact; meters, sliders, temperature column and graph within 2 px), the
+fabricator layout of `fabricators.md` §8.9, f32 products, battery and screwdriver overlap
+cases, close rule, limit string, reactor lights and buttons, slider → fission target,
+dragging with a kept offset, pump/engine slider mappings and thresholds, junction box
+lights. Screenshots (release, 1920×1022 drawable of a 1920×1080 window, English):
+`/tmp/claude-1000/s/278554437582/scratchpad/machine-ui/` (reactor off and on with automatic
+control, fabricator idle and fabricating a welding fuel tank, deconstructor, medical
+fabricator, junction box, pump), checked by eye only.
+
+Signal control (§2.9): the pump's and engine's auto-control lights follow their lock timers
+(the simulation's `speed_lock`/`active_lock`, `lock_timer`), their controls are disabled
+while locked and their knobs follow the values while the primary button is not held; a
+pump power click or slider move clears the target level, an engine slider move clears the
+last received force (sticky values otherwise stay); reactor and battery knobs follow the
+targets each frame while not dragged, so signal pulls show (§2.9.6 #5, #6); custom
+interface elements are disabled with the interface's enabled flag; the reactor ignores the
+generic `toggle`/`set_active` (its handler replaces the default one, `reactor.md` §7.2).
+Steering (`velocity_in`) is not done (no nav terminal interface yet). Disabled-control
+drags freezing (§2.9.3 last-but-one point) follow the generic scroll bar, which simply
+skips its update while disabled.
+
+Assumptions and deviations:
+1. Repair and connection-panel interfaces are not drawn yet, so `hudpriority` never hides
+   the machine interfaces (with a screwdriver equipped the original shows only those two).
+2. Saved frame offsets and locks live in the client for the session; they are not written
+   to the item's `GuiFrameOffset`/`LockGuiFramePosition` or saves.
+3. The reactor's temperature column is sized after layout (meter = column − 2 buttons − 2
+   spacings) instead of the stretch result (±2 px against §5.4).
+4. The infographic (§5.6), the item-in-use warning (§2.5), alternative layouts and linked
+   frames (`linkuitocomponent`), disallowed areas (no crew list or chat box yet) and the
+   sonar/steering contents are not implemented.
+5. Custom interface: number inputs are text boxes; text box values are not sent yet; key
+   bindings of buttons (§12.3) are not handled.
+6. The graph samples are taken by the client every 500 ms of frame time.
+
+Not yet: navigation terminal (steering + sonar, §6–§7), sonar monitor (§8), the in-world
+battery charge indicator (§9.5), the repair interface (§14), connection panel (§15),
+screenshot parity against the original (§19.2), other resolutions.

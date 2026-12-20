@@ -198,10 +198,18 @@ impl Facts for EcsFacts<'_> {
     }
 
     fn has_intact_limb(&self, character: EntityId, limb: &str) -> bool {
+        // `prosthetics.md` §1.2: functional and not replaced by a prosthesis.
+        let replaced = |i: usize| {
+            self.world
+                .get_resource::<crate::sim::characters::prosthetics::Prostheses>()
+                .is_some_and(|p| p.replaced(character, i))
+        };
         self.ragdoll(character).is_some_and(|rd| {
-            rd.limbs
-                .iter()
-                .any(|l| !l.severed && format!("{:?}", l.limb_type).eq_ignore_ascii_case(limb))
+            rd.limbs.iter().enumerate().any(|(i, l)| {
+                !l.severed
+                    && !replaced(i)
+                    && format!("{:?}", l.limb_type).eq_ignore_ascii_case(limb)
+            })
         })
     }
 
@@ -394,12 +402,18 @@ pub fn flush_events(world: &mut World) {
                 item,
                 dropper,
                 set_transform,
+                left_hand,
             } => {
                 let target = if set_transform {
-                    dropper.and_then(|d| character_position(world, d))
+                    dropper.and_then(|d| drop_position(world, d, left_hand))
                 } else {
                     None
                 };
+                // Only items that end up loose (a put drops the item from
+                // where it was first).
+                if world.resource::<Inventories>().parent(item).is_none() {
+                    give_body(world, item, dropper);
+                }
                 set_body(world, item, true, target);
                 world.resource_mut::<ContainedPoses>().0.remove(&item);
             }
@@ -467,6 +481,60 @@ fn set_body(world: &mut World, item: EntityId, enabled: bool, at: Option<[f32; 2
 
 fn glam_vec(p: [f32; 2]) -> Vec2 {
     Vec2::new(p[0], p[1])
+}
+
+/// An item dropped without a free body (loaded in a container or attached
+/// to a wall, spawned in an inventory) gets one in the dropper's submarine
+/// (`holdable.md` §10, `inventory.md` §8.3).
+fn give_body(world: &mut World, item: EntityId, dropper: Option<EntityId>) {
+    if world
+        .get_resource::<Physics>()
+        .is_none_or(|p| p.0.body(item).is_some())
+    {
+        return;
+    }
+    let Some(e) = world.resource::<EntityIndex>().get(item) else {
+        return;
+    };
+    let sub = dropper
+        .and_then(|d| world.resource::<EntityIndex>().get(d))
+        .and_then(|d| world.get::<Ragdoll>(d))
+        .and_then(|rd| rd.sub)
+        .or_else(|| world.get::<SubIndex>(e).map(|s| s.0));
+    let Some(sub) = sub else {
+        return;
+    };
+    world.entity_mut(e).insert(SubIndex(sub));
+    crate::sim::item_bodies::ensure_body(world, item, None, 0.0);
+}
+
+/// Where a dropped item goes (`inventory.md` §8.3, solver units): at the
+/// hand that held it, hand + ((hand − arm).x / 2, (hand − arm).y / 2.5)
+/// (left hand when it was in the left hand slot, else right); without hand
+/// and arm at the character's position.
+fn drop_position(world: &World, dropper: EntityId, left: bool) -> Option<[f32; 2]> {
+    let e = world.resource::<EntityIndex>().get(dropper)?;
+    let rd = world.get::<Ragdoll>(e)?;
+    let (hand, arm) = if left {
+        (LimbType::LeftHand, LimbType::LeftArm)
+    } else {
+        (LimbType::RightHand, LimbType::RightArm)
+    };
+    let physics = world.get_resource::<Physics>()?;
+    let s = physics.0.solver();
+    // The limbs of the type, severed (not removed) ones too.
+    let pos = |t: LimbType| {
+        rd.limbs
+            .iter()
+            .filter(|l| l.limb_type == t)
+            .min_by_key(|l| l.id)
+            .and_then(|l| s.body(l.body))
+            .map(|b| b.position())
+    };
+    match (pos(hand), pos(arm)) {
+        (Some(h), Some(a)) => Some([h.x + (h.x - a.x) / 2.0, h.y + (h.y - a.y) / 2.5]),
+        _ => character_position(world, dropper),
+    }
 }
 
 /// A character's collider position in solver units.

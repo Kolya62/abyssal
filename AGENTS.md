@@ -42,6 +42,12 @@ behaviour. These rules keep it that way.
   build and the public source. Record it in the ledger entry with
   `source = "decompiled"` and the reason. Do not decompile `Barotrauma.dll`
   for things the public source already shows.
+- **Runtime reads of installed binaries** are allowed only as ADR 0018 describes:
+  read-only extraction of display strings from the player's own installed assembly,
+  selected by stored hashes (never the text itself), with a harmless fallback. ADR 0019
+  adds loading the install's .NET runtime (for C# mods) and Valve's Steam API library
+  (found by file name; Steam emulators are accepted). Any other runtime use of
+  the install's executables needs the user's decision.
 
 ### 2.2 Writing our code
 
@@ -75,8 +81,11 @@ behaviour. These rules keep it that way.
   "a reimplementation of the Barotrauma engine; requires the original game" is fine.
   Keep the disclaimer in `README.md` and the launcher's About tab.
 - Never bypass DRM, ownership checks or authentication (Steam DLC ownership,
-  `checksteamappownership`, Steam auth tickets in multiplayer). Never add support
-  for Steam emulators or cracked installs.
+  `checksteamappownership`, Steam auth tickets in multiplayer).
+- Steam emulators are accepted: Abyssal loads the Steam API library from the
+  install without checking whether it is Valve's genuine file or an emulator
+  replacement. Steam features that require a running Steam client will naturally
+  be unavailable with an emulator.
 - The licence is `GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception`
   (`LICENSE-EXCEPTIONS.md`). The exception covers only the Steamworks SDK; do not
   extend it to other proprietary libraries without the user's decision.

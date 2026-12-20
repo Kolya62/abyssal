@@ -1020,9 +1020,10 @@ fn characters_stay_together_in_humpback() {
 
 /// `character-health.md` §9.4 in Humpback: a human in a submarine without
 /// oxygen goes unconscious 1.4 s + 25 s after spawning (oxygen available
-/// falls below 30 at 50/s, then oxygen −5/s) and dies 75 s later of
-/// suffocation; in a flooded room the oxygen falls too and the death is a
-/// drowning. With air, breathing uses 700 oxygen per second.
+/// falls below 30 at 50/s, then oxygen −5/s) and dies 75 s later; in a
+/// flooded room the oxygen falls too. Either death is recorded as
+/// Affliction/`oxygenlow` (§11.1: 1.15.40.0 never produces Suffocation or
+/// Drowning). With air, breathing uses 700 oxygen per second.
 #[test]
 #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
 #[allow(clippy::print_stderr)]
@@ -1157,14 +1158,19 @@ fn humans_suffocate_and_drown_in_humpback() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            HealthEvent::Died { character, cause: CauseOfDeathType::Suffocation, .. } if *character == id
+            HealthEvent::Died {
+                character,
+                cause: CauseOfDeathType::Affliction,
+                affliction: Some(a),
+                ..
+            } if *character == id && a == "oxygenlow"
         )),
         "{events:?}"
     );
     assert!(!sim.character(id).expect("character").0.alive);
 
-    // 3. A flooded submarine: the head is under water, oxygen falls and
-    // the death is a drowning.
+    // 3. A flooded submarine: the head is under water and oxygen falls;
+    // the cause is the same.
     let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
     set_hulls(&mut sim, None, true);
     let id = sim
@@ -1183,7 +1189,7 @@ fn humans_suffocate_and_drown_in_humpback() {
         }
     }
     assert!(low, "oxygen falls under water");
-    assert_eq!(cause, Some(CauseOfDeathType::Drowning));
+    assert_eq!(cause, Some(CauseOfDeathType::Affliction));
 }
 
 #[test]
@@ -1692,4 +1698,131 @@ fn motion_door_opens_on_a_drifting_humpback() {
         opened |= door(&sim);
     }
     assert!(opened, "door 1012 never opened");
+}
+
+/// `ragdoll.md` §6.5, §8.3 example E on the install's human: standing on
+/// Humpback's upper-deck walkway over the stairwell (y −72, right of the
+/// stairs) and holding S drops the human through the platform to the
+/// lower deck 2.56 m below (y −328). The levitation catches the collider
+/// before it reaches the floor: no impact damage.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn dropping_one_deck_in_humpback_does_not_hurt() {
+    use abyssal_sim::sim::CharacterEvent;
+    use abyssal_sim::sim::characters::MovementInput;
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let characters = vanilla_characters(&install);
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let id = sim
+        .spawn_character(&characters, "Human", [-340.0, 40.0])
+        .expect("human");
+    let y = |sim: &Simulation| {
+        sim.snapshot()
+            .characters
+            .into_iter()
+            .find(|c| c.id == id)
+            .map(|c| c.collider.position[1])
+            .expect("human")
+    };
+    for _ in 0..90 {
+        sim.tick();
+    }
+    sim.take_character_events();
+    let start = y(&sim);
+    assert!(start > -72.0 && start < 100.0, "on the walkway: {start}");
+    let down = MovementInput {
+        down: true,
+        ..MovementInput::default()
+    };
+    sim.set_character_input(id, Some(down));
+    let mut lowest = start;
+    let mut hurt = Vec::new();
+    for _ in 0..150 {
+        sim.tick();
+        lowest = lowest.min(y(&sim));
+        hurt.extend(
+            sim.take_character_events()
+                .into_iter()
+                .filter(|e| matches!(e, CharacterEvent::ImpactDamage { .. })),
+        );
+    }
+    let end = y(&sim);
+    // Standing on the lower deck: the collider floats 112.5 px above it.
+    assert!((end - (-328.0 + 112.5)).abs() < 10.0, "landed at {end}");
+    // Collider bottom 42.5 px below its centre: it never touched the floor.
+    assert!(lowest > -328.0 + 80.0, "came down to {lowest}");
+    assert!(hurt.is_empty(), "{hurt:?}");
+}
+
+/// `character-health.md` §5.5.1 vanilla data: every human limb carries
+/// × 0.5 (gunshot, lacerations, blunt trauma) and × 0.75 (bleeding, bite
+/// wounds); `prosthetics.md` §1.3: the elbow and knee modifiers 0.1.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn vanilla_human_limbs_have_their_damage_modifiers() {
+    use abyssal_sim::sim::HullState;
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let characters = vanilla_characters(&install);
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let rect = {
+        let mut rects: Vec<_> = sim
+            .world_mut()
+            .query::<&HullState>()
+            .iter(sim.world())
+            .map(|h| h.rect)
+            .collect();
+        rects.sort_by_key(|r| std::cmp::Reverse(r.w * r.h));
+        rects[0]
+    };
+    let id = sim
+        .spawn_character(&characters, "Human", rect.center())
+        .expect("human");
+    sim.tick();
+    let world = sim.world();
+    let e = world
+        .resource::<abyssal_sim::sim::EntityIndex>()
+        .get(id)
+        .expect("human");
+    let ch = world
+        .get::<abyssal_sim::sim::characters::Character>(e)
+        .expect("character");
+    let rd = world
+        .get::<abyssal_sim::sim::characters::Ragdoll>(e)
+        .expect("ragdoll");
+    for (i, mods) in ch.armour.iter().enumerate() {
+        assert!(mods.len() >= 2, "limb {i}: {} modifiers", mods.len());
+        let blunt = mods
+            .iter()
+            .find(|m| m.matches("blunttrauma", "damage"))
+            .expect("blunt trauma modifier");
+        assert_eq!(blunt.damage_multiplier, 0.5);
+        let bite = mods
+            .iter()
+            .find(|m| m.matches("bitewounds", "damage"))
+            .expect("bite modifier");
+        assert_eq!(bite.damage_multiplier, 0.75);
+    }
+    let elbow = rd
+        .params
+        .joints
+        .iter()
+        .filter(|j| j.severance_probability_modifier > 0.0)
+        .count();
+    assert_eq!(elbow, 4, "elbows and knees");
 }

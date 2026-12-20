@@ -25,3 +25,6 @@ support-warning = Yalnızca USDT gönderin ve yalnızca adresin yanında göster
 mods-folder-readonly = Abyssal oyun klasörünü değiştirmez. Bunu orijinal oyunda veya dosya yöneticinizde yapın.
 # review
 mods-code-not-supported = Bu mod kod içeriyor (C# veya Lua). Abyssal henüz mod kodu çalıştırmıyor: yalnızca içerik dosyaları yüklenir.
+
+# review
+view-biome-unknown = Bilinmeyen biyom "{ $biome }". Geçerli seviye oluşturma tanımlayıcıları: { $valid }

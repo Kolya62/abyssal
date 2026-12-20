@@ -70,6 +70,8 @@ impl PowerNet {
                     position: e.rect.center(),
                     condition: it.condition / 100.0 * max_condition,
                     max_condition,
+                    default_max_condition: max_condition,
+                    guard: (false, false),
                     joins_any: it.tags.iter().any(|t| {
                         t.eq_ignore_ascii_case("junctionbox") || t.eq_ignore_ascii_case("dock")
                     }),

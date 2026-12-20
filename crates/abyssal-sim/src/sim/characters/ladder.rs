@@ -206,11 +206,15 @@ pub(crate) fn climb(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
     if cp.y > top {
         f.y = f.y.min(0.0);
     }
-    let on_platform = rd
+    // Only over a stand floor found by the last floor recompute whose
+    // category is neither Stairs nor Platform (`animation.md` §10 step 9):
+    // without one, `stand_on_floor_y` belongs to a floor that is gone (a
+    // hatch that opened under the climber) and would hold it in mid-air.
+    let solid_floor = rd
         .floor_fixture
         .and_then(|fh| cx.solver.fixture(fh))
-        .is_some_and(|fx| fx.filter().categories & category::PLATFORM != 0);
-    if rd.stairs.is_none() && !on_platform {
+        .is_some_and(|fx| fx.filter().categories & (category::PLATFORM | category::STAIRS) == 0);
+    if solid_floor {
         let min_h = chff / 2.0 + c.height;
         if cp.y < rd.stand_on_floor_y + min_h {
             f.y = clamp_lo_wins((rd.stand_on_floor_y + min_h - cp.y) * 5.0, f.y, 1.0);

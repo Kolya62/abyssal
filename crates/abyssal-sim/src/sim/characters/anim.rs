@@ -166,8 +166,18 @@ pub struct Animator {
     pub speed_multiplier: f32,
     /// Per-limb "disabled" flags of this tick (§1.7).
     pub disabled: Vec<bool>,
-    /// Aiming this tick (item hook).
+    /// Aiming this tick: set by the held-item placement of the previous
+    /// tick (`holdable.md` §6.7), cleared at the end of the controller.
     pub aiming: bool,
+    /// Melee aiming this tick (`holdable.md` §6.2 step 1, §6.7).
+    pub melee_aiming: bool,
+    /// The aiming flag copied before it was cleared ("is aiming", §6.7).
+    pub was_aiming: bool,
+    /// The melee-aiming flag copied before it was cleared.
+    pub was_melee_aiming: bool,
+    /// The facing the held-item placement saw last (one per character,
+    /// `holdable.md` §6.4); 0 before the first placement.
+    pub hold_prev_dir: f32,
     /// The ladder held, if any (§10 hook).
     pub ladder: Option<LadderGrip>,
     /// Snapped climbing foot heights of the last tick (left, right).
@@ -205,6 +215,10 @@ impl Default for Animator {
             speed_multiplier: 1.0,
             disabled: Vec::new(),
             aiming: false,
+            melee_aiming: false,
+            was_aiming: false,
+            was_melee_aiming: false,
+            hold_prev_dir: 0.0,
             ladder: None,
             climb_feet: [None; 2],
             lengths: LimbLengths::default(),
@@ -851,6 +865,46 @@ pub fn foot_ik(
     }
 }
 
+/// The target angles of hand IK (§7.2): the arm direction and the upper
+/// arm and forearm targets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArmIkAngles {
+    /// The direction from the shoulder to the target as a limb angle,
+    /// shifted to the same revolution as the upper arm.
+    pub arm: f32,
+    /// Upper arm target angle.
+    pub upper: f32,
+    /// Forearm target angle.
+    pub forearm: f32,
+}
+
+/// Hand IK angles (§7.2): the target distance clamped to
+/// [|u − f|, u + f − 0.01], the arm angle shifted to within π of
+/// `reference` (the upper arm's current angle), the elbow bent by the law
+/// of cosines towards the facing.
+pub fn arm_ik_angles(
+    shoulder: Vec2,
+    target: Vec2,
+    upper: f32,
+    fore: f32,
+    upper_arm_orientation: f32,
+    dir: f32,
+    reference: f32,
+) -> ArmIkAngles {
+    let c = len(target - shoulder).clamp((upper - fore).abs(), (upper + fore - 0.01).max(0.0));
+    let arm = near(
+        angle_of(target - shoulder) + upper_arm_orientation - FRAC_PI_2,
+        reference,
+    );
+    let ub = triangle_angle(fore, upper, c) * dir;
+    let lb = triangle_angle(upper, fore, c) * dir;
+    ArmIkAngles {
+        arm,
+        upper: arm - ub,
+        forearm: arm + lb,
+    }
+}
+
 /// Hand IK (§7.2).
 #[allow(clippy::too_many_arguments)]
 pub fn hand_ik(
@@ -882,27 +936,27 @@ pub fn hand_ik(
     let Some(shoulder) = solver.joint_anchor_a(j.handle) else {
         return;
     };
-    let (upper, fore) = (anim.lengths.upper_arm, anim.lengths.forearm);
-    let c = len(target - shoulder).clamp((upper - fore).abs(), (upper + fore - 0.01).max(0.0));
     let arm_l = &rd.limbs[arm];
     let arm_pose = pose(solver, arm_l.body);
-    let arm_angle = near(
-        angle_of(target - shoulder) + anim.upper_arm_orientation - FRAC_PI_2,
+    let angles = arm_ik_angles(
+        shoulder,
+        target,
+        anim.lengths.upper_arm,
+        anim.lengths.forearm,
+        anim.upper_arm_orientation,
+        rd.dir,
         arm_pose.angle,
     );
-    let dir = rd.dir;
-    let ub = triangle_angle(fore, upper, c) * dir;
-    let lb = triangle_angle(upper, fore, c) * dir;
     if omega(solver, arm_l.body).abs() < max_omega {
         let k = 100.0 * arm_torque * arm_l.mass;
-        rotate(solver, arm_l.body, arm_angle - ub, k, false);
+        rotate(solver, arm_l.body, angles.upper, k, false);
     }
     let forearm = rd.limb_of_type(side.forearm).map(|f| &rd.limbs[f]);
-    let mut hand_target = arm_angle;
+    let mut hand_target = angles.arm;
     if let Some(f) = forearm {
         if omega(solver, f.body).abs() < max_omega {
             let k = 100.0 * hand_torque * f.mass;
-            rotate(solver, f.body, arm_angle + lb, k, false);
+            rotate(solver, f.body, angles.forearm, k, false);
         }
         hand_target = pose(solver, f.body).angle;
     }

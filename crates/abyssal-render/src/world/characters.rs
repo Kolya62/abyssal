@@ -106,11 +106,28 @@ pub struct Silhouettes {
     pub mesh_sprites: Vec<CharacterSprite>,
 }
 
+/// A texture made by the client instead of read from a file (a glyph
+/// atlas page of world-space text): its key stands for a file path in
+/// [`CharacterFrame::textures`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeneratedTexture {
+    /// The key (not a real file).
+    pub key: Arc<Path>,
+    /// Width and height in texels.
+    pub size: [u32; 2],
+    /// RGBA8 texels, straight alpha.
+    pub rgba: Arc<Vec<u8>>,
+    /// Changes whenever the texels change; the renderer uploads again.
+    pub version: u64,
+}
+
 /// Everything the renderer draws for characters this frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CharacterFrame {
     /// Texture files of this frame (ids [`FRAME_TEXTURE_BASE`] + index).
     pub textures: Vec<Arc<Path>>,
+    /// Textures among [`CharacterFrame::textures`] made by the client.
+    pub generated: Vec<GeneratedTexture>,
     /// Main scene back-to-front batch (§3 step 1), sorted back to front;
     /// interleaved with the scene's below-water sprites by depth.
     pub sorted: Vec<CharacterSprite>,
@@ -124,6 +141,37 @@ pub struct CharacterFrame {
     pub grids: Vec<[f32; 2]>,
     /// Light map silhouettes (only when zoom > 0.5).
     pub silhouettes: Silhouettes,
+    /// Items drawn per frame over water (`world-rendering.md` §3.2 step
+    /// 11, `item-sprites.md` §8), sorted back to front; interleaved with
+    /// the scene's front list by depth. Items below water join
+    /// [`CharacterFrame::sorted`] (the original draws them in one batch).
+    pub front: Vec<CharacterSprite>,
+    /// The highlight map of this frame (`item-sprites.md` §17); `None` =
+    /// no highlight map.
+    pub highlight: Option<HighlightFrame>,
+}
+
+/// The highlight map's draws (`item-sprites.md` §17.3). Only the texel
+/// alpha of the sprites matters; the colour is the parameter colour.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HighlightFrame {
+    /// Pass 1: silhouettes, solid colour (`color` × texel alpha),
+    /// Additive.
+    pub silhouettes: Vec<CharacterSprite>,
+    /// Pass 3: the same sprites with the solid colour blur (`color` × mean
+    /// alpha of four diagonal taps `pad[2]` apart in whole-texture UV),
+    /// NonPremultiplied.
+    pub blurred: Vec<CharacterSprite>,
+    /// Pass 4: the scanline texture (`Content/UI/HighlightRaster.png`), a
+    /// frame texture id; `None` = no scanlines.
+    pub raster: Option<u32>,
+}
+
+impl HighlightFrame {
+    /// True when nothing is highlighted.
+    pub fn is_empty(&self) -> bool {
+        self.silhouettes.is_empty() && self.blurred.is_empty()
+    }
 }
 
 impl CharacterFrame {
@@ -135,6 +183,8 @@ impl CharacterFrame {
             && self.silhouettes.sprites.is_empty()
             && self.silhouettes.meshes.is_empty()
             && self.silhouettes.mesh_sprites.is_empty()
+            && self.front.is_empty()
+            && self.highlight.as_ref().is_none_or(HighlightFrame::is_empty)
     }
 }
 

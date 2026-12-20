@@ -495,8 +495,14 @@ absent (no character info), no campaign (WorldHostility → false) and no level
 (LevelDifficulty → false), item display names are the prefab `name` attribute, and the
 ragdoll fallback knows `onground` and `inwater` only.
 
-Not wired yet: component active-state conditionals (§8.1; the parsed lists are in
-`ComponentEffects::active_conditionals` and `item_matches_all` evaluates them), wearable and
+Component active-state conditionals (§8.1) are wired (2026-12-20) in the item loop
+(`sim/items.rs` `ActiveConditionals`, parsed from `<IsActive>`, `<IsActiveConditional>`,
+`<ActiveConditional>` children with `isactiveconditionalcomparison`): they set the
+component's powered part (e.g. a light) and signal part active before the item's components
+update. Simplifications: all components of an item are evaluated before the first one
+updates, and the parent-component inheritance condition is not modelled.
+
+Not wired yet: wearable and
 decorative sprites, attacks and AI target params (§8.3), triggers (§1 quirk), events
 (§8.2), talents.
 

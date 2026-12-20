@@ -463,6 +463,16 @@ fn has_free_body(e: &MapEntity, item: &Item, prefab: &ItemPrefab) -> bool {
 
 /// Categories and mask of an item body (physics.md §2.3, §3.2).
 fn item_filter(spec: &ItemBodySpec, prefab: &ItemPrefab, item: &Item) -> Filter {
+    let damageable = prefab.damaged_by_projectiles
+        || prefab.damaged_by_melee_weapons
+        || prefab.damaged_by_repair_tools;
+    item_body_filter(spec, damageable, item.condition)
+}
+
+/// Categories and mask of an item body from its `<Body>`, whether the item
+/// can be damaged by projectiles, melee weapons or repair tools, and its
+/// condition (physics.md §2.3, §3.2).
+pub fn item_body_filter(spec: &ItemBodySpec, damageable: bool, condition: f32) -> Filter {
     use category::*;
     if spec.ignore_collision {
         return Filter {
@@ -473,16 +483,13 @@ fn item_filter(spec: &ItemBodySpec, prefab: &ItemPrefab, item: &Item) -> Filter 
     }
     let mut categories = ITEM;
     let mut mask = DEFAULT_ITEM_COLLIDES_WITH;
-    let damageable = prefab.damaged_by_projectiles
-        || prefab.damaged_by_melee_weapons
-        || prefab.damaged_by_repair_tools;
     match spec.collision_category.as_deref() {
         Some(name) => {
             if let Some(c) = from_name(name) {
                 categories = c;
             }
         }
-        None if damageable && item.condition > 0.0 => {
+        None if damageable && condition > 0.0 => {
             categories = CHARACTER;
             mask |= PROJECTILE;
         }
@@ -1161,6 +1168,110 @@ impl PhysicsScene {
         {
             tracing::warn!("submarine force rejected: {e}");
         }
+    }
+
+    /// Creates the free body of an item that had none: an item spawned at
+    /// runtime, or dropped after it was loaded inside a container or
+    /// attached to a wall (physics.md §3.2 applied at runtime). `centre` is
+    /// the sub-local position (display units); the body is created in sub
+    /// `sub`'s hidden space with angle `angle`. Replaces an existing body.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_item_body(
+        &mut self,
+        id: EntityId,
+        sub: usize,
+        spec: &ItemBodySpec,
+        scale: f32,
+        filter: Filter,
+        centre: [f32; 2],
+        angle: f32,
+    ) -> Result<BodyHandle, String> {
+        self.remove_item_body(id);
+        let h = self
+            .subs
+            .get(sub)
+            .map(|s| s.hidden)
+            .ok_or_else(|| format!("no submarine {sub}"))?;
+        let shapes = body_shapes(
+            spec.width * scale * DISPLAY_TO_SIM,
+            spec.height * scale * DISPLAY_TO_SIM,
+            spec.radius * scale * DISPLAY_TO_SIM,
+            Vec2::ZERO,
+        )?;
+        let density = item_density(spec, id);
+        if !density.is_finite() {
+            return Err("body density is not finite".to_owned());
+        }
+        let body_type = match spec.body_type {
+            ItemBodyType::Static => BodyType::Static,
+            ItemBodyType::Kinematic => BodyType::Kinematic,
+            ItemBodyType::Dynamic => BodyType::Dynamic,
+        };
+        let body = self
+            .solver
+            .create_body(&BodyDef {
+                body_type,
+                position: to_sim([h[0] + centre[0], h[1] + centre[1]]),
+                angle,
+                linear_damping: spec.linear_damping,
+                angular_damping: spec.angular_damping,
+                gravity_scale: if spec.gravity_scale.is_finite() {
+                    spec.gravity_scale
+                } else {
+                    1.0
+                },
+                user_data: u64::from(id.0),
+                ..BodyDef::default()
+            })
+            .map_err(|e| e.to_string())?;
+        for shape in shapes {
+            if let Err(e) = self.solver.create_fixture(
+                body,
+                FixtureDef::new(shape)
+                    .density(density)
+                    .friction(spec.friction)
+                    .restitution(spec.restitution)
+                    .filter(filter)
+                    .events(true),
+            ) {
+                let _ = self.solver.destroy_body(body, &mut NoListener);
+                return Err(e.to_string());
+            }
+        }
+        let start = self
+            .solver
+            .body(body)
+            .map(|b| b.position())
+            .ok_or_else(|| "body vanished".to_owned())?;
+        self.items.insert(
+            id,
+            ItemState {
+                sub,
+                body,
+                start,
+                rest: ItemTransform {
+                    position: centre,
+                    rotation: angle,
+                },
+            },
+        );
+        self.bodies.insert(id, body);
+        if body_type == BodyType::Dynamic && !self.dynamic.contains(&id) {
+            self.dynamic.push(id);
+        }
+        Ok(body)
+    }
+
+    /// Destroys an item's free body (attached to a wall, removed from the
+    /// game, or handed to a weapon's own body). False when it had none.
+    pub fn remove_item_body(&mut self, id: EntityId) -> bool {
+        let Some(state) = self.items.remove(&id) else {
+            return false;
+        };
+        self.bodies.remove(&id);
+        self.dynamic.retain(|&d| d != id);
+        let _ = self.solver.destroy_body(state.body, &mut NoListener);
+        true
     }
 
     /// Items with a dynamic body, in creation order.

@@ -1,0 +1,1313 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The submarine view's side of the crew HUD: order prefabs from the
+//! `Orders` content, the wheel data with game texts and sprites, the
+//! frame's model from the simulation, crew and chat events, and the
+//! actions (switching, orders, reports, chat lines) applied to the
+//! simulation.
+//! Rules: docs/specs/crew-and-orders.md, docs/specs/chat.md,
+//! docs/specs/objectives-hud.md.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use abyssal_config::Settings;
+use abyssal_content::ContentPath;
+use abyssal_content::orders::{OrderPrefab, OrderPrefabs};
+use abyssal_content::prefabs::MapPrefabs;
+use abyssal_l10n::TextStore;
+use abyssal_platform::CaseInsensitiveResolver;
+use abyssal_sim::sim::crew::{ChatEvent, ChatSender, ChatSound, CrewEvent, Order, OrderTarget};
+use abyssal_sim::{EntityId, Simulation};
+use abyssal_ui::hud::crew::{
+    Art, CategoryDef, ChatLine, CrewAction, CrewHud, CrewInput, CrewKeys, CrewModel, CrewTexts,
+    IssueTarget, MemberModel, OptionDef, OrderDef, OrderIcon, WheelData, WheelTexts,
+};
+use abyssal_ui::hud::inventory::Icon;
+use abyssal_ui::{
+    Color, InputEvent, Key, MouseButton, Ui, UiDrawList, UiEvent, UiResources, UiSound,
+};
+use abyssal_xml::{Document, Element};
+
+/// The command UI atlas of the crew list sprites (`crew-and-orders.md`
+/// §4.1 step 4: fixed path and rectangles in the original).
+const COMMAND_ATLAS: &str = "Content/UI/CommandUIAtlas.png";
+
+/// Looks up a game text with `[key]`-style placeholders.
+struct Texts(TextStore);
+
+impl Texts {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.get(key).map(abyssal_l10n::unescape)
+    }
+
+    fn or_key(&self, key: &str) -> String {
+        self.get(key).unwrap_or_else(|| key.to_owned())
+    }
+}
+
+/// An icon from a content `<sprite>` element: `sourcerect`, or
+/// `sheetindex` × `sheetelementsize`, else the whole texture.
+fn sprite_icon(
+    el: &Element,
+    resolve: &dyn Fn(&str) -> Option<PathBuf>,
+    sizes: &mut HashMap<PathBuf, Option<[f32; 2]>>,
+) -> Option<Icon> {
+    let path = resolve(el.attr("texture")?.trim())?;
+    let size = *sizes.entry(path.clone()).or_insert_with(|| {
+        image::image_dimensions(&path)
+            .ok()
+            .map(|(w, h)| [w as f32, h as f32])
+    });
+    let nums = |name: &str| -> Option<Vec<f32>> {
+        let v: Vec<f32> = el
+            .attr(name)?
+            .split(',')
+            .filter_map(|x| x.trim().parse().ok())
+            .collect();
+        Some(v)
+    };
+    let source = match (
+        nums("sourcerect"),
+        nums("sheetindex"),
+        nums("sheetelementsize"),
+    ) {
+        (Some(r), _, _) if r.len() == 4 && r[2] > 0.0 && r[3] > 0.0 => [r[0], r[1], r[2], r[3]],
+        (_, Some(i), Some(s)) if i.len() == 2 && s.len() == 2 => {
+            [i[0] * s[0], i[1] * s[1], s[0], s[1]]
+        }
+        _ => {
+            let [w, h] = size?;
+            [0.0, 0.0, w, h]
+        }
+    };
+    Some(Icon {
+        texture: Arc::from(path.as_path()),
+        source,
+        origin: [0.5, 0.5],
+    })
+}
+
+/// A rectangle of a texture as an icon.
+fn atlas_icon(path: &Path, rect: [f32; 4]) -> Icon {
+    Icon {
+        texture: Arc::from(path),
+        source: rect,
+        origin: [0.5, 0.5],
+    }
+}
+
+/// Every `Orders` file of the enabled packages, core first.
+pub fn load_orders(content: &crate::play::Content) -> OrderPrefabs {
+    let mut prefabs = OrderPrefabs::default();
+    let resolver = CaseInsensitiveResolver::new();
+    let packages = &content.mods.packages;
+    let enabled = &content.mods.enabled;
+    for &i in std::iter::once(&enabled.core).chain(&enabled.regular) {
+        let Some(package) = packages.get(i) else {
+            continue;
+        };
+        for entry in &package.files {
+            if !entry.kind.eq_ignore_ascii_case("orders") {
+                continue;
+            }
+            let Some(path) = entry
+                .path
+                .resolve(package, &content.install_root, packages)
+                .ok()
+                .and_then(|p| resolver.resolve(&p).map(|r| r.path))
+            else {
+                tracing::warn!("{}: Orders file not found", package.name);
+                continue;
+            };
+            match std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| Document::parse_bytes(&b).map_err(|e| e.to_string()))
+            {
+                Ok(doc) => prefabs.add_file(&doc.root),
+                Err(e) => tracing::error!("{}: {e}", path.display()),
+            }
+        }
+    }
+    let _ = ContentPath::new;
+    tracing::info!("{} order prefabs", prefabs.orders.len());
+    prefabs
+}
+
+/// Mouse and keys between frames.
+#[derive(Debug, Default)]
+struct InputState {
+    mouse: [f32; 2],
+    primary: bool,
+    primary_down: bool,
+    primary_clicked: bool,
+    secondary: bool,
+    secondary_clicked: bool,
+    wheel: f32,
+    held: Vec<String>,
+    hits: Vec<String>,
+    escape: bool,
+}
+
+/// What a frame of the crew HUD asks of the viewer.
+#[derive(Debug, Clone, Default)]
+pub struct CrewFrame {
+    /// Switch control to this character.
+    pub switch_to: Option<EntityId>,
+    /// UI sounds.
+    pub sounds: Vec<UiSound>,
+    /// The mouse is on a crew HUD component.
+    pub mouse_on_ui: bool,
+    /// The command interface is open (digit keys and Escape are its).
+    pub command_open: bool,
+}
+
+/// The crew HUD of the submarine view.
+pub struct CrewView {
+    ui: Ui,
+    hud: CrewHud,
+    texts: Texts,
+    prefabs: Arc<OrderPrefabs>,
+    crew: Arc<abyssal_content::jobs::CrewContent>,
+    resolve: Box<super::screen_effects::ContentResolve>,
+    sizes: HashMap<PathBuf, Option<[f32; 2]>>,
+    job_icons: HashMap<String, Option<Icon>>,
+    bindings: HashMap<&'static str, String>,
+    input: InputState,
+    model: CrewModel,
+    hud_scale: f32,
+    inventory_scale: f32,
+    speech_bubbles: bool,
+    last_selected: Option<EntityId>,
+    sorted: bool,
+    time: f32,
+    escape_used: bool,
+}
+
+impl CrewView {
+    /// Builds the HUD: order prefabs (also given to the simulation), wheel
+    /// data, texts and sprites.
+    pub fn new(
+        content: &crate::play::Content,
+        settings: &Settings,
+        size: (u32, u32),
+        sim: &mut Simulation,
+    ) -> anyhow::Result<Self> {
+        let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
+        let language = own.language().original.to_owned();
+        let texts = Texts(TextStore::build(&content.text_files, &language));
+        let g = &settings.graphics;
+        let resources = UiResources {
+            styles: Arc::new(content.styles.clone()),
+            fonts: Arc::new(content.fonts.clone()),
+            install_root: Arc::from(content.install_root.as_path()),
+            language,
+            hud_scale: g.hud_scale,
+            inventory_scale: g.inventory_scale,
+            text_scale: g.text_scale,
+        };
+        let ui = Ui::new(resources, size)?;
+        let prefabs = Arc::new(load_orders(content));
+        sim.set_order_prefabs(Arc::clone(&prefabs));
+        let root = content.install_root.clone();
+        let resolver = CaseInsensitiveResolver::new();
+        let resolve: Box<super::screen_effects::ContentResolve> =
+            Box::new(move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path));
+        let controls = &settings.controls;
+        let mut bindings = HashMap::new();
+        for name in [
+            "CrewOrders",
+            "Command",
+            "ContextualCommand",
+            "SelectNextCharacter",
+            "SelectPreviousCharacter",
+            "ChatBox",
+            "ActiveChat",
+            "ToggleChatMode",
+        ] {
+            bindings.insert(name, controls.binding(name));
+        }
+        // The chat and crew list start from their preferences (default
+        // open; the settings keys are not stored yet).
+        let mut hud = CrewHud::new(size.0, size.1, g.hud_scale, g.inventory_scale, true, true);
+        let mut view = Self {
+            ui,
+            texts,
+            prefabs,
+            crew: Arc::clone(&content.crew),
+            resolve,
+            sizes: HashMap::new(),
+            job_icons: HashMap::new(),
+            bindings,
+            input: InputState::default(),
+            model: CrewModel::default(),
+            hud_scale: g.hud_scale,
+            inventory_scale: g.inventory_scale,
+            speech_bubbles: settings.gameplay.chat_speech_bubbles,
+            last_selected: None,
+            sorted: false,
+            time: 0.0,
+            escape_used: false,
+            hud: CrewHud::new(1, 1, 1.0, 1.0, true, true),
+        };
+        hud.data = view.wheel_data();
+        hud.art = view.art();
+        hud.reports = view
+            .prefabs
+            .report_buttons(false)
+            .iter()
+            .map(|o| {
+                let icon = o
+                    .symbol
+                    .as_ref()
+                    .and_then(|el| sprite_icon(el, &*view.resolve, &mut view.sizes));
+                (o.identifier.clone(), icon, color(view.prefabs.color_of(o)))
+            })
+            .collect();
+        view.model.texts = view.texts_model(controls);
+        // The mode dropdown fits its widest option (`chat.md` §5).
+        let pad = view
+            .ui
+            .resources()
+            .styles
+            .style("GUIDropDown")
+            .map_or(0.0, |s| s.padding[0] + s.padding[2]);
+        let widest = view
+            .model
+            .texts
+            .chat_modes
+            .clone()
+            .iter()
+            .map(|t| abyssal_ui::hud::character::paint::measure(&mut view.ui, "SmallFont", t)[0])
+            .fold(0.0, f32::max);
+        hud.mode_min = (widest + pad + 12.0) as i32;
+        view.hud = hud;
+        // Debug hook until the debug console exists (`debug-console.md`):
+        // `ABYSSAL_OBJECTIVES=add:<id>,add:<id>/<parent>,complete:<id>,
+        // fail:<id>,remove:<id>` runs the list operations at start.
+        if let Ok(ops) = std::env::var("ABYSSAL_OBJECTIVES") {
+            view.debug_objectives(&ops);
+        }
+        Ok(view)
+    }
+
+    fn texts_model(&self, controls: &abyssal_config::ControlSettings) -> CrewTexts {
+        let key_text = |tag: &str, input: &str| {
+            self.texts
+                .get(tag)
+                .map(|t| {
+                    t.replace("[key]", &controls.binding(input))
+                        .replace("[Key]", &controls.binding(input))
+                })
+                .unwrap_or_default()
+        };
+        let draganddrop = self.texts.get("draganddropreports").unwrap_or_default();
+        CrewTexts {
+            buttons: [
+                key_text("hudbutton.crewlist", "CrewOrders"),
+                key_text("hudbutton.commandinterface", "Command"),
+                self.texts.get("hudbutton.tabmenu").unwrap_or_default(),
+            ],
+            chat_toggle: key_text("hudbutton.chatbox", "ChatBox"),
+            command_tooltip: self.texts.get("inputtype.command").unwrap_or_default(),
+            chat_modes: [
+                self.texts.or_key("chatmode.Local"),
+                self.texts.or_key("chatmode.Radio"),
+            ],
+            new_messages: self.texts.or_key("chat.shownewmessages"),
+            objective_tooltip: self.texts.get("Tutorial.Objective").unwrap_or_default(),
+            report_tooltips: self
+                .prefabs
+                .report_buttons(false)
+                .iter()
+                .map(|o| format!("{}\n{}", self.order_name(&o.identifier), draganddrop))
+                .collect(),
+        }
+    }
+
+    fn order_name(&self, id: &str) -> String {
+        self.texts.or_key(&format!("OrderName.{id}"))
+    }
+
+    fn option_names(&self, id: &str) -> Vec<String> {
+        self.texts
+            .get(&format!("OrderOptions.{id}"))
+            .map(|t| t.split([',', '，']).map(|s| s.trim().to_owned()).collect())
+            .unwrap_or_default()
+    }
+
+    fn wheel_data(&mut self) -> WheelData {
+        let prefabs = Arc::clone(&self.prefabs);
+        let cats = prefabs.available_categories();
+        let categories = cats
+            .iter()
+            .map(|c| {
+                let def = prefabs.category(*c);
+                let title = self
+                    .texts
+                    .or_key(&format!("ordercategorytitle.{}", c.name()));
+                let desc = self
+                    .texts
+                    .get(&format!("ordercategorydescription.{}", c.name()))
+                    .filter(|d| !d.trim().is_empty());
+                CategoryDef {
+                    name: c.name().to_owned(),
+                    tooltip: match desc {
+                        Some(d) => format!("{title}\n{d}"),
+                        None => title,
+                    },
+                    icon: def
+                        .and_then(|d| d.sprite.as_ref())
+                        .and_then(|el| sprite_icon(el, &*self.resolve, &mut self.sizes)),
+                    color: def.map_or(Color::WHITE, |d| color(d.color)),
+                }
+            })
+            .collect();
+        let orders = prefabs
+            .orders
+            .iter()
+            .map(|o| {
+                let names = self.option_names(&o.identifier);
+                OrderDef {
+                    id: o.identifier.clone(),
+                    name: self.order_name(&o.identifier),
+                    category: o.category.and_then(|c| cats.iter().position(|x| *x == c)),
+                    icon: o
+                        .symbol
+                        .as_ref()
+                        .and_then(|el| sprite_icon(el, &*self.resolve, &mut self.sizes)),
+                    color: color(prefabs.color_of(o)),
+                    options: o
+                        .options
+                        .iter()
+                        .enumerate()
+                        .map(|(k, id)| OptionDef {
+                            id: id.clone(),
+                            name: names.get(k).cloned().unwrap_or_else(|| id.clone()),
+                            icon: o
+                                .option_sprites
+                                .get(k)
+                                .and_then(|el| sprite_icon(el, &*self.resolve, &mut self.sizes)),
+                        })
+                        .collect(),
+                    manual: o.must_manually_assign,
+                    crew_wide: o.target_all_characters,
+                    report: o.is_report(),
+                    hidden: o.hidden,
+                    must_set_target: o.must_set_target,
+                    needs_items: o.target_item_type.is_some()
+                        || !o.target_items.is_empty()
+                        || !o.option_target_items.is_empty()
+                        || !o.require_items.is_empty(),
+                    appropriate_jobs: o.appropriate_jobs.clone(),
+                    preferred_jobs: o.preferred_jobs.clone(),
+                }
+            })
+            .collect();
+        let mouse = |k: &str| self.texts.get(k).unwrap_or_else(|| k.to_owned());
+        let texts = WheelTexts {
+            back: self.texts.or_key("commandui.return"),
+            quick: format!(
+                "{}: {}",
+                mouse("Input.LeftMouse"),
+                self.texts.or_key("commandui.quickassigntooltip")
+            ),
+            manual: format!(
+                "{}: {}",
+                mouse("Input.RightMouse"),
+                self.texts.or_key("commandui.manualassigntooltip")
+            ),
+            no_targets: self.texts.or_key("commandui.novalidtargets"),
+            nobody_hears: self.texts.or_key("nocharactercanhear"),
+            cant_hear: self.texts.or_key("thischaractercanthear"),
+        };
+        let job_orders = self
+            .crew
+            .jobs
+            .jobs
+            .iter()
+            .map(|j| (j.identifier.clone(), j.appropriate_orders.clone()))
+            .collect();
+        let cancel =
+            (self.resolve)(COMMAND_ATLAS).map(|p| atlas_icon(&p, [512.0, 384.0, 128.0, 128.0]));
+        WheelData {
+            categories,
+            orders,
+            texts,
+            job_orders,
+            cancel,
+        }
+    }
+
+    fn art(&mut self) -> Art {
+        let atlas = (self.resolve)(COMMAND_ATLAS);
+        let sound_icon = abyssal_ui::hud::character::paint::style_sprite(
+            &self.ui,
+            "GUISoundIcon",
+            abyssal_ui::State::None,
+        )
+        .and_then(|s| {
+            let r = s.sprite.source?;
+            let tex = s.sprite.texture.clone()?;
+            Some((
+                Icon {
+                    texture: tex,
+                    source: [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32],
+                    origin: [0.5, 0.5],
+                },
+                [r[2] as f32, r[3] as f32],
+            ))
+        });
+        Art {
+            job_disc: atlas
+                .as_deref()
+                .map(|p| atlas_icon(p, [0.0, 512.0, 128.0, 128.0])),
+            previous_arrow: atlas
+                .as_deref()
+                .map(|p| atlas_icon(p, [128.0, 512.0, 128.0, 128.0])),
+            sound_icon,
+        }
+    }
+
+    fn job_icon(&mut self, job: &str) -> Option<Icon> {
+        if !self.job_icons.contains_key(job) {
+            let icon = self
+                .crew
+                .jobs
+                .get(job)
+                .and_then(|p| p.icon.clone())
+                .and_then(|el| sprite_icon(&el, &*self.resolve, &mut self.sizes));
+            self.job_icons.insert(job.to_owned(), icon);
+        }
+        self.job_icons.get(job).cloned().flatten()
+    }
+
+    /// Feeds one window event.
+    pub fn event(&mut self, ev: &InputEvent) {
+        let had_focus = self.ui.keyboard_focus().is_some();
+        self.ui.input(ev);
+        let i = &mut self.input;
+        match ev {
+            InputEvent::PointerMoved(p) => i.mouse = *p,
+            InputEvent::Resized(w, h) if *w > 0 && *h > 0 => {
+                self.ui.resize((*w, *h));
+                self.hud
+                    .resize(*w, *h, self.hud_scale, self.inventory_scale);
+            }
+            InputEvent::Button { button, pressed } => {
+                match button {
+                    MouseButton::Left => {
+                        if *pressed {
+                            i.primary_down = true;
+                        } else if i.primary {
+                            i.primary_clicked = true;
+                        }
+                        i.primary = *pressed;
+                    }
+                    MouseButton::Right => {
+                        if !*pressed && i.secondary {
+                            i.secondary_clicked = true;
+                        }
+                        i.secondary = *pressed;
+                    }
+                    _ => {}
+                }
+                if let Some(code) = super::interaction::mouse_code(*button) {
+                    i.held.retain(|k| k != code);
+                    if *pressed {
+                        i.held.push(code.to_owned());
+                        i.hits.push(code.to_owned());
+                    }
+                }
+            }
+            InputEvent::Wheel(lines) => i.wheel += lines,
+            InputEvent::Key {
+                key,
+                pressed,
+                code,
+                repeat,
+            } => {
+                if *key == Key::Escape && *pressed {
+                    i.escape = true;
+                    if had_focus || self.hud.command.open {
+                        self.escape_used = true;
+                    }
+                }
+                if let Some(code) = code {
+                    i.held.retain(|k| k != code);
+                    if *pressed {
+                        i.held.push(code.clone());
+                        if !repeat {
+                            i.hits.push(code.clone());
+                        }
+                    }
+                }
+            }
+            InputEvent::Focused(false) => {
+                i.primary = false;
+                i.secondary = false;
+                i.held.clear();
+            }
+            _ => {}
+        }
+    }
+
+    /// Escape went to the crew HUD (a focused chat input or the open
+    /// command interface); the viewer must not act on it.
+    pub fn take_escape(&mut self) -> bool {
+        std::mem::take(&mut self.escape_used)
+    }
+
+    /// The chat input has the keyboard focus.
+    pub fn has_text_focus(&self) -> bool {
+        self.ui.keyboard_focus().is_some()
+    }
+
+    fn binding_hit(&self, name: &str) -> bool {
+        let b = self.bindings.get(name).map_or("None", String::as_str);
+        self.input.hits.iter().any(|h| h.eq_ignore_ascii_case(b))
+    }
+
+    fn binding_held(&self, name: &str) -> bool {
+        let b = self.bindings.get(name).map_or("None", String::as_str);
+        self.input.held.iter().any(|h| h.eq_ignore_ascii_case(b))
+    }
+
+    /// Takes the crew events of the simulation (rows, orders) and the chat
+    /// events (messages, bubbles); call once per frame before
+    /// [`Self::update`].
+    pub fn sim_events(&mut self, sim: &mut Simulation) -> Vec<UiSound> {
+        let mut sounds = Vec::new();
+        for ev in sim.take_crew_events() {
+            match ev {
+                CrewEvent::Added(id) => self.hud.list.add(id.0),
+                CrewEvent::Died(id) => self.hud.list.died(id.0),
+                CrewEvent::Removed { character, row } => {
+                    if row {
+                        self.hud.list.remove(character.0);
+                    }
+                }
+                CrewEvent::OrdersChanged {
+                    character,
+                    incoming,
+                } => {
+                    let current: Vec<OrderIcon> = sim
+                        .character_orders(character)
+                        .iter()
+                        .map(|o| self.order_icon(o))
+                        .collect();
+                    let incoming = incoming.map(|o| self.order_icon(&o));
+                    if let Some(row) = self.hud.list.row_mut(character.0) {
+                        row.orders_changed(&current, incoming.as_ref());
+                    }
+                }
+                CrewEvent::Controlled(_) => {}
+            }
+        }
+        for ev in sim.take_chat_events() {
+            match ev {
+                ChatEvent::Message(m) => {
+                    let speaker = match m.sender {
+                        Some(ChatSender::Character(c)) => Some(c),
+                        _ => None,
+                    };
+                    let job_color = speaker
+                        .and_then(|c| sim.member_state(c))
+                        .and_then(|s| s.job)
+                        .and_then(|j| self.crew.jobs.get(&j).map(|p| p.ui_color))
+                        .map(color);
+                    let sound = match m.kind.sound() {
+                        ChatSound::Chat => UiSound::ChatMessage,
+                        ChatSound::Radio => UiSound::RadioMessage,
+                        ChatSound::Dead => UiSound::DeadMessage,
+                    };
+                    let time = jiff::Zoned::now().strftime("[%H:%M] ").to_string();
+                    let line = ChatLine {
+                        sender: m.sender_name.clone(),
+                        sender_job_color: job_color,
+                        text: m.text.clone(),
+                        color: color(m.color()),
+                        time,
+                        sound,
+                    };
+                    // Only the player (C) shows the speaking icon.
+                    let icon = speaker
+                        .filter(|c| Some(*c) == sim.controlled())
+                        .map(|c| c.0);
+                    sounds.push(self.hud.add_message(&mut self.ui, line, icon));
+                }
+                ChatEvent::Bubble {
+                    entity,
+                    text,
+                    color: c,
+                    ..
+                } => {
+                    if let Some(anchor) = bubble_anchor(sim, entity) {
+                        self.hud.bubbles.show(
+                            &mut self.ui,
+                            entity.0,
+                            &text,
+                            color(c),
+                            anchor,
+                            self.speech_bubbles,
+                        );
+                    }
+                }
+                ChatEvent::Transmit { radio, text } => {
+                    // Hook: the radio's chat signal (signals.md §11.5).
+                    tracing::debug!("radio {} transmits {text:?}", radio.0);
+                }
+            }
+        }
+        sounds
+    }
+
+    /// One simulation tick of the speech bubbles (§10.3).
+    pub fn tick(&mut self, sim: &Simulation, dt: f32) {
+        let anchors: HashMap<u16, [f32; 2]> = sim
+            .snapshot()
+            .characters
+            .iter()
+            .map(|c| {
+                (
+                    c.id.0,
+                    [c.collider.position[0], c.collider.position[1] + 100.0],
+                )
+            })
+            .collect();
+        self.hud.bubbles.update(dt, &|id| anchors.get(&id).copied());
+    }
+
+    fn order_icon(&mut self, o: &Order) -> OrderIcon {
+        let p = &o.prefab;
+        let symbol = if !o.option.is_empty()
+            && let Some(el) = p.option_sprite(&o.option)
+        {
+            Some(el.clone())
+        } else {
+            p.symbol.clone()
+        };
+        let icon = symbol.and_then(|el| sprite_icon(&el, &*self.resolve, &mut self.sizes));
+        let name = self.order_name(&p.identifier);
+        let option_name = (!o.option.is_empty())
+            .then(|| {
+                let k = p
+                    .options
+                    .iter()
+                    .position(|x| x.eq_ignore_ascii_case(&o.option))?;
+                self.option_names(&p.identifier).get(k).cloned()
+            })
+            .flatten();
+        let tooltip = match option_name {
+            Some(opt) => self
+                .texts
+                .get("crewlistordericontooltip")
+                .map(|t| {
+                    t.replace("[ordername]", &name)
+                        .replace("[orderoption]", &opt)
+                })
+                .unwrap_or(name),
+            None => name,
+        };
+        OrderIcon {
+            identifier: p.identifier.clone(),
+            option: o.option.clone(),
+            priority: o.manual_priority,
+            giver: o.giver.map(|g| g.0),
+            icon,
+            color: color(self.prefabs.color_of(p)),
+            tooltip,
+            colored_when_controlling_giver: p.colored_when_controlling_giver,
+            dismissal: p.is_dismissal(),
+        }
+    }
+
+    /// The display name of a hull's room (`[roomname]`).
+    fn room_name(&self, sim: &Simulation, hull: Option<EntityId>) -> String {
+        let world = sim.world();
+        let key = hull
+            .and_then(|h| {
+                world
+                    .get_resource::<abyssal_sim::sim::EntityIndex>()?
+                    .get(h)
+            })
+            .and_then(|e| {
+                world
+                    .get_resource::<abyssal_sim::sim::minimap::MiniMapLibrary>()?
+                    .room_names
+                    .get(&e)
+                    .cloned()
+            })
+            .unwrap_or_default();
+        if key.is_empty() {
+            return String::new();
+        }
+        self.texts.or_key(&key)
+    }
+
+    /// The order's chat line (`ai-human.md` §12.2 chat text).
+    #[allow(clippy::too_many_arguments)]
+    fn order_text(
+        &self,
+        sim: &Simulation,
+        order: &Order,
+        recipient: Option<EntityId>,
+        giver: EntityId,
+        target_name: &str,
+    ) -> String {
+        let p = &order.prefab;
+        let key = if p.is_dismissal() {
+            let dismissed = order.option.split('.').next().unwrap_or("");
+            let k = format!("OrderDialog.dismissed.{dismissed}");
+            if dismissed.is_empty() || self.texts.get(&k).is_none() {
+                "OrderDialog.dismissed".to_owned()
+            } else {
+                k
+            }
+        } else {
+            let to_self = recipient == Some(giver) && !p.target_all_characters;
+            let base = if to_self {
+                "OrderDialogSelf"
+            } else {
+                "OrderDialog"
+            };
+            let with = format!("{base}.{}.{}", p.identifier, order.option);
+            if !order.option.is_empty() && self.texts.get(&with).is_some() {
+                with
+            } else {
+                format!("{base}.{}", p.identifier)
+            }
+        };
+        let Some(text) = self.texts.get(&key) else {
+            return String::new();
+        };
+        let name = recipient
+            .and_then(|r| sim.member_state(r))
+            .map(|m| m.name)
+            .unwrap_or_default();
+        let hull = match (&order.target, p.target_all_characters) {
+            (OrderTarget::Entity(h), true) => Some(*h),
+            _ => sim.member_state(giver).and_then(|m| m.hull),
+        };
+        text.replace("[name]", &name)
+            .replace("[roomname]", &self.room_name(sim, hull))
+            .replace("[target]", target_name)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn issue(
+        &mut self,
+        sim: &mut Simulation,
+        prefabs: &MapPrefabs,
+        prefab: Arc<OrderPrefab>,
+        option: String,
+        target: OrderTarget,
+        recipient: IssueTarget,
+        priority: Option<i32>,
+    ) {
+        let Some(c) = sim.controlled() else {
+            return;
+        };
+        let mut order = Order::new(prefab);
+        order.option = option;
+        order.giver = Some(c);
+        order.target = target;
+        let r = match recipient {
+            IssueTarget::Character(id) => Some(EntityId(id)),
+            IssueTarget::Quick => Some(sim.quick_assign(&order, c)),
+            IssueTarget::CrewWide => None,
+        };
+        order.manual_priority = priority.unwrap_or_else(|| sim.new_order_priority(r, &order));
+        let target_name = order
+            .target_entity()
+            .and_then(|t| item_name(sim, prefabs, t))
+            .unwrap_or_default();
+        let text = self.order_text(sim, &order, r, c, &target_name);
+        tracing::info!(
+            "order {} ({}) to {:?}: {text}",
+            order.identifier(),
+            order.option,
+            r.map(|r| r.0)
+        );
+        sim.issue_order(r, order, &text, true);
+    }
+
+    /// One frame: model, update, actions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(
+        &mut self,
+        sim: &mut Simulation,
+        prefabs: &MapPrefabs,
+        health_window: bool,
+        hud_shown: bool,
+        fires: &[abyssal_sim::sim::FireSnapshot],
+        dt: f32,
+    ) -> CrewFrame {
+        let mut frame = CrewFrame::default();
+        self.time += dt;
+        let c = sim.controlled();
+        // Crew init: rows sorted by the saved index (§4.7).
+        if !self.sorted && !self.hud.list.rows.is_empty() {
+            self.sorted = true;
+            let renumbered =
+                abyssal_ui::hud::crew::list::sort_by_index(&mut self.hud.list.rows, &|id| {
+                    sim.member_state(EntityId(id)).map(|m| m.list_index)
+                });
+            for (id, i) in renumbered {
+                sim.set_crew_list_index(EntityId(id), i);
+            }
+        }
+        // Auto-hide while C has an item selected (§4.5, CB §7.2).
+        let selected = c.and_then(|c| sim.interaction(c)).and_then(|v| v.selected);
+        if selected.is_some() != self.last_selected.is_some() {
+            self.hud.auto_hide(selected.is_some());
+        }
+        self.last_selected = selected;
+        self.build_model(sim, prefabs, health_window, hud_shown, fires);
+        let typing = self.ui.keyboard_focus().is_some();
+        let digit = |d: usize| {
+            let code = format!("D{d}");
+            self.input
+                .hits
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(&code))
+        };
+        let keys = CrewKeys {
+            crew_orders: !typing && self.binding_hit("CrewOrders"),
+            command_held: self.binding_held("Command"),
+            command_hit: self.binding_hit("Command"),
+            contextual: self.binding_held("ContextualCommand"),
+            next: !typing && self.binding_hit("SelectNextCharacter"),
+            previous: !typing && self.binding_hit("SelectPreviousCharacter"),
+            chat_box: !typing && self.binding_hit("ChatBox"),
+            active_chat: !typing && self.binding_hit("ActiveChat"),
+            toggle_mode: !typing && self.binding_hit("ToggleChatMode"),
+            escape: self.input.escape,
+            digits: std::array::from_fn(|d| !typing && digit(d)),
+            shift_held: self
+                .input
+                .held
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case("LeftShift")),
+            up: typing && self.input.hits.iter().any(|h| h.eq_ignore_ascii_case("Up")),
+            down: typing
+                && self
+                    .input
+                    .hits
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case("Down")),
+        };
+        let input = CrewInput {
+            mouse: self.input.mouse,
+            primary_down: self.input.primary_down,
+            primary_held: self.input.primary,
+            primary_clicked: self.input.primary_clicked,
+            secondary_clicked: self.input.secondary_clicked,
+            wheel: std::mem::take(&mut self.input.wheel),
+            keys,
+            dt,
+        };
+        self.input.primary_down = false;
+        self.input.primary_clicked = false;
+        self.input.secondary_clicked = false;
+        self.input.escape = false;
+        self.input.hits.clear();
+        let events: Vec<UiEvent> = self.ui.update(dt);
+        let out = self.hud.update(&mut self.ui, &self.model, &input, &events);
+        frame.sounds.extend(self.ui.take_sounds());
+        frame.mouse_on_ui = out.mouse_on_ui;
+        frame.command_open = out.command_open;
+        let order_prefabs = Arc::clone(&self.prefabs);
+        for a in out.actions {
+            match a {
+                CrewAction::Select(id) => frame.switch_to = Some(EntityId(id)),
+                CrewAction::Sound(s) => frame.sounds.push(s),
+                CrewAction::OpenCommand { .. } => {}
+                CrewAction::Issue {
+                    order,
+                    option,
+                    target,
+                    recipient,
+                } => {
+                    if let Some(p) = order_prefabs.get(&order) {
+                        let t =
+                            target.map_or(OrderTarget::None, |t| OrderTarget::Entity(EntityId(t)));
+                        self.issue(sim, prefabs, Arc::clone(p), option, t, recipient, None);
+                    }
+                }
+                CrewAction::Reissue { character, order } => {
+                    if let Some(p) = order_prefabs.get(&order.identifier) {
+                        self.issue(
+                            sim,
+                            prefabs,
+                            Arc::clone(p),
+                            order.option,
+                            OrderTarget::None,
+                            IssueTarget::Character(character),
+                            None,
+                        );
+                    }
+                }
+                CrewAction::Dismiss { character, order } => {
+                    if let Some(p) = order_prefabs.dismissal() {
+                        let option = if order.option.is_empty() {
+                            order.identifier.clone()
+                        } else {
+                            format!("{}.{}", order.identifier, order.option)
+                        };
+                        self.issue(
+                            sim,
+                            prefabs,
+                            Arc::clone(p),
+                            option,
+                            OrderTarget::None,
+                            IssueTarget::Character(character),
+                            Some(order.priority),
+                        );
+                    }
+                }
+                CrewAction::Report(id) => {
+                    // §9.4: C's sub must exist; the report targets C's hull.
+                    let hull = c.and_then(|c| sim.member_state(c)).and_then(|m| m.hull);
+                    if let (Some(p), Some(h)) = (order_prefabs.get(&id), hull) {
+                        self.issue(
+                            sim,
+                            prefabs,
+                            Arc::clone(p),
+                            String::new(),
+                            OrderTarget::Entity(h),
+                            IssueTarget::CrewWide,
+                            Some(3),
+                        );
+                    }
+                }
+                CrewAction::Renumber(v) => {
+                    for (id, i) in v {
+                        sim.set_crew_list_index(EntityId(id), i);
+                    }
+                }
+                CrewAction::SendChat {
+                    message,
+                    typed,
+                    radio,
+                } => {
+                    sim.send_player_chat(&message, &typed, radio);
+                }
+            }
+        }
+        frame
+    }
+
+    fn build_model(
+        &mut self,
+        sim: &mut Simulation,
+        prefabs: &MapPrefabs,
+        health_window: bool,
+        hud_shown: bool,
+        fires: &[abyssal_sim::sim::FireSnapshot],
+    ) {
+        let c = sim.controlled();
+        let cs = c.and_then(|c| sim.member_state(c));
+        let wheel = self.hud.command.open;
+        let mut ids: Vec<EntityId> = sim.crew_members();
+        for r in &self.hud.list.rows {
+            if !ids.contains(&EntityId(r.id)) {
+                ids.push(EntityId(r.id));
+            }
+        }
+        let player_team = cs
+            .as_ref()
+            .map(|s| s.team)
+            .filter(|t| *t != abyssal_content::jobs::Team::None)
+            .unwrap_or(abyssal_content::jobs::Team::Team1);
+        let mut members = Vec::new();
+        for id in ids {
+            let Some(s) = sim.member_state(id) else {
+                continue;
+            };
+            let job = s.job.clone().unwrap_or_default();
+            let prefab = self.crew.jobs.get(&job).cloned();
+            let job_name = if job.is_empty() {
+                String::new()
+            } else {
+                self.texts.or_key(&format!("JobName.{job}"))
+            };
+            let job_color = prefab.as_ref().map_or(Color::WHITE, |p| color(p.ui_color));
+            let hears = match c {
+                Some(c) if wheel => sim.can_hear(id, c),
+                _ => true,
+            };
+            let orders: Vec<OrderIcon> = sim
+                .character_orders(id)
+                .iter()
+                .map(|o| self.order_icon(o))
+                .collect();
+            let tooltip = if job.is_empty() {
+                String::new()
+            } else {
+                self.texts
+                    .get("crewlistelementtooltip")
+                    .map(|t| t.replace("[name]", &s.name).replace("[job]", &job_name))
+                    .map(|t| {
+                        let [r, g, b, _] = job_color.to_f32().map(|v| (v * 255.0) as u8);
+                        format!("‖color:{r},{g},{b}‖{t}‖end‖")
+                    })
+                    .unwrap_or_default()
+            };
+            members.push(MemberModel {
+                id: id.0,
+                name: s.name.clone(),
+                job_icon: self.job_icon(&job),
+                job,
+                job_name,
+                job_color,
+                alive: s.alive,
+                incapacitated: s.incapacitated,
+                removed: s.removed,
+                player_team: s.team == player_team || s.team == abyssal_content::jobs::Team::None,
+                hears_c: hears,
+                orders,
+                tooltip,
+            });
+        }
+        let can_issue = cs.as_ref().is_some_and(|s| s.speech_impediment < 100.0);
+        // Report buttons (§8.2).
+        let can_report = c.is_some_and(|c| sim.can_use_radio(c))
+            && cs
+                .as_ref()
+                .is_some_and(|s| s.hull.is_some() && s.speech_impediment < 100.0);
+        let hull = cs.as_ref().and_then(|s| s.hull);
+        let report_glow = self
+            .hud
+            .reports
+            .iter()
+            .map(|(id, _, _)| match id.as_str() {
+                "reportfire" => hull.is_some_and(|h| fires.iter().any(|f| f.hull == h)),
+                "reportbreach" => hull.is_some_and(|h| hull_breached(sim, h)),
+                "reportintruders" => hull.is_some_and(|h| {
+                    sim.snapshot().characters.iter().any(|o| {
+                        o.alive
+                            && o.hull == Some(h)
+                            && Some(o.id) != c
+                            && o.info.as_ref().is_none_or(|i| i.team != player_team)
+                    })
+                }),
+                _ => false,
+            })
+            .collect();
+        let targets = if wheel {
+            let sub = cs.as_ref().and_then(|s| s.sub).unwrap_or(0);
+            self.prefabs
+                .orders
+                .iter()
+                .filter(|o| o.must_set_target)
+                .map(|o| (o.identifier.clone(), matching_items(sim, prefabs, o, sub)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let active_reports = sim
+            .active_orders()
+            .iter()
+            .filter(|a| a.order.prefab.is_report())
+            .map(|a| a.order.identifier().to_owned())
+            .collect();
+        let controlled_orders = cs
+            .as_ref()
+            .and_then(|s| s.job.as_ref())
+            .and_then(|j| self.crew.jobs.get(j))
+            .map(|p| p.appropriate_orders.clone())
+            .unwrap_or_default();
+        let texts = std::mem::take(&mut self.model.texts);
+        self.model = CrewModel {
+            controlled: c.map(|c| c.0),
+            can_issue,
+            switch_allowed: sim.crew_switch_allowed(),
+            list_shown: !members.is_empty() && !health_window,
+            members,
+            hud_shown,
+            can_report,
+            report_glow,
+            dead_or_mute: cs
+                .as_ref()
+                .is_some_and(|s| !s.alive || s.speech_impediment >= 100.0),
+            targets,
+            assault_available: false,
+            active_reports,
+            controlled_orders,
+            shortcut_reactor: None,
+            shortcut_steer: None,
+            mouse_on_portrait: false,
+            texts,
+            time: self.time,
+        };
+    }
+
+    /// Draws the speech bubbles (world pass, `chat.md` §10.3).
+    pub fn draw_bubbles(
+        &mut self,
+        list: &mut UiDrawList,
+        camera: &abyssal_render::world::Camera,
+        size: (u32, u32),
+        drift: [f32; 2],
+        alpha: f32,
+    ) {
+        let project =
+            |p: [f32; 2]| camera.world_to_screen([p[0] - drift[0], p[1] - drift[1]], size);
+        self.hud.bubbles.draw(
+            &mut self.ui,
+            list,
+            alpha,
+            camera.zoom,
+            self.input.mouse,
+            &project,
+        );
+    }
+
+    /// Draws the crew list, buttons, chat box, reports and objectives.
+    pub fn draw(&mut self, list: &mut UiDrawList) {
+        self.hud.draw(&mut self.ui, list, &self.model);
+        self.hud.draw_input(&mut self.ui, list, &self.model);
+    }
+
+    /// Draws the command interface and the crew HUD tooltip (on top).
+    pub fn draw_front(&mut self, list: &mut UiDrawList) {
+        self.hud.draw_command(&mut self.ui, list);
+        self.hud.draw_tooltip(&mut self.ui, list);
+    }
+
+    /// Runs objective list operations (`objectives-hud.md` §2.1): a
+    /// comma-separated list of `add:<id>[/<parent>]`, `complete:<id>`,
+    /// `fail:<id>`, `remove:<id>`. The row text is the game text of the
+    /// identifier (the identifier itself without one).
+    pub fn debug_objectives(&mut self, ops: &str) {
+        for op in ops.split(',') {
+            let Some((kind, arg)) = op.trim().split_once(':') else {
+                continue;
+            };
+            let list = &mut self.hud.objectives;
+            match kind {
+                "add" => {
+                    let (id, parent) = match arg.split_once('/') {
+                        Some((id, p)) => (id, Some(p)),
+                        None => (arg, None),
+                    };
+                    let text = self.texts.or_key(id);
+                    list.add(id, &text, parent, true);
+                }
+                "complete" => {
+                    list.complete(arg);
+                }
+                "fail" => {
+                    list.fail(arg);
+                }
+                "remove" => {
+                    list.remove(arg);
+                }
+                _ => tracing::warn!("unknown objective operation {kind:?}"),
+            }
+        }
+    }
+}
+
+fn color(c: [u8; 4]) -> Color {
+    Color::rgba(c[0], c[1], c[2], c[3])
+}
+
+/// Where a character's bubble wants to be: position + (0, 100).
+fn bubble_anchor(sim: &Simulation, id: EntityId) -> Option<[f32; 2]> {
+    sim.snapshot()
+        .characters
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| [c.collider.position[0], c.collider.position[1] + 100.0])
+}
+
+fn item_name(sim: &Simulation, prefabs: &MapPrefabs, id: EntityId) -> Option<String> {
+    let world = sim.world();
+    let e = world
+        .get_resource::<abyssal_sim::sim::EntityIndex>()?
+        .get(id)?;
+    let r = world.get::<abyssal_sim::sim::ItemRef>(e)?;
+    prefabs.items.get(r.prefab).map(|p| p.name.clone())
+}
+
+/// A hull with an open outside gap (§8.2 `reportbreach`).
+fn hull_breached(sim: &Simulation, hull: EntityId) -> bool {
+    let world = sim.world();
+    let Some(index) = world.get_resource::<abyssal_sim::sim::EntityIndex>() else {
+        return false;
+    };
+    let Some(h) = index.get(hull) else {
+        return false;
+    };
+    let Some(order) = world.get_resource::<abyssal_sim::sim::EntityOrder>() else {
+        return false;
+    };
+    order.gaps.iter().any(|&g| {
+        world
+            .get::<abyssal_sim::sim::GapState>(g)
+            .is_some_and(|s| s.links.len() == 1 && s.links[0] == h && s.open > 0.0 && !s.disabled)
+    })
+}
+
+/// Items on the sub matching an order's targets (`ai-human.md` §12.2
+/// target matching: tags or identifier, or a component of the target
+/// type; `ReactorBase` with subclasses covers the reactor). Required items
+/// and interactability are not checked yet.
+fn matching_items(
+    sim: &Simulation,
+    prefabs: &MapPrefabs,
+    order: &OrderPrefab,
+    sub: usize,
+) -> Vec<u16> {
+    let world = sim.world();
+    let Some(list) = world.get_resource::<abyssal_sim::sim::EntityOrder>() else {
+        return Vec::new();
+    };
+    let tag_match = |p: &abyssal_content::prefabs::ItemPrefab, wanted: &[String]| {
+        wanted.iter().any(|w| {
+            p.identifier.eq_ignore_ascii_case(w) || p.tags.iter().any(|t| t.eq_ignore_ascii_case(w))
+        })
+    };
+    let mut out = Vec::new();
+    for &e in &list.items {
+        let (Some(r), Some(id)) = (
+            world.get::<abyssal_sim::sim::ItemRef>(e),
+            world.get::<abyssal_sim::sim::GameId>(e),
+        ) else {
+            continue;
+        };
+        if world
+            .get::<abyssal_sim::sim::SubIndex>(e)
+            .is_some_and(|s| s.0 != sub)
+        {
+            continue;
+        }
+        let Some(p) = prefabs.items.get(r.prefab) else {
+            continue;
+        };
+        let by_items = !order.target_items.is_empty() && tag_match(p, &order.target_items);
+        let by_type = order.target_item_type.as_deref().is_some_and(|t| {
+            p.components.iter().any(|c| {
+                c.name.eq_ignore_ascii_case(t)
+                    || (order.can_type_be_subclass
+                        && t.eq_ignore_ascii_case("reactorbase")
+                        && c.name.eq_ignore_ascii_case("reactor"))
+            })
+        });
+        let ok = if order.target_items.is_empty() {
+            by_type
+        } else if order.target_item_type.is_some() {
+            by_items && by_type
+        } else {
+            by_items
+        };
+        if ok {
+            out.push(id.0.0);
+        }
+    }
+    out
+}

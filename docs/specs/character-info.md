@@ -802,7 +802,9 @@ The camera then starts at the controlled character. Line of sight is on unless d
 
 `spawn human [pos]` creates a human info with **no job** (random job, §3.6, unsynced),
 queues the character, then gives job items and spawn point tags (point = the one named by
-the arguments, if any) and marks start items given. `spawn <job identifier or job name>`
+the arguments, if any) and marks start items given; a spawned human joins the **crew** by
+default (team = the controlled character's team, else team 1; an optional argument turns
+this off) and so gets a crew-list row (`crew-and-orders.md` §2.2). `spawn <job identifier or job name>`
 uses that job with variant `Range(0, variant count)` on the **server-and-client** stream.
 Other species: an info only if the prefab has `hasinfo`.
 
@@ -1189,3 +1191,52 @@ hashes; an Abyssal-saved crew loads in the original.
 - `Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/JobsFile.cs`
   (studying): "Jobs file walk, overrides, repair priorities. (spec:
   docs/specs/character-info.md §3.1)"
+
+---
+
+## Implementation status (Abyssal)
+
+Implemented (2026-12-20) from this spec only:
+
+- **Content** (`crates/abyssal-content/src/jobs/`): job prefabs with every §3.2 attribute,
+  children, item sets and job items with the §3.3 errors and child promotion, `gamemode`
+  inheritance, team-2 identifiers (§3.4), `ItemRepairPriorities`, `<Override>`/`<Clear>`
+  and duplicate rules, numeric ids (MD5 fold, collision increment), random job (§3.6),
+  test-mode crew order (§10.1); skill prefabs and range parsing (§4.1) with the .NET 8
+  sort (`sort.rs`: 2/3-entry swaps, insertion sort ≤ 16, introsort above — the large
+  case follows the .NET algorithm but is not checked against .NET output); skill
+  settings (§4.4); name tables (§5.3, `<names path>`, legacy text files per head preset,
+  vanilla fallback); personality traits (§5.5); the info record, creation draw order
+  (§5.1), skill roll (§4.2), increase/set/apply-gain arithmetic (§4.3, §4.6), salary
+  (§5.6), info id counter (§5.7), identity hash (§5.9). `build_from_reports` builds it
+  all from the enabled packages.
+- **Simulation** (`crates/abyssal-sim/src/sim/info/`): `Info` component; effective skill
+  level (§4.5: override and bonus stats, affliction multipliers, wearable skill
+  modifiers walked over non-`Any`, non-hand slots); stat values = wearable stats +
+  health container stats (§4.7); skill gain (§4.6) with the assistant multiplier, gain
+  speed stats, extra level gain and notification events; gain sites wired: repair
+  completion and sabotage (`repair.md`), `<GiveSkill>`; spawn points from waypoint data
+  (`job`, `idcardtags`, `idcarddesc`, `tags`) and the §7.1 selection; job items (§8)
+  with equip/put, combining children into parents, ID card initialisation and the
+  wearable-variant draw on a synced-stream stand-in; ID card component (§9.1, read
+  from prefab and saved instance data), card init and spawn point tags (§9.2), the
+  access rule (§9.3) inside the required-item check; test-mode crew (§10) and
+  `spawn human` (§10.5). Skill readers switched to the effective level: repair degree of
+  success, turret/weapon degree of success and reload, engine helm, conditionals.
+- **Client**: `play --sub` spawns the test-mode crew and controls the captain (with
+  `--camera` the view starts free); H is `spawn human` (random job, job items); heads
+  are drawn from the info; drowning sounds and character `Die` sounds use the head
+  tags.
+
+Not yet (hooks): saving/loading infos (§12), network (§13), talents, experience and
+campaign (§14), NPC prefabs, job override (§5.8), steering/turret/fabricator/CPR/
+healing/hostile-damage/wall-repair gain sites (the systems do not call them yet; the
+settings' `GainKind`s exist), held items' stat values, `GainSkillPastMaximum`,
+Wi-Fi team of runtime job items, the "unequip automatically" flag, traitor guidelines,
+the HUD portrait box (`character-hud.md` §5) and skill notifications on screen, rename
+(§9.2), disguises (§6), the per-run job collection order (Abyssal keeps load order).
+
+Assumptions: spawn type "exactly `Human`" is checked on the written flag names only
+(numeric spawn values are not mapped); tags are sorted for the seed text with a
+lower-case ordinal comparison (equal to the invariant culture order for ASCII letters and
+digits); a head without a `female` tag drowns with the male set.

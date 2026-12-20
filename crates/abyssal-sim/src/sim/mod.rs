@@ -5,16 +5,24 @@
 //! schedule in the original's order (ADR 0011, ADR 0013).
 
 pub mod audio;
+pub mod camera;
 pub mod characters;
 pub mod clock;
 pub mod components;
+pub mod crew;
 pub mod doors;
 pub mod effects;
+pub mod fabricators;
 pub mod fire;
+pub mod hud;
+pub mod info;
 pub mod interaction;
 pub mod inventory;
+pub mod item_bodies;
+pub mod item_view;
 pub mod items;
 pub mod machines;
+pub mod minimap;
 pub mod power;
 pub mod repair;
 pub mod schedule;
@@ -243,6 +251,7 @@ impl Simulation {
         };
         let statics = characters::CharacterStatics::build(records, prefabs, &frames.hidden);
         characters::insert_resources(&mut world, statics);
+        crew::insert_resources(&mut world, prefabs);
         world.insert_resource(frames);
         world.insert_resource(Physics(physics));
         // Entity map-loaded steps (breach gaps of loaded damage), then the
@@ -258,6 +267,9 @@ impl Simulation {
         repair::build(&mut world, records, prefabs);
         effects::build(&mut world, prefabs);
         weapons::build(&mut world, records, prefabs);
+        fabricators::build(&mut world, records, prefabs);
+        minimap::build(&mut world, records, prefabs);
+        info::build(&mut world, records, prefabs);
 
         let mut schedule = tick_schedule();
         water::add_systems(&mut schedule);
@@ -268,10 +280,12 @@ impl Simulation {
         effects::add_systems(&mut schedule);
         repair::add_systems(&mut schedule);
         weapons::add_systems(&mut schedule);
+        fabricators::add_systems(&mut schedule);
         signals::add_systems(&mut schedule);
         walls::add_systems(&mut schedule);
         fire::add_systems(&mut schedule);
         characters::add_systems(&mut schedule);
+        crew::add_systems(&mut schedule);
         schedule.add_systems(water::follow_submarine_bodies.in_set(TickSet::PostPhysics));
         schedule.add_systems(count_tick.in_set(TickSet::Deferred));
         Self {

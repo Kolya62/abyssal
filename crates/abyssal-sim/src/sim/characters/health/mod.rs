@@ -51,8 +51,8 @@ use crate::sim::{STEP, Simulation};
 
 pub use container::{
     AfflictionEffectRequest, AttackAffliction, AttackResult, BodyView, CauseOfDeath,
-    CauseOfDeathType, CharacterHealth, HealthEffect, HealthOut, LimbView, MissingAffliction,
-    RECENT_ATTACKS, RecentAttack,
+    CauseOfDeathType, CharacterHealth, HealthEffect, HealthOut, LastDamage, LimbHit, LimbModifiers,
+    LimbView, MissingAffliction, RECENT_ATTACKS, RecentAttack,
 };
 pub use instance::{Affliction, HuskStage};
 pub use tick::{DEPTH_WITHOUT_LEVEL, HullAir};
@@ -198,7 +198,11 @@ fn apply_crew_hits(world: &mut World) {
                 return;
             };
             let t = AttackAffliction::new(blunt, hit.amount);
-            hc.health.damage_limb(
+            let at = LimbHit {
+                point: Some(hit.point),
+                ..LimbHit::default()
+            };
+            hc.health.damage_limb_hit(
                 hc.reg,
                 hc.rng,
                 hc.body,
@@ -209,6 +213,7 @@ fn apply_crew_hits(world: &mut World) {
                 1.0,
                 None,
                 true,
+                &at,
             );
         });
     }
@@ -305,6 +310,9 @@ pub(crate) fn body_view(
                     p.x * SIM_TO_DISPLAY + offset[0],
                     p.y * SIM_TO_DISPLAY + offset[1],
                 ],
+                sim_position: [p.x, p.y],
+                dir: if l.mirrors { l.dir } else { 1.0 },
+                angle: pose(solver, l.body).angle,
             }
         })
         .collect();
@@ -314,6 +322,8 @@ pub(crate) fn body_view(
         in_water: rd.in_water,
         head_in_water: rd.head_in_water,
         ragdolled: ch.ragdolled,
+        modifiers: ch.armour.clone(),
+        time: 0.0,
     }
 }
 
@@ -475,7 +485,8 @@ impl Pass {
         let Some(h) = self.healths.get_mut(&ch.id) else {
             return false;
         };
-        let body = body_view(solver, env, ch, rd, h.limbs.len());
+        let mut body = body_view(solver, env, ch, rd, h.limbs.len());
+        body.time = self.time;
         let mut out = HealthOut::default();
         h.set_stun_strength(&reg, ch.stun);
         let hull = ch.hull.and_then(|e| self.air.get(&e).copied());
@@ -559,11 +570,13 @@ pub(crate) fn with_healths(
         return;
     };
     let mut events = Vec::new();
+    let time = game_time(world);
     super::for_characters(world, entities, |cx, ch, rd| {
         let Some(h) = healths.get_mut(&ch.id) else {
             return;
         };
-        let body = body_view(cx.solver, cx.env, ch, rd, h.limbs.len());
+        let mut body = body_view(cx.solver, cx.env, ch, rd, h.limbs.len());
+        body.time = time;
         let mut out = HealthOut::default();
         h.set_stun_strength(&reg, ch.stun);
         {
@@ -635,7 +648,11 @@ fn apply_impacts(world: &mut World) {
                 return;
             };
             let t = AttackAffliction::new(blunt, amount);
-            hc.health.damage_limb(
+            let hit = LimbHit {
+                point: Some(point),
+                ..LimbHit::default()
+            };
+            hc.health.damage_limb_hit(
                 hc.reg,
                 hc.rng,
                 hc.body,
@@ -646,8 +663,19 @@ fn apply_impacts(world: &mut World) {
                 1.0,
                 None,
                 true,
+                &hit,
             );
+            // §8.3 step 4: an impact clears the last damage source.
+            hc.health.clear_last_damage_source();
         });
+        // §8.3 step 4: the character's OnImpact effects, delta time 1, right
+        // after the damage.
+        crate::sim::effects::triggers::character_action(
+            world,
+            e,
+            abyssal_content::status_effects::ActionType::OnImpact,
+            1.0,
+        );
     }
 }
 
@@ -716,7 +744,7 @@ fn apply_fire(world: &mut World) {
             if visible == 0 {
                 continue;
             }
-            let d = burn_per_second * area.dt / visible as f32;
+            let d = fire_burn_per_limb(burn_per_second, area.dt, visible);
             for limb in 0..hc.body.limbs.len() {
                 if hc.body.limbs[limb].severed {
                     continue;
@@ -741,6 +769,12 @@ fn apply_fire(world: &mut World) {
             // OnFire status effects: hook.
         }
     });
+}
+
+/// A fire's burn on one limb in one update (`fire.md` §9.1 step 3): the
+/// burn per second × dt, then ÷ the visible limb count, in that f32 order.
+pub(crate) fn fire_burn_per_limb(burn_per_second: f32, dt: f32, visible: usize) -> f32 {
+    burn_per_second * dt / visible as f32
 }
 
 /// Shortest path length between two hulls through passable gaps

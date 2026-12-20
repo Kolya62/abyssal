@@ -56,6 +56,9 @@ Reference source (paths relative to the reference repo root; `S/` =
 - `S/Characters/SkillSettings.cs`, `S/Characters/CharacterInfo.cs` (skill gain — hook)
 - `S/Characters/AI/Objectives/AIObjectiveRepairItems.cs`, `AIObjectiveRepairItem.cs`
   (AI — hook)
+- `S/Map/Levels/Level.cs` (friendly-outpost level test, beacon reactor speed 0),
+  `S/Items/Components/Machines/Steering.cs` (`velocity_x_out`/`velocity_y_out` values used in
+  the Humpback timeline, §15.5)
 - `C/Characters/CharacterHUD.cs`, `C/Items/Item.cs` (repair icon threshold, broken
   sprites, interaction visibility — hooks)
 - `Libraries/BarotraumaLibs/BarotraumaCore/Utils/MathUtils.cs` (`NearlyEqual`,
@@ -103,7 +106,14 @@ Rules in order (extends `game-loop.md` §3.4, which summarises them):
 2. A non-finite value is ignored.
 3. Indestructible → ignored. Invulnerable and the value is ≤ the current condition →
    ignored.
-4. Doors that are welded take a decrease out of the weld first (`doors.md`).
+4. **Welded doors** (the item has a `Door` whose welded flag is set) and a decrease
+   `d = current − new` > 0: the weld amount is lowered by `d` first (weld setter,
+   `doors.md` §6.1; clamped to 0..100). If the door is still welded afterwards (weld
+   amount > 0, hysteresis), the write ends here: the condition is unchanged. Otherwise
+   (the weld reached 0) the new value is lowered **again** by `d − weld before`, so the
+   condition drops by `2d − weld before`, not by `d − weld before` (the original
+   subtracts the remainder instead of restoring the absorbed part; reproduce). Example
+   §15.4.
 5. The condition is stored, clamped to [0, `M`].
 6. If the **unclamped** new value is nearly equal to the last *recorded* condition
    (relative tolerance 10⁻⁶, absolute when one side is 0), stop here: the value stays
@@ -140,7 +150,8 @@ tinkering state are **not** saved (§11).
 
 | Entry | Who calls it | Rule |
 |---|---|---|
-| Attack on an item | projectiles, melee, explosions, monsters (each filtered by the prefab's `damagedby*` flags, §5.5) | Indestructible or invulnerable → nothing. Else condition −= attack item damage × prefab `itemdamagemultiplier` (per-dt rule, `attacks-and-explosions.md` §6.2); if that amount ≥ prefab `ondamagedthreshold` (default 0) → the item's **OnDamaged** effects. |
+| Attack on an item | projectiles, melee weapons, monsters (each filtered by its prefab `damagedby*` flag, §5.5); level triggers and `TriggerComponent`s whose triggerer is the item (no flag filter) | Indestructible or invulnerable → nothing (result 0). Else `a` = attack `itemdamage` × attack damage multiplier × prefab `itemdamagemultiplier` (default 1), × dt only if the attack's `duration` ≠ 0 (per-dt rule, `attacks-and-explosions.md` §6.2; projectiles, melee and monsters pass dt = 1, triggers their update dt); condition −= `a` through §1.2; if `a` ≥ prefab `ondamagedthreshold` (default 0) → the item's **OnDamaged** effects once (dt 1). Result = `a`. Example §15.4. |
+| Explosion | `attacks-and-explosions.md` §9.4 | §5.4 (not through the attack path: `itemdamagemultiplier` and `ondamagedthreshold` are not used, no OnDamaged effects). |
 | Direct writes | components, status effects (`condition` property), console | §1.2 only. |
 | Impacts | item's own collisions, submarine impacts | §5.6. |
 
@@ -239,7 +250,8 @@ show `MinSabotageCondition` only for the reactor).
 When a campaign is running while the component is created, the strength of every
 affliction in its **OnFailure** effects whose affliction **type** is not `stun` is
 multiplied by the campaign setting `RepairFailMultiplier` (`campaign-setup.md`: 0.5–5,
-default 1). Items created outside a campaign keep the content values.
+default 1) — so `electricshock` (type `stun`) and `stun` are never scaled, only `burn` /
+`lacerations`. Items created outside a campaign keep the content values.
 
 ---
 
@@ -290,9 +302,9 @@ The item deteriorates spontaneously only while **in use**, i.e. any of:
 | Component | Causes deterioration while |
 |---|---|
 | any other component | never |
-| any powered component not listed below (steering, sonar, minimap/status monitor, turrets, dischargers, …) | it has power: voltage ≥ its min voltage (`power.md` §4.2) |
-| `Pump` | \|target flow %\| > 1 **and** active **and** has power |
-| `Engine` | \|target force\| > 1 (power not required) |
+| any powered component not listed below (steering, sonar, minimap/status monitor, turrets, dischargers, …) | it has power: voltage ≥ its min voltage (`power.md` §4.2). The min voltage reads 0 when the component's power consumption is ≤ 0, so such a component **always** counts as in use, powered or not; whether the component is active does not matter |
+| `Pump` | \|flow %\| > 1 (the pump's flow setting; with a target level it is recomputed in the pump's update) **and** active **and** has power (voltage ≥ min voltage) |
+| `Engine` | \|current force `f`\| > 1 — the **smoothed** force of `engine-steering.md` §4.1, not the target force f\*; power is not required, but an unpowered engine eases `f` towards 0, so it stops counting once \|f\| ≤ 1 even with f\* = 100 |
 | `OxygenGenerator` | current flow > 0.1 |
 | `Reactor` | temperature > 0.1 |
 | `PowerContainer` (battery, supercapacitor) | \|current consumption\| > 0.1 or \|current output\| > 0.1 |
@@ -305,6 +317,16 @@ Last-active-time writers (time stamps in total game time):
   10 s (fabricator spec).
 - Turret firing: the `Repairable` of the container holding the launched projectile: now
   + 1 s (`turrets.md` §7.2 step 8). This is how vanilla loaders wear.
+
+What does **not** matter: the game mode (campaign, mission, sandbox, test), the
+submarine's team or type (player sub, enemy sub, wreck, outpost module in a non-friendly
+level), whether a character is near, and server settings (there is no server option for
+deterioration; the campaign setting `RepairFailMultiplier` only scales the OnFailure
+afflictions, §2.5). The friendly-outpost exclusion covers the **whole level**, so the
+player's own submarine does not deteriorate while an outpost level with a friendly
+(FriendlyNPC or Team1) outpost is loaded. Generated beacon stations set their reactor's
+`DeteriorationSpeed` to 0 (level generation). Wrecks deteriorate by the normal rules but
+their machines are usually unpowered and therefore not in use.
 
 ### 4.2 The deterioration step (every 10th update, with dt × 10)
 
@@ -325,8 +347,12 @@ ticks/s):
    a start condition: the last step may go below it (by at most one step's amount).
 
 Delay multiplier: the **first** component in the item's component order that is an
-engine, a pump or a reactor decides — engine: |target force| ÷ 100; pump: |target flow
-%| ÷ 100; reactor: (fission rate + turbine output) ÷ 200. No such component → 1.
+engine, a pump or a reactor decides — engine: |`f`| ÷ 100 with `f` the current
+**smoothed** force (not the target f\*); pump: |flow %| ÷ 100 (the pump's flow setting,
+rewritten every pump update while a target level is set); reactor: (current fission rate
+F + current turbine output t) ÷ 200 (the interpolated values of `reactor.md` §4, not the
+targets). No such component → 1. So an engine or pump delay only runs down while it is
+actually running, in proportion to its output: a pump at 50 % needs twice the drawn delay.
 During forced deterioration the delay timer is ignored (and keeps its value).
 
 The tick counter keeps its value between steps and while a fixer works; the first step
@@ -340,10 +366,18 @@ once for each component that reports a **current stress**:
   increase speed, `MaxStressDeteriorationMultiplier`);
 - else → multiplier := max(multiplier − dt × decrease speed, 1).
 
-Stress reporters: `Pump`: |target flow %| ÷ 100 while the pump component is active,
-else 0 — **independent of power**; `Engine`: |target force ÷ 100 × v| with v = 1 if its
-min voltage ≤ 0, else min(previous voltage, 1) (`engine-steering.md` §4.6). Items without
-a reporter keep the multiplier at 1.
+Stress reporters: `Pump`: |flow %| ÷ 100 while the pump component is active,
+else 0 — **independent of power**; `Engine`: |`f` ÷ 100 × v| with `f` the current
+smoothed force (not the target) and v = 1 if its min voltage ≤ 0 (min voltage reads 0
+when the power consumption is 0), else min(previous voltage, 1), the previous voltage
+being the engine's input-grid voltage recorded when the power phase last resolved that
+grid (`engine-steering.md` §4.6). An engine reaches the vanilla threshold 0.9 only with
+|f| ≥ 90 and voltage ≥ 0.9 (at f = 100 and voltage 0.85 the stress is 0.85: no rise).
+Items without a reporter keep the multiplier at 1.
+
+Ramp (f32, dt = 0.016666668, vanilla pump/engine values +0.05/s, cap 6): from 1 the
+multiplier reaches exactly 6 on the **6000th** update under stress (100 s) and falls back
+to 1 in 3001 updates (f32 accumulation; ≈ 50 s) at −0.1/s.
 
 ### 4.4 Effective rates
 
@@ -397,12 +431,15 @@ Only **power-transfer** components can be damaged by voltage; no other powered i
   `PowerDistributor`: `fireprobability` −10 %, `overloadvoltage` +10 % per level.
 - **Relays**: if the input voltage > `OverloadVoltage` (strict, no max with 1, no
   randomness, no grace period), `CanBeOverloaded` and the item has a `Repairable`:
-  condition := 0 at once (`power.md` §8.5). The vanilla relay has
-  `canbeoverloaded="false"`.
+  condition := 0 at once (`power.md` §8.5); on multiplayer clients the write is ignored
+  by the setter (§1.2). The vanilla relay has `canbeoverloaded="false"`.
 - **Docking ports**: `CanBeOverloaded="false"`, `FireProbability="0"`.
-- **EMP** (`attacks-and-explosions.md` §9.6, `power.md` §11): items whose first powered
-  component is vulnerable to EMP and that have a `Repairable` lose `M` × EMP strength ×
-  distance factor.
+- **EMP** (`attacks-and-explosions.md` §9.6, `power.md` §11): items within the effective
+  range (centre distance, no body extent) whose first powered component is vulnerable to
+  EMP (`VulnerableToEMP`, default true) and that have a `Repairable` lose `M` × EMP
+  strength × (1 − distance/range, or 1 without falloff). Not authority-gated in the
+  explosion code, but the setter (§1.2) ignores the write on clients. Example: strength
+  0.5, range 500, junction box (`M` 100) 250 px away → −25.
 
 ### 5.2 Water
 
@@ -415,7 +452,9 @@ status effects on the items listed below. Mechanism (`game-loop.md` §3.3 step 8
   update whether it is in water: not inside a waterproof container chain (`waterproof`
   attribute — vanilla only on cabinets and crates), and either it has no hull, or its
   hull's water volume > 0 and the item's position (sub-local centre) is below the hull's
-  water surface.
+  **simulated (eased)** water surface (`hull-water.md`), not the instantaneous level
+  water ÷ width; a depth under 1 px counts as 0. Any container up the chain with
+  `waterproof="true"` keeps it dry.
 - While its condition > 0 it applies its `InWater` effects (dt, so the `condition`
   deltas below are per second), otherwise its `NotInWater` effects.
 
@@ -427,28 +466,42 @@ status effects on the items listed below. Mechanism (`game-loop.md` §3.3 step 8
 | `ethanolpowergenerator` | 0.5 | — |
 | `fabricator`, `medicalfabricator`, `deconstructor`, `op_researchterminal` | 0.5 | — |
 | `reactor1` | 0.5 | only while condition > 10 (so it never breaks from water alone) |
-| `junctionbox`, `powerdistributor`, `junctionbox_tutorial` | 0.25 | only while its voltage > 0.1 (an unpowered box is safe) |
+| `junctionbox`, `powerdistributor`, `junctionbox_tutorial` | 0.25 | only while any of its property objects reads voltage > 0.1: a box on a grid with no supply is safe, an **unwired** box reads 1 and still corrodes |
 | loaders (`railgunloadersmall`, `coilgunloader`, chaingun, flak, pulse laser) | 0.25 | — |
 
 Not damaged by water: pumps, oxygen generators, sonar monitor, status monitor, shuttle
 engine, doors, lights, signal components. A flooded machine therefore breaks after
-`M` ÷ rate seconds (engine at full condition: 100 s; junction box: 400 s).
+`M` ÷ rate seconds (engine at full condition: 100 s; junction box: 400.07 s = 24 004
+ticks in f32, only while powered; battery/supercapacitor/nav terminal/fabricators: 200 s;
+the reactor stops at 9.993959 after 10 801 ticks).
 
 ### 5.3 Fire
 
 Fires do no direct item damage; an item in a burning hull's range runs its own `OnFire`
 effects (`fire.md` §9.2; explosions with fire effects run them too,
 `attacks-and-explosions.md` §9.4). Among submarine machines only these have them:
-`oxygenerator` and `shuttleoxygenerator` (−0.5/s for 10 s per application, not
-stackable, tag `onfire`) and `ethanolpowergenerator` (−10/s for 1 s; when it breaks
-while tagged `onfire` it explodes after 1 s). Junction boxes, pumps, engines, the reactor
+`oxygenerator` and `shuttleoxygenerator` (duration effect −0.5/s, duration 10 s, not
+stackable, tag `onfire`) and `ethanolpowergenerator` (−10/s, duration 1 s; when it breaks
+while tagged `onfire` it explodes after 1 s). Each fire update re-applies them; a
+non-stackable duration effect already running is only refreshed to max(remaining,
+duration), so the loss is the plain rate while the item is in a fire's box plus the
+duration after it leaves it, independent of fire size and of how many fires reach it
+(oxygen generator: 0.5 × dt = 0.008333334 per tick; 100 condition last 200 s). Junction boxes, pumps, engines, the reactor
 and monitors take **no** fire damage. Overvoltage fires (§5.1) and reactor overheating
 fires (`reactor.md` §8) start fires; they do not damage the item by themselves.
 
 ### 5.4 Explosions
 
-`attacks-and-explosions.md` §9.4: items with `damagedbyexplosions="true"` lose explosion
-item damage × `explosiondamagemultiplier` × cover × falloff. Vanilla machines (pumps,
+`attacks-and-explosions.md` §9.4 (authority only): for every item with condition > 0 and
+not Indestructible, `dist` = max(0, distance(item world position, explosion) − the
+item body's largest extent in px (0 without a body)); skipped if `dist` > the effective
+range `R`. Items with `damagedbyexplosions="true"` (or `damagedbycontaineditemexplosions`
+when the exploding item is directly inside them) lose `itemdamage` × the explosion's
+damage multiplier (quality / attacker stats, `attacks-and-explosions.md` §9.2) ×
+`explosiondamagemultiplier` (default 1) × cover multiplier (§9.8 there) × (1 − `dist`/`R`,
+or 1 without distance falloff), written directly through §1.2 (so `InvulnerableToDamage`
+still blocks it; no OnDamaged effects, `itemdamagemultiplier` unused). Example §15.4.
+Vanilla machines (pumps,
 engines, junction boxes, batteries, supercapacitors, monitors, nav terminals, loaders)
 use multiplier 0.2; the oxygen generator and the ethanol generator 1; shuttle batteries
 are not damaged. The OnFailure "explosion" of electrical repairs (§7.2) has no damage.
@@ -471,10 +524,14 @@ When an impact of strength s arrives (own body collisions after the first second
 round; submarine impacts only for items without a dynamic body whose prefab has
 `receivesubmarineimpacts`): **[client]** impact sound hook; then, on the authority, if
 tolerance > 0 and |s| > tolerance and an unsynced draw < probability: condition −= s ×
-`ImpactDamage` (if ≠ 0) and the item's OnImpact effects run (server: an event). Contained
-items receive the impact recursively, except for submarine impacts. Vanilla: only pipe
-weak points (`pipeweakpoint2_water` instances: tolerance 6.5, damage 2, probability 0.2);
-all machines have tolerance 0, so submarine collisions never damage machines.
+`ImpactDamage` (signed `s`, if `ImpactDamage` ≠ 0) and the item's OnImpact effects run
+with dt 1 (server: an event). Contained items **that have a body** receive the impact
+recursively, except for submarine impacts. A submarine impact reaches an item at most
+once per 0.1 s (unpaused time since its last submarine impact). Vanilla: only pipe
+weak points (`pipeweakpoint2_water` instances: tolerance 6.5, damage 2, probability 0.2):
+a submarine impact of 9 (`physics.md` §6.3) → with a draw < 0.2, condition −= 9 × 2 =
+**18**; an impact of 6.5 does nothing (strict). All machines have tolerance 0, so
+submarine collisions never damage machines.
 
 ### 5.7 Other writers
 
@@ -635,10 +692,14 @@ Each update with action Repair (authority only, §3 step 7):
    electrical, else 1. Written every repair/sabotage update (§1.1: recomputes `M`, does
    not touch `c`; a later fixer without the talent shrinks `M` back, and the next write
    clamps `c`). Clients compute the same value when they learn the fixer (§10).
-6. If `F` ≤ 0: condition := `M`. Else condition += dt × `H` ÷ `F` — scaled by the
+6. If `F` ≤ 0: condition := `M`. Else condition += dt ÷ (`F` ÷ `H`) — scaled by the
    **prefab** health, so a full repair of an un-upgraded item takes `F` seconds whatever
    the start; upgraded items (`M` > `H`) take proportionally longer. **[server]** karma
-   hook with the added amount.
+   hook with the added amount. The f32 evaluation order is part of the rule: first
+   `F` ÷ `H`, then dt divided by that. (dt × `H`) ÷ `F` differs in the last bit for about
+   a quarter of the possible `F` values; e.g. `F` = 10.5 (skill 100 against 55, 25/5):
+   dt ÷ (10.5 ÷ 100) = **0.15873018** per tick, (dt × 100) ÷ 10.5 = 0.15873016. Tick
+   counts usually agree, but condition values and network messages would not.
 7. If now full condition: completion (§7.5).
 
 So a repair from `c₀` to full takes about (`M` − `c₀`) ÷ `H` × `F` seconds, in whole
@@ -673,8 +734,9 @@ When full condition is reached during a repair:
   client sent the press, using the current fixer's skill): success → condition += 3 × `d`
   (× −1 when the current action is not Repair); failure → with probability 1 − `d` ÷ 2
   (unsynced U(0, 2) > `d`) the component's **OnFailure** effects run on the fixer (no
-  OnUse, no tool effects; **[server]** an event). No vanilla interaction sends a boost
-  for other actions. The server trusts the client's success flag.
+  OnUse, no tool effects; **[server]** an event). There is **no** unpowered exemption
+  here (unlike the start roll, §7.2): an unpowered electrical item still shocks on a failed
+  boost. No vanilla interaction sends a boost for other actions. The server trusts the client's success flag.
 
 ### 7.7 Stopping
 
@@ -711,8 +773,8 @@ have their own air/water rules (repair-tool spec).
 Only traitors (the server turns a non-traitor's sabotage request into Repair; the button
 is shown only to traitors). Each authority update with action Sabotage:
 - bookkeeping, `F` and `m` as §7.4 steps 1–5;
-- `F` ≤ 0 → condition := `M` × `MinSabotageCondition` ÷ 100; else condition −= dt × `H` ÷
-  `F` (same speed as repairing);
+- `F` ≤ 0 → condition := `M` × `MinSabotageCondition` ÷ 100; else condition −= dt ÷
+  (`F` ÷ `H`) (same speed and f32 order as repairing, §7.4 step 6);
 - when the condition percentage ≤ `MinSabotageCondition`: if "was in good condition":
   skill gain (`SkillIncreasePerSabotage` 3 × the round multiplier ÷ max(level, 1), no
   exponent, through the plain increase hook), deterioration timer := 0, **forced
@@ -828,7 +890,15 @@ Bots repair through `AIObjectiveRepairItems`/`AIObjectiveRepairItem`: targets ar
 with a `Repairable` that are below their threshold (any of the item's repairables),
 not in a burning hull or a hull with active enemies, not being repaired by another
 character; priority from lerp(1, 0, `c` ÷ `M`) × the **base** degree of success (without
-`SkillRequirementMultiplier`); a bot keeps going until 100 %. It selects the item through
+`SkillRequirementMultiplier`) × 100, clamped to 0–100; a bot keeps going until 100 %.
+Further gates: a new target must not be at or above the threshold on **all** its
+repairables (an item already in the bot's list, or its selected item, stays a target
+until full condition); full-condition items are never targets; an **unordered** bot
+ignores items whose mean base degree of success over the item's repairables is < 0.4
+(i.e. mean skill < required − 20; with a repair order every target counts and the
+objective priority is Σ(100 − condition %)). The bots' threshold is therefore the same
+`RepairThreshold` the HUD uses; `airepairthreshold` is only a legacy name for it (§2.1).
+It selects the item through
 normal interaction and calls Start Repair directly each tick while it is not the fixer
 (so failed rolls repeat every tick), never uses the quick-time boost, and stops on
 abandon. Details: AI spec.
@@ -881,9 +951,11 @@ All numbers from a float32 script of the rules above (dt = 1/60 f32), not from t
 
 ### 15.1 Junction box on an overloaded grid
 
-Humpback `junctionbox` (health 100, `OverloadVoltage` 2, `FireProbability` 0.15), grid
-voltage 2.4, round older than 5 s.
-- Overloaded (2.4 > max(2, 1)). Per tick: 1 % chance of a hit of 0.167…8.33 points at
+Humpback `junctionbox` (health 100, `OverloadVoltage` 1.7 — the instance value saved in
+`Humpback.sub`, not the prefab's 2 — `FireProbability` 0.15), grid voltage 2.4, round
+older than 5 s (the first overloaded tick is tick 300, `power.md` §7.3).
+- Overloaded (2.4 > max(1.7, 1)); with auto reactor control the Humpback grid sits at
+  ≈ 1.0 and never overloads (`power.md` §7.7). Per tick: 1 % chance of a hit of 0.167…8.33 points at
   full condition (mean 4.25); expected loss 2.55/s, rising to 12.75/s near 0. Mean-rate
   time from 100 to 0 ≈ 15.8 s (random: single unlucky hits can take 40 points late in
   the process).
@@ -903,8 +975,9 @@ voltage 2.4, round older than 5 s.
 Humpback `pump` (speed 0.125, delay 60–270, min 0 %, threshold 80, stress 0.9 / 6 /
 +0.05 / −0.1), powered and active. Suppose the delay draw was 120 s.
 - **Flow 100 %**: delay multiplier 1; stress 1 ≥ 0.9, so the multiplier climbs 0.05/s and
-  reaches 6 after 100 s. The delay runs out at tick 7200; the first wearing step is tick
-  7220 (120.3 s) at 0.75/s (0.125 per step). Below 80 % (79.875) at tick 8820 (147.0 s);
+  reaches 6 after 100 s. The delay runs out at tick 7210 (f32: 720 subtractions of
+  0.16666667 from 120 leave a tiny positive rest, the 721st makes it −0.166); the first
+  wearing step is tick 7220 (120.3 s) at 0.75/s (0.125 per step). Below 80 % (79.875) at tick 8820 (147.0 s);
   broken at tick 15 210 (253.5 s).
 - **Flow 50 %**: delay multiplier 0.5 → the delay takes 240 s (first wear at tick 14 410);
   stress 0.5 < 0.9 → multiplier 1; 0.125/s (0.0208 per step). Below 80 % at tick 24 000
@@ -931,6 +1004,75 @@ pump was below 80 %): mechanical skill gain ≈ 40 ÷ 15^1.5 = 0.69 at skill 0 i
 (3.44 → capped 2 outside), 0.11 at 50, 0.04 at 100; new random delay; the interface
 closes.
 
+### 15.4 Damage formulas (f32)
+
+- **Monster bite on a door** (§1.4): hammerhead structure bite (`itemdamage 60`,
+  `duration 0.25`, dt 1 → no × dt) on `doorwbuttons` (health 100, `damagedbymonsters`,
+  `itemdamagemultiplier` 1, `ondamagedthreshold 2`), not welded: condition 100 → **40**;
+  60 ≥ 2 → OnDamaged effects run once.
+- **Same bite on a welded door** with weld 30 (§1.2 step 4): `d` = 60; weld 30 → 0, the
+  welded flag clears; condition = 100 − 60 − (60 − 30) = **10** (not 70). With weld 100
+  instead: weld 100 → 40, still welded, condition stays **100**.
+- **UEX next to a junction box** (§5.4): UEX `itemdamage 500`, `range 500`, quality 0, no
+  attacker stats; `junctionbox` (`explosiondamagemultiplier 0.2`, health 100, no body),
+  100 px away, no cover: `500 × 0.2 = 100`, factor `1 − 100/500 = 0.8` → −**80.0**,
+  condition **20.0**. Behind one closed door (cover × 0.01): −0.8.
+- **EMP** (§5.1): strength 0.5, range 500, junction box 250 px away → −**25.0**.
+- **Deterioration** (§4.2): `junctionbox` (0.1/s, no stress reporter) once its delay is
+  over: −(0.1 × 1) × f32(f32(1/60) × 10) = −0.016666668 per 10-tick step; 100 → 0 after
+  **6000** steps = 60 000 ticks (1000 s) of being in use.
+
+### 15.5 Humpback deterioration timeline (no repairs, no other damage)
+
+Humpback (`Content/Submarines/Humpback.sub`, saved with 1.15.24.0): every machine below
+is saved at `conditionpercentage` 100, health 100, no health or max-repair multiplier
+(`M` = 100), and its saved `Repairable` values equal the prefab values of §4.4. Machines:
+12 `junctionbox` (ids 361–372), `oxygenerator` 541, `reactor1` 453 (one `fuelrod` 755),
+`largeengine` 475 (`set_force` ← nav terminal `velocity_x_out`), ballast `pump` 404 and
+405 (`set_targetlevel` ← nav terminal `velocity_y_out`, MaxFlow 300), `smallpump` 406
+(`set_active` ← an AND gate), 407 and 408 (`set_active` ← water detectors' `water_%`),
+4 `battery`, 2 `supercapacitor`, `navterminal` 254 (neutral ballast level 0.386),
+`statusmonitor` 255.
+
+Ticks are counted from the first item update (tick 1); steps fall on ticks 10, 20, …
+"Delay" is the per-item draw `T₀` ∈ [min, max] (unsynced: compare a headless run with
+the drawn value, or with the range). Assumes the item is in use from tick 1 with a
+constant delay multiplier. Numbers from a float32 script of §4.2–§4.3:
+
+| Item | In use while | Delay `T₀` (s) | First wear (tick) | < threshold | < icon (½ threshold) | End |
+|---|---|---|---|---|---|---|
+| `junctionbox` (0.1/s) | its grid voltage > 0.1 | 120 / 720 | 7220 / 43 210 | 19 210 / 55 200 (< 80 %) | 43 210 / 79 200 | broken at 67 210 / 103 200 (6000 wear steps, 1000 s) |
+| `oxygenerator` (0.125/s) | current flow > 0.1 (powered, in a hull) | 120 / 750 | 7220 / 45 010 | 16 810 / 54 600 | 36 010 / 73 800 | broken at 55 210 / 93 000 (4800 steps, 800 s) |
+| `navterminal` (0.125/s) | its `Steering` or `Sonar` has power (voltage ≥ 0.5) | 180 / 720 | 10 810 / 43 210 | 20 400 / 52 800 | 39 600 / 72 000 | broken at 58 800 / 91 200 |
+| `statusmonitor` (0.15/s) | its `MiniMap` has power (voltage ≥ 0.5; the light never counts) | 120 / 480 | 7220 / 28 820 | 15 210 / 36 810 | 31 210 / 52 810 | broken at 47 210 / 68 810 (4000 steps, 666.7 s) |
+| `reactor1` (0.125/s, floor 10 %) | temperature > 0.1 | 120 / 720, run down at (F + t) ÷ 200 | multiplier 1: 7220 / 43 210; at the §17.1 equilibrium of `reactor.md` (F ≈ 43.75, t ≈ 20 → 0.31875): 22 600 / 135 550 | on the 2400th wear step (400 s; < 50 %) | on the 3600th wear step (< 25 %) | stops at **9.997165** after 4320 wear steps (720 s); never breaks from wear |
+| `largeengine` at full throttle (f → 100, voltage ≥ 0.9) | \|f\| > 1 | 120 / 300 | 7220 / 18 010 | 8820 / 19 610 | — | broken at 15 210 / 26 000 (stress 6 from 100 s on: 0.75/s) |
+| ballast `pump` held at \|flow\| 100 | \|flow %\| > 1, on, voltage ≥ 0.3 | 60 / 100 / 165 / 270 | 3610 / 6020 / 9910 / 16 210 | 5590 / 7620 / 11 510 / 17 810 | — | broken at 12 000 / 14 010 / 17 900 / 24 200 |
+| `smallpump` active at −100 % | as the pump | 60 / 150 / 240 | 3610 / 9020 / 14 410 | 4920 / 10 020 / 15 410 | — | broken at 9000 / 14 020 / 19 410 (stress 6: 1.2/s, 501 steps) |
+| `battery`, `supercapacitor` | \|consumption\| or \|output\| > 0.1 | 120–240 / 120–300 | as `oxygenerator` (0.125/s) once in use | | | |
+
+Notes for the comparison:
+- Idle Humpback (nobody at the helm): the nav terminal sends force 0 → the engine never
+  wears; it sends target level 38.6 % to both ballast pumps (hulls 566: 736 × 256,
+  574: 1088 × 256). After the round-start ballast neutralisation
+  (`pumps-vents-oxygen.md` §8) their hulls hold close to that level, so each pump runs at
+  flow % = 10 × (38.6 − level %) for a few seconds and then holds |flow %| ≤ 1: it uses
+  up only a few seconds' worth of its delay (× |flow %| ÷ 100) and then stops wearing
+  until someone steers up or down.
+  The small pumps are inactive while their hulls are dry (the detectors send "0"), so
+  their stress stays 1 and they do not wear. The machines that wear at idle are the 12
+  junction boxes on live grids, the oxygen generator, the nav terminal, the status
+  monitor, the reactor once it runs (not powered up at round start) and batteries
+  while they charge or discharge.
+- The engine timeline gains ≈ 0.1 s of delay and ≈ 0.2 s of stress ramp because `f`
+  eases towards 100 (f ≥ 90 after 13 ticks); the reactor timeline gains the warm-up of
+  `reactor.md` §17.1 (multiplier below 0.31875 for ≈ 10 s).
+- Output on the way (machine specs): oxygen generator output × (c ÷ `M`)² (0.64 at
+  80 %, 0.16 at 40 %, 0 broken) and draw 1000 × lerp(1.5, 1, c ÷ `M`) below 80 % (1100
+  kW at 80 %, 1300 kW at 40 %); pumps flow × lerp(0.5, 1, c ÷ `M`); engines thrust ×
+  lerp(0.5, 2, c ÷ `M`) (2 at full, 1.6 at 80 %); junction boxes and the reactor have
+  no condition factor on their output.
+
 ## 16. Edge cases and quirks (reproduce)
 
 1. Divisor quirk (§7.4 step 4): no held item → no progress (only reachable for
@@ -952,6 +1094,14 @@ closes.
     client pressed.
 14. `RepairSpeed` quality on tools is dead data; only the repaired item's quality counts.
 15. Reactor water damage stops at 10 %; junction box water damage needs voltage > 0.1.
+16. A condition drop that ends a door's weld removes `2d − weld before`, not
+    `d − weld before` (§1.2 step 4).
+17. Explosions bypass the attack path for items: no `itemdamagemultiplier`, no OnDamaged
+    effects (§5.4).
+18. Engines wear, run down their delay and build stress from the **smoothed** force,
+    not the target: an engine told to run at 100 % without power never reaches |f| > 1
+    and does not wear; a broken engine's force decays 10 %/tick but it cannot wear at 0.
+19. Repair and sabotage add dt ÷ (`F` ÷ `H`) per tick, in that f32 order (§7.4 step 6).
 
 ## 17. Test plan
 
@@ -968,13 +1118,19 @@ Hand-written fixtures only (minimal item XML with `<Repairable>`, a powered comp
    never); 10-update batching and counter persistence; delay × multiplier per first
    machine component; delay end step does not wear; floor as start condition with
    overshoot; friendly outpost blocks; `CauseDeterioration` 1 s window.
-4. **Stress**: rise/fall/cap per tick; pump stress without power; engine voltage factor.
+4. **Stress**: rise/fall/cap per tick (6000 updates up, 3001 down); pump stress without
+   power; engine voltage factor; engine stress, in-use and delay multiplier follow the
+   smoothed force (target 100 with voltage 0 → no wear and no delay progress; powered
+   target 100 → delay runs at |f| ÷ 100 while `f` eases up).
 5. **§15.2 pump** tick numbers (7220 / 8820 / 15 210 and 14 410 / 24 000 / 62 400) with a
    fixed delay.
+5a. **§15.5 timeline** per item with a fixed delay (both ends of each range): first wear,
+   threshold and icon crossings and break/settle ticks; reactor settles at 9.997165.
 6. **Success roll**: no effects → no roll; electrical unpowered (voltage 0.09 vs 0.1;
    reactor consumption 0.09) → no roll; seeded unsynced stream → OnFailure + OnUse
    order and the holdable's effects; mechanical items always roll.
-7. **Repair progress**: §15.3 table (ticks 738 / 558 / 378, 399 hardened); talent sums
+7. **Repair progress**: §15.3 table (ticks 738 / 558 / 378, 399 hardened); per-tick
+   increase at `F` = 10.5 is exactly 0.15873018 (f32 order of §7.4 step 6); talent sums
    per skill; quality; `F` ≤ 0 instant; empty-hands quirk → no progress; completion
    resets delay, clears selection, gains skill only if it was below the threshold.
 8. **QTE**: slider decay, success test against fill, cooldown, boost +3d, failure
@@ -988,8 +1144,14 @@ Hand-written fixtures only (minimal item XML with `<Repairable>`, a powered comp
     `Repairable`.
 12. **Water**: `InWater` effects from a component; waterproof container chain; condition >
     0 gate; junction box voltage conditional; reactor > 10 conditional.
-13. **Impacts**: tolerance/probability/damage; submarine impacts only for flagged prefabs
-    without dynamic bodies.
+13. **Impacts**: tolerance/probability/damage (§5.6: impact 9 → −18, impact 6.5 → none);
+    submarine impacts only for flagged prefabs without dynamic bodies, 0.1 s cooldown;
+    recursion only into contained items with a body.
+13a. **Damage formulas** (§15.4): attack on an item (×`itemdamagemultiplier`, dt only
+    with `duration` ≠ 0, OnDamaged at ≥ threshold); welded-door absorption (still welded →
+    unchanged; weld ends → `2d − weld before`); explosion item damage (body extent,
+    falloff, `explosiondamagemultiplier`, no OnDamaged); EMP; junction box deterioration
+    6000 steps.
 14. **`condition_out`**: truncation (99.99 → "99"), `m` = 1.1 at full → "110", broken →
     "0", sent every update including broken.
 15. **Network**: state and request bit layouts (byte parity once the networking spec
@@ -1066,6 +1228,19 @@ None.
   docs/specs/repair.md §1.1, §7.4)"
 
 ## Implementation status (Abyssal)
+
+Machines audit fixes (2026-12-20): the engine's in-use test, delay multiplier and stress
+use the smoothed force (§4.1–§4.3); the repair/sabotage increment is dt ÷ (F ÷ H) in this
+f32 order (`math::repair_increment`, §7.4 step 6); power-net condition writes
+(overvoltage, relays) go through the condition setter (Indestructible/Invulnerable,
+OnBroken right after the component update); EMP follows the first powered component's
+`VulnerableToEMP` (`attacks-and-explosions.md` §9.6). The failed quick-time boost already
+shocked without an unpowered exemption (§7.6). Tests: `tests/machine_damage.rs`, unit tests
+`repair_increment_f32_order`; ignored install test `humpback_timeline_start`
+(`tests/repair_install.rs`: §15.5 first-wear ticks of the 12 boxes, the oxygen generator
+and the status monitor over the first 125 s, plus `power.md` §7.7 box properties and one
+grid). Still open: in-use only sees powered parts registered in the power net (audit item
+"low": no vanilla case).
 
 Implemented from this spec only (no reference reading) in `crates/abyssal-sim/src/sim/repair/`
 (`mod.rs` state, API, snapshot; `wear.rs` §4; `fix.rs` §7; `damage.rs` §1.2, §1.4, §5;

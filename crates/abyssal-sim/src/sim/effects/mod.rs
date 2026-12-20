@@ -25,8 +25,8 @@ mod apply;
 mod env;
 mod lists;
 mod props;
-mod target;
-mod triggers;
+pub(crate) mod target;
+pub(crate) mod triggers;
 
 #[cfg(test)]
 mod tests;
@@ -46,10 +46,11 @@ use crate::EntityId;
 pub use apply::{
     ApplyArgs, apply_component_effects, apply_effect_list, apply_effect_single, apply_item_effects,
 };
+pub(crate) use env::WorldEnv;
 pub use props::{PropType, Value};
 pub use target::Target;
 pub(crate) use target::{
-    character_items, container_item, hull_at, item_world_position, target_position,
+    character_items, component_name, container_item, hull_at, item_world_position, target_position,
 };
 pub(crate) use triggers::{
     item_post_components, item_pre_components, on_condition_changed, process_inventory_hooks,
@@ -258,6 +259,9 @@ pub struct EffectLibrary {
     pub items: Vec<Option<Arc<ItemEffects>>>,
     /// Item prefab root attributes are fire-proof (`fireproof`).
     pub fireproof: Vec<bool>,
+    /// Item prefabs are waterproof containers (`waterproof`): items inside
+    /// stay dry (`status-effects.md` §3.2).
+    pub waterproof: Vec<bool>,
     /// Affliction effects compiled for the registry with this address.
     pub afflictions: Option<(usize, Arc<AfflictionEffects>)>,
     /// Character effects and species facts by lower-case species.
@@ -515,6 +519,7 @@ pub fn build(world: &mut World, prefabs: &MapPrefabs) {
         }
         library.items.push((!fx.is_empty()).then(|| Arc::new(fx)));
         library.fireproof.push(p.fireproof);
+        library.waterproof.push(p.inventory.waterproof);
     }
     if errors > 0 {
         tracing::warn!("{errors} status effect load errors in item prefabs (see debug log)");

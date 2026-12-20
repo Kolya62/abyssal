@@ -6,13 +6,10 @@
 //! Rules: `docs/specs/handheld-weapons.md` §4.2–§4.7. The contact rules of
 //! §4.5 run in the physics step ([`super::contacts`]).
 //!
-//! Abyssal approximation of the swing pose (the animation's `HoldItem` is
-//! not implemented, see [`super::hold`]): while swinging, the weapon's own
-//! body is placed every item stage at the aim source plus the holdable's
-//! aim position turned by the wind-up angle (the hold angle and aim angle
-//! added), with a velocity that covers the move in one tick, so contacts
-//! see the swing's motion; the body exists only during the swing (category
-//! Projectile, colliding with Character, Wall and ItemBlocking).
+//! The wind-up, idle and swing poses are hold requests
+//! (`docs/specs/holdable.md` §5.6); the weapon's own body exists only during
+//! the swing (category Projectile, colliding with Character, Wall and
+//! ItemBlocking) and follows the placed item ([`super::hold`]).
 
 use std::f32::consts::{FRAC_PI_4, PI};
 
@@ -22,6 +19,7 @@ use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::{Entity, World};
 
 use super::attack::{self, Hit, is_leg};
+use super::hold::HoldRequest;
 use super::projectile::Contacted;
 use super::{DT, Weapon, gid, to_world};
 use crate::physics::{DISPLAY_TO_SIM, category};
@@ -243,7 +241,15 @@ pub(crate) fn update(world: &mut World, e: Entity) {
             return;
         }
     }
-    let aim = super::hold::is_aiming(world, holder, e);
+    let aim = super::hold::is_aiming(world, holder, e)
+        && world
+            .get::<Character>(holder)
+            .is_some_and(Character::input_allowed);
+    let Some(hdef) = super::hold::holdable_def(world, e) else {
+        return;
+    };
+    let offset = super::hold::swing(world, e, holder, &hdef);
+    let e_off = super::hold::advance_equip(world, e, &hdef);
     let Some(mut w) = world.get_mut::<Weapon>(e) else {
         return;
     };
@@ -254,45 +260,62 @@ pub(crate) fn update(world: &mut World, e: Entity) {
     if !aim && !m.swinging {
         m.wind_up = 0.0;
     }
-    if !m.swinging {
+    let hold_angle = hdef.hold_angle.to_radians();
+    let handles = super::hold::hold_handles(world, e, holder, false);
+    let px = |v: [f32; 2]| Vec2::new(v[0] * DISPLAY_TO_SIM, v[1] * DISPLAY_TO_SIM);
+    let idle = HoldRequest {
+        dt: DT,
+        handles,
+        position: px(hdef.hold_pos),
+        aim: false,
+        hold_angle,
+        relative_angle: e_off,
+        melee_aim: false,
+        target: None,
+    };
+    let Some(mut w) = world.get_mut::<Weapon>(e) else {
+        return;
+    };
+    let Some(m) = w.melee.as_mut() else {
+        return;
+    };
+    // `holdable.md` §5.6: wind-up, idle and swing requests (unscaled
+    // handles).
+    let req = if !m.swinging {
         if aim && m.reload_timer <= 0.0 {
             m.wind_up = wind_up_step(m.wind_up);
+            let w = m.wind_up;
+            HoldRequest {
+                position: px(hdef.aim_pos) + offset,
+                hold_angle: w,
+                relative_angle: hold_angle + w + hdef.aim_angle.to_radians() + e_off,
+                melee_aim: true,
+                ..idle
+            }
         } else {
             m.wind_up = 0.0;
+            idle
         }
-        return;
-    }
-    m.wind_up -= 15.0 * DT;
-    let ended = m.wind_up < -PI;
-    let wind = m.wind_up;
-    if ended {
-        end_hit(world, e);
-        return;
-    }
-    // Drive the body along the swing.
-    let Some(pose) = super::hold::pose(world, holder, e) else {
-        return;
+    } else {
+        m.wind_up -= 15.0 * DT;
+        if m.wind_up < -PI {
+            end_hit(world, e);
+            super::hold::queue(world, holder, e, idle);
+            return;
+        }
+        if def.swing {
+            // UNVERIFIED: `SwingPos` is used as written (sim units).
+            HoldRequest {
+                position: Vec2::new(def.swing_pos[0], def.swing_pos[1]),
+                hold_angle: m.wind_up,
+                relative_angle: hold_angle + e_off,
+                ..idle
+            }
+        } else {
+            idle
+        }
     };
-    let reach = world
-        .get::<Weapon>(e)
-        .and_then(|w| w.defs.defs.aim_holdable().map(|h| h.aim_pos))
-        .map_or(0.5, |a| (a[0].hypot(a[1]) * DISPLAY_TO_SIM).max(0.3));
-    let angle = pose.aim_angle() + wind * pose.dir;
-    let target = pose.aim_source + super::scale(super::dir(angle), reach);
-    let body_angle = if pose.dir < 0.0 { angle - PI } else { angle };
-    let _ = def;
-    let Some(b) = world.get::<Weapon>(e).and_then(|w| w.body) else {
-        return;
-    };
-    if let Some(mut physics) = world.get_resource_mut::<Physics>() {
-        let s = physics.0.solver_mut();
-        let from = s.body(b.handle).map_or(target, |x| x.position());
-        let _ = s.set_enabled(b.handle, true, &mut abyssal_physics::NoListener);
-        let _ = s.set_transform(b.handle, from, body_angle);
-        let v = super::scale(target - from, 1.0 / DT);
-        let _ = s.set_linear_velocity(b.handle, v);
-        let _ = s.set_awake(b.handle, true);
-    }
+    super::hold::queue(world, holder, e, req);
 }
 
 /// §4.6: one queued contact.
@@ -377,6 +400,7 @@ fn handle_impact(world: &mut World, e: Entity, imp: &MeleeImpact) {
                 target,
                 damage,
                 limb_sound,
+                user: gid(world, user),
             },
         );
     }

@@ -1,0 +1,917 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The sonar interface shared by the navigation terminal and the sonar
+//! monitor: the control box (passive / active, zoom, directional ping,
+//! mineral scanner), the sonar view (background, directional ring, ping
+//! circles, blips, sub outlines, sector lines, overlay, signal warning)
+//! and, on a nav terminal, the steering graphics and mouse steering drawn
+//! inside the view. Rules: `docs/specs/machine-interfaces.md` §6.2, §6.6,
+//! §7, §8.
+
+use std::f32::consts::{PI, TAU};
+
+use super::frame::{item_frame_margin, item_frame_offset, normalize};
+use super::model::{SonarAction, SonarModel, SteeringAction, SteeringView};
+use super::widgets::{indicator, light, named, sprite, xna};
+use super::{Ctx, MachineAction};
+use crate::color::Color;
+use crate::draw::UiDrawList;
+use crate::hud::inventory::{HudTexts, Icon};
+use crate::rect::{Anchor, Rect, ScaleBasis};
+use crate::text::Alignment;
+use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent, UiSound};
+
+// Matches original behaviour: machine-interfaces.md §7.1 (border 0.2),
+// §7.2 (zoom 1…4, ±15° button), §7.5 (blip fade), §7.6 (colours).
+const BORDER: f32 = 0.2;
+const ZOOM: (f32, f32) = (1.0, 4.0);
+const SECTOR: f32 = 15.0 * PI / 180.0;
+const BLIP_DEFAULT: [[u8; 3]; 4] = [[0, 50, 160], [0, 133, 166], [2, 159, 30], [255, 255, 255]];
+
+/// One blip on the display (§7.5–§7.6).
+#[derive(Debug, Clone, Copy)]
+struct Blip {
+    /// World position (px, y up).
+    pos: [f32; 2],
+    fade: f32,
+    scale: f32,
+    /// Jitter of the second copy (0…1 along, −1…1 across).
+    jitter: [f32; 2],
+}
+
+/// Built sonar interface.
+#[derive(Debug, Clone)]
+pub struct SonarUi {
+    component: usize,
+    view: NodeId,
+    #[cfg_attr(not(test), allow(dead_code))]
+    control: NodeId,
+    mode_switch: NodeId,
+    passive_light: NodeId,
+    active_light: NodeId,
+    zoom_slider: NodeId,
+    directional_switch: NodeId,
+    scanner_switch: Option<NodeId>,
+    warning: NodeId,
+    tip: Option<NodeId>,
+    blips: Vec<Blip>,
+    /// Last state of each ping slot (a lower state = a new ping).
+    last_states: Vec<f32>,
+    sector_fade: f32,
+    dragging_ring: bool,
+    hover_button: bool,
+    rng: u64,
+    time: f64,
+    nudge: f32,
+    mouse: [f32; 2],
+    texts: [String; 4],
+}
+
+fn rel_aspect(ui: &Ui) -> f32 {
+    let (w, h) = ui.screen();
+    if h == 0 {
+        return 1.0;
+    }
+    (w as f32 / h as f32) / (16.0 / 9.0)
+}
+
+/// FG-squircular mapping of a square point onto the disc (§6.6).
+fn to_disc(v: [f32; 2]) -> [f32; 2] {
+    let [x, y] = v;
+    let l = x.hypot(y);
+    if l <= 0.0 {
+        return [0.0, 0.0];
+    }
+    let k = (x * x + y * y - x * x * y * y).max(0.0).sqrt() / l;
+    [x * k, y * k]
+}
+
+fn gradient(t: f32, colors: &[Color]) -> Color {
+    super::widgets::gradient(colors, t)
+}
+
+impl SonarUi {
+    /// Builds the contents: with steering the §6.2 layout, else the sonar
+    /// monitor layout of §8.2.
+    #[allow(clippy::too_many_lines)]
+    pub fn build(
+        ui: &mut Ui,
+        frame: NodeId,
+        component: usize,
+        m: &SonarModel,
+        texts: &dyn HudTexts,
+    ) -> Self {
+        let t = |k: &str| super::text(texts, k);
+        let with_steering = m.steering.is_some();
+        let ratio = rel_aspect(ui);
+        let (w, h) = ui.screen();
+        let (view_layout, box_layout) = if with_steering {
+            let s = 1.09 * ratio.min(1.0);
+            (
+                Layout::rel(s, s)
+                    .basis(ScaleBasis::Smallest)
+                    .anchor(Anchor::CenterLeft),
+                Layout::rel(0.33, 0.32)
+                    .anchor(Anchor::TopRight)
+                    .rel_offset(0.025, 0.0),
+            )
+        } else {
+            let mut v = Layout::rel(0.7, 0.7)
+                .basis(ScaleBasis::BothHeight)
+                .anchor(Anchor::BottomRight);
+            if ratio > 0.75 {
+                v = v.rel_offset(0.13 * ratio, 0.0);
+            }
+            let mut b = Layout::rel(0.46, 0.4).anchor(Anchor::BottomLeft);
+            if w as f32 / h.max(1) as f32 >= 16.0 / 9.0 - 1e-3 {
+                b = b.limits(
+                    [0, 0],
+                    [
+                        (380.0 * w as f32 / 1920.0) as i32,
+                        (300.0 * h as f32 / 1080.0) as i32,
+                    ],
+                );
+            }
+            (v, b)
+        };
+        let view = ui.custom(Some(frame), view_layout);
+        ui.set_focusable(view, false);
+        let control = ui.frame(Some(frame), box_layout, StyleRef::Named("ItemUI"));
+        ui.recompute();
+        let cr = ui.rect(control);
+        let margin = item_frame_margin(ui);
+        let off = item_frame_offset(ui);
+        let padded = ui.frame(
+            Some(control),
+            Layout::abs(cr.w - margin[0], cr.h - margin[1])
+                .anchor(Anchor::Center)
+                .offset(off[0], off[1]),
+            StyleRef::None,
+        );
+        ui.set_focusable(padded, false);
+        let scanner = m.mineral_scanner[0];
+        let area_h = if scanner { 0.4694 * 0.8 } else { 0.4694 };
+        let mode_area = ui.frame(
+            Some(padded),
+            Layout::rel(1.0, area_h).anchor(Anchor::TopCenter),
+            StyleRef::None,
+        );
+        ui.set_focusable(mode_area, false);
+        let mode_switch = ui.button(
+            Some(mode_area),
+            Layout::rel(0.2, 1.0),
+            "",
+            Alignment::CENTER,
+            StyleRef::Named("SwitchVertical"),
+        );
+        ui.set_click_sound(mode_switch, UiSound::UiSwitch);
+        let right = ui.frame(
+            Some(mode_area),
+            Layout::rel(0.7, 0.8)
+                .anchor(Anchor::CenterLeft)
+                .rel_offset(0.2, 0.0),
+            StyleRef::None,
+        );
+        ui.set_focusable(right, false);
+        let passive_light = indicator(
+            ui,
+            right,
+            Layout::rel(1.0, 0.45),
+            &t("SonarPassive"),
+            "IndicatorLightRedSmall",
+        );
+        ui.set_tooltip(passive_light, Some(t("SonarTipPassive")));
+        let active_light = indicator(
+            ui,
+            right,
+            Layout::rel(1.0, 0.45).anchor(Anchor::BottomLeft),
+            &t("SonarActive"),
+            "IndicatorLightRedSmall",
+        );
+        ui.set_tooltip(active_light, Some(t("SonarTipActive")));
+        for l in [passive_light, active_light] {
+            ui.set_enabled(l, false);
+        }
+        let lower_h = if scanner { 0.4694 * 1.2 } else { 0.4694 };
+        let lower = ui.frame(
+            Some(padded),
+            Layout::rel(1.0, lower_h).anchor(Anchor::BottomCenter),
+            StyleRef::None,
+        );
+        ui.set_focusable(lower, false);
+        let row_h = if scanner { 0.45 * 2.0 / 3.0 } else { 0.45 };
+        let zoom_row = ui.frame(
+            Some(lower),
+            Layout::rel(1.0, row_h).anchor(Anchor::TopCenter),
+            StyleRef::None,
+        );
+        ui.set_focusable(zoom_row, false);
+        let zoom_label = ui.text(
+            Some(zoom_row),
+            Layout::rel(0.3, 0.6).anchor(Anchor::CenterLeft),
+            &t("SonarZoom"),
+            Alignment::CENTER_RIGHT,
+            StyleRef::Named("GUITextBlock"),
+        );
+        ui.set_text_options(zoom_label, Some("SubHeadingFont"), false, None);
+        ui.set_auto_scale(zoom_label, true, false);
+        ui.set_text_color(
+            zoom_label,
+            named(ui, "TextColorNormal", Color::rgba(228, 217, 167, 255)),
+        );
+        let zoom_slider = ui.scroll_bar(
+            Some(zoom_row),
+            Layout::rel(0.5, 0.8)
+                .anchor(Anchor::CenterLeft)
+                .rel_offset(0.35, 0.0),
+            StyleRef::Named("DeviceSlider"),
+            true,
+            0.15,
+            0.0,
+        );
+        let divider = ui.frame(
+            Some(padded),
+            Layout::rel(0.8, 0.01)
+                .anchor(Anchor::Center)
+                .rel_offset(0.0, if scanner { -0.1 } else { 0.0 })
+                .limits([0, 2], [i32::MAX, 2]),
+            StyleRef::Named("HorizontalLine"),
+        );
+        ui.set_focusable(divider, false);
+        let dir_row = ui.frame(
+            Some(lower),
+            Layout::rel(1.0, row_h).anchor(if scanner {
+                Anchor::Center
+            } else {
+                Anchor::BottomCenter
+            }),
+            StyleRef::None,
+        );
+        ui.set_focusable(dir_row, false);
+        let directional_switch = ui.button(
+            Some(dir_row),
+            Layout::rel(0.3, 0.8).anchor(Anchor::CenterLeft),
+            "",
+            Alignment::CENTER,
+            StyleRef::Named("SwitchHorizontal"),
+        );
+        let dir_label = ui.text(
+            Some(dir_row),
+            Layout::rel(0.7, 1.0).anchor(Anchor::CenterRight),
+            &t("SonarDirectionalPing"),
+            Alignment::CENTER_LEFT,
+            StyleRef::Named("GUITextBlock"),
+        );
+        ui.set_text_options(dir_label, Some("SubHeadingFont"), false, None);
+        ui.set_auto_scale(dir_label, true, false);
+        ui.set_text_color(
+            dir_label,
+            named(ui, "TextColorNormal", Color::rgba(228, 217, 167, 255)),
+        );
+        let mut labels: Vec<NodeId> = [passive_light, active_light]
+            .iter()
+            .filter_map(|l| ui.tick_box_label(*l))
+            .collect();
+        labels.push(zoom_label);
+        labels.push(dir_label);
+        let scanner_switch = scanner.then(|| {
+            let row = ui.frame(
+                Some(lower),
+                Layout::rel(1.0, row_h).anchor(Anchor::BottomCenter),
+                StyleRef::None,
+            );
+            ui.set_focusable(row, false);
+            let s = ui.button(
+                Some(row),
+                Layout::rel(0.3, 0.8).anchor(Anchor::CenterLeft),
+                "",
+                Alignment::CENTER,
+                StyleRef::Named("SwitchHorizontal"),
+            );
+            let l = ui.text(
+                Some(row),
+                Layout::rel(0.7, 1.0).anchor(Anchor::CenterRight),
+                &t("SonarMineralScanner"),
+                Alignment::CENTER_LEFT,
+                StyleRef::Named("GUITextBlock"),
+            );
+            ui.set_text_options(l, Some("SubHeadingFont"), false, None);
+            labels.push(l);
+            s
+        });
+        ui.recompute();
+        normalize(ui, &labels);
+        // Signal warning (§8.2): a quarter of the view, centred, above the
+        // centre.
+        let warning = ui.text(
+            Some(view),
+            Layout::rel(1.0, 0.25)
+                .anchor(Anchor::Center)
+                .pivot(Anchor::BottomCenter),
+            "",
+            Alignment::CENTER,
+            StyleRef::Named("GUITextBlock"),
+        );
+        ui.set_text_options(warning, Some("LargeFont"), false, None);
+        ui.set_focusable(warning, false);
+        ui.set_visible(warning, false);
+        // The steering tip (§6.6), a child of the steering area.
+        let tip = with_steering.then(|| {
+            let tip = ui.text(
+                Some(view),
+                Layout::rel(0.5, 0.1)
+                    .anchor(Anchor::BottomCenter)
+                    .pivot(Anchor::TopCenter),
+                "",
+                Alignment::CENTER,
+                StyleRef::Named("GUIToolTip"),
+            );
+            ui.set_text_options(tip, Some("Font"), true, None);
+            ui.set_auto_scale(tip, true, false);
+            ui.set_focusable(tip, false);
+            ui.set_visible(tip, false);
+            tip
+        });
+        let mut s = Self {
+            component,
+            view,
+            control,
+            mode_switch,
+            passive_light,
+            active_light,
+            zoom_slider,
+            directional_switch,
+            scanner_switch,
+            warning,
+            tip,
+            blips: Vec::new(),
+            last_states: Vec::new(),
+            sector_fade: 0.0,
+            dragging_ring: false,
+            hover_button: false,
+            rng: 0x9E37_79B9_7F4A_7C15,
+            time: 0.0,
+            nudge: 0.0,
+            mouse: [0.0; 2],
+            texts: [
+                t("SonarNoSignal"),
+                t("SonarSignalWeak"),
+                t("SteeringNoPowerTip"),
+                t("SteeringAutoPilotMaintainPosTip"),
+            ],
+        };
+        // On load the slider is set from the zoom.
+        ui.set_scroll_value(
+            s.zoom_slider,
+            ((m.zoom - ZOOM.0) / (ZOOM.1 - ZOOM.0)).clamp(0.0, 1.0),
+        );
+        s.refresh_mode(ui, m);
+        s
+    }
+
+    fn rand(&mut self) -> f32 {
+        // xorshift64*: client-only randomness (blip jitter, distortion).
+        self.rng ^= self.rng >> 12;
+        self.rng ^= self.rng << 25;
+        self.rng ^= self.rng >> 27;
+        let v = self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        (v >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Named elements for layout tests.
+    #[cfg(test)]
+    pub(crate) fn named(&self) -> Vec<(&'static str, NodeId)> {
+        vec![
+            ("sonar_view", self.view),
+            ("sonar_box", self.control),
+            ("sonar_switch", self.mode_switch),
+            ("passive_light", self.passive_light),
+            ("active_light", self.active_light),
+            ("zoom_slider", self.zoom_slider),
+            ("directional_switch", self.directional_switch),
+        ]
+    }
+
+    /// Controls that take presses.
+    pub fn controls(&self) -> Vec<NodeId> {
+        let mut v = vec![
+            self.mode_switch,
+            self.zoom_slider,
+            self.directional_switch,
+            self.view,
+        ];
+        v.extend(self.scanner_switch);
+        v
+    }
+
+    /// Mode refresh (§7.2): switch, lights, directional and scanner
+    /// switches.
+    fn refresh_mode(&mut self, ui: &mut Ui, m: &SonarModel) {
+        ui.set_selected(self.mode_switch, m.active);
+        light(ui, self.passive_light, !m.active);
+        light(ui, self.active_light, m.active);
+        ui.set_selected(self.directional_switch, m.directional);
+        if let Some(s) = self.scanner_switch {
+            ui.set_selected(s, m.mineral_scanner[1]);
+        }
+    }
+
+    /// View geometry: centre, half width, display radius R.
+    fn geometry(&self, ui: &Ui) -> ([f32; 2], f32, f32) {
+        let r = ui.rect(self.view);
+        let half = r.w as f32 / 2.0;
+        (
+            [r.x as f32 + half, r.y as f32 + r.h as f32 / 2.0],
+            half,
+            half * (1.0 - BORDER),
+        )
+    }
+
+    /// The directional ring's inner radius (§7.2).
+    fn ring_inner(&self, ui: &Ui, m: &SonarModel) -> f32 {
+        let (_, half, _) = self.geometry(ui);
+        let view_w = half * 2.0;
+        match (&m.sprites.directional_button[0], &m.sprites.background) {
+            (Some(b), Some(bg)) if bg.source[2] > 0.0 => half - b.source[2] * view_w / bg.source[2],
+            _ => half,
+        }
+    }
+
+    /// One frame (§7.2, §7.3, §7.5, §6.6 mouse and keys).
+    #[allow(clippy::too_many_lines)]
+    pub fn update(&mut self, ui: &mut Ui, m: &SonarModel, events: &[UiEvent], ctx: &mut Ctx<'_>) {
+        self.time = ctx.time;
+        self.mouse = ctx.input.mouse;
+        let dt = ctx.input.dt;
+        let item = ctx.item;
+        let k = self.component;
+        let act = |a: SonarAction, ctx: &mut Ctx<'_>| {
+            ctx.actions.push(MachineAction::Sonar(item, k, a));
+        };
+        for ev in events {
+            match *ev {
+                UiEvent::Clicked(id) if id == self.mode_switch => {
+                    act(SonarAction::Active(!m.active), ctx);
+                }
+                UiEvent::Clicked(id) if id == self.directional_switch => {
+                    act(SonarAction::Directional(!m.directional), ctx);
+                }
+                UiEvent::Clicked(id) if Some(id) == self.scanner_switch => {
+                    act(SonarAction::MineralScanner(!m.mineral_scanner[1]), ctx);
+                }
+                UiEvent::Moved(id, v) if id == self.zoom_slider => {
+                    act(
+                        SonarAction::Zoom(ZOOM.0 + (ZOOM.1 - ZOOM.0) * v.clamp(0.0, 1.0)),
+                        ctx,
+                    );
+                }
+                _ => {}
+            }
+        }
+        self.refresh_mode(ui, m);
+        let target = ((m.zoom - ZOOM.0) / (ZOOM.1 - ZOOM.0)).clamp(0.0, 1.0);
+        if (ui.scroll_value(self.zoom_slider) - target).abs() > 1e-3
+            && !ui.scroll_dragging(self.zoom_slider)
+        {
+            ui.set_scroll_value(self.zoom_slider, target);
+        }
+        let (centre, half, radius) = self.geometry(ui);
+        let mouse = ctx.input.mouse;
+        let d = [mouse[0] - centre[0], mouse[1] - centre[1]];
+        let dist = d[0].hypot(d[1]);
+        let view_rect = ui.rect(self.view);
+        let in_view = view_rect.contains(mouse);
+        // The view takes the mouse only inside its inscribed circle.
+        ui.set_focusable(self.view, dist <= half);
+        // Wheel zoom over the view (§7.2): wheel delta ÷ 1000 on the slider.
+        if in_view && ctx.input.wheel != 0.0 {
+            let v = (ui.scroll_value(self.zoom_slider) + ctx.input.wheel * 120.0 / 1000.0)
+                .clamp(0.0, 1.0);
+            ui.set_scroll_value(self.zoom_slider, v);
+            act(SonarAction::Zoom(ZOOM.0 + (ZOOM.1 - ZOOM.0) * v), ctx);
+        }
+        // Directional ring drag (§7.2).
+        let inner = self.ring_inner(ui, m);
+        let angle_of = |v: [f32; 2]| (-v[1]).atan2(v[0]).rem_euclid(TAU);
+        let dir_angle = m.direction[1].atan2(m.direction[0]).rem_euclid(TAU);
+        let on_ring = m.directional && dist >= inner && dist <= half;
+        let on_button = on_ring && {
+            let diff = (angle_of(d) - dir_angle + PI).rem_euclid(TAU) - PI;
+            diff.abs() <= SECTOR
+        };
+        self.hover_button = on_button;
+        if ctx.input.primary_down && on_button {
+            self.dragging_ring = true;
+        }
+        if !ctx.input.primary_held {
+            self.dragging_ring = false;
+        }
+        if self.dragging_ring && dist > 0.0 {
+            let a = angle_of(d);
+            act(SonarAction::Direction([a.cos(), a.sin()]), ctx);
+        }
+        // Blips age and spawn (§7.5).
+        let fade_speed = 0.5 + (2.0 - 0.5) * m.distortion.clamp(0.0, 1.0);
+        for b in &mut self.blips {
+            b.fade -= dt * fade_speed;
+        }
+        self.blips.retain(|b| b.fade > 0.0);
+        if self.last_states.len() < m.pings.len() {
+            self.last_states.resize(m.pings.len(), 0.0);
+        }
+        for (i, p) in m.pings.iter().enumerate() {
+            let prev = if p.state < self.last_states[i] {
+                0.0
+            } else {
+                self.last_states[i]
+            };
+            self.last_states[i] = p.state;
+            let (r0, r1) = (m.range * prev / m.zoom, m.range * p.state / m.zoom);
+            for c in &m.contacts {
+                let v = [c.position[0] - m.center[0], c.position[1] - m.center[1]];
+                let dd = v[0].hypot(v[1]);
+                if dd <= r0 || dd > r1 || dd > m.range / m.zoom {
+                    continue;
+                }
+                if p.directional {
+                    let a = v[1].atan2(v[0]);
+                    let pa = p.direction[1].atan2(p.direction[0]);
+                    let diff = (a - pa + PI).rem_euclid(TAU) - PI;
+                    if diff.abs() > SECTOR {
+                        continue;
+                    }
+                }
+                let jitter = [self.rand(), self.rand() * 2.0 - 1.0];
+                self.blips.push(Blip {
+                    pos: c.position,
+                    fade: c.fade * 2.0 * (1.0 - dd / m.range).max(0.0),
+                    scale: c.scale,
+                    jitter,
+                });
+            }
+        }
+        self.last_states.truncate(m.pings.len());
+        // Directional sector fade.
+        if m.directional && m.active {
+            self.sector_fade = 1.0;
+        } else {
+            self.sector_fade = (self.sector_fade - dt).max(0.0);
+        }
+        // Signal warning (§7.4 step 9).
+        if m.signal <= 0.5 {
+            let (text, color) = if m.signal <= 0.0 {
+                (&self.texts[0], xna("Red"))
+            } else {
+                (&self.texts[1], xna("Orange"))
+            };
+            let text = text.clone();
+            ui.set_text(self.warning, &text);
+            ui.set_text_color(self.warning, color);
+            ui.set_visible(self.warning, true);
+        } else {
+            ui.set_visible(self.warning, false);
+        }
+        // Steering (§6.6, §7.3).
+        if let Some(sv) = &m.steering {
+            self.update_steering(ui, m, sv, ctx, centre, half, radius, inner);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_steering(
+        &mut self,
+        ui: &mut Ui,
+        m: &SonarModel,
+        sv: &SteeringView,
+        ctx: &mut Ctx<'_>,
+        centre: [f32; 2],
+        half: f32,
+        radius: f32,
+        inner: f32,
+    ) {
+        let item = ctx.item;
+        let k = sv.component;
+        // Tip (§6.6).
+        if let Some(tip) = self.tip {
+            if !sv.powered {
+                ui.set_text(tip, &self.texts[2]);
+                ui.set_visible(tip, true);
+            } else if sv.autopilot {
+                ui.set_text(tip, &self.texts[3]);
+                ui.set_visible(tip, true);
+            } else {
+                ui.set_visible(tip, false);
+            }
+        }
+        if !sv.powered {
+            return;
+        }
+        let mouse = ctx.input.mouse;
+        let view = ui.rect(self.view);
+        let inside = view.contains(mouse);
+        if inside {
+            *ctx.disable_controls = true;
+        }
+        // Steer radius coupling (§7.3).
+        let steer_radius = if m.directional && self.dragging_ring {
+            -1.0
+        } else if ctx.input.primary_down || !ctx.input.primary_held {
+            inner
+        } else {
+            half
+        };
+        let off = [mouse[0] - centre[0], centre[1] - mouse[1]];
+        if inside
+            && ctx.input.primary_held
+            && off[0].hypot(off[1]) < steer_radius
+            && ui.keyboard_focus().is_none()
+        {
+            if sv.autopilot {
+                let scale = m.range / m.zoom / radius.max(1.0);
+                ctx.actions.push(MachineAction::Steering(
+                    item,
+                    k,
+                    SteeringAction::Position([
+                        sv.sub_position[0] + off[0] * scale,
+                        sv.sub_position[1] + off[1] * scale,
+                    ]),
+                ));
+            } else {
+                ctx.actions.push(MachineAction::Steering(
+                    item,
+                    k,
+                    SteeringAction::Input(off),
+                ));
+            }
+        }
+        // Keyboard steering (manual, while the mouse keeps the character's
+        // controls off; `engine-steering.md` §14).
+        if inside && !sv.autopilot && ui.keyboard_focus().is_none() {
+            let keys = ctx.input.keys;
+            let dir = [
+                f32::from(u8::from(keys.right)) - f32::from(u8::from(keys.left)),
+                f32::from(u8::from(keys.up)) - f32::from(u8::from(keys.down)),
+            ];
+            let dt = ctx.input.dt;
+            if dir != [0.0, 0.0] {
+                if keys.run {
+                    ctx.actions.push(MachineAction::Steering(
+                        item,
+                        k,
+                        SteeringAction::Keys(dir, true, dt),
+                    ));
+                } else {
+                    self.nudge = (self.nudge + 5.0 * dt).min(0.2);
+                    ctx.actions.push(MachineAction::Steering(
+                        item,
+                        k,
+                        SteeringAction::Keys([dir[0] * self.nudge, dir[1] * self.nudge], false, dt),
+                    ));
+                }
+            } else {
+                self.nudge *= (1.0 - 5.0 * dt).max(0.0);
+            }
+        }
+    }
+
+    /// Draws the sonar view (§7.4) and the steering graphics (§6.6).
+    #[allow(clippy::too_many_lines)]
+    pub fn draw_custom(&mut self, ui: &mut Ui, id: NodeId, list: &mut UiDrawList, m: &SonarModel) {
+        if id != self.view {
+            return;
+        }
+        let (centre, half, radius) = self.geometry(ui);
+        let view_w = half * 2.0;
+        let white = Color::WHITE;
+        let fit = |icon: &Icon| view_w / icon.source[2].max(1.0);
+        // 1. Background.
+        if let Some(bg) = &m.sprites.background {
+            sprite(list, bg, centre, [fit(bg); 2], 0.0, white);
+        }
+        let dir_angle = (-m.direction[1]).atan2(m.direction[0]);
+        // 2. Directional ring.
+        if m.directional {
+            if let Some(b) = &m.sprites.directional_background {
+                sprite(list, b, centre, [fit(b); 2], 0.0, white);
+            }
+            let idx = if self.dragging_ring {
+                2
+            } else if self.hover_button {
+                1
+            } else {
+                0
+            };
+            if let (Some(b), Some(bg)) = (&m.sprites.directional_button[idx], &m.sprites.background) {
+                let k = view_w / bg.source[2].max(1.0);
+                sprite(list, b, centre, [k, k], dir_angle, white);
+            }
+        }
+        // 3. Ping circles.
+        for p in &m.pings {
+            let a = (1.0 - p.state).clamp(0.0, 1.0);
+            let c = white.mul_alpha(a);
+            if p.directional {
+                if let Some(s) = &m.sprites.directional_ping {
+                    let k = radius / s.source[2].max(1.0) * p.state;
+                    let pa = (-p.direction[1]).atan2(p.direction[0]);
+                    sprite(list, s, centre, [k, k], pa, c);
+                }
+            } else if let Some(s) = &m.sprites.ping {
+                let k = 2.0 * radius / s.source[2].max(1.0) * p.state;
+                sprite(list, s, centre, [k, k], 0.0, c);
+            }
+        }
+        // 4. Signal strength.
+        let s = m.signal;
+        let scale = radius / m.range.max(1.0) * m.zoom;
+        let to_screen = |p: [f32; 2]| {
+            [
+                centre[0] + (p[0] - m.center[0]) * scale,
+                centre[1] - (p[1] - m.center[1]) * scale,
+            ]
+        };
+        // 5. Blips.
+        if let Some(blip) = &m.sprites.blip {
+            let colors: Vec<Color> = std::iter::once(Color::rgba(0, 0, 0, 0))
+                .chain(BLIP_DEFAULT.iter().map(|c| Color::rgba(c[0], c[1], c[2], 255)))
+                .collect();
+            for b in &self.blips {
+                let strength = (b.fade / 2.0 * s).clamp(0.0, 1.0);
+                let p = to_screen(b.pos);
+                let dv = [p[0] - centre[0], p[1] - centre[1]];
+                if dv[0].hypot(dv[1]) > radius {
+                    continue;
+                }
+                let k = (strength + 3.0) * b.scale * 0.08 * m.zoom.sqrt() * (view_w / 700.0);
+                let col = gradient(strength, &colors);
+                let rot = dv[1].atan2(dv[0]);
+                sprite(list, blip, p, [k * 0.5, k * 0.5], rot, col);
+                let jp = [
+                    p[0] + dv[0].signum() * b.jitter[0] * k,
+                    p[1] + b.jitter[1] * k,
+                ];
+                sprite(list, blip, jp, [k * 0.5, k * 0.5], rot, col.mul_alpha(0.5));
+            }
+        }
+        // 6. Connected subs' hull outlines (clipped to the display).
+        let outline = times(xna("LightBlue"), s * 0.5);
+        for poly in &m.outlines {
+            for i in 0..poly.len() {
+                let a = to_screen(poly[i]);
+                let b = to_screen(poly[(i + 1) % poly.len()]);
+                if let Some((a, b)) = clip_to_circle(a, b, centre, radius) {
+                    super::widgets::line(list, m.sprites.line.as_ref(), a, b, 4.0, outline);
+                }
+            }
+        }
+        // 7. Directional sector lines.
+        if self.sector_fade > 0.0 {
+            let c = times(xna("LightCyan"), 0.2 * self.sector_fade);
+            for sgn in [-1.0f32, 1.0] {
+                let a = dir_angle + sgn * SECTOR;
+                let end = [centre[0] + a.cos() * radius, centre[1] + a.sin() * radius];
+                super::widgets::line(list, m.sprites.line.as_ref(), centre, end, 3.0, c);
+            }
+        }
+        // 8. Overlay.
+        if let Some(o) = &m.sprites.overlay {
+            sprite(list, o, centre, [fit(o); 2], 0.0, white);
+        }
+        // Steering graphics (§6.6), above the sonar picture.
+        if let Some(sv) = &m.steering
+            && sv.powered
+        {
+            self.draw_steering(ui, list, m, sv, centre, radius);
+        }
+    }
+
+    fn draw_steering(
+        &self,
+        ui: &Ui,
+        list: &mut UiDrawList,
+        m: &SonarModel,
+        sv: &SteeringView,
+        origin: [f32; 2],
+        radius: f32,
+    ) {
+        let [indicator, maintain, maintain_origin] = &sv.sprites;
+        let draw_arrow = |list: &mut UiDrawList, v: [f32; 2], len_px: f32, y_scale: f32, c: Color| {
+            let d = to_disc([v[0] / 100.0, v[1] / 100.0]);
+            let p = [origin[0] + d[0] * len_px, origin[1] - d[1] * len_px];
+            let dv = [p[0] - origin[0], p[1] - origin[1]];
+            let len = dv[0].hypot(dv[1]);
+            match indicator {
+                Some(s) if len > 0.0 => {
+                    let rot = dv[1].atan2(dv[0]);
+                    sprite(list, s, origin, [len / s.source[2].max(1.0), y_scale], rot, c);
+                }
+                _ => super::widgets::line(list, None, origin, p, 2.0, c),
+            }
+            p
+        };
+        // Target velocity, gray, 90 px.
+        draw_arrow(list, sv.target_velocity, 90.0, 0.7, xna("Gray"));
+        if !sv.autopilot {
+            let p = draw_arrow(list, sv.input, 100.0, 1.0, Color::WHITE);
+            let view = ui.rect(self.view);
+            let inset = Rect::new(view.x + 20, view.y + 20, view.w - 40, view.h - 40);
+            if inset.contains(self.mouse) {
+                let red = named(ui, "Red", xna("Red"));
+                crate::paint::outline(
+                    list,
+                    Rect::new(p[0] as i32 - 4, p[1] as i32 - 4, 8, 8),
+                    red,
+                    2,
+                );
+            }
+        } else if let Some(pos) = sv.maintain {
+            let scale = radius / m.range.max(1.0) * m.zoom;
+            let mut off = [
+                (pos[0] - sv.sub_position[0]) * scale,
+                -(pos[1] - sv.sub_position[1]) * scale,
+            ];
+            let max = (ui.rect(self.view).w - 40) as f32 / 2.0;
+            let l = off[0].hypot(off[1]);
+            if l > max && l > 0.0 {
+                off = [off[0] / l * max, off[1] / l * max];
+            }
+            let orange = named(ui, "Orange", xna("Orange"));
+            let pulse = 0.5 + ((5.0 * self.time).sin() as f32 + 1.0) / 4.0;
+            if let Some(s) = maintain {
+                sprite(
+                    list,
+                    s,
+                    [origin[0] + off[0], origin[1] + off[1]],
+                    [0.5 * m.zoom; 2],
+                    0.0,
+                    orange.mul_alpha(pulse),
+                );
+            }
+            if let Some(s) = maintain_origin {
+                sprite(list, s, origin, [0.5 * m.zoom; 2], 0.0, orange);
+            }
+        }
+    }
+}
+
+/// "Colour × f": alpha only.
+fn times(c: Color, f: f32) -> Color {
+    c.mul_alpha(f.clamp(0.0, 1.0))
+}
+
+/// Clips a segment to a circle; `None` when it lies outside.
+fn clip_to_circle(
+    a: [f32; 2],
+    b: [f32; 2],
+    c: [f32; 2],
+    r: f32,
+) -> Option<([f32; 2], [f32; 2])> {
+    let inside = |p: [f32; 2]| (p[0] - c[0]).hypot(p[1] - c[1]) <= r;
+    let (ia, ib) = (inside(a), inside(b));
+    if ia && ib {
+        return Some((a, b));
+    }
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let f = [a[0] - c[0], a[1] - c[1]];
+    let qa = d[0] * d[0] + d[1] * d[1];
+    if qa <= 0.0 {
+        return None;
+    }
+    let qb = 2.0 * (f[0] * d[0] + f[1] * d[1]);
+    let qc = f[0] * f[0] + f[1] * f[1] - r * r;
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc < 0.0 {
+        return None;
+    }
+    let sq = disc.sqrt();
+    let t1 = ((-qb - sq) / (2.0 * qa)).clamp(0.0, 1.0);
+    let t2 = ((-qb + sq) / (2.0 * qa)).clamp(0.0, 1.0);
+    if t2 <= t1 {
+        return None;
+    }
+    let at = |t: f32| [a[0] + d[0] * t, a[1] + d[1] * t];
+    Some((at(t1), at(t2)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn squircular_disc_mapping() {
+        assert_eq!(to_disc([1.0, 0.0]), [1.0, 0.0]);
+        let d = to_disc([1.0, 1.0]);
+        // (1, 1) → length 1 on the disc.
+        assert!((d[0].hypot(d[1]) - 1.0).abs() < 1e-6);
+        assert_eq!(to_disc([0.0, 0.0]), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn segments_clip_to_the_display() {
+        let c = [0.0, 0.0];
+        assert!(clip_to_circle([20.0, 0.0], [30.0, 0.0], c, 10.0).is_none());
+        let (a, b) = clip_to_circle([-20.0, 0.0], [20.0, 0.0], c, 10.0).expect("cut");
+        assert!((a[0] + 10.0).abs() < 1e-4 && (b[0] - 10.0).abs() < 1e-4);
+    }
+}

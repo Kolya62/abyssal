@@ -378,7 +378,10 @@ listed.)
 - With a stand candidate and the character neither hanging on a rope nor flying with an
   item: floor fixture = it; `standOnFloorY` = ray start y + (end − start).y × fraction;
   stand height = collider h/2 + r + `ColliderHeightFromFloor`; **onGround** = start y −
-  standOnFloorY ≤ stand height + 0.1 m; a stair candidate sets `Stairs`.
+  standOnFloorY ≤ stand height + 0.1 m; a stair candidate sets `Stairs` only when
+  onGround (so a stair floor fixture can be stored with `Stairs` empty). Without a
+  stand candidate the floor fixture stays empty (cleared in §6.2) and `standOnFloorY`
+  keeps its old value.
 - Return value `floorY`: nothing hit → floor normal = up and −1000 m with no hull, else
   the hull bottom, lowered to the bottom of a lower hull through each vertical,
   room-to-room, fully open (open ≥ 1), door-less gap of the hull whose x range strictly
@@ -511,8 +514,11 @@ Worked example: one gap, |L| = 300 along +x, main limb 200 px away: 0.5 × 200 =
 ### 8.1 Handlers
 
 One handler on every limb body and every collider body. The physics library calls each
-side's handler during the step (`physics.md` §6.2); the contact is enabled only if every
-handler returns true. The world is locked: impacts are queued and applied in the next
+side's handler during the step (`physics.md` §6.2), **only on the begin-touch transition**
+of a contact (the collide phase of the first step in which the pair's manifold has
+points after a step without them, `physics.md` §4.5); a body resting on or sliding
+along a surface does not call it again until the contact ends and begins anew. The
+contact is enabled only if every handler returns true. The world is locked: impacts are queued and applied in the next
 tick's ragdoll update (§5 step 2). Hull fixtures are Wall rectangles on the submarine's
 world body (user data = the hull).
 
@@ -530,8 +536,12 @@ both handlers say "collide"; the combined table is `physics.md` §6.7.1.
    Ragdoll `Partial` → contact only for the collider and for limbs whose
    `canentersubmarine` is false (limbs may poke in, the collider may not). False/True fall
    through (the sub body's own handler decides entry, `physics.md` §6.7.2).
-3. v = the **collider's** linear velocity (even for limb contacts); outside a sub and
-   hitting a submarine body: v −= sub velocity.
+3. v = the **collider's** linear velocity in m/s (even for limb contacts), read at the
+   collide phase, i.e. the velocity the previous step's solver left (the contact has not
+   pushed back yet). Inside a sub it is already sub-relative (the character lives in the
+   sub's space); outside a sub and hitting a submarine body: v −= sub velocity. While
+   the ragdoll controls movement (§9) the collider is disabled and its velocity is the
+   main limb's, copied in every ragdoll update (§5).
 4. The other body is not a structure: queue an impact unless the other fixture is a
    sensor; contact.
 5. A structure of another sub while inside a sub → no contact.
@@ -576,21 +586,58 @@ world point, v.
    on a multiplayer client:
    - T = `impacttolerance` (variant override), halved while stun > 0 (stun reads 1.0
      while ragdolled, §9.1);
-   - impact > T: damage = min((impact − T) × 10, 0.1 × max vitality); add an impact-damage
-     affliction of that strength at the contact point (`character-health.md`); strongest impact =
-     max(strongest, impact − T); OnImpact status effects; impact-damage timer = 0.25 s.
+   - impact > T (strictly): damage = min((impact − T) × 10, 0.1 × max vitality);
+     last damage source = none; add damage (`character-health.md` §5): the impact-damage
+     affliction is `blunttrauma` with that strength, the hit point is the contact's first
+     world point converted to display px (plus the sub's position when the character is
+     inside a sub, so a world position), the hit limb is the limb (all limbs of the
+     ragdoll, severed ones included; first one wins a tie) whose display world position
+     is closest to it, stun 0, sound on, no impulse, no attacker. The limb's damage
+     modifiers apply: every vanilla human limb has `blunttrauma` × 0.5, so the stored
+     strength is half the damage; strongest impact = max(strongest, impact − T); OnImpact
+     status effects of the character (delta time 1); impact-damage timer = 0.25 s.
+   - impact ≤ T: nothing at all (no damage, no timer, no stun).
 5. Client hook (whenever 1–2 passed): sounds and camera shake (audio spec: limb hit sound
    for impact > 3 on a limb while not stunned; damage sound above the tolerance).
 6. The next controller update turns the strongest impact into a stun (`animation.md` §5
    step 4 humanoid: min(0.5 × impact, 5) s, never lowering; §16.2 step 9 fish:
    clamp(0.5 × impact, current, 5)) and clears it.
 
-Worked example: T = 8, the collider lands on a floor at 12 m/s, n = +y: impact = 12 > 8 →
-damage = min(40, 0.1 × 100) = 10; strongest impact 4 → humanoid stun 2 s. With the
-default T = 50 a fall needs > 50 m/s (collider speed is capped at 64).
+Worked examples (f32; vanilla human: T = 7.5 from `HumanDefaultRagdoll.xml`, max
+vitality 100, every limb `blunttrauma` × 0.5; `blunttrauma` lowers vitality by
+strength/200 × 2 × 100 × the health limb's `damage` vitality multiplier, legs 0.5):
 
-### 8.4 Normal direction (UNVERIFIED)
+A. Formula. Collider lands at v = (0, −8.0) on a floor, n = (0, 1): impact = 8.0 > 7.5 →
+   damage = min((8.0 − 7.5) × 10, 10) = 5.0 → closest limb a foot → strength 2.5 on the
+   leg → vitality −1.25; strongest impact 0.5 → humanoid stun min(0.25, 5) = 0.25 s;
+   timer 0.25 s. v = (0, −8.2): (8.2 − 7.5) × 10 = **6.999998** in f32 → 3.499999.
+   v = (0, −12): damage = min(45, 10) = 10 → strength 5; stun min(2.25, 5) = 2.25 s.
+   v = (0, −7.5): impact = T, not greater → nothing.
+B. Stunned or ragdolled (stun > 0, or ragdolled → stun reads 1.0): T = 3.75. Impact 5.0
+   → min(12.5, 10) = 10 → strength 5.
+C. Opposite normal (polygon–polygon pair with the character's fixture as A, §8.4):
+   n = (0, −1), v = (0, −12) → impact = −12 → nothing.
+D. Default T = 50 (no attribute): needs a closing speed above 50 m/s.
+E. **Walking off a ledge of height H (conscious human, approximate, g = 9.82, continuous
+   free fall; the exact tick depends on the floor-refresh throttle §6.1).** The collider
+   centre stands 1.125 m above the floor (§6.3), its bottom 0.70 m. After walking off,
+   no floor is within reach, so the collider falls freely; once the lower floor is
+   within stand height + 0.1 m (after a fall of H − 0.1 m) the character is on the
+   ground again, and if v.y > −7.5 the levitation (§6.5) sets v.y = (targetY − y) × 5 ≥
+   −0.5 m/s before the next step: the collider never touches the floor, only the feet
+   do, and limb contacts do not count while the collider is enabled → **no damage**.
+   This holds while √(2 × 9.82 × (H − 0.1)) ≤ 7.5, i.e. H ≲ 2.96 m (H = 1 m: 4.20 m/s;
+   2 m: 6.11 m/s). Above that the levitation is skipped, the collider hits the floor
+   after a total bottom drop of H + 0.70 m, at ≥ 8.48 m/s → damage ≈ 9.8–10 → strength
+   ≈ 5 on the nearest limb: there is no smooth ramp, a human either takes nothing or
+   about the cap. A stunned, unconscious or ragdolled human (collider disabled, T 3.75,
+   any limb's first touch counts, with the main limb's velocity) already takes damage
+   from about 0.72 m of torso fall: 1 m → ≈ 4.43 m/s → ≈ 6.8 → strength ≈ 3.4.
 
+### 8.4 Normal direction
+
+Derived from the physics library source (contact creation and the broad-phase pair
+order); a probe (§16) only confirms the proxy ids of a concrete scene.
 The world normal points from the contact's fixture A to fixture B, whichever side owns
 the handler. The library pairs polygon–circle as (polygon, circle) and edges/chains as A,
 so a circle limb or collider touching a wall polygon or level edge gets n from the wall
@@ -598,8 +645,11 @@ to the character (positive impact when moving into the wall). Polygon–polygon 
 (rectangle limbs, a capsule's box part) are ordered by broad-phase proxy id
 (`physics.md` §4.2): if the character's proxy has the lower id the sign flips and the
 impact is ≤ 0. Proxy ids change when bodies are disabled and re-enabled. Abyssal's
-physics port reproduces the fixture order, so implementing the rule literally is enough;
-verify with a probe (§16).
+physics port reproduces the fixture order, so implementing the rule literally is enough.
+The usual landing (the collider's bottom circle on a floor or platform rectangle) is
+polygon–circle, so n points up and the impact is positive. Never take |impact| or flip
+the normal toward the character: that would turn every reversed polygon–polygon touch
+into damage.
 
 ---
 
@@ -656,6 +706,15 @@ dragged. Re-enabling is the controller's (`animation.md` §5 step 7, §16.2 step
 
 ### 9.5 Severing a joint
 
+This is the mechanical break of one joint. **Who may sever what, and when** (damage
+threshold, probability, the single unsynced draw, alive rules, reference limb, beheading)
+is the **severance attempt** of `prosthetics.md` §2.1, reached by the routes of
+`prosthetics.md` §2.2 (attacks and explosions: `attacks-and-explosions.md` §6.1, §9.3 step
+6; status effects: `status-effects.md` §11.5). Load, network, husk and prosthesis code call
+this break directly, without the attempt's checks.
+
+Inputs: joint, show hint (false), disable sever effects (false), drop prostheses (true).
+
 1. Refused (message, false) if `canbesevered` is false or it is already severed.
 2. The joint is **disabled**, not removed (collide-connected off still blocks contact
    between the two limbs, `physics.md` D30).
@@ -663,13 +722,22 @@ dragged. Re-enabling is the controller's (`animation.md` §5 step 7, §16.2 step
    vector from the **unsynced** stream if |A − B|² < 0.0001); M = mass A + mass B; A gets
    dir × min(M, 500 × mass A), B gets −dir × min(M, 500 × mass B) (impulse helper; rejected
    above 1000 m/s).
-4. Limbs still connected to the main limb through unsevered joints stay; every other limb
-   becomes severed (§3.4); a severed hand drops its item and releases a dragged
-   character; prostheses serving a now-severed limb drop; OnSevered effects for newly
-   severed limbs (unless disabled).
-5. Hooks: blood decal in the hull at the midpoint (size clamp(min(mass A, mass B), 0.5,
-   2)), client gibs and break sound (`breaksound`), server network event, character
-   OnSevered effects.
+4. Connectivity from the main limb through unsevered joints; for **every** limb not reached,
+   in limb order (also limbs that were severed before): mark severed (§3.4; no-op if it
+   already was); a `RightHand`/`LeftHand` limb drops the item in that hand slot (dropper =
+   the character; refused for an item stuck in the hand) and the character stops dragging;
+   with "drop prostheses", every worn item serving this limb as a prosthesis is dropped;
+   newly severed limbs run their OnSevered effects (dt 1) unless effects are disabled.
+5. Unless effects are disabled: blood decal in the current hull at the joint's limbs'
+   world midpoint, size clamp(min(mass A, mass B), 0.5, 2) (not a network event).
+6. **[client]** If any item in the character's inventory serves limb A or B as a
+   prosthesis, effects and the hint are suppressed. Otherwise, unless disabled: for limb A
+   and limb B, every gib emitter of the character (air emitters skipped in water, water
+   emitters skipped out of water) emits at the limb with amount × clamp(limb mass / ragdoll
+   mass, 0.1, 1); the joint's `breaksound` (`world-audio.md` §8.5: not empty, not `none`).
+   With "show hint": the limb-severed hint hook.
+7. **[server]** status event with affliction and severing data (and the disable flag).
+8. Unless effects are disabled: the character's OnSevered effects (dt 1). Returns true.
 
 ### 9.6 Death (body effects)
 
@@ -902,7 +970,7 @@ order) without re-enabling (the distance pass does that).
 | flow stun | threshold 5, 0.5 s | |
 | flow tolerance | + 5/s while ≤ 1.5 × \|F\| and in water, − 1/s otherwise | |
 | levitation | gain 5 /s, dead band 0.01 m, slope pull /5, stairs ±1 m/s | |
-| impact damage | (impact − T) × 10, ≤ 0.1 × max vitality; T halved while stunned | |
+| impact damage | (impact − T) × 10, ≤ 0.1 × max vitality; T halved while stunned or ragdolled; `blunttrauma` on the nearest limb (limb modifiers apply; human × 0.5) | |
 | impact-damage lockout | 0.25 s (impacts, teleports), 0.15 s (CPR) | |
 | impact stun | 0.5 × excess, ≤ 5 s | |
 | ragdolling | too fast \|v\|² > 64 or v.y < −5 (dry); lock 0.2 s | |
@@ -962,7 +1030,9 @@ Unit tests:
    through an almost-full hull and an outside gap; limb loop flags, splash wave column and
    clamp.
 7. Flow force: the §7.4 example over 300 ticks (tolerance ramp, a single stun).
-8. Impacts: tolerance halving while stunned, damage cap, 0.25 s lockout, queue applied
+8. Impacts (§8.3 examples A–E): begin-touch only, collider velocity (not the limb's),
+   tolerance halving while stunned, damage cap, nearest-limb modifier, 0.25 s lockout,
+   no damage for a conscious human stepping off a 2 m ledge, queue applied
    next tick, limb contacts counted only with the collider disabled.
 9. Hull transitions: out → in, in → out with the gap margin, sub → sub offsets,
    cannot-enter push-out, partial creatures never switch.
@@ -995,6 +1065,11 @@ character pushed by a breached door's flow, a crawler walking and swimming.
 - `S/Characters/Animation/Ragdoll.cs` — studying, reference: "Building (colliders, limbs, joints, rest pose), categories, update order, hull detection and teleports, floor ray, levitation, water surface, flow forces, collisions and impacts, severing, simple physics, frozen, placement. (spec: docs/specs/ragdoll.md §2, §4–§12)"
 - `S/Characters/Limb.cs` — studying, reference: "Limb bodies, joints (weld/revolute motor, limits, flipped anchors), pull joints, mirroring, per-tick update, severed state. (spec: docs/specs/ragdoll.md §2.2, §2.5, §3–§4)"
 - `C/Characters/Animation/Ragdoll.cs` — studying, reference: "Client network correction, impact sounds, splash (wave is shared), draw order. (spec: docs/specs/ragdoll.md §5, §7.3, §8.3)"
+- `C/Characters/Animation/Ragdoll.cs` — append: "Sever effects: gibs per joint limb, break
+  sound, suppression under a prosthesis, hint hook. (spec: docs/specs/ragdoll.md §9.5)"
+- `S/Characters/Animation/Ragdoll.cs` — append: "SeverLimbJoint inputs (hint, disable
+  effects, drop prostheses), per-disconnected-limb hand drop and prosthesis drop. (spec:
+  docs/specs/ragdoll.md §9.5; attempt rules docs/specs/prosthetics.md §2.1)"
 - `C/Characters/Limb.cs` — studying, reference: "Wet timer and drips, draw-position refresh; visual. (spec: docs/specs/ragdoll.md §3.3, §11)"
 - `S/Physics/PhysicsBody.cs` — add to notes: "water forces, move-to-target and draw smoothing for characters (spec: docs/specs/ragdoll.md §7.2, §11)"
 - `S/Characters/Character.cs` — add to notes: "body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13)"
@@ -1043,7 +1118,9 @@ visuals and sounds, body smoothing and draw offsets (§11; lerped and plain plac
 reset the previous transform), latching (§9.7), knockback (§9.8), un-severing and
 wearables (§3.4), status effects and attack cooldowns (§3.3), runtime limb add/remove and
 rebuilds (§2.1 steps 1–2, §2.10 except removing the whole character), dragging, ropes,
-items, the death timer and falling prone (animation). **The submarine body's own
+items, the death timer and falling prone (animation). Severing from damage and status
+effects (§9.5 through `prosthetics.md` §2.1) is implemented in `characters/sever.rs`
+(2026-12-20); un-severing by prostheses in `characters/prosthetics.rs`. **The submarine body's own
 character handler (`physics.md` §6.3) is not implemented**, so characters outside a sub
 collide with its hull fixtures and cannot swim in through gaps; teleports and spawns into
 hulls work.

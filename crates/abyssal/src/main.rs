@@ -75,6 +75,15 @@ enum Command {
         /// Submarine view: initial camera position and zoom.
         #[arg(long, value_name = "X,Y,ZOOM", value_parser = parse_camera)]
         camera: Option<[f32; 3]>,
+        /// Submarine view: show this level generation entry (biome), e.g.
+        /// `greatseabasic`, instead of a random one (letter case ignored).
+        #[arg(long, value_name = "IDENTIFIER")]
+        biome: Option<String>,
+        /// Developer mode: debug keys the original does not have (Q
+        /// detaches the camera from the controlled character and cycles
+        /// control, middle mouse pans the free camera).
+        #[arg(long)]
+        dev: bool,
     },
     /// Validate the game install and all content packages, then print a report.
     CheckInstall {
@@ -109,6 +118,8 @@ fn main() -> ExitCode {
             step,
             sub,
             camera,
+            biome,
+            dev,
         }) => {
             let script = play::TestInput {
                 click,
@@ -117,6 +128,8 @@ fn main() -> ExitCode {
                 steps: step,
                 sub,
                 camera,
+                biome,
+                dev,
             };
             match play::run(&config, cli.game_dir.as_deref(), screenshot, script) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -186,6 +199,42 @@ fn launcher(config: &std::path::Path, screenshot: Option<PathBuf>, tab: &str) ->
         Err(e) => {
             tracing::error!("{e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_takes_biome_and_dev() {
+        let cli = Cli::try_parse_from([
+            "abyssal",
+            "play",
+            "--sub",
+            "Humpback",
+            "--biome",
+            "GreatSeaBasic",
+            "--dev",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Play { biome, dev, .. }) => {
+                assert_eq!(biome.as_deref(), Some("GreatSeaBasic"));
+                assert!(dev);
+            }
+            other => panic!("{other:?}"),
+        }
+        let cli = Cli::try_parse_from(["abyssal", "play", "--camera=-300,0,1.2"]).unwrap();
+        match cli.command {
+            Some(Command::Play {
+                biome, dev, camera, ..
+            }) => {
+                assert!(biome.is_none() && !dev);
+                assert_eq!(camera, Some([-300.0, 0.0, 1.2]));
+            }
+            other => panic!("{other:?}"),
         }
     }
 }

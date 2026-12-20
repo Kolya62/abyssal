@@ -55,13 +55,21 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
   (inventory hotkey tooltip lines), `C/Items/ItemPrefab.cs` (skill requirement hints,
   inventory icon), `S/Items/ItemPrefab.cs` (tooltip and condition bar attributes)
 - `S/Plugins/Services/HookDelegates.cs` (DLC plugin hooks into slot drawing and tooltips)
+- `S/Items/ContainerTagPrefab.cs` (container type text, tooltip, tag edit permission),
+  `S/Items/Components/ItemContainer.cs` (`showcontainertype` default),
+  `S/Map/Hull.cs` (room name, only to confirm it is not used by item windows)
 - `L/XNATypes/Rectangle.cs`, `L/XNATypes/Vector2.cs` (integer rectangle semantics:
   inflate, centre, contains, truncating point conversion; MIT, reference only here)
 - Install data: `Content/UI/style.xml` (styles and fonts listed in §13.2),
   `Content/UI/InventoryUIAtlas.png`, `MainIconsAtlas.png`, `CommandUIAtlas.png`,
   `ContainerIndicators.png`, `InnerGlow.png`, `OuterGlow.png`, `UIAtlasGeneral.png`
   (sprites), `Content/Characters/Human/Human.xml` (`<inventory>`), item XML under
-  `Content/Items/**` (`<ItemContainer>` UI attributes, `<GuiFrame>`, `<SlotIcon>`).
+  `Content/Items/**` (`<ItemContainer>` UI attributes, `<GuiFrame>`, `<SlotIcon>`),
+  `Content/ContainerTags.xml` and the `tagname.*`, `tagdescription.*`,
+  `containertype.two`, `containertype.multiple` texts, `Content/Submarines/*.sub`
+  (instance tags of cabinets), `Content/Fonts/Exo2-Bold.ttf`, `Exo2-SemiBold.otf`
+  (metrics); shipped `Barotrauma.dll` and the Home & Harbor client plugin (string
+  literals only, to confirm there is no room label).
 
 ## 1. Terms, state and scales
 
@@ -478,7 +486,9 @@ transform attributes and `style` (vanilla `ItemUI`; INT §14.1, GL §11.4). Insi
 3. **container type** line under the label (font `SmallFont`, colour `TextColorDim`,
    wrapping) when `showcontainertype` (IC §2.1: default capacity ≥ 8) and the label is not
    empty; text and tooltip from the container tag prefabs (container-tag hook: one tag →
-   its description; several → each tag name dimmed followed by its description).
+   its description; several → each tag name dimmed followed by its description). Exact
+   rules, vanilla texts and geometry: §4.5. (This line is what players read as "the room
+   the cabinet is in"; no window shows a hull name, §4.5.)
 4. If the longest word of the label or the type line is wider than the available text
    width, the frame is widened (raising max size if needed) so it fits on one line.
 5. **buttons** (only when the inventory has more than one slot), right-aligned in a row
@@ -539,6 +549,100 @@ specification belongs to `machine-interfaces.md`.
 - **Merge**: from the last slot down, move the stack into the first earlier non-empty slot
   that can take its first item (put at slot, no swap, no combine, no user, no event); then
   one inventory state event.
+
+### 4.5 Container type line (and why there is no room name)
+
+**No window shows the hull (room) name.** In 1.15.40.0 neither container windows,
+sub-inventories nor machine frames show the name of the hull the item is in. Checked: the
+reference client (no inventory, item component or GUI code reads the item's hull name for a
+window), the string literals of the shipped `Barotrauma.dll` (the only room-name keys are
+the hull naming ones, `[roomname]` message variables and `MiniMapRoom`), and the Home &
+Harbor client plugin (no room or hull name texts). Hull display names appear only in the
+status monitor's hover header, chat order/report messages, bot dialogue and the cargo
+delivery notification; those belong to their own specs. Do not add a room label to the
+vanilla view.
+
+What players read as a room name is the **container type line**: vanilla submarines tag
+each cabinet with the kind of storage it is for, by the room it serves (`engcab`,
+`reactorcab`, `crewcab`, …), and the English tag names read like room names ("Engineering
+cabinet", "Reactor cabinet", "Crew quarters cabinet"). The line depends only on the item's
+tags, never on its position: moving a cabinet to another room changes nothing.
+
+**Which windows.** Only `ItemContainer` windows built from a `<GuiFrame>` (§4.2) with
+`showcontainertype` true (IC §2.1: absent → capacity ≥ 8) and a non-empty label. Never in
+sub-inventories (§3: no label), containers without `<GuiFrame>`, or machine frames: the
+fabricator, medical fabricator and deconstructor containers have no `<GuiFrame>` and
+capacity < 8 and are drawn inside the machine's own frame, whose title is the item's
+prefab name (`fabricators.md` §8–§9); other machine frames have no container label at all
+(`machine-interfaces.md` §2). Vanilla cabinets with the line: `steelcabinet` (35 slots),
+`medcabinet` (35), `mediumsteelcabinet`, `mediumwindowedsteelcabinet`,
+`securesteelcabinet`, `toxcabinet` (20 each). Without it: `suppliescabinet` (6),
+`divingsuitlocker` (1).
+
+**Text.**
+
+1. Candidate tags: the item instance's tags (the saved `Tags` attribute in the submarine or
+   save) together with the prefab's `tags`.
+2. A tag counts if a container tag prefab with that identifier exists
+   (`Content/ContainerTags.xml`, content type `ContainerTags`), its `showincontainerui` is
+   not false (default true), and its name text tag exists in the **default language**
+   (English) texts. Other tags (`container`, `locker`, `medcontainer`, …) are ignored.
+3. Name text tag: `tagname.<nameidentifier>` when the prefab sets `nameidentifier`, else
+   `tagname.<identifier>`. The shown **base name** is that text in the current language
+   (missing translation → English, as for all texts). The editor-only suffix
+   (`<category>.tagnamesuffix`, e.g. "(outpost)") is never shown here.
+4. Sort the counted tags by base name (ordinal order of the base-name texts: the game
+   runs with invariant globalization, so culture comparisons are ordinal, US §4.2), then keep only the first tag of each distinct base name
+   (`wreckengcab` and `engcab` are both "Engineering cabinet" and count once).
+5. 0 names → no line. 1 → that name. 2 → text `containertype.two` with `[tag1]`, `[tag2]` =
+   the two names in sorted order (English "[tag1], [tag2]"). 3 or more → text
+   `containertype.multiple` (English "Mixed storage").
+
+**Tooltip.** The line takes focus (and shows a tooltip, GL tooltip rules) only if there is
+a description: one distinct tag → its description text (`tagdescription.<identifier>`, or
+`tagdescription.<nameidentifier>` when set; empty → no tooltip); several → for each tag in
+sorted order its name in colour `gui.textcolordim`, then a newline and its description if
+not empty; entries joined with newlines.
+
+**Vanilla examples** (English, from the install's submarines; each window's label is the
+item name above the line):
+
+| Submarine | Cabinet (`identifier`, instance tags) | Line |
+|---|---|---|
+| Humpback | `mediumsteelcabinet` (`engcab`) | Engineering cabinet |
+| Humpback | `mediumsteelcabinet` (`reactorcab`) | Reactor cabinet |
+| Humpback | `steelcabinet` (`armcab`, `secarmcab`) | Arms cabinet, Secured arms cabinet |
+| Humpback | `steelcabinet` (`storagecab`, `mineralcab`) | Mineral cabinet, Storage cabinet |
+| Humpback | `medcabinet` (`medcab`, `medfabcab`) | Medical cabinet, Medical fabrication cabinet |
+| Humpback | `toxcabinet` (`toxcab`) | Toxins cabinet |
+| Humpback | `mediumwindowedsteelcabinet` (`divingcab`) | Diving gear cabinet |
+| Azimuth | `mediumwindowedsteelcabinet` (`storagecab`, `crewcab`) | Crew quarters cabinet, Storage cabinet |
+| any | `suppliescabinet` (`supplycab`) | none (6 slots) |
+
+**When it updates.** The text is fixed when the window is built (item created or loaded).
+Every frame while the window is open and the item is interactable (§4.1), if the item's
+tag set changed since the build and the new text or the tag-edit permission (§4.2 step 5)
+differs from the built one, the window is rebuilt (§4.2 step 7). Items loaded from a
+submarine get their tags and submarine after the first build, so the first open rebuilds.
+Tag changes come from the tag edit dialog (applied locally, synced by the server), status
+effects and console commands.
+
+**Geometry at 1920 × 1080** (Scenario D of §15.2, Humpback engineering cabinet,
+singleplayer on the player's own submarine, so the tag edit button is shown):
+
+- buttons: size b = min(31, int(28 × 1)) = 28; sort, merge and edit → width left of the
+  buttons = 430 − 3 × 28 = 346. The label fits beside them, so it stays at the top.
+- label "MEDIUM STEEL CABINET" (`SubHeadingFont` forces upper case; Exo2-Bold 16 px, base
+  height 11, line height 19.8): rect **(745, 328, 346, 19)**; text origin x 755 (padding
+  10, 0, 10, 0), baseline y 328 + floor(1.4 × 11) = 343.
+- type line "Engineering cabinet" (`SmallFont`, Exo2-SemiBold 12 px, base height 9, line
+  height 16.2; colour 153, 153, 153, 153): rect **(745, 347, 346, 16)**, directly under the
+  label; text origin x 755, baseline y 347 + floor(1.4 × 9) = 359.
+- without the edit button (no permission, or not a player submarine): both rects are 374
+  wide; everything else is unchanged.
+
+Base heights are the hinted height of `T` (US §2.5) as FreeType renders these files; the
+font module's own base height must give 11 and 9 (unit test, §15.1).
 
 ## 5. Slot drawing
 
@@ -1067,8 +1171,9 @@ closes at 5/s and is removed after 0.75 s.
 ### 8.10 Camera and cursor
 
 - While a slot is selected and items are not being dragged to the world, the camera is
-  frozen (no zoom/move by the mouse) unless the zoom changed by more than 0.25 since the
-  last frame; also while the mouse is in an open sub-inventory's background frame. A
+  frozen (the follow offset is kept; `camera.md` §3.5) unless the last unfrozen camera
+  offset was longer than 250 px (its zoom-out amount `min(|offset| / 1000, 1)` > 0.25);
+  also while the mouse is in an open sub-inventory's background frame. A
   container window's inventory sets the camera offset amount to 0 (INT §14.3).
 - Cursor (when the mouse is on the inventory): *dragging* while items or a window are
   dragged; *hand* over a hovered sub-inventory slot of any own item's container, over the
@@ -1191,14 +1296,15 @@ whole tooltip with the item's debug string (debug only).
 
 ## 12. Health interface boundary
 
-Owned by a later health-window spec (`character-health.md` covers simulation only):
+Owned by `character-hud.md` §5–§7 (`character-health.md` covers simulation only):
 
 - the portrait box (bottom-right info area, §2.11): click opens the own health window
   (only when nothing is dragged and the window is closed); a drop on it applies a
   treatment to oneself (§8.5 step 1); a green glow (`UIGlow`, `gui.Green` × 0.5) when
   hovered, tooltip = name (job);
-- health window area: centred, width W/2, height W/2 × 0.65 (`HealthWindowAreaLeft`);
-  while open the own inventory uses the Right layout (§2.5) and the drag label offers
+- the health window is not the centred "health window area": it is 0.35 × 0.6 of
+  min(UI width, H), bottom-right (own) or bottom-left at the lower inventory x (other
+  character), its bottom p above the chat box (`character-hud.md` §7.2); while open the own inventory uses the Right layout (§2.5) and the drag label offers
   `UseTreatment`;
 - items are dimmed while the window is open unless usable there (§5.2); double click and
   number keys turn into *use treatment* (INV §12.3);
@@ -1331,6 +1437,14 @@ Abyssal provides the same three points in the same places.
 - Quick action dispatch from double click, equip button and number keys (§8.6, §8.8),
   incl. *drop* doing nothing.
 - Sub-inventory open/hide bookkeeping timings (§8.9).
+- Container type text (§4.5) from hand-written container tag prefabs and texts: no tag,
+  one, two (sorted, joined by `containertype.two`), three (`containertype.multiple`);
+  instance tags joined with prefab tags; `showincontainerui="false"` and tags without an
+  English `tagname.` text ignored; `nameidentifier` sharing a base name counted once;
+  tooltip text for one and for several tags; no line when `showcontainertype` is false,
+  the label is empty or there is no `<GuiFrame>`; rebuild only when the text or the edit
+  permission changes. Font module base heights 11 (Exo2-Bold 16 px) and 9 (Exo2-SemiBold
+  12 px), install test.
 
 ### 15.2 Screenshot parity test at 1920 × 1080 (`hudscale` = `inventoryscale` = 1)
 
@@ -1404,7 +1518,9 @@ Grabbed character (Left): personal y 904: Card 563, Headset 622, Head 681, Inner
 Scenario D: a medium steel cabinet window (`relativesize` 0.25, 0.45, `ItemUI`): frame
 (720, 297, 480, 486) before overlap prevention; content (745, 328, 430, 430); the grid
 fills the inventory area of §4.2 step 6 — compare by screenshot (the label height depends
-on font rasterisation).
+on font rasterisation). With the Humpback engineering cabinet in singleplayer: label
+(745, 328, 346, 19) "MEDIUM STEEL CABINET", type line (745, 347, 346, 16) "Engineering
+cabinet" in `TextColorDim`; no other text in the window (§4.5).
 
 Other resolutions (derived, Default layout): 
 
@@ -1443,6 +1559,11 @@ on edges and a perceptual colour threshold (sprites are scaled with the same sam
    (778, 1003)).
 7. Drag label box geometry (OuterGlow padding) — drag a wrench over open floor and
    measure.
+8. Container window text (§4.5): in the Humpback, open the engineering cabinet at
+   1920 × 1080 (window not moved, no other frame open) and confirm that the window shows
+   only "MEDIUM STEEL CABINET" and "Engineering cabinet" (no hull name), with text rects as
+   in Scenario D; hover the type line to see the tag description tooltip. Repeat after
+   carrying a portable container into another room: nothing changes.
 
 ## 17. Decisions for the user
 
@@ -1498,6 +1619,9 @@ unreachable.)
   additions. (spec: docs/specs/inventory-hud.md §9.3)"
 - `Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/HookDelegates.cs`: add
   "Inventory slot draw and tooltip hooks. (spec: docs/specs/inventory-hud.md §13.3)"
+- `Barotrauma/BarotraumaShared/SharedSource/Items/ContainerTagPrefab.cs`: add "Container
+  type text and tooltip shown in container windows; no hull name in item windows. (spec:
+  docs/specs/inventory-hud.md §4.5)"
 
 Corrections for other specs (apply with this change):
 
@@ -1583,8 +1707,18 @@ Assumptions and deviations:
 7. The cursor kinds of §8.10 and the camera freeze are not done (the view keeps the system
    cursor and its own camera).
 
+Container type line (§4.5, added after the machine-interface work):
+`crates/abyssal-content/src/container_tags.rs` (`ContainerTag` files, `nameidentifier`,
+`showincontainerui`, the line of 0/1/2/3+ names with `containertype.two`/`.multiple`, the
+tooltip from `tagdescription.*`), loaded by the client (`play::Content::container_tags`),
+built from the item's instance and prefab tags for framed windows with `showcontainertype`
+and a label, drawn under the label in `SmallFont` / `TextColorDim` (the inventory area
+shrinks by its height) with its tooltip on hover. Not yet: "exists in English" is checked
+with the current language's texts (English fallback), the rebuild on a tag change, the tag
+edit button.
+
 Not yet: the health window boundary (§12: Right layout trigger, treatment drops,
 health-interface slots — the layout code supports Right/Left, the grabbed character's
 inventory is shown in the Left layout when the simulation reports a selected character),
-planters, the equip confirmation dialog, container tag lines and the tag edit button,
+planters, the equip confirmation dialog, the container tag edit button,
 the `<AlternativeLayout>`/linked frames, saving frame offsets, the Center layout (dead).

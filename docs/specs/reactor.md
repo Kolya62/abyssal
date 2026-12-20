@@ -348,7 +348,9 @@ optimal turbine and optimal temperature, both strict), the AI "too much fuel" qu
 | `set_turbineoutput` | same | signal target turbine := clamp(value, 0, 100); same. |
 | `shutdown` | F* > 0 or t* > 0 (any value) | `PowerOn` := false, `AutoTemp` := false, F* := 0, t* := 0; (server) unsent changes := true. |
 
-Generic inputs (`signals.md` §7.1) are handled first by the base component.
+The reactor replaces the base component's handler: it reacts only to the three inputs
+above, so the generic `toggle` / `set_active` / `set_state` inputs (`signals.md` §7.1) do
+nothing on a reactor.
 
 **Signal controlled** := a fission signal target exists and was received within the last
 1 s, **or** the same for turbine. While signal-controlled the round-start rapid
@@ -400,6 +402,26 @@ Vanilla `reactor1` OnBroken effects (hooks into the status-effect and explosion 
 - debris sounds; contained items' condition := 0 (setvalue).
 The OnBroken effects fire on **any** break (damage to 0 too), not only meltdown; the
 conditional on available fuel means an empty reactor breaking does not explode.
+
+### 8.3 Condition: what it changes, wear and repair (hooks into `repair.md`)
+
+- The reactor's own condition scales **only** the two failure timers of §8.1 (k =
+  lerp(2, 1, c ÷ M)). Heat, fission, turbine output, maximum output, fuel use and the
+  power it supplies do not depend on its condition; there is no repair power adjustment
+  (that applies to consumers only). Broken = §9.
+- Wear (`repair.md` §4): "in use" while temperature T > 0.1; the deterioration delay
+  runs down at (F + t) ÷ 200 per second, F and t being the current (interpolated)
+  fission rate and turbine output, not their targets; `reactor1` wears 0.125/s and
+  stops once its condition percentage is ≤ 10 (`MinDeteriorationCondition` 10), so wear
+  alone never breaks it: from 100 it settles at **9.997165** (f32) after 4320 wear steps
+  (720 s). Example: at the §17.1 equilibrium (F ≈ 43.75, t ≈ 20) the multiplier is
+  0.31875, so a delay draw of 120 s lasts ≈ 376.5 s of running (720 s → ≈ 2259 s).
+- Repair threshold 50 % (icon at 25 %), electrical 55, screwdriver, fix 25 / 5 s. A
+  repair attempt never fails (no shock) while |current consumption| < 0.1, i.e. while
+  the reactor supplies no power (`repair.md` §7.2 step 3.3). Minimum sabotage condition
+  10 %. AI: the reactor operator objective repairs first only at condition ≤ 0 (§11).
+- Beacon-station reactors spawned by the level have `DeteriorationSpeed` 0 (and fuel
+  consumption 0).
 
 ## 9. Broken update (condition ≤ 0)
 

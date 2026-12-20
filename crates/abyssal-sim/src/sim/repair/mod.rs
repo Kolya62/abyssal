@@ -26,8 +26,6 @@ mod fix;
 pub mod math;
 mod wear;
 
-use std::collections::HashMap;
-
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::prefabs::repairable::{ItemDurabilityDef, RepairableDef, parse_repairable};
 use abyssal_core::random::range_f32;
@@ -173,13 +171,12 @@ impl ItemRepair {
     }
 }
 
-/// A character's skills and repair talent stats. Stand-in until the
-/// character skill and talent systems exist: characters without it read
-/// every skill and stat as 0 and are not traitors.
+/// A character's repair talent stats. Stand-in until the talent system
+/// exists: characters without it read every stat as 0 and are not
+/// traitors. Skills are the character's effective skill levels
+/// (`character-info.md` §4.5, [`crate::sim::info::skill_level`]).
 #[derive(Component, Debug, Clone, PartialEq, Default)]
 pub struct RepairStats {
-    /// Skill levels by lower-case identifier (temporary modifiers included).
-    pub skills: HashMap<String, f32>,
     /// `RepairSpeed` stat.
     pub repair_speed: f32,
     /// `MechanicalRepairSpeed` stat.
@@ -204,16 +201,6 @@ pub struct RepairStats {
     pub tinkering_powers_devices: bool,
     /// A traitor (may sabotage).
     pub traitor: bool,
-}
-
-impl RepairStats {
-    /// A skill level (0 when unknown).
-    pub fn skill(&self, identifier: &str) -> f32 {
-        self.skills
-            .get(&identifier.to_lowercase())
-            .copied()
-            .unwrap_or(0.0)
-    }
 }
 
 /// Per item prefab facts repairs need (tools, component kinds).
@@ -858,8 +845,8 @@ impl super::Simulation {
         self.world_mut().get_mut::<ItemRepair>(e)
     }
 
-    /// Sets a character's skills and repair talent stats (stand-in for the
-    /// character skill and talent systems).
+    /// Sets a character's repair talent stats (stand-in for the talent
+    /// system).
     pub fn set_repair_stats(&mut self, character: EntityId, stats: RepairStats) -> bool {
         let Some(e) = self.world().resource::<EntityIndex>().get(character) else {
             return false;
@@ -867,24 +854,6 @@ impl super::Simulation {
         if self.world().get::<super::Character>(e).is_none() {
             return false;
         }
-        self.world_mut().entity_mut(e).insert(stats);
-        true
-    }
-
-    /// Sets one skill level of a character (lower-cased identifier).
-    pub fn set_character_skill(&mut self, character: EntityId, skill: &str, level: f32) -> bool {
-        let Some(e) = self.world().resource::<EntityIndex>().get(character) else {
-            return false;
-        };
-        if self.world().get::<super::Character>(e).is_none() {
-            return false;
-        }
-        let mut stats = self
-            .world()
-            .get::<RepairStats>(e)
-            .cloned()
-            .unwrap_or_default();
-        stats.skills.insert(skill.to_lowercase(), level);
         self.world_mut().entity_mut(e).insert(stats);
         true
     }

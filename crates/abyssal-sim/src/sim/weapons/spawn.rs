@@ -12,9 +12,10 @@
 //! `Target`); removal frees the id and drops the item's contents
 //! (`inventory.md` §10.4). A new item gets everything a loaded one has
 //! that the simulation models at runtime: condition, interaction data,
-//! effects, inventories, weapon state, placement. Items spawned in the
-//! world get no physics-scene body (only projectiles get bodies, owned by
-//! [`super::OwnBody`]); this is a documented gap of the spawner.
+//! effects, inventories, weapon state, placement. Items spawned loose in a
+//! submarine get a free body in the physics scene
+//! ([`crate::sim::item_bodies`]); launched projectiles get bodies owned by
+//! [`super::OwnBody`].
 
 use std::sync::Arc;
 
@@ -227,6 +228,23 @@ pub fn spawn_item(world: &mut World, prefab: usize, place: Place) -> Option<Enti
         remove_item(world, e);
         return None;
     }
+    if let Place::World { position, sub } = place {
+        // A loose item gets its free body in the submarine it is in
+        // (`physics.md` §3.2 at runtime, `item_bodies`).
+        let sub = sub.or_else(|| {
+            let h = crate::sim::effects::target::hull_at(world, position)?;
+            world
+                .get_resource::<crate::sim::effects::target::HullRects>()?
+                .0
+                .iter()
+                .find(|r| r.entity == h)
+                .map(|r| r.sub)
+        });
+        if let Some(s) = sub {
+            world.entity_mut(e).insert(SubIndex(s));
+            crate::sim::item_bodies::ensure_body(world, id, None, 0.0);
+        }
+    }
     Some(e)
 }
 
@@ -242,6 +260,7 @@ pub fn remove_item(world: &mut World, e: Entity) {
     with_world_inventories(world, |s, f| {
         s.remove_from_world(f, id);
     });
+    crate::sim::item_bodies::remove_body(world, id);
     if let Some(w) = world.get::<Weapon>(e).cloned() {
         if let Some(b) = w.body {
             destroy_body(world, b.handle);
