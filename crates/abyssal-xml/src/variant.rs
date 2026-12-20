@@ -110,6 +110,9 @@ fn merge_into(base: &mut Element, variant: &Element) {
     // them; `from_parent[i]` tells whether base.children[i] came from there.
     let mut from_parent = vec![true; base.children.len()];
     let mut deleted = vec![false; base.children.len()];
+    // Removed by `<clearall>`: gone from the parent copy, so later
+    // children of the variant cannot match them (§5.3 step 6).
+    let mut cleared = vec![false; base.children.len()];
     let mut seen: Vec<(String, usize)> = Vec::new();
     for (vi, child) in variant.children.iter().enumerate() {
         if child.is("clear") {
@@ -130,6 +133,7 @@ fn merge_into(base: &mut Element, variant: &Element) {
                 for (i, c) in base.children.iter().enumerate() {
                     if from_parent[i] && c.is(&target.name) {
                         deleted[i] = true;
+                        cleared[i] = true;
                     }
                 }
             }
@@ -150,7 +154,7 @@ fn merge_into(base: &mut Element, variant: &Element) {
             .children
             .iter()
             .enumerate()
-            .filter(|(i, c)| from_parent[*i] && c.is(&child.name))
+            .filter(|(i, c)| from_parent[*i] && !cleared[*i] && c.is(&child.name))
             .nth(nth)
             .map(|(i, _)| i);
         match matched {
@@ -162,6 +166,7 @@ fn merge_into(base: &mut Element, variant: &Element) {
                 base.children.push(child.clone());
                 from_parent.push(false);
                 deleted.push(false);
+                cleared.push(false);
             }
         }
     }
@@ -217,6 +222,15 @@ mod tests {
             None,
         );
         assert_eq!(m.children.len(), 1);
+        // Elements after `<clearall>` do not merge into the cleared ones.
+        let m = merge_variant(
+            &parent,
+            &el(r#"<Item><clearall><B/></clearall><B y="3"/></Item>"#),
+            None,
+        );
+        let bs: Vec<_> = m.children.iter().filter(|c| c.is("b")).collect();
+        assert_eq!(bs.len(), 1);
+        assert_eq!((bs[0].attr("x"), bs[0].attr("y")), (None, Some("3")));
         let m = merge_variant(&parent, &el(r#"<Item><C/><clear/><D/></Item>"#), None);
         let names: Vec<_> = m.children.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["C", "D"]);

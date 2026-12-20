@@ -48,6 +48,17 @@ pub struct ViewSetup {
     /// Developer mode: Q detaches the camera and cycles control, middle
     /// mouse pans the free camera.
     pub dev: bool,
+    /// Power up every reactor at start (`reactor.md` §13).
+    pub reactor_on: bool,
+    /// The initial supplies' rules (`initial-supplies.md`); `None` = none.
+    pub supplies: Option<crate::play::SuppliesRules>,
+    /// Seed of the synced stream before the supplies are placed.
+    pub supplies_seed: Option<i32>,
+    /// The settings file: remembered UI states (`chatopen`,
+    /// `crewmenuopen`) are written there when the view closes.
+    pub settings_path: Option<PathBuf>,
+    /// The debug console's `tracing` feed (`debug-console.md` §13).
+    pub console_log: Option<abyssal_core::logging::ConsoleLog>,
 }
 
 /// Finds the submarine file: a path, or a name in the install's
@@ -136,6 +147,10 @@ fn load_scene(
     let mut options = SimOptions::default();
     options.physics.submarine_forces = true;
     let mut sim = Simulation::new(&world, &content.prefabs, options);
+    if setup.reactor_on {
+        let n = sim.power_up_reactors();
+        tracing::info!("powered up {n} reactor(s) (--reactor-on)");
+    }
     for sub in 0..world.submarines.len() {
         sim.neutralize_ballast(sub);
     }
@@ -160,6 +175,7 @@ fn load_scene(
             );
         }
     }
+    place_supplies(&mut sim, content, setup, index);
     for issue in sim.physics().issues() {
         tracing::warn!("physics: {issue}");
     }
@@ -170,6 +186,8 @@ fn load_scene(
         &content.prefabs,
         resolve(super::items::HIGHLIGHT_RASTER),
     );
+    // Wires are drawn per frame from the simulation (`wiring.md` §7.10).
+    items.set_default_wire_texture(resolve("Content/Items/Electricity/signalcomp.png"));
     let mut builder = SceneBuilder::new(&content.prefabs, &resolve);
     builder.set_dynamic(&dynamic);
     builder.set_doors(&doors);
@@ -241,6 +259,26 @@ fn load_scene(
         turrets,
         labels: label_views(content, &world, setup),
     })
+}
+
+/// The initial supplies of the sub editor's test mode
+/// (`initial-supplies.md` §1.2, §4; user decision §16.1): start items and
+/// the placement pass after the crew, unless `--no-supplies`.
+fn place_supplies(sim: &mut Simulation, content: &Content, setup: &ViewSetup, sub: usize) {
+    use abyssal_sim::sim::supplies::RoundStart;
+    let Some(rules) = setup.supplies else {
+        return;
+    };
+    if let Some(seed) = setup.supplies_seed {
+        sim.reseed_synced(seed);
+    }
+    let sets = Arc::new(content.new_game.item_sets.clone());
+    let mut start = RoundStart::test_mode(sub, sets);
+    if rules == crate::play::SuppliesRules::Campaign {
+        start.mode.campaign = true;
+        start.start_item_set = Some(setup.settings.campaign.start_item_set.clone());
+    }
+    sim.place_initial_supplies(&start);
 }
 
 /// The labels of the loaded world with the game texts of the language
@@ -424,7 +462,13 @@ pub fn run(
         let mut char_hud = super::hud::HudView::new(&content, &setup.settings, size)?;
         // The crew list, command interface, chat box and objectives
         // (`crew-and-orders.md`, `chat.md`, `objectives-hud.md`).
-        let mut crew_view = super::crew::CrewView::new(&content, &setup.settings, size, &mut sim)?;
+        let mut crew_view = super::crew::CrewView::new(
+            &content,
+            &setup.settings,
+            size,
+            &mut sim,
+            setup.settings_path.clone(),
+        )?;
         let health_binding = controls.binding("Health");
         let mut give_materials = false;
         let mut give_kit = false;
@@ -494,8 +538,40 @@ pub fn run(
         // spears (aim with the Aim binding, fire with Shoot); X detonates
         // a debug explosion at the cursor.
         let mut weapon_fx = super::weapons::WeaponVisuals::default();
+        // Repair tools (`repair-tool.md` §10): barrel and hit emitters,
+        // the light of an active tool.
+        let mut repair_fx = super::repair_tools::RepairToolVisuals::default();
         let mut kits: Vec<String> = Vec::new();
-        let mut explode = 0u32;
+        // Pending explosions at the cursor (`explosion`, XML).
+        let mut explosions: Vec<String> = Vec::new();
+        // The debug console (`debug-console.md`): the view is the sub
+        // editor's test mode, so cheats need no `enablecheats` (§13). The
+        // `--dev` debug keys run console lines (§18 decision 1).
+        let mut console = {
+            let language = abyssal_l10n::fluent::Localizer::new(setup.settings.language.as_deref())
+                .language()
+                .original
+                .to_owned();
+            let window = crate::play::console::build(
+                &content,
+                &setup.settings,
+                &language,
+                size,
+                true,
+                setup.console_log.as_ref(),
+            )?;
+            let overlay = crate::play::console::Overlay::new(
+                &content.fonts,
+                &language,
+                size,
+                &setup.settings,
+                &content.install_root,
+            );
+            let texts = abyssal_l10n::TextStore::build(&content.text_files, &language);
+            super::console::ViewConsole::new(window, overlay, &content, &texts)
+        };
+        let mut console_lines: Vec<&'static str> = Vec::new();
+        let mut console_settings = setup.settings.clone();
         let hull_index: std::collections::HashMap<EntityId, usize> = hull_ids
             .iter()
             .enumerate()
@@ -504,6 +580,14 @@ pub fn run(
         loop {
             loop {
                 let received = input.try_recv();
+                // The open console takes the keyboard (key releases still
+                // reach the world) and the mouse over its window; F3 always.
+                if let Ok(ev) = &received
+                    && console.window.event(ev)
+                    && !matches!(ev, InputEvent::Key { pressed: false, .. })
+                {
+                    continue;
+                }
                 if let Ok(ev) = &received {
                     inventory.event(ev);
                     machines.event(ev);
@@ -567,36 +651,16 @@ pub fn run(
                             return Ok(());
                         }
                         let Some(code) = code else { continue };
-                        if pressed && !repeat {
-                            match code.as_str() {
-                                "L" => lighting = !lighting,
-                                // C, B, R and X are crew and chat bindings while
-                                // controlling (CrewOrders, ChatBox,
-                                // ToggleChatMode, SelectPreviousCharacter).
-                                "C" if controlled.is_none() => aberration = !aberration,
-                                "V" => place_eye = true,
-                                // Debug door toggle only with the free
-                                // camera (E is `Use` while controlling).
-                                "E" if controlled.is_none() => toggle_door = true,
-                                "B" if controlled.is_none() => break_walls += 1,
-                                "N" => fix_walls = true,
-                                "O" => {
-                                    doors_open = !doors_open;
-                                    all_doors = Some(doors_open);
-                                }
-                                // While controlling, H is the `Health`
-                                // binding (`character-hud.md` §7.1).
-                                "H" if controlled.is_none() => spawns.push(("human", cursor)),
-                                "Q" if setup.dev => cycle_control = true,
-                                "R" if controlled.is_none() => start_fire += 1,
-                                "J" => spawns.push(("crawler", cursor)),
-                                "K" if controlled.is_some() => give_kit = true,
-                                "M" if controlled.is_some() => give_materials = true,
-                                "Y" | "U" if controlled.is_some() => kits.push(code.clone()),
-                                "X" if controlled.is_none() => explode += 1,
-                                "F5" | "F6" | "F7" | "F8" => fx_keys.push(code.clone()),
-                                _ => {}
-                            }
+                        // Debug keys only with `--dev`, as console lines
+                        // (`debug-console.md` §13, §18 decision 1). C, B,
+                        // R, X, E and H are game keys while controlling.
+                        if pressed
+                            && !repeat
+                            && setup.dev
+                            && let Some(line) =
+                                super::console::dev_key_command(&code, controlled.is_some())
+                        {
+                            console_lines.push(line);
                         }
                         if pressed && !repeat {
                             hits.push(code.clone());
@@ -629,6 +693,82 @@ pub fn run(
             // buttons.
             let frame_dt = last_frame.elapsed().as_secs_f32();
             last_frame = Instant::now();
+            // The console (§3.1): new messages, bindings, F3/Escape, Tab,
+            // Enter; then the commands it produced.
+            {
+                crate::play::console::drain(&mut console.window, setup.console_log.as_ref());
+                console.overlay.frame(frame_dt);
+                let text_focus = machines.has_text_focus() || crew_view.has_text_focus();
+                let sim_ref = &sim;
+                let (window, lists) = console.parts();
+                let out = window.update(frame_dt, text_focus, &|c| lists.get(sim_ref, c));
+                for s in out.sounds {
+                    sound.play_ui(s);
+                }
+                let mut invocations = out.invocations;
+                for line in console_lines.drain(..) {
+                    invocations.extend(console.window.core.execute(line));
+                }
+                for inv in invocations {
+                    let mut cx = super::console::Ctx {
+                        sim: &mut sim,
+                        content: &content,
+                        controlled,
+                        cursor: sim_point(camera.camera.screen_to_world(cursor, size), drift),
+                        main_sub: sim_point(origin, drift),
+                        settings: &mut console_settings,
+                        settings_path: setup.settings_path.as_deref(),
+                    };
+                    for action in console.run(&inv, &mut cx) {
+                        use super::console::ViewAction as A;
+                        match action {
+                            A::Lighting(on) => {
+                                lighting = on.unwrap_or(!lighting);
+                                let state = if lighting { "enabled" } else { "disabled" };
+                                console.window.core.print(
+                                    &format!("Lighting {state}"),
+                                    abyssal_ui::console::colors::YELLOW,
+                                );
+                            }
+                            A::Aberration => aberration = !aberration,
+                            A::LosEye => place_eye = true,
+                            A::Door => toggle_door = true,
+                            A::AllDoors => {
+                                doors_open = !doors_open;
+                                all_doors = Some(doors_open);
+                            }
+                            A::BreakWalls => break_walls += 1,
+                            A::FixWalls => fix_walls = true,
+                            A::Fire => start_fire += 1,
+                            A::Explosion(xml) => explosions.push(xml),
+                            A::Kit(k) if k == "K" => give_kit = controlled.is_some(),
+                            A::Kit(k) if k == "M" => give_materials = controlled.is_some(),
+                            A::Kit(k) => kits.push(k),
+                            A::HealthKey(k) => fx_keys.push(k),
+                            A::Spawned(id) => spawned.push(id),
+                            A::Cycle => cycle_control = true,
+                            A::Control(target) => {
+                                if let Some(old) = controlled {
+                                    sim.set_character_input(old, None);
+                                    sim.set_character_cursor(old, None);
+                                }
+                                controlled = target;
+                                sim.set_controlled(controlled);
+                                if let Some(id) = controlled {
+                                    sim.set_character_input(id, Some(Default::default()));
+                                }
+                            }
+                            A::Objective(ops) => crew_view.debug_objectives(&ops),
+                        }
+                    }
+                }
+                // Fire editing: a click starts a fire at the cursor (§10.4).
+                if console.edit_fire()
+                    && hits.iter().any(|h| h.eq_ignore_ascii_case("PrimaryMouse"))
+                {
+                    start_fire += 1;
+                }
+            }
             let to_world_drag = inventory.dragging()
                 && controlled
                     .and_then(|id| sim.interaction(id))
@@ -646,7 +786,34 @@ pub fn run(
             for (s, at) in machines.take_sounds() {
                 world_audio.play_at(&s, at, sound.engine());
             }
+            // Connection panel sounds (`wiring.md` §5.10).
+            for (tag, at) in machines.take_tag_sounds() {
+                world_audio.play_tag_at(&tag, at, sound.engine());
+            }
+            world_audio.rewire_loop(machines.rewire_loop(&sim), sound.engine());
             inventory.set_machine_context(machines.embedded(), machines.frames());
+            // HUD hiding by the selected item (`turret-hud.md` §2.2): a
+            // controller that hides the HUD hides the own inventory (H) and
+            // locks its input (L).
+            let hud_conditions = controlled
+                .map(|c| sim.hud_conditions(c))
+                .unwrap_or_default();
+            // C stunned (a ragdolled character reads stun 1) or dead: no own
+            // inventory at all past 0.1 s of stun, and no inventory input
+            // while stunned (`character-hud.md` §4 table, IH §2.12).
+            let (stun, alive) = controlled
+                .and_then(|id| {
+                    sim.snapshot()
+                        .characters
+                        .into_iter()
+                        .find(|c| c.id == id)
+                        .map(|c| (c.stun, c.alive))
+                })
+                .unwrap_or((0.0, true));
+            inventory.set_hud_hiding(
+                hud_conditions.hide_hud || stun > 0.1 || !alive,
+                hud_conditions.locked || stun > 0.0 || !alive,
+            );
             let hud = inventory.update(&mut sim, controlled, &content.prefabs, frame_dt);
             if machine_out.close
                 && !hud.mouse_on_inventory
@@ -701,6 +868,7 @@ pub fn run(
                 char_hud.window_open(),
                 true,
                 &fires_now,
+                &|id| character_views.head_sprite(id),
                 frame_dt,
             );
             for s in &crew_out.sounds {
@@ -740,7 +908,18 @@ pub fn run(
                 });
             }
             let now = Instant::now();
-            let ticks = clock.advance(now.duration_since(last).as_secs_f64());
+            // An open console or the `pause` flag pauses the world (§3.5).
+            let paused = console.window.is_open() || console.window.core.paused();
+            let elapsed = if paused {
+                0.0
+            } else {
+                now.duration_since(last).as_secs_f64()
+            };
+            let ticks = clock.advance(elapsed);
+            if paused {
+                // Nothing reaches the world while paused.
+                hits.clear();
+            }
             camera.resize(size);
             last = now;
             // Over a reactor or steering area the movement keys drive the
@@ -850,10 +1029,18 @@ pub fn run(
                         None => tracing::info!("no fire at {at:?} (not in a dry hull)"),
                     }
                 }
-                let edit = f32::from(u8::from(is("F"))) - f32::from(u8::from(is("G")));
-                // G is `Grab` while controlling: water edits need the free
-                // camera.
-                if edit != 0.0 && controlled.is_none() {
+                // `editwater`: the mouse buttons (§10.4); with `--dev` also
+                // F/G held with the free camera (G is `Grab` while
+                // controlling).
+                let mut edit = 0.0;
+                if setup.dev && controlled.is_none() {
+                    edit += f32::from(u8::from(is("F"))) - f32::from(u8::from(is("G")));
+                }
+                if console.edit_water() {
+                    edit += f32::from(u8::from(is("PrimaryMouse")))
+                        - f32::from(u8::from(is("SecondaryMouse")));
+                }
+                if edit != 0.0 {
                     let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
                     sim.edit_water(at, edit * 100_000.0 * step);
                 }
@@ -895,16 +1082,17 @@ pub fn run(
                         super::weapons::give_kit(&mut sim, id, &key);
                     }
                 }
-                if explode > 0 {
-                    explode -= 1;
+                if !explosions.is_empty() {
+                    let xml = explosions.remove(0);
                     let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
-                    sim.explode_at(super::weapons::DEBUG_EXPLOSION, at, controlled);
+                    sim.explode_at(&xml, at, controlled);
                     tracing::info!("debug explosion at {at:?}");
                 }
                 for key in std::mem::take(&mut fx_keys) {
                     health_fx.debug_key(&mut sim, controlled, &key);
                 }
                 particles.update(&env, step, particle_limit);
+                console.tick(&mut sim);
                 sim.tick();
                 crew_view.tick(&sim, step);
                 // Item sprite states after the tick (`item-sprites.md` §4.1).
@@ -917,7 +1105,12 @@ pub fn run(
                 health_fx.tick(&mut sim, controlled);
                 drift = sub_drift(&sim, &sub_positions);
                 let weapon_events = sim.take_weapon_events();
-                turret_views.tick(&sim, &weapon_events, step);
+                // Turret HUD flashes start with `PickItemFail`
+                // (`turret-hud.md` §11).
+                if turret_views.tick(&mut sim, &weapon_events, step, controlled) {
+                    sound.play_ui(abyssal_ui::UiSound::PickItemFail);
+                }
+                inventory.set_turret(&sim, &content.prefabs, turret_views.hud());
                 label_views.tick(step);
                 char_hud.set_turret_aim(turret_views.aim_of(controlled));
                 camera_link.tick(
@@ -968,6 +1161,8 @@ pub fn run(
                     &env,
                     step,
                 );
+                let repair_events = sim.take_repair_tool_events();
+                repair_fx.tick(&repair_events, &content.prefabs, &mut particles, &env, step);
                 gap_particles.emit(&mut particles, &env);
                 let fires = sim.fires();
                 if !fires.is_empty() || !fire_visuals.is_empty() {
@@ -1106,10 +1301,16 @@ pub fn run(
             }
             // The view point (`world-rendering.md` §5.1–§5.2): the
             // controlled character's head, else the debug eye.
-            let eye = controlled
-                .and_then(|id| view_point(&sim, id, clock.alpha(), drift))
+            // Viewing through a turret (operating its periscope), the LOS
+            // eye is the turret's barrel (`world-rendering.md` §5.2 step 2),
+            // so the outside and the searchlight beams are visible.
+            let turret_eye = turret_views
+                .aim_of(controlled)
+                .map(|aim| draw_point(aim.pivot, drift));
+            let eye = turret_eye
+                .or_else(|| controlled.and_then(|id| view_point(&sim, id, clock.alpha(), drift)))
                 .or(eye);
-            let los = match (eye, los_mode) {
+            let los = match (eye.filter(|_| console.los()), los_mode) {
                 (Some(eye), LosMode::Opaque) => Some(LosView {
                     eye,
                     color: [0.0, 0.0, 0.0, 1.0],
@@ -1139,6 +1340,28 @@ pub fn run(
                     // Turret searchlights (`turrets.md` §13), already in
                     // the drawn frame.
                     .chain(turret_views.lights(&content.prefabs))
+                    // Lights of active repair tools (`repair-tool.md`
+                    // §10.3).
+                    .chain(
+                        repair_fx
+                            .lights(
+                                &sim.active_repair_tools(),
+                                &content.prefabs,
+                                started.elapsed().as_secs_f32(),
+                            )
+                            .into_iter()
+                            .map(|l| abyssal_render::world::WorldLight {
+                                position: draw_point(l.position, drift),
+                                range: l.range,
+                                color: l.color,
+                                texture,
+                                cast_shadows: l.cast_shadows,
+                                behind_subs: false,
+                                anim: Default::default(),
+                                origin: abyssal_render::world::WorldLight::CENTRED,
+                                rotation: 0.0,
+                            }),
+                    )
                     // Explosion flashes (`attacks-and-explosions.md` §10).
                     .chain(
                         weapon_fx
@@ -1161,27 +1384,38 @@ pub fn run(
             let mut ui = UiDrawList::new(size);
             ui.clear = [0.0, 0.0, 0.0, 0.0];
             // Name tags and health bars of other characters (§12); flying
-            // projectiles are drawn as items.
-            char_hud.draw_world(&mut ui);
-            crew_view.draw_bubbles(&mut ui, &camera.camera, size, drift, clock.alpha());
-            // Draw order (`inventory-hud.md` §7, `character-hud.md` §4.3,
-            // §4.4): prompts, labels, progress bars and the crosshair; the
-            // portrait; character inventories, interface frames, their
-            // containers, slot overlays; the health bar or window; the front
-            // layer; messages, tooltips and the cursor.
-            char_hud.draw_prompts(&mut ui);
-            char_hud.draw_portrait(&mut ui);
-            crew_view.draw(&mut ui);
-            inventory.draw_characters(&mut ui);
-            machines.draw(&mut ui);
-            inventory.draw_windows(&mut ui);
-            machines.draw_overlays(&mut ui, &mut inventory);
-            char_hud.draw_health(&mut ui);
-            inventory.draw_front_layer(&mut ui);
-            machines.draw_tooltip(&mut ui);
-            crew_view.draw_front(&mut ui);
-            let cursor_kind = inventory.cursor_kind();
-            char_hud.draw_front(&mut ui, cursor_kind);
+            // projectiles are drawn as items. Those the LOS pass hides get
+            // no tag (they are world draws under the LOS in the original).
+            if let Some(view) = &los {
+                let segments = abyssal_render::world::los_segments_now(&scene, &door_open);
+                char_hud.hide_occluded_tags(view.eye, &segments);
+            }
+            // `togglehud` hides the HUD and its cursor.
+            if !console.hud_hidden {
+                char_hud.draw_world(&mut ui);
+                crew_view.draw_bubbles(&mut ui, &camera.camera, size, drift, clock.alpha());
+                // Draw order (`inventory-hud.md` §7, `character-hud.md` §4.3,
+                // §4.4): prompts, labels, progress bars and the crosshair; the
+                // portrait; character inventories, interface frames, their
+                // containers, slot overlays; the health bar or window; the front
+                // layer; messages, tooltips and the cursor.
+                inventory.draw_turret(&mut ui);
+                char_hud.draw_prompts(&mut ui);
+                char_hud.draw_portrait(&mut ui);
+                crew_view.draw(&mut ui);
+                inventory.draw_characters(&mut ui);
+                machines.draw(&mut ui);
+                inventory.draw_windows(&mut ui);
+                machines.draw_overlays(&mut ui, &mut inventory);
+                char_hud.draw_health(&mut ui);
+                inventory.draw_front_layer(&mut ui);
+                machines.draw_tooltip(&mut ui);
+                crew_view.draw_front(&mut ui);
+                let cursor_kind = inventory.cursor_kind().or(crew_view.cursor_kind());
+                char_hud.draw_front(&mut ui, cursor_kind);
+            }
+            console.overlay.draw(&mut ui);
+            console.window.draw(&mut ui);
             frames.write(Frame {
                 ui,
                 world: Some(WorldFrame {
@@ -1204,6 +1438,7 @@ pub fn run(
                     dynamic_lights,
                     screen: health_fx.frame(setup.settings.graphics.radial_distortion),
                 }),
+                loading: false,
             });
             next += tick;
             let now = Instant::now();
@@ -1371,6 +1606,81 @@ fn shift_particles(lists: &mut abyssal_render::world::ParticleLists, drift: [f32
     ] {
         for q in list.iter_mut() {
             q.sprite.pivot = draw_point(q.sprite.pivot, drift);
+        }
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+    use abyssal_platform::GameInstall;
+    use abyssal_sim::sim::characters::MovementInput;
+
+    fn setup(reactor_on: bool, supplies: bool) -> ViewSetup {
+        ViewSetup {
+            settings: Settings::default(),
+            size: (1920, 1080),
+            rate_hz: 60,
+            sub: PathBuf::from("Humpback"),
+            camera: None,
+            biome: None,
+            dev: false,
+            reactor_on,
+            supplies: supplies.then_some(crate::play::SuppliesRules::Test),
+            supplies_seed: Some(1),
+            settings_path: None,
+            console_log: None,
+        }
+    }
+
+    fn position(sim: &Simulation, id: EntityId) -> [f32; 2] {
+        sim.snapshot()
+            .characters
+            .into_iter()
+            .find(|c| c.id == id)
+            .map(|c| c.collider.position)
+            .expect("controlled character")
+    }
+
+    /// `play --sub Humpback --reactor-on`: the controlled captain walks
+    /// when the movement binding is held.
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    #[allow(clippy::print_stderr)]
+    fn the_controlled_captain_walks_in_the_play_setup() {
+        let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let content = crate::play::load_content(&install, &Settings::default()).expect("content");
+        for (reactor, supplies) in [(true, true), (false, false), (true, false), (false, true)] {
+            let setup = setup(reactor, supplies);
+            let mut loaded = load_scene(&content, &setup.sub, None, &setup).expect("scene");
+            let sim = &mut loaded.sim;
+            let id = *loaded.crew.first().expect("crew");
+            sim.set_controlled(Some(id));
+            sim.set_character_input(id, Some(MovementInput::default()));
+            for _ in 0..60 {
+                sim.tick();
+            }
+            let start = position(sim, id);
+            sim.set_character_input(
+                id,
+                Some(MovementInput {
+                    right: true,
+                    ..MovementInput::default()
+                }),
+            );
+            let mut track = Vec::new();
+            for t in 0..120 {
+                sim.tick();
+                if t % 20 == 0 {
+                    track.push(position(sim, id));
+                }
+            }
+            let end = position(sim, id);
+            eprintln!("reactor {reactor} supplies {supplies}: {start:?} -> {end:?} {track:?}");
+            assert!(
+                (end[0] - start[0]).abs() > 50.0,
+                "captain did not walk (reactor {reactor}, supplies {supplies}): {start:?} -> {end:?}"
+            );
         }
     }
 }

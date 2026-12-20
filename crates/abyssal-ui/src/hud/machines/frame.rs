@@ -394,12 +394,19 @@ pub fn wants_close(frame: Rect, input: &CloseInput) -> bool {
     (input.primary_down || input.secondary_clicked) && !frame.contains(input.mouse)
 }
 
-/// Auto-scale and normalize (§2.8): every block gets the smallest scale
-/// of the group (starting from max(first block's scale, 1)) and stops
-/// auto-scaling.
+/// Auto-scale and normalize (§2.8): every block is laid out with
+/// horizontal auto-scaling (the default request; vertical stays as the
+/// block asked), then every block gets the smallest scale of the group
+/// (starting from max(first block's scale, 1)) and stops auto-scaling.
 pub fn normalize(ui: &mut Ui, ids: &[NodeId]) {
+    normalize_with(ui, ids, false);
+}
+
+/// [`normalize`] requesting vertical auto-scaling as well.
+pub fn normalize_with(ui: &mut Ui, ids: &[NodeId], vertical: bool) {
     let Some(&first) = ids.first() else { return };
     for &id in ids {
+        ui.set_auto_scale(id, true, vertical);
         ui.refresh_text(id);
     }
     let mut scale = ui.text_scale(first).max(1.0);

@@ -1,0 +1,363 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Unit tests with hand-written fixtures: the graph, the search of the
+//! ai-pathfinding.md §12.1 worked example, steering, sorting and the
+//! priority helpers.
+
+use abyssal_physics::Vec2;
+use bevy_ecs::prelude::{Entity, World};
+
+use super::body::{collider_size, look_ahead};
+use super::manager::{order_priority, runtime_sort};
+use super::objectives::distance_factor;
+use super::objectives::tasks::reach;
+use super::pathfinder::{
+    Expansion, Graph, Node, RawWaypoint, Request, SearchEnv, SteeringPath, end_node, find_path,
+    search, start_node,
+};
+use super::steering::Steering;
+use crate::EntityId;
+
+fn node(id: u16, pos: [f32; 2], hull: Option<Entity>, ladder: Option<Entity>) -> Node {
+    Node {
+        id: EntityId(id),
+        sub: Some(0),
+        pos,
+        hull,
+        ladder,
+        stairs: None,
+        gap: None,
+        door: None,
+        ruin: false,
+        disabled: false,
+        connections: Vec::new(),
+        obstructed: Vec::new(),
+    }
+}
+
+fn raw(n: Node, links: &[u16]) -> RawWaypoint {
+    RawWaypoint {
+        node: n,
+        links: links.iter().map(|&l| EntityId(l)).collect(),
+    }
+}
+
+/// A flat test environment: positions in the node frame, every penalty 0,
+/// everything visible.
+struct Flat;
+
+impl SearchEnv for Flat {
+    fn temp_pos(&self, n: &Node) -> Vec2 {
+        n.sim_pos()
+    }
+    fn other_sub(&self, _n: &Node) -> bool {
+        false
+    }
+}
+
+/// The Humpback nodes of ai-pathfinding.md §12.1 (positions from the
+/// worked example; 791 and 798 placed where their G and H values put
+/// them).
+fn humpback() -> (Graph, Entity, Entity) {
+    let mut w = World::new();
+    let h564 = w.spawn_empty().id();
+    let h566 = w.spawn_empty().id();
+    let ladder = w.spawn_empty().id();
+    let gap = w.spawn_empty().id();
+    let mut n908 = node(908, [1450.0, -99.0], Some(h566), Some(ladder));
+    n908.gap = Some(gap);
+    let g = Graph::build(vec![
+        raw(node(791, [1319.0, 33.0], Some(h564), None), &[792]),
+        raw(
+            node(792, [1403.0, 33.0], Some(h564), None),
+            &[791, 793, 913],
+        ),
+        raw(
+            node(793, [1503.0, 33.0], Some(h564), None),
+            &[792, 794, 913],
+        ),
+        raw(node(794, [1619.0, 33.0], Some(h564), None), &[793, 795]),
+        raw(node(795, [1719.0, 33.0], Some(h564), None), &[794, 796]),
+        raw(node(796, [1819.0, 33.0], Some(h564), None), &[795, 797]),
+        raw(node(797, [1919.0, 33.0], Some(h564), None), &[796, 798]),
+        raw(node(798, [2012.0, 33.0], Some(h564), None), &[797]),
+        raw(
+            node(913, [1450.0, 33.0], Some(h564), Some(ladder)),
+            &[792, 793, 908],
+        ),
+        raw(n908, &[904, 913]),
+        raw(
+            node(904, [1450.0, -223.0], Some(h566), Some(ladder)),
+            &[799, 908],
+        ),
+        raw(node(799, [1515.0, -223.0], Some(h566), None), &[800, 904]),
+        raw(node(800, [1615.0, -223.0], Some(h566), None), &[799, 801]),
+        raw(node(801, [1715.0, -223.0], Some(h566), None), &[800, 802]),
+    ]);
+    (g, h564, h566)
+}
+
+fn request(hull: Entity) -> Request<'static> {
+    Request {
+        start: Vec2::new(17.84, 0.405),
+        end: Vec2::new(17.05, -2.80),
+        inside_submarine: true,
+        penalize_outdoor: true,
+        check_end_visibility: true,
+        check_start_visibility: true,
+        outside_penalty: 0.0,
+        current: None,
+        start_hull: Some(hull),
+    }
+}
+
+fn ids(g: &Graph, nodes: &[usize]) -> Vec<u16> {
+    nodes.iter().map(|&n| g.nodes[n].id.0).collect()
+}
+
+#[test]
+fn graph_symmetrises_links_and_drops_orphans() {
+    let g = Graph::build(vec![
+        raw(node(1, [0.0, 0.0], None, None), &[2]),
+        raw(node(2, [100.0, 0.0], None, None), &[]),
+        raw(node(3, [200.0, 0.0], None, None), &[]),
+        raw(node(1, [999.0, 0.0], None, None), &[3]),
+    ]);
+    // The duplicate id 1 is skipped; 3 has no links → orphan.
+    assert_eq!(g.nodes.len(), 2);
+    assert_eq!(g.nodes[0].connections, vec![1]);
+    assert_eq!(g.nodes[1].connections, vec![0]);
+}
+
+#[test]
+fn worked_example_start_and_end_nodes() {
+    let (g, h564, _) = humpback();
+    let req = request(h564);
+    let start = start_node(&g, &Flat, &req).expect("start");
+    assert_eq!(g.nodes[start].id.0, 796, "start = 796, behind the bot");
+    let end = end_node(&g, &Flat, &req).expect("end");
+    assert_eq!(g.nodes[end].id.0, 801);
+}
+
+#[test]
+fn worked_example_search_table() {
+    let (g, h564, _) = humpback();
+    let req = request(h564);
+    let start = g.index_of(EntityId(796)).expect("796");
+    let end = g.index_of(EntityId(801)).expect("801");
+    let mut trace: Vec<Expansion> = Vec::new();
+    let path = search(&g, &Flat, &req, start, end, Some(&mut trace));
+    let expanded: Vec<u16> = trace.iter().map(|e| g.nodes[e.node].id.0).collect();
+    assert_eq!(
+        expanded,
+        vec![
+            796, 795, 797, 794, 798, 793, 913, 908, 792, 904, 799, 800, 801
+        ]
+    );
+    let expect_f = [
+        0.0, 3.5603, 4.2734, 4.7341, 5.8510, 6.4839, 7.3746, 7.9358, 8.1958, 8.9, 8.9, 8.9, 8.9,
+    ];
+    for (e, f) in trace.iter().zip(expect_f) {
+        assert!(
+            (e.f - f).abs() < 0.01,
+            "F of {} = {} ≠ {f}",
+            g.nodes[e.node].id.0,
+            e.f
+        );
+    }
+    assert_eq!(
+        ids(&g, &path.nodes),
+        vec![796, 795, 794, 793, 913, 908, 904, 799, 800, 801]
+    );
+    assert!((path.cost - 65.69).abs() < 0.05, "cost {}", path.cost);
+    assert!((path.total_length(&g) - 890.0).abs() < 2.0);
+    let full = find_path(&g, &Flat, &req, None);
+    assert_eq!(full.nodes, path.nodes);
+}
+
+/// An environment with one impassable node.
+struct Blocked(EntityId);
+
+impl SearchEnv for Blocked {
+    fn temp_pos(&self, n: &Node) -> Vec2 {
+        n.sim_pos()
+    }
+    fn other_sub(&self, _n: &Node) -> bool {
+        false
+    }
+    fn node_penalty(&self, n: &Node) -> Option<f32> {
+        (n.id != self.0).then_some(0.0)
+    }
+}
+
+#[test]
+fn impassable_door_makes_the_pump_unreachable() {
+    let (g, h564, _) = humpback();
+    let req = request(h564);
+    let start = g.index_of(EntityId(796)).expect("796");
+    let end = g.index_of(EntityId(801)).expect("801");
+    let path = search(&g, &Blocked(EntityId(908)), &req, start, end, None);
+    assert!(path.unreachable);
+    assert!(path.nodes.is_empty());
+    assert_eq!(path.total_length(&g), f32::INFINITY);
+}
+
+#[test]
+fn start_cost_weights_vertical_distance() {
+    // A node 1.66 m below without a ladder is pushed away (+10, × 10);
+    // the same with a ladder only × 10.
+    let mut w = World::new();
+    let h = w.spawn_empty().id();
+    let ladder = w.spawn_empty().id();
+    let g = Graph::build(vec![
+        raw(node(1, [0.0, -166.0], Some(h), None), &[2]),
+        raw(node(2, [300.0, 0.0], Some(h), None), &[1]),
+    ]);
+    let req = Request {
+        start: Vec2::new(0.0, 0.0),
+        end: Vec2::new(3.0, 0.0),
+        start_hull: None,
+        ..request(h)
+    };
+    // Node 1: (1.66 + 10) × 10 = 116.6 > 100 → skipped; node 2: 3 m.
+    let s = start_node(&g, &Flat, &req).expect("start");
+    assert_eq!(g.nodes[s].id.0, 2);
+    let g = Graph::build(vec![
+        raw(node(1, [0.0, -166.0], Some(h), Some(ladder)), &[2]),
+        raw(node(2, [300.0, 0.0], Some(h), None), &[1]),
+    ]);
+    // With a ladder: 16.6 m < node 2 + bias? 16.6 vs 3.0: node 2 wins.
+    let s = start_node(&g, &Flat, &req).expect("start");
+    assert_eq!(g.nodes[s].id.0, 2);
+}
+
+#[test]
+fn steering_path_indices() {
+    let (g, _, _) = humpback();
+    let mut p = SteeringPath::new(&g, vec![0, 1, 2], 1.0);
+    assert_eq!(p.current(), Some(0));
+    assert_eq!(p.next(), Some(1));
+    assert!(p.previous().is_none());
+    assert!(!p.at_end());
+    p.skip_to_next();
+    p.skip_to_next();
+    assert!(p.at_end());
+    assert!(!p.finished());
+    p.skip_to_next();
+    assert!(p.finished());
+    assert!(SteeringPath::new(&g, Vec::new(), 0.0).finished());
+}
+
+#[test]
+fn accumulator_saturates_and_persists() {
+    let mut s = Steering::new(0.0, 0.0);
+    s.seek_simple(Vec2::ZERO, Vec2::new(10.0, 0.0), 1.0);
+    assert_eq!(s.update(1.7449, false), Vec2::new(1.0, 0.0));
+    // A second seek adds up and is clamped to the speed.
+    s.seek_simple(Vec2::ZERO, Vec2::new(10.0, 0.0), 1.0);
+    let v = s.update(1.7449, false);
+    assert!((v.x - 1.7449).abs() < 1e-5);
+    // Turning back takes several ticks (§12.1 following step 1).
+    let mut xs = Vec::new();
+    for _ in 0..4 {
+        s.seek_simple(Vec2::ZERO, Vec2::new(-10.0, 0.0), 1.0);
+        xs.push(s.update(1.7449, false).x);
+    }
+    let expect = [0.7449, -0.2551, -1.2551, -1.7449];
+    for (x, e) in xs.iter().zip(expect) {
+        assert!((x - e).abs() < 1e-4, "{x} ≠ {e}");
+    }
+    // Invert controls negates the stored accumulator every update.
+    let a = s.update(1.7449, true);
+    let b = s.update(1.7449, true);
+    assert_eq!(a, -b);
+    // Seek closer than √0.00001 does nothing.
+    let mut t = Steering::new(0.0, 0.0);
+    t.seek_simple(Vec2::ZERO, Vec2::new(0.001, 0.0), 1.0);
+    assert_eq!(t.update(1.0, false), Vec2::ZERO);
+}
+
+#[test]
+fn indoor_timers_count_fixed_steps() {
+    let mut s = Steering::new(0.0, 1.0);
+    for _ in 0..60 {
+        s.indoor_timers(true);
+    }
+    assert!(s.path_timer.abs() < 1e-4);
+    s.button_timer = 1.0;
+    s.indoor_timers(false);
+    assert!((s.button_timer - (1.0 - 1.0 / 60.0)).abs() < 1e-6);
+    s.indoor_timers(true);
+    assert_eq!(s.button_timer, 0.0);
+}
+
+#[test]
+fn collider_constants_match_the_examples() {
+    // Human: r 0.15, h 0.55.
+    let (size, extent) = collider_size(0.0, 0.55, 0.15);
+    assert!((size[0] - 0.30).abs() < 1e-6 && (size[1] - 0.85).abs() < 1e-6);
+    assert!((extent - 0.425).abs() < 1e-6);
+    assert_eq!(look_ahead(extent), 3.0);
+    // Crawler: r 0.325, h 0.78.
+    let (size, extent) = collider_size(0.0, 0.78, 0.325);
+    assert!((size[0] - 0.65).abs() < 1e-6 && (size[1] - 1.43).abs() < 1e-5);
+    assert_eq!(look_ahead(extent), 3.0);
+    assert!((look_ahead(2.0) - 4.0).abs() < 1e-6);
+}
+
+#[test]
+fn runtime_sort_reproduces_tie_orders() {
+    // Two: kept in order unless strictly ordered.
+    let mut v = [(1.0, 'a'), (1.0, 'b')];
+    runtime_sort(&mut v, |x| x.0);
+    assert_eq!(v.map(|x| x.1), ['a', 'b']);
+    // Three: compare-swap (0,1), (0,2), (1,2) reorders ties.
+    let mut v = [(1.0, 'a'), (1.0, 'b'), (2.0, 'c')];
+    runtime_sort(&mut v, |x| x.0);
+    assert_eq!(v.map(|x| x.1), ['c', 'b', 'a']);
+    // Four to sixteen: insertion sort, stable.
+    let mut v = [(1.0, 'a'), (1.0, 'b'), (2.0, 'c'), (1.0, 'd')];
+    runtime_sort(&mut v, |x| x.0);
+    assert_eq!(v.map(|x| x.1), ['c', 'a', 'b', 'd']);
+}
+
+#[test]
+fn order_priorities() {
+    assert_eq!(order_priority(3), 69.0);
+    assert_eq!(order_priority(2), 64.5);
+    assert_eq!(order_priority(1), 60.0);
+}
+
+#[test]
+fn distance_factor_dead_zone_and_clamps() {
+    // |Δy| ≤ 100 counts 0.
+    assert!(
+        (distance_factor([0.0, 0.0], [5000.0, 100.0], 0.0, 3.0, 10000.0, 1.0) - 0.5).abs() < 1e-6
+    );
+    // |Δy| 101 × 3.
+    let f = distance_factor([0.0, 0.0], [0.0, 101.0], 0.0, 3.0, 10000.0, 1.0);
+    assert!((f - (1.0 - 303.0 / 10000.0)).abs() < 1e-6);
+    // Beyond the maximum: the end value.
+    assert!(
+        (distance_factor([0.0, 0.0], [20000.0, 0.0], 0.1, 3.0, 5000.0, 1.0) - 0.1).abs() < 1e-6
+    );
+    // Worked example 20.1: engcab welder 0.967.
+    let f = distance_factor([-1112.0, 32.0], [-783.5, 18.5], 0.0, 5.0, 10000.0, 1.0);
+    assert!((f - 0.967).abs() < 0.001);
+}
+
+#[test]
+fn welder_reach() {
+    // ai-objectives.md §5.8: range 150, barrel 35, arm 0.533 m.
+    assert!((reach(150.0, 35.0, 0.533) - 186.066).abs() < 0.01);
+}
+
+#[test]
+fn wander_keeps_weight_bound() {
+    let mut s = Steering::new(0.0, 0.0);
+    s.wander(Vec2::ZERO, 1.0, 0.5);
+    // Straight up circle at 2.5 + 0.3 → clamped to weight 1.
+    assert!((s.acc.length() - 1.0).abs() < 1e-5);
+    assert!(s.acc.y > 0.9);
+}

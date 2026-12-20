@@ -1826,3 +1826,49 @@ fn vanilla_human_limbs_have_their_damage_modifiers() {
         .count();
     assert_eq!(elbow, 4, "elbows and knees");
 }
+
+/// `Simulation::power_up_reactors` (`reactor.md` §13): Humpback's reactor,
+/// saved off, runs hot on automatic control right after the power-up and
+/// keeps the grid powered.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn humpback_reactor_powers_up_immediately() {
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let ids: Vec<_> = sim.snapshot().reactors.iter().map(|r| r.id).collect();
+    assert!(!ids.is_empty(), "Humpback has a reactor");
+    assert!(
+        ids.iter()
+            .all(|&id| !sim.reactor(id).expect("reactor").power_on)
+    );
+    assert_eq!(sim.power_up_reactors(), ids.len());
+    for &id in &ids {
+        let r = sim.reactor(id).expect("reactor");
+        assert!(r.power_on && r.auto_temp);
+        assert!(r.temperature() > 0.0, "heated up: {}", r.temperature());
+        assert!(r.fission_rate() > 0.0, "fission runs: {}", r.fission_rate());
+        // The grid load is still 0 (no power phase ran), so automatic
+        // control keeps the turbine at 0 until the first ticks (§13).
+    }
+    for _ in 0..600 {
+        sim.tick();
+    }
+    for &id in &ids {
+        let r = sim.reactor(id).expect("reactor");
+        assert!(r.fission_rate() > 0.0, "still running after 10 s");
+        assert!(
+            r.turbine_output() > 0.0,
+            "turbine follows the load: {}",
+            r.turbine_output()
+        );
+        assert!(!r.temperature_critical(), "no overheating");
+    }
+}

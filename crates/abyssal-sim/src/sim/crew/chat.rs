@@ -240,6 +240,8 @@ pub struct Radio {
     pub allow_cross_team: bool,
     /// Jammed (jam timer > 0).
     pub jammed: bool,
+    /// Channel presets (`channelmemory`, 10 entries).
+    pub memory: [i32; 10],
 }
 
 impl Radio {

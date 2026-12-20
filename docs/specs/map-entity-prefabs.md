@@ -956,6 +956,13 @@ item `<Body>`, `<Price>`, `<Deconstruct>`, `<Fabricate>`, `<PreferredContainer>`
 effects, `interactdistance`, `impactsoundtag`, stack sizes, `isshootable` and other AI
 priorities, `health` and damage flags, commonness, `cargocontaineridentifier`.
 
+`cargocontaineridentifier` (string, default `metalcrate`) is used by
+`initial-supplies.md` §5.3. The legacy attribute `cargocontainername` is **not** mapped
+to anything: its presence on an item prefab element (after variant merging) is a content
+error ("cargo container should be configured using the item's identifier"), which fails
+the package (`content-packages.md` §6.3), and the value is otherwise ignored, so the item
+keeps `cargocontaineridentifier` or its default. No vanilla or Home & Harbor item uses it.
+
 ## 7. Survey of vanilla data (1.15.40.0, Vanilla + Home & Harbor)
 
 Measured with a throw-away script over every `Item`/`Structure` file listed by

@@ -279,6 +279,16 @@ const ITEMS: &str = r#"<Items>
   <Item identifier="testflare" scale="0.5"><Sprite texture="f.png" sourcerect="0,0,20,40"/>
     <Body width="20" height="40" density="10"/>
     <Throwable slots="Any,RightHand,LeftHand" holdangle="90" throwforce="2.0" aimpos="35,-10" DisableWhenRangedWeaponEquipped="true"/></Item>
+  <Item identifier="testpipe" scale="0.5" isshootable="true" requireaimtouse="true"><Sprite texture="p.png" sourcerect="0,0,20,10"/>
+    <Body width="20" height="10" density="10"/>
+    <Holdable slots="Any,RightHand,LeftHand" aimable="false" aimpos="28,10" handle1="10,-5" swingwhenusing="true">
+      <StatusEffect type="OnSecondaryUse" target="Contained" Condition="-4.0" disabledeltatime="false">
+        <RequiredItem items="testtobacco" type="Contained"/>
+      </StatusEffect>
+    </Holdable>
+    <ItemContainer hideitems="true" capacity="1" maxstacksize="1" canbeselected="false"><Containable items="testtobacco"/></ItemContainer></Item>
+  <Item identifier="testtobacco" tags="smallitem,testtobacco" maxstacksize="32"><Sprite texture="t.png" sourcerect="0,0,10,10"/>
+    <Pickable slots="Any"/></Item>
   <Item identifier="panel" scale="0.5"><Sprite texture="p.png" sourcerect="0,0,32,32"/>
     <Body width="31" height="25" density="10"/>
     <Holdable slots="Any,RightHand,LeftHand" attachable="true" aimpos="85,-10" pickkey="Use"/></Item>
@@ -1455,4 +1465,47 @@ fn throwable_use_succeeds_by_default() {
         });
     }
     assert!(used, "the throwable's use succeeded");
+}
+
+/// `holdable.md` §7.2, `status-effects.md`: aiming with a pipe runs its
+/// holdable's `OnSecondaryUse` effects; a `Contained` requirement and a
+/// `Contained` target burn the tobacco at −4 per second (the captain's
+/// pipe of the install).
+#[test]
+fn pipe_smokes_its_tobacco() {
+    let chars = characters();
+    let mut sim = build("");
+    let ch = walker(&mut sim, &chars, -300.0, true);
+    let pipe = sim.spawn_item_in_inventory(ch, "testpipe").expect("pipe");
+    assert!(sim.equip_item(ch, pipe));
+    let tobacco = sim
+        .spawn_item_in_container(pipe, 0, "testtobacco")
+        .expect("tobacco");
+    let condition = |sim: &Simulation| {
+        let world = sim.world();
+        let e = world
+            .resource::<abyssal_sim::sim::EntityIndex>()
+            .get(tobacco)
+            .expect("tobacco");
+        world
+            .get::<abyssal_sim::sim::ItemCondition>(e)
+            .map(|c| c.value)
+            .expect("condition")
+    };
+    let before = condition(&sim);
+    for _ in 0..60 {
+        sim.set_interaction_input(
+            ch,
+            InteractionInput {
+                aim: held(true),
+                ..InteractionInput::default()
+            },
+        );
+        sim.tick();
+    }
+    let after = condition(&sim);
+    assert!(
+        (before - after - 4.0).abs() < 0.1,
+        "tobacco {before} → {after}"
+    );
 }

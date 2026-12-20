@@ -13,24 +13,42 @@ use std::collections::HashMap;
 
 use abyssal_content::prefabs::{MapPrefabs, SpriteDef};
 use abyssal_render::world::{LightAnim, WorldLight};
+use abyssal_sim::entities::LightState;
 use abyssal_sim::sim::item_view::TurretView;
-use abyssal_sim::sim::weapons::WeaponEvent;
+use abyssal_sim::sim::weapons::{LaunchRefusal, WeaponEvent};
 use abyssal_sim::{EntityId, EntityKind, Simulation, World};
+use abyssal_ui::hud::inventory::turret::{TurretBattery, TurretFlags};
 use abyssal_xml::Element;
 
 use super::hud::TurretAim;
 use super::items::draw::rotate_ccw;
 use super::items::turret::{Recoil, TurretPose};
 
-/// One searchlight of a turret.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One searchlight of a turret: a light component nested in the turret.
+#[derive(Debug, Clone, PartialEq)]
 struct Searchlight {
-    /// Index into the turret's light definitions.
+    /// Index among the prefab's lights (also the simulation's light index).
     def: usize,
+    /// Its component index.
+    component: usize,
     /// Scene texture of the light.
     texture: u32,
     /// Texture origin (0–1).
     origin: [f32; 2],
+    /// The loaded state: saved values over the prefab's
+    /// (`submarine-format.md` §3.3.2).
+    saved: LightState,
+}
+
+/// A searchlight's state this tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LightNow {
+    /// `IsOn`.
+    on: bool,
+    /// Colour (signals may change it).
+    color: [u8; 4],
+    /// Brightness 0–1 from the voltage (1 without power consumption).
+    brightness: f32,
 }
 
 /// A turret item as loaded.
@@ -48,6 +66,107 @@ struct TurretItem {
     rotation: f32,
     flipped: [bool; 2],
     lights: Vec<Searchlight>,
+    /// Linked items in link order (ammunition sources, `turret-hud.md`
+    /// §4.1).
+    links: Vec<EntityId>,
+    /// `HudTint`.
+    tint: [u8; 4],
+    /// `ShowChargeIndicator`, `ShowProjectileIndicator`.
+    indicators: [bool; 2],
+}
+
+/// The flash state of one turret (`turret-hud.md` §8), rebuilt on the
+/// client from the simulation's refused-launch events.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Flashes {
+    /// Running flashes.
+    pub flags: TurretFlags,
+    /// Shared timer (s).
+    pub timer: f32,
+    /// Failed ammunition attempts since the last success or flash.
+    pub counter: u32,
+}
+
+impl Flashes {
+    /// A refused launch (§8.1); `by_operator`: the attempt's character is
+    /// the controlled one. Returns true when a flash starts (its sound).
+    pub fn refused(&mut self, kind: LaunchRefusal, by_operator: bool) -> bool {
+        match kind {
+            LaunchRefusal::LowPower => {
+                if !self.flags.low_power && by_operator {
+                    self.flags.low_power = true;
+                    return true;
+                }
+            }
+            LaunchRefusal::NoAmmo { loader_broken } => {
+                // Matches original behaviour: more than 20 failures in a row.
+                self.counter += 1;
+                if !self.flags.no_ammo
+                    && !self.flags.loader_broken
+                    && by_operator
+                    && self.counter > 20
+                {
+                    self.counter = 0;
+                    if loader_broken {
+                        self.flags.loader_broken = true;
+                    } else {
+                        self.flags.no_ammo = true;
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// A launch iteration passed the ammunition check.
+    pub fn fired(&mut self) {
+        self.counter = 0;
+    }
+
+    /// One turret update (§8.2): the shared 1 s timer ends every flash.
+    pub fn tick(&mut self, dt: f32) {
+        let f = self.flags;
+        if f.low_power || f.no_ammo || f.loader_broken {
+            self.timer += dt;
+            if self.timer >= 1.0 {
+                self.timer = 0.0;
+                self.flags = TurretFlags::default();
+            }
+        }
+    }
+}
+
+/// The operated turret's HUD data of this tick (`turret-hud.md` §4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurretHudData {
+    /// `HudTint`.
+    pub tint: [u8; 4],
+    /// `ShowChargeIndicator`.
+    pub show_charge: bool,
+    /// `ShowProjectileIndicator`.
+    pub show_projectile: bool,
+    /// Battery status.
+    pub battery: TurretBattery,
+    /// The ammunition list.
+    pub entries: Vec<Option<EntityId>>,
+    /// Flashes.
+    pub flashes: Flashes,
+    /// The bar's local scale.
+    pub bar_scale: f32,
+}
+
+/// The ammunition list (§4.1): per container, its items in slot order
+/// (stacks expanded), then max(capacity − items, 0) empty entries.
+pub fn ammo_entries(containers: &[&[Vec<EntityId>]]) -> Vec<Option<EntityId>> {
+    let mut out = Vec::new();
+    for slots in containers {
+        let items: Vec<EntityId> = slots.iter().flatten().copied().collect();
+        let empty = slots.len().saturating_sub(items.len());
+        out.extend(items.into_iter().map(Some));
+        out.extend(std::iter::repeat_n(None, empty));
+    }
+    out
 }
 
 /// Turret state of the view.
@@ -59,6 +178,14 @@ pub struct TurretViews {
     /// Simulation state after the last tick.
     views: HashMap<EntityId, TurretView>,
     poses: HashMap<EntityId, TurretPose>,
+    /// Searchlight states by (turret, light index).
+    lights_now: HashMap<(EntityId, usize), LightNow>,
+    /// Flash states by turret.
+    flashes: HashMap<EntityId, Flashes>,
+    /// The bar's local scale by turret (kept after a flash, §6.4).
+    bar_scales: HashMap<EntityId, f32>,
+    /// The operated turret's HUD data and crosshair readiness.
+    operated: Option<(EntityId, TurretHudData, bool)>,
 }
 
 fn instance_f32(el: Option<&Element>, name: &str, default: f32) -> f32 {
@@ -105,24 +232,40 @@ impl TurretViews {
                     ),
                 };
                 let turret_el = prefab.components.get(def.component).map(|c| &c.element);
-                let lights = def
+                let lights = prefab
                     .lights
                     .iter()
                     .enumerate()
+                    .filter(|(_, l)| l.parent == Some(def.component))
                     .filter_map(|(k, l)| {
                         let (tex, origin) = match &l.texture {
                             Some(t) => (texture(t)?, t.origin),
                             None => (default_light?, WorldLight::CENTRED),
                         };
+                        let saved = item.lights.iter().find(|s| s.light == k).cloned()?;
                         Some(Searchlight {
                             def: k,
+                            component: l.component,
                             texture: tex,
                             origin,
+                            saved,
                         })
                     })
                     .collect();
                 let c = e.rect.center();
+                let attr = |name: &str| {
+                    el.and_then(|e| e.attr(name))
+                        .or_else(|| turret_el.and_then(|e| e.attr(name)))
+                };
+                let flag = |name: &str| {
+                    turret_el
+                        .and_then(|e| e.attr(name))
+                        .is_some_and(abyssal_xml::values::parse_serialized_bool)
+                };
                 items.push(TurretItem {
+                    links: e.links.clone(),
+                    tint: attr("hudtint").map_or([0; 4], abyssal_xml::color::parse_color_or_white),
+                    indicators: [flag("showchargeindicator"), flag("showprojectileindicator")],
                     id: e.id,
                     prefab: item.prefab,
                     recoil,
@@ -143,16 +286,42 @@ impl TurretViews {
     }
 
     /// One tick: recoil timers count down (also for broken turrets) and
-    /// restart on each launch; barrel states are read from the simulation.
-    pub fn tick(&mut self, sim: &Simulation, events: &[WeaponEvent], dt: f32) {
+    /// restart on each launch; flashes follow the refused launches
+    /// (`turret-hud.md` §8); barrel states are read from the simulation.
+    /// Returns true when a flash starts (`PickItemFail`, §11).
+    pub fn tick(
+        &mut self,
+        sim: &mut Simulation,
+        events: &[WeaponEvent],
+        dt: f32,
+        controlled: Option<EntityId>,
+    ) -> bool {
         for t in self.timers.values_mut() {
             *t = (*t - dt).max(0.0);
         }
+        for f in self.flashes.values_mut() {
+            f.tick(dt);
+        }
+        let mut sound = false;
         for ev in events {
-            if let WeaponEvent::Fired { item, .. } = ev
-                && let Some(t) = self.items.iter().find(|t| t.id == *item)
-            {
-                self.timers.insert(t.id, t.recoil.retraction_time());
+            match ev {
+                WeaponEvent::Fired { item, .. } => {
+                    if let Some(t) = self.items.iter().find(|t| t.id == *item) {
+                        self.timers.insert(t.id, t.recoil.retraction_time());
+                        self.flashes.entry(t.id).or_default().fired();
+                    }
+                }
+                WeaponEvent::LaunchRefused { item, user, kind }
+                    if self.items.iter().any(|t| t.id == *item) =>
+                {
+                    let by_operator = user.is_some() && *user == controlled;
+                    sound |= self
+                        .flashes
+                        .entry(*item)
+                        .or_default()
+                        .refused(*kind, by_operator);
+                }
+                _ => {}
             }
         }
         self.views.clear();
@@ -176,6 +345,102 @@ impl TurretViews {
             );
             self.views.insert(t.id, v);
         }
+        // Searchlights: on/off and colour from the simulated light, the
+        // brightness from its voltage (`power.md` §5.2: towards
+        // min(voltage, 1); lights without consumption need no power).
+        self.lights_now.clear();
+        for t in &self.items {
+            for s in &t.lights {
+                let (on, color) = sim
+                    .light(t.id, s.def)
+                    .unwrap_or((s.saved.is_on, s.saved.color));
+                let brightness = match sim.power().device_of(t.id, s.component) {
+                    Some(d) if d.power_consumption > 0.0 => sim.power().voltage(d).clamp(0.0, 1.0),
+                    _ => 1.0,
+                };
+                self.lights_now.insert(
+                    (t.id, s.def),
+                    LightNow {
+                        on,
+                        color,
+                        brightness,
+                    },
+                );
+            }
+        }
+        self.operated = self.operated_hud(sim, controlled);
+        sound
+    }
+
+    /// The HUD data of the turret `controlled` operates and its crosshair
+    /// readiness (`turret-hud.md` §4, §9).
+    fn operated_hud(
+        &mut self,
+        sim: &mut Simulation,
+        controlled: Option<EntityId>,
+    ) -> Option<(EntityId, TurretHudData, bool)> {
+        let c = controlled?;
+        let t = self.items.iter().find(|t| {
+            self.views
+                .get(&t.id)
+                .is_some_and(|v| v.user == Some(c) && v.actively_used)
+        })?;
+        let v = self.views.get(&t.id)?;
+        let p = sim.turret_hud_power(t.id)?;
+        let battery = TurretBattery {
+            charge: p.charge,
+            capacity: p.capacity,
+            consumption: p.consumption,
+            own_consumption: p.own_consumption,
+            has_power: p.has_power,
+        };
+        // §4.1: the turret's own first container, then each linked item's.
+        let entries = match sim.inventories() {
+            Some(store) => {
+                let first = |id: EntityId| {
+                    store
+                        .owned_by(id)
+                        .first()
+                        .and_then(|&inv| store.get(inv))
+                        .map(|i| i.slots.as_slice())
+                };
+                let containers: Vec<&[Vec<EntityId>]> = std::iter::once(t.id)
+                    .chain(t.links.iter().copied())
+                    .filter_map(first)
+                    .collect();
+                ammo_entries(&containers)
+            }
+            None => Vec::new(),
+        };
+        let flashes = self.flashes.get(&t.id).copied().unwrap_or_default();
+        let scale = self.bar_scales.entry(t.id).or_insert(1.0);
+        if flashes.flags.low_power {
+            *scale = abyssal_ui::hud::inventory::turret::flash_scale(flashes.timer);
+        }
+        let ready = ready(
+            v,
+            &battery,
+            t.max_projectiles,
+            entries.iter().any(Option::is_some),
+        );
+        Some((
+            t.id,
+            TurretHudData {
+                tint: t.tint,
+                show_charge: t.indicators[0],
+                show_projectile: t.indicators[1],
+                battery,
+                entries,
+                flashes,
+                bar_scale: *scale,
+            },
+            ready,
+        ))
+    }
+
+    /// The operated turret's HUD data (after the last tick).
+    pub fn hud(&self) -> Option<&TurretHudData> {
+        self.operated.as_ref().map(|(_, d, _)| d)
     }
 
     /// Barrel poses for the item drawing.
@@ -191,18 +456,24 @@ impl TurretViews {
         for t in &self.items {
             let (Some(v), Some(def)) = (
                 self.views.get(&t.id),
-                prefabs.items.get(t.prefab).and_then(|p| p.turret.as_ref()),
+                prefabs.items.get(t.prefab).map(|p| &p.lights),
             ) else {
                 continue;
             };
             for s in &t.lights {
-                let Some(l) = def.lights.get(s.def) else {
+                let Some(l) = def.get(s.def) else {
                     continue;
                 };
-                if !l.is_on || l.range < 1.0 || l.color[3] == 0 {
-                    continue;
-                }
-                out.push(searchlight(t, l, s, v.rotation));
+                let now = self
+                    .lights_now
+                    .get(&(t.id, s.def))
+                    .copied()
+                    .unwrap_or(LightNow {
+                        on: s.saved.is_on,
+                        color: s.saved.color,
+                        brightness: 1.0,
+                    });
+                out.extend(searchlight(t, l, s, now, v.rotation));
             }
         }
         out
@@ -218,18 +489,23 @@ impl TurretViews {
                 prefab: t.prefab,
                 pivot: v.pivot,
                 rotation: v.rotation,
-                dimmed: dimmed(v, t.max_charge, t.max_projectiles),
+                dimmed: !self
+                    .operated
+                    .as_ref()
+                    .is_some_and(|(id, _, ready)| *id == t.id && *ready),
             })
         })
     }
 }
 
-/// The crosshair is dimmed while reloading, not fully charged or at the
-/// projectile limit (`turrets.md` §13; the ammunition check is not made).
-fn dimmed(v: &TurretView, max_charge: f32, max_projectiles: i32) -> bool {
-    v.reload > 0.0
-        || (max_charge > 0.0 && v.charge < max_charge)
-        || (max_projectiles >= 0 && v.active_projectiles >= max_projectiles as usize)
+/// Crosshair readiness (`turret-hud.md` §9): reloaded, the batteries
+/// charged (charge × 3600 > E), the projectile limit not reached and some
+/// ammunition item listed; the wind-up charge is not part of it.
+fn ready(v: &TurretView, battery: &TurretBattery, max_projectiles: i32, has_ammo: bool) -> bool {
+    v.reload <= 0.0
+        && battery.charged()
+        && !(max_projectiles >= 0 && v.active_projectiles >= max_projectiles as usize)
+        && has_ammo
 }
 
 /// One searchlight: at the item position plus its offset (flipped and
@@ -239,8 +515,12 @@ fn searchlight(
     t: &TurretItem,
     l: &abyssal_content::prefabs::LightDef,
     s: &Searchlight,
+    now: LightNow,
     barrel: f32,
-) -> WorldLight {
+) -> Option<WorldLight> {
+    if !now.on || now.brightness <= 0.0 || s.saved.range < 1.0 || now.color[3] == 0 {
+        return None;
+    }
     let mut off = [l.offset[0] * t.scale, l.offset[1] * t.scale];
     if t.flipped[0] {
         off[0] = -off[0];
@@ -249,13 +529,15 @@ fn searchlight(
         off[1] = -off[1];
     }
     let off = rotate_ccw(off, -t.rotation);
-    WorldLight {
+    let mut color = now.color.map(|c| f32::from(c) / 255.0);
+    color[3] *= now.brightness;
+    Some(WorldLight {
         position: [t.centre[0] + off[0], t.centre[1] + off[1]],
-        range: l.range,
-        color: l.color.map(|c| f32::from(c) / 255.0),
+        range: s.saved.range,
+        color,
         texture: s.texture,
-        cast_shadows: l.cast_shadows && !l.draw_behind_subs,
-        behind_subs: l.draw_behind_subs,
+        cast_shadows: s.saved.cast_shadows && !s.saved.draw_behind_subs,
+        behind_subs: s.saved.draw_behind_subs,
         anim: LightAnim {
             flicker: l.flicker,
             flicker_speed: l.flicker_speed,
@@ -265,7 +547,7 @@ fn searchlight(
         },
         origin: s.origin,
         rotation: -barrel,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -286,33 +568,117 @@ mod tests {
     }
 
     #[test]
-    fn crosshair_dims_while_reloading_uncharged_or_at_the_limit() {
-        assert!(!dimmed(&view(), 0.0, -1));
-        assert!(dimmed(
+    fn crosshair_readiness_needs_reload_charge_limit_and_ammo() {
+        let charged = TurretBattery {
+            charge: 40.0,
+            capacity: 40.0,
+            consumption: 1000.0,
+            own_consumption: 1000.0,
+            has_power: true,
+        };
+        assert!(ready(&view(), &charged, -1, true));
+        // The wind-up charge is not part of it (turret-hud.md §9).
+        assert!(ready(
             &TurretView {
-                reload: 0.1,
+                charge: 0.0,
                 ..view()
             },
-            0.0,
-            -1
+            &charged,
+            -1,
+            true
         ));
-        assert!(dimmed(&view(), 1.0, -1));
-        assert!(!dimmed(
-            &TurretView {
-                charge: 1.0,
-                ..view()
+        let reloading = TurretView {
+            reload: 0.1,
+            ..view()
+        };
+        assert!(!ready(&reloading, &charged, -1, true));
+        let at_limit = TurretView {
+            active_projectiles: 1,
+            ..view()
+        };
+        assert!(!ready(&at_limit, &charged, 1, true));
+        assert!(!ready(&view(), &charged, -1, false), "no ammunition listed");
+        // Battery-less: dimmed even without consumption (0 × 3600 > 0 fails).
+        let none = TurretBattery {
+            charge: 0.0,
+            capacity: 0.0,
+            consumption: 0.0,
+            ..charged
+        };
+        assert!(!ready(&view(), &none, -1, true));
+    }
+
+    #[test]
+    fn flashes_follow_refusals() {
+        let no_ammo = LaunchRefusal::NoAmmo {
+            loader_broken: false,
+        };
+        let mut f = Flashes::default();
+        // 20 refusals: no flash; the 21st starts one (and its sound).
+        for _ in 0..20 {
+            assert!(!f.refused(no_ammo, true));
+        }
+        assert!(f.refused(no_ammo, true));
+        assert!(f.flags.no_ammo && f.counter == 0);
+        // While it runs the counter keeps growing; the shared timer ends it.
+        for _ in 0..30 {
+            assert!(!f.refused(no_ammo, true));
+            f.tick(1.0 / 60.0);
+        }
+        for _ in 0..31 {
+            f.tick(1.0 / 60.0);
+        }
+        assert_eq!(f.flags, TurretFlags::default());
+        // The next failure starts a new flash at once (counter > 20).
+        assert!(f.refused(no_ammo, true));
+        // Another character's refusals count but start nothing; a launch
+        // resets the counter.
+        let mut g = Flashes::default();
+        for _ in 0..25 {
+            assert!(!g.refused(no_ammo, false));
+        }
+        g.fired();
+        assert_eq!(g.counter, 0);
+        for _ in 0..20 {
+            g.refused(no_ammo, true);
+        }
+        assert!(g.refused(
+            LaunchRefusal::NoAmmo {
+                loader_broken: true
             },
-            1.0,
-            -1
+            true
         ));
-        assert!(dimmed(
-            &TurretView {
-                active_projectiles: 1,
-                ..view()
-            },
-            0.0,
-            1
-        ));
+        assert!(g.flags.loader_broken && !g.flags.no_ammo);
+        // Low power: only the operator's attempt, independent of the counter.
+        let mut h = Flashes::default();
+        assert!(!h.refused(LaunchRefusal::LowPower, false));
+        assert!(h.refused(LaunchRefusal::LowPower, true));
+        assert!(!h.refused(LaunchRefusal::LowPower, true));
+    }
+
+    #[test]
+    fn ammo_list_puts_empty_entries_after_the_items() {
+        let a = EntityId(1);
+        let b = EntityId(2);
+        let c = EntityId(3);
+        // A 6-slot loader with shells in slots 2 and 5, a 1-slot loader
+        // with a stack of two.
+        let loader: Vec<Vec<EntityId>> = vec![vec![], vec![a], vec![], vec![], vec![b], vec![]];
+        let small: Vec<Vec<EntityId>> = vec![vec![c, EntityId(4)]];
+        let list = ammo_entries(&[&loader, &small]);
+        assert_eq!(
+            list,
+            [
+                Some(a),
+                Some(b),
+                None,
+                None,
+                None,
+                None,
+                Some(c),
+                Some(EntityId(4))
+            ]
+        );
     }
 
     #[test]
@@ -334,9 +700,13 @@ mod tests {
             rotation: 0.0,
             flipped: [false; 2],
             lights: Vec::new(),
+            links: Vec::new(),
+            tint: [0; 4],
+            indicators: [true; 2],
         };
         let mut l = abyssal_content::prefabs::LightDef {
             component: 0,
+            parent: Some(1),
             range: 2500.0,
             color: [255, 204, 204, 255],
             cast_shadows: true,
@@ -356,14 +726,31 @@ mod tests {
             sprite_alpha: None,
             texture: None,
         };
+        // The saved light (Humpback's coilgun: range 2048), not the
+        // prefab's 2500.
         let s = Searchlight {
             def: 0,
+            component: 0,
             texture: 3,
             origin: [0.0, 0.5],
+            saved: LightState {
+                light: 0,
+                range: 2048.0,
+                color: [255, 204, 204, 255],
+                is_on: true,
+                cast_shadows: true,
+                draw_behind_subs: true,
+            },
+        };
+        let on = LightNow {
+            on: true,
+            color: [255, 204, 204, 255],
+            brightness: 1.0,
         };
         // Barrel up (270° clockwise): the light texture turns by −270°,
         // i.e. its +U axis points up.
-        let w = searchlight(&t, &l, &s, 1.5 * std::f32::consts::PI);
+        let w = searchlight(&t, &l, &s, on, 1.5 * std::f32::consts::PI).expect("lit");
+        assert_eq!(w.range, 2048.0);
         let dir = [w.rotation.cos(), w.rotation.sin()];
         assert!(
             dir[0].abs() < 1e-5 && (dir[1] - 1.0).abs() < 1e-5,
@@ -375,9 +762,19 @@ mod tests {
         l.offset = [10.0, 0.0];
         let flipped = TurretItem {
             flipped: [true, false],
-            ..t
+            ..t.clone()
         };
-        let w = searchlight(&flipped, &l, &s, 0.0);
+        let w = searchlight(&flipped, &l, &s, on, 0.0).expect("lit");
         assert_eq!(w.position, [95.0, 50.0]);
+        // Switched off (saved or by a signal): no beam; half voltage: half
+        // the intensity.
+        let off = LightNow { on: false, ..on };
+        assert!(searchlight(&t, &l, &s, off, 0.0).is_none());
+        let dim = LightNow {
+            brightness: 0.5,
+            ..on
+        };
+        let w = searchlight(&t, &l, &s, dim, 0.0).expect("lit");
+        assert!((w.color[3] - 0.5).abs() < 1e-6);
     }
 }

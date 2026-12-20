@@ -206,11 +206,22 @@ level generation, NPC spawning…). Only step 5 starts from a defined seed.
 
 ### 5.1 Data
 
-File type `StartItems` (vanilla: `Content/Items/StartItems.xml`). Root element (any name);
-each child is a set: attribute `identifier` (the set id), `order` (int, default 0: carousel
-order). Each child of a set is an entry: `identifier` (item prefab), `amount` (int, default
-1), `multiplayeronly` (bool, default false). Element names of entries are not checked.
-Sets are prefabs with numeric ids (override and load-order rules of `content-packages.md`).
+File type `StartItems` (vanilla: `Content/Items/StartItems.xml`), loaded like every
+generic prefab file (`content-packages.md` §5.2). Element names compare
+case-insensitively; starting from the root element:
+
+- `StartItems` (plural): each child is handled by these same rules (so plural elements
+  may nest);
+- `ItemSet` (singular): one set — the root itself may be a single `ItemSet`;
+- `Override`: each child is handled by these rules as an override;
+- `Clear`: marks the file as an override file for start item sets (§5.2 there);
+- any other name: content error ("invalid element"), which fails the package
+  (`content-packages.md` §6.3).
+
+A set has `identifier` (the set id) and `order` (int, default 0: carousel order). **Every**
+child of a set is an entry, whatever its name (vanilla uses `Item`): `identifier` (item
+prefab), `amount` (int, default 1), `multiplayeronly` (bool, default false). Sets are
+prefabs with numeric ids (override and load-order rules of `content-packages.md`).
 
 Vanilla: three sets, `hard` (order 0), `normal` (order 1), `easy` (order 2). `normal` has
 27 entries (61 items; 60 in single player, one entry being a multiplayer-only book); it
@@ -258,8 +269,9 @@ crates.
 
 ### 5.3 Cargo crates
 
-Per item prefab, attribute `cargocontaineridentifier` (default `metalcrate`; legacy
-attribute `cargocontainername` is converted at load, `map-entity-prefabs.md`). Empty →
+Per item prefab, attribute `cargocontaineridentifier` (default `metalcrate`). The legacy
+attribute `cargocontainername` is not converted: it is a content error and otherwise
+ignored (`map-entity-prefabs.md` §6). Empty →
 no crate: the item stays loose. Otherwise, using a list of crates created in this pass:
 
 1. Reuse the first crate in the list whose inventory can probably take the prefab (INV
@@ -307,7 +319,10 @@ case-insensitive, `xml-reading.md`):
 
 Rules after reading:
 
-- `spawnprobability` absent and (`maxamount` > 0 or `amount` > 0) → probability 1.
+- `spawnprobability` absent and (`maxamount` > 0 or `amount` > 0) → probability 1. Here
+  and in §6.2, `maxamount` is the **stored** value, max(`minamount`, attribute): an
+  element with only `minamount="2"` gets maximum 2 and probability 1. "Present" in the
+  next rule means the attribute exists, whatever its value.
 - `spawnprobability` present and none of `minamount`, `maxamount`, `amount` present →
   min = max = amount = 1.
 - An element with neither `primary` nor `secondary` entries is dropped; for a non-variant
@@ -366,7 +381,7 @@ Skip prefabs without any preferred-container element. A prefab goes to the
 `primary`, any element, regardless of spawn data or filters). Every other prefab with
 elements goes to the **single** list. Both lists keep the id order.
 
-Vanilla: 551 prefabs have elements (684 with Home & Harbor); 36 are container-first (41):
+Vanilla: 554 prefabs have elements (673 with Home & Harbor); 36 are container-first (41):
 diving masks and suits, tools and weapons that hold batteries, fuel tanks, oxygen tanks,
 ammunition (`weldingtool`, `flashlight`, `revolver`, `harpoongun`, `plasmacutter`…), the
 seed bag, the captain's pipe, the artifact transport case.
@@ -457,9 +472,15 @@ the item still consumes it.
    first spawned item (creation order) that matches it (below); if found, remove it and
    every spawned item whose parent inventory's owner is that item (direct contents only),
    and drop them from the result. Removal happens after all draws, so it does not shift
-   the stream. Match: if the item's original container index is non-zero, same original
-   container index, same original module index, same prefab identifier; else same entity
-   id, module index and identifier. Applies to every pass during an outpost level, not
+   the stream. Match (the record against a **spawned** item): if the spawned item's own
+   *original container index* — set at creation in §7.5 step 4.4 to the position of its
+   container item — is not 0, the record's container index, module index and identifier
+   must equal the spawned item's; if it is 0 (the container is the first item of its
+   module in item-list order), the record's original entity id must equal the spawned
+   item's entity id, plus module index and identifier. The comparison is with 0 (the null
+   entity id), not with −1: items not created by the placer have index −1 (the default),
+   which takes the container-index path. In §7.5 the container item is always found, so
+   spawned items have index ≥ 0. Applies to every pass during an outpost level, not
    only step 5 (e.g. §9.1 in an outpost).
 3. For each remaining spawned item in creation order: server: queue an entity spawn event;
    run every component's "item loaded" hook (`spawnwithid` contents are queued on the
@@ -558,27 +579,35 @@ The disembark-perk spec owns the callers; this section only fixes the helper.
 
 ## 11. Install survey
 
-Vanilla 1.15.40.0, counted with a throwaway script; variants inherit their base's elements
-unless they define or clear their own.
+Vanilla 1.15.40.0, counted with a throwaway script on the **active, merged** prefabs:
+overrides applied (Home & Harbor overrides 21 vanilla items) and variants merged as in
+`content-packages.md` §5.3 (children matched by position, an empty matching element
+deletes, `<clearall>` removes). An earlier count (551 / 684) let a variant inherit only
+when it had no elements of its own and ignored overrides; it was wrong both ways: e.g.
+`divingknife_murdermystery` writes four `<PreferredContainer spawnprobability="0"/>`
+that **merge** into the base's four elements (keeping their lists), while
+`scooter_tier2and3` / `scooter_tier4` and `dirtybomb_showofstrength` clear theirs.
 
-- Item prefabs (identifiers) in the vanilla package: 1 313; with at least one
-  `<PreferredContainer>`: 551 (Home & Harbor adds 133 → 684).
-- Elements that actually spawn (probability > 0 and an amount): 679 on 347 prefabs
-  (823 on 424 with Home & Harbor). 107 of the vanilla ones are `notcampaign`, 1
-  `campaignonly` (`divingsuit`, max difficulty 35). Over all elements of both packages:
-  66 use `notpvp`, 19 `minleveldifficulty`, 4 `maxleveldifficulty`.
-- Probabilities (vanilla spawning elements): 1.0 ×107, 0.5 ×53, 0.3 ×22, 0.25 ×12,
-  0.2 ×77, 0.1 ×117, 0.05 ×160, 0.03 ×9, 0.02 ×47, 0.01 ×36, a few others (0.005–0.8).
+- Item prefabs (identifiers) in the vanilla package: 1 313 (1 629 with Home & Harbor);
+  with at least one element that has a `primary` or `secondary` list: **554** (**673**
+  with Home & Harbor); container-first (§7.2): 36 (41).
+- Elements that actually spawn (probability > 0 and an amount): 677 on 349 prefabs
+  (776 on 414 with Home & Harbor). Vanilla: 103 `notcampaign`, 1 `campaignonly`
+  (`divingsuit`, max difficulty 35); over all vanilla elements 71 use `notpvp`,
+  6 `minleveldifficulty`, 4 `maxleveldifficulty` (with Home & Harbor: 74, 21, 4, plus 5
+  with the unrecognised `mindifficulty`).
+- Probabilities (vanilla spawning elements): 1.0 ×103, 0.5 ×53, 0.3 ×22, 0.25 ×12,
+  0.2 ×77, 0.1 ×117, 0.05 ×159, 0.03 ×9, 0.02 ×48, 0.01 ×38, a few others (0.005–0.8).
   Low probabilities are wreck, pirate, abandoned-outpost and ruin loot; 1.0 is mostly
   player-sub and outpost equipment.
-- Amounts (both packages): `amount` 1 in most spawning elements (470); ranges 1–2 (90),
-  1–3 (36); fixed 2, 3, 6, 8 or 32 a few times each.
+- Amounts (vanilla spawning elements): `amount` 1 alone 391, probability-only (→ 1)
+  98, ranges 1–2 (87), 1–3 (34); fixed 2, 3, 6 or 8 a few times each.
 - Most targeted primaries: `outpostcrewcabinet`, `secarmcab`, `outpostmedcab`, `crewcab`,
   `wreckcrewcab`, ruin storages, `wreckstoragecab`, pirate/abandoned cabinets.
 - Player-sub tags (`armcab`, `secarmcab`, `supplycab`, `divingcab`, `medcab`, `engcab`,
   `reactorcab`, `toxcab`, `divingsuitcontainer`, `oxygentankcontainer`,
-  `extinguisherholder`, coilgun/railgun loaders and racks…) are targeted by 116 spawning
-  elements, **100 of them `notcampaign`**: outside the campaign a sub gets weapons,
+  `extinguisherholder`, coilgun/railgun loaders and racks…) are targeted by 112 vanilla
+  spawning elements, **96 of them `notcampaign`**: outside the campaign a sub gets weapons,
   explosives, wires, spare tools; in the campaign only about 16 element kinds fill a
   player sub (diving gear, oxygen, turret ammunition, one health scanner, one pair of
   electrician's goggles, extinguishers, revolver rounds, and the contents of start items).
@@ -587,8 +616,8 @@ unless they define or clear their own.
 
 ### 12.1 Humpback, single-player campaign start, "Normal" supplies
 
-Vanilla content only (Home & Harbor adds only `notcampaign` elements for these
-containers, so the result is the same with it). First round, outpost level, difficulty
+Vanilla content only (with Home & Harbor the matching campaign elements are identical,
+checked on the merged prefabs; only the number of prefabs, and so the shuffles, differ). First round, outpost level, difficulty
 ≤ 35. Humpback (`initialsuppliesspawned="false"`, not manually outfitted, no docked subs)
 has 67 item container components; relevant ones by entity id and instance tags:
 
@@ -645,11 +674,12 @@ depends on everything drawn before. The `notcampaign` oxygen tanks in the diving
 ### 12.2 Humpback outside the campaign (sandbox, mission, sub editor test)
 
 Same pass 1 (default set `normal`, minus the multiplayer-only book in single-player
-modes), plus the `notcampaign` elements: 80 elements match at least one
-container. Examples of expectations (probability × mean amount per container):
+modes), plus the `notcampaign` elements: 83 elements (vanilla, merged) match at least one
+container, counting the containers of start items and of spawned masks and suits. Examples of expectations (probability × mean amount per container):
 `weldingfueltank` 4–6 in 442 (5.0), `oxygentank` 3–5 in 419 (4.0) and 0.5 × 1 in each
 supply cabinet (2.5), `batterycell` ×3 in 419, `flare` 2–5 (3.5), `glowstick` 3–5 (4.0),
-underwater scooters ×2, all six wire colours ×1 in 442, in 417 `shotgunshell` 6–12 (9.0),
+`underwaterscooter` ×2 in 419 (the PvP scooter variants clear their elements), all six
+wire colours ×1 in 442, in 417 `shotgunshell` 6–12 (9.0),
 `riflebullet` 6–12, `spear` 3–6, grenades 0.75 × 1–3 each, `uex`/`c4block` 0.5 × 1–2,
 `bodyarmor` ×3, helmets. The `divingsuit` element used is the `notcampaign` one (no
 difficulty limit). In test mode the level difficulty is 0, so elements with a
@@ -662,11 +692,14 @@ Hand-written fixture (no game files): a player-type sub (quality 0, no quality d
 non-campaign, non-PvP, no level. Prefabs by ascending numeric id: `testmask` (has an
 `ItemContainer`, capacity 1; element `primary="testcab" amount="1"`), `testtank` (no
 container; elements `primary="testmask" spawnprobability="1"` and `primary="testshelf"
-minamount="1" maxamount="3"`), `testflare` (no container; element `primary="testcab"
-spawnprobability="0.4385" amount="2"`). No wearable components. Sub items in list order:
+minamount="1" maxamount="3"`), `testflares` (no container; element `primary="testcab"
+spawnprobability="0.4385" amount="2"`). Numeric ids (`xml-reading.md` §4.8):
+`testmask` 2 087 036 165 < `testtank` 2 867 300 096 < `testflares` 4 234 127 556 (the
+name `testflare` would hash to 956 603 607 and sort first, changing draw 6). No wearable
+components. Sub items in list order:
 `cab1` (`testcab`, 4 slots), `shelf1` (`testshelf`, 2 slots, stack 1), `cab2`
 (`testcab`, 4 slots). Lists: container-first = [`testmask`] (a tank prefers it),
-single = [`testtank`, `testflare`]. Synced stream seeded with `MTRandom(123)` right before
+single = [`testtank`, `testflares`]. Synced stream seeded with `MTRandom(123)` right before
 the pass (a test harness choice; computed with a model of `random.md`):
 
 | # | draw | value | effect |
@@ -677,8 +710,8 @@ the pass (a test harness choice; computed with a model of `random.md`):
 | 3 | `testmask` skip | 0.5722787 | ≥ 0, kept |
 | 4 | prob @cab2 | 0.8569419 | ≤ 1 → mask1 into cab2; pool += mask1 |
 | 5 | prob @cab1 | 0.4537029 | → mask2 into cab1; pool += mask2 |
-| 6 | single shuffle `Next(2)` | 0 | swap 0↔1 → [`testflare`, `testtank`] |
-| 7 | `testflare` skip | 0.1026295 | kept |
+| 6 | single shuffle `Next(2)` | 0 | swap 0↔1 → [`testflares`, `testtank`] |
+| 7 | `testflares` skip | 0.1026295 | kept |
 | 8 | prob @cab2 | 0.4383006 | ≤ 0.4385 → 2 flares into cab2 |
 | 9 | prob @cab1 | 0.4389379 | > 0.4385 → nothing |
 | 10 | `testtank` skip | 0.9822379 | kept |
@@ -752,7 +785,7 @@ Unit tests (hand-written fixtures, no game files):
 
 Parity (ignored, need the install, `crates/abyssal-parity`):
 
-- Load all item prefabs; check the counts of §11 (551 / 36 container-first; 684 / 41 with
+- Load all item prefabs; check the counts of §11 (554 / 36 container-first; 673 / 41 with
   Home & Harbor).
 - Humpback campaign start (§12.1): with any seed, the contents of every container except
   shelf 451 equal the table; shelf 451 holds 3 boxes split 2/1.
@@ -838,3 +871,71 @@ the original's test mode, with `--no-supplies` and `--supplies-seed <n>`, plus (
   "Opened-container loot regeneration. (spec: docs/specs/initial-supplies.md §9.1)"
 - `Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/SpawnItemPerk.cs`:
   "Uses SpawnInSuitableContainers (hook). (spec: docs/specs/initial-supplies.md §9.2)"
+
+## 19. Implementation status (Abyssal)
+
+Code: data `crates/abyssal-content/src/prefabs/preferred.rs` (§6.1, cargo crate,
+`allowstealingcontaineditems`), item prefab numeric ids (`MapPrefabs`, `xml-reading.md`
+§4.8), start item entries `crates/abyssal-content/src/crew.rs` (`StartItem`,
+`find_start_item_set`); flags `Submarine::initial_supplies_spawned` /
+`manually_outfitted` (`abyssal-sim/src/submarine.rs`); per-instance `autofill` and
+`containablerestrictions` on `ContainerState`; inventory probes
+`abyssal-sim/src/sim/inventory/probes.rs` (is full with stacks, prefab fit with quality,
+how many can be put, should contain); the placer `abyssal-sim/src/sim/supplies/`
+(`mod.rs` §3–§4 and the API, `placement.rs` §7, `start_items.rs` §5, `suitable.rs` §9.2).
+`play --sub` runs §4 in test mode after the crew is spawned (§16.1): `--no-supplies`,
+`--supplies-seed <n>` (reseeds the synced stream first), `--supplies=campaign`
+(campaign filters and the campaign setting's start item set).
+
+Tests: `crates/abyssal-sim/tests/supplies.rs` (§12.3 trace: 14 draws, contents and
+draw values exact; §7.2 classification; §7.4 secondary fallback; autofill, full-container
+removal with draw counts, fit failure without removal; §7.6 quality draw and reuse, player
+sub without a draw; §7.5 step 2 explosives; §7.7 taken items by container index and by
+id, draws unchanged; §5 primary container in item list order with autofill ignored,
+crates created and reused, empty `cargocontaineridentifier`, multiplayer-only entries,
+missing set fallback; §4 flag, manually outfitted, owned subs > 1, wreck pass, docked
+group by team, start outpost reseed; §9.1; §9.2), unit tests in `preferred.rs`,
+`crew.rs`, `supplies/mod.rs` (filters §6.2), `placement.rs` (weights §7.6). Ignored
+install tests `crates/abyssal-sim/tests/supplies_install.rs`: §12.1 Humpback campaign
+start matches the table for several seeds (60 start items without a crate, 73 placed,
+shelf 451 split 2/1 either way); every install sub (301) runs the test-mode placer and
+keeps ticking.
+
+Observed: the merged prefabs have 554 vanilla prefabs with elements (673 with Home &
+Harbor); §11 is corrected to these numbers (the earlier 551 / 684 came from a survey
+script that did not merge variants or apply overrides).
+
+Deviations and hooks:
+- §5.3 crates in a hull stand on the hull's bottom plus half the crate's height; the ray
+  test against floor structures is not modelled (vanilla start items use a cargo
+  waypoint, so crates stand at the waypoint).
+- Wi-Fi team of created items, server spawn events, the low-fuel refresh, the
+  `autoitemplacerdebug` toggle (the per-pass list is logged at debug level), extra cargo
+  and cargo delivery of §9.2 leftovers (returned to the caller) are hooks.
+- `spawnwithid` contents of created items are queued on the runtime spawn queue
+  (processed in the next tick's spawn stage).
+- Guard (Abyssal): one element × container, or one start item entry, creates at most
+  1024 items (warning). Vanilla amounts are ≤ 32; the guard only stops broken mods
+  whose items never fit from stalling the round start (test
+  `absurd_amounts_are_bounded`). Placement on Humpback takes tens of milliseconds.
+- Levels, outposts, respawn shuttles and talents do not exist yet: the level facts
+  (`SupplyLevel`: difficulty, biome maximum, start outpost and its localized name,
+  friendly outpost, taken items), the wreck AI flag and teams are inputs; §9.1 and §9.2
+  are API calls without callers.
+- Without `--supplies-seed`, `play --sub` continues the synced stream from its fixed
+  start seed, so supplies are the same on every run of a sub.
+- **Code change needed (§5.1):** start item files are read only from `ItemSet` children
+  of the root (`campaign-setup.md` reader). The original handles the root generically:
+  `StartItems` recurses (nested plural elements too), the root may itself be one
+  `ItemSet`, `Override` loads its children as overrides, `Clear` marks an override file,
+  and any other element name is a content error. Entries (any child of a set) are
+  already right.
+- **Code change needed (§5.3, `map-entity-prefabs.md` §6):** `cargocontainername` is
+  currently matched to a crate prefab by identifier, then tag, then prefab name. The
+  original does not map it at all: the attribute is a content error and is otherwise
+  ignored (the item keeps `cargocontaineridentifier` or `metalcrate`).
+- §12.3 fixture: the spec now names the third prefab `testflares` (as the test does),
+  with its numeric id; no code change.
+- Variant `<clearall>` now removes the parent's elements before the variant's own
+  children are matched (`abyssal-xml` merge fix: `coilgunharpoonbox_strong` lost its
+  preferred containers before).

@@ -656,9 +656,12 @@ Background as §4.5, then text, then an outline.
 - Structure: the button (focusable, cursor `Hand`) with two children filling it: a
   frame (not focusable) that shows the button style, and a text block (not focusable,
   anchored `Center`, default alignment `Center`) styled by the button style's child
-  `GUITextBlock`. A style without that child (e.g. `ListBoxElement`) is assumed to
-  give the label the default `GUITextBlock` style (UNVERIFIED: screenshot the
-  original's gender buttons on the New Game crew page). The button itself draws only an optional pulse glow and its outline;
+  `GUITextBlock`. A style without that child (e.g. `ListBoxElement`, `SwitchVertical`)
+  gives the label the default `GUITextBlock` text colours and font but **no state
+  sprites**: the default style's Hover/Selected backdrops are not drawn behind such a
+  label (verified 2026-12-20 on the user's screenshot of the original's sonar mode switch
+  on hover: only the switch sprite brightens, no green backdrop). Colours remain
+  UNVERIFIED (screenshot the original's gender buttons on the New Game crew page). The button itself draws only an optional pulse glow and its outline;
   the visuals come from the frame and text. Default style `GUIButton` (vanilla: sliced
   sprites per state, text colour 16,34,33, padding 10,0,10,0, `SubHeadingFont`,
   height 30/35/37/40/45 px at the breakpoints, then 3.4vh).

@@ -508,16 +508,12 @@ workstations `fisherworkstation` / `divergathererworkstation` (with `spawnwithid
 
 ### 9.3 Other ways contents are created
 
-- Automatic item placement at round start and loot regeneration (`AutoItemPlacer`, hook
-  for a future generation spec): only containers with `autofill` true; item prefabs'
-  `<PreferredContainer>` (`primary`, `secondary` = container identifiers or tags;
-  `spawnprobability` (0; 1 when an amount is given; amount 1 when only a probability is
-  given), `minamount`, `maxamount`, `amount`, `mincondition` (0), `maxcondition` (100),
-  `campaignonly`, `notcampaign`, `notpvp`, `transferonlyonepercontainer`,
-  `allowtransfershere` (true), `minleveldifficulty`, `maxleveldifficulty`); synced random
-  stream seeded from the submarine name, container and prefab shuffles on the synced
-  stream (`random.md`). Cargo spawning into suitable containers or crates also lives
-  there.
+- Automatic item placement at round start and loot regeneration (`AutoItemPlacer`): only
+  containers with `autofill` true; item prefabs' `<PreferredContainer>` elements;
+  container and prefab shuffles on the synced stream, which is reseeded (from the start
+  location's localized name) only for the start outpost. Cargo spawning into suitable
+  containers or crates also lives there. Rules: `initial-supplies.md` (§6 data, §7 pass,
+  §8 random numbers, §9 other entry points).
 - Job items combined into their parent container (INV §10.1).
 - Status effects that spawn items into containers (status-effects spec).
 - Spawn requests targeting the inventory (INV §10.2).

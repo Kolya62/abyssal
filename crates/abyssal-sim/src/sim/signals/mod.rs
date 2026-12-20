@@ -327,7 +327,8 @@ fn walk(world: &mut World, conn: ConnId, signal: &Signal, deferred: bool) {
         }
         items::deliver(world, r_item, r, signal, false);
     }
-    // Circuit-box links (§10) do not exist yet.
+    // Circuit-box links after the wires (§6 step 3, §10).
+    super::wiring::circuit_box::walk_links(world, conn, signal);
 }
 
 /// The reachability set of a junction-box connection (§9.2): the

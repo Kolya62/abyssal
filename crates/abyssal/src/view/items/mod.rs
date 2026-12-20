@@ -18,6 +18,7 @@ pub mod anim;
 pub mod draw;
 pub mod highlight;
 pub mod turret;
+pub mod wires;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -126,6 +127,11 @@ pub struct FrameInputs<'a> {
 pub struct ItemViews {
     /// Loaded items drawn per frame (items created later always are).
     dynamic: HashSet<EntityId>,
+    /// What the static scene leaves out: the dynamic items and every wire
+    /// (wires are drawn per frame from the simulation, `wiring.md` §7.10).
+    scene_skip: HashSet<EntityId>,
+    /// The default wire sprite (`map-entity-prefabs.md` §4.8).
+    wire_sprite: Option<SpriteDef>,
     /// Every loaded item's colour and depth override.
     loaded: HashMap<EntityId, Loaded>,
     /// Decorative sprite states per item.
@@ -160,6 +166,7 @@ impl ItemViews {
     /// texture (`None`: no scanlines).
     pub fn new(world: &World, prefabs: &MapPrefabs, raster: Option<PathBuf>) -> Self {
         let mut dynamic = HashSet::new();
+        let mut scene_skip = HashSet::new();
         let mut loaded = HashMap::new();
         for sub in &world.submarines {
             for e in &sub.entities {
@@ -173,6 +180,15 @@ impl ItemViews {
                         depth: e.sprite_depth,
                     },
                 );
+                let installed_wire = !item.wire_nodes.is_empty() || item.wire_links > 0;
+                if installed_wire
+                    && prefabs
+                        .items
+                        .get(item.prefab)
+                        .is_some_and(|p| p.wire.is_some())
+                {
+                    scene_skip.insert(e.id);
+                }
                 if !e.visible() {
                     continue;
                 }
@@ -181,8 +197,11 @@ impl ItemViews {
                 }
             }
         }
+        scene_skip.extend(dynamic.iter().copied());
         Self {
             dynamic,
+            scene_skip,
+            wire_sprite: None,
             loaded,
             states: HashMap::new(),
             blink: BlinkTimers::new(),
@@ -206,7 +225,26 @@ impl ItemViews {
 
     /// Loaded items the static scene must leave out.
     pub fn dynamic_ids(&self) -> &HashSet<EntityId> {
-        &self.dynamic
+        &self.scene_skip
+    }
+
+    /// Sets the default wire sprite from its resolved texture
+    /// (`Content/Items/Electricity/signalcomp.png`, `map-entity-prefabs.md`
+    /// §4.8).
+    pub fn set_default_wire_texture(&mut self, texture: Option<PathBuf>) {
+        self.wire_sprite = texture.map(|path| SpriteDef {
+            texture_raw: String::new(),
+            texture: Some(Arc::from(path.as_path())),
+            // Matches original behaviour: the default wire sprite rect and
+            // depth.
+            source: [970.0, 47.0, 14.0, 16.0],
+            origin: [0.5, 0.5],
+            size: [1.0, 1.0],
+            depth: 0.855,
+            can_flip: [true; 2],
+            flip: [false; 2],
+            color: [255; 4],
+        });
     }
 
     /// The static scene's sprites per item and its texture list.
@@ -430,9 +468,17 @@ impl ItemViews {
         self.turret_poses.clone_from(inputs.turrets);
         self.projectile_poses.clone_from(inputs.projectiles);
         let mut per_item: Vec<(EntityId, f32, Vec<Part>)> = Vec::new();
+        // Installed wires are drawn as sections, not as items.
+        let wire_views = sim.wire_views();
+        let installed: HashSet<EntityId> = wire_views
+            .iter()
+            .filter(|w| !w.nodes.is_empty() || w.ends.iter().any(Option::is_some))
+            .map(|w| w.item)
+            .collect();
         for k in 0..self.draws.len() {
             let st = self.draws[k].clone();
-            if st.place != ItemPlace::Free || !self.drawn_here(st.id) {
+            if st.place != ItemPlace::Free || !self.drawn_here(st.id) || installed.contains(&st.id)
+            {
                 continue;
             }
             let mut parts = Vec::new();
@@ -457,6 +503,22 @@ impl ItemViews {
                 &mut out.front
             };
             list.extend(parts.iter().map(&mut sprite_of));
+        }
+        let loaded = &self.loaded;
+        for p in wires::wire_parts(
+            &wire_views,
+            prefabs,
+            self.wire_sprite.as_ref(),
+            &self.sub_positions,
+            &|id| loaded.get(&id).and_then(|l| l.depth),
+            inputs.controlled,
+        ) {
+            let list = if p.depth > 0.5 {
+                &mut out.back
+            } else {
+                &mut out.front
+            };
+            list.push(sprite_of(&p));
         }
         out.back.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         out.front.sort_by(|a, b| b.depth.total_cmp(&a.depth));
@@ -1144,7 +1206,7 @@ mod install_tests {
         sim.tick();
         let mut turrets =
             crate::view::turrets::TurretViews::new(&world, &prefabs, &mut |_| Some(1), Some(0));
-        turrets.tick(&sim, &[], 1.0 / 60.0);
+        turrets.tick(&mut sim, &[], 1.0 / 60.0, None);
         assert!(turrets.poses().len() >= 3, "{}", turrets.poses().len());
         let lights = turrets.lights(&prefabs);
         assert!(lights.len() >= 2, "coilgun searchlights: {}", lights.len());

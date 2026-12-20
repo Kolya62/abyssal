@@ -4,6 +4,7 @@
 //! The simulation: an ECS world filled from loaded records and a tick
 //! schedule in the original's order (ADR 0011, ADR 0013).
 
+pub mod ai;
 pub mod audio;
 pub mod camera;
 pub mod characters;
@@ -25,11 +26,15 @@ pub mod machines;
 pub mod minimap;
 pub mod power;
 pub mod repair;
+pub mod repair_tool;
 pub mod schedule;
 pub mod signals;
+pub mod sonar_view;
+pub mod supplies;
 pub mod walls;
 pub mod water;
 pub mod weapons;
+pub mod wiring;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_core::random::MtRandom;
@@ -267,9 +272,14 @@ impl Simulation {
         repair::build(&mut world, records, prefabs);
         effects::build(&mut world, prefabs);
         weapons::build(&mut world, records, prefabs);
+        repair_tool::build(&mut world, prefabs);
         fabricators::build(&mut world, records, prefabs);
         minimap::build(&mut world, records, prefabs);
+        sonar_view::build(&mut world, records, prefabs);
         info::build(&mut world, records, prefabs);
+        supplies::build(&mut world, records, prefabs);
+        ai::build(&mut world, records);
+        wiring::build(&mut world, records, prefabs);
 
         let mut schedule = tick_schedule();
         water::add_systems(&mut schedule);
@@ -280,12 +290,15 @@ impl Simulation {
         effects::add_systems(&mut schedule);
         repair::add_systems(&mut schedule);
         weapons::add_systems(&mut schedule);
+        repair_tool::add_systems(&mut schedule);
         fabricators::add_systems(&mut schedule);
         signals::add_systems(&mut schedule);
         walls::add_systems(&mut schedule);
         fire::add_systems(&mut schedule);
         characters::add_systems(&mut schedule);
+        ai::add_systems(&mut schedule);
         crew::add_systems(&mut schedule);
+        wiring::add_systems(&mut schedule);
         schedule.add_systems(water::follow_submarine_bodies.in_set(TickSet::PostPhysics));
         schedule.add_systems(count_tick.in_set(TickSet::Deferred));
         Self {

@@ -1235,7 +1235,7 @@ impl Ui {
 
     /// Turns on horizontal/vertical auto-scaling of a text (or label).
     pub fn set_auto_scale(&mut self, id: NodeId, horizontal: bool, vertical: bool) {
-        let label = self.label_of(id);
+        let label = self.tick_box_label(id).unwrap_or_else(|| self.label_of(id));
         if let Some(Node {
             kind: Kind::Text(block),
             ..
@@ -1354,14 +1354,17 @@ impl Ui {
         }
         let frame = self.add(Some(id), Layout::rel(1.0, 1.0), Kind::Frame);
         self.apply_style(frame, style.clone());
-        // UNVERIFIED (`gui-layout.md` §10.4): a style without a
-        // `GUITextBlock` child gives the label the default text-block style.
+        // `gui-layout.md` §10.4: a style without a `GUITextBlock` child gives
+        // the label the default text-block colours and font, but none of its
+        // state sprites (the original's switches show no hover backdrop).
         let label_style = match &style {
-            Some(st) => st
-                .child("GUITextBlock")
-                .cloned()
-                .map(Arc::new)
-                .or_else(|| self.res.styles.style("GUITextBlock").cloned()),
+            Some(st) => st.child("GUITextBlock").cloned().map(Arc::new).or_else(|| {
+                self.res.styles.style("GUITextBlock").map(|d| {
+                    let mut d = (**d).clone();
+                    d.sprites.clear();
+                    Arc::new(d)
+                })
+            }),
             None => None,
         };
         let label = self.add(
@@ -3649,6 +3652,12 @@ impl Ui {
         if let Some(n) = self.node_mut(id) {
             n.visible = false;
         }
+    }
+
+    /// The component's current interaction state (tests).
+    #[cfg(test)]
+    pub(crate) fn state_of(&self, id: NodeId) -> Option<State> {
+        self.node(id).map(|n| n.state)
     }
 
     /// Selects a component (buttons show `Selected`; tab buttons use it).

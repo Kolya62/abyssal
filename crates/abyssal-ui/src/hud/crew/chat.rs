@@ -238,6 +238,10 @@ pub struct ChatBox {
     pub radio_mode: bool,
     /// The input field (a text box in the HUD's GUI tree).
     pub input: Option<NodeId>,
+    /// The chat mode dropdown (GUI tree).
+    pub mode_drop: Option<NodeId>,
+    /// The radio channel panel (§9).
+    pub channel: super::channel::ChannelPanel,
     /// Input history.
     pub history: History,
     /// Flash of the frame (colour, seconds left).
@@ -258,6 +262,8 @@ impl ChatBox {
             show_new: false,
             radio_mode: true,
             input: None,
+            mode_drop: None,
+            channel: super::channel::ChannelPanel::default(),
             history: History::default(),
             flash: None,
         }
@@ -396,6 +402,8 @@ impl ChatBox {
         input: &super::CrewInput,
         controlled: bool,
         dead_or_mute: bool,
+        mode_names: &[String; 2],
+        radio: Option<&super::channel::RadioModel>,
         actions: &mut Vec<CrewAction>,
         mouse_on: &mut bool,
     ) {
@@ -442,7 +450,55 @@ impl ChatBox {
             }
         };
         ui.set_offset(tb, [input_rect.x, input_rect.y]);
+        ui.set_abs_size(tb, [input_rect.w, input_rect.h]);
         ui.set_visible(tb, controlled && self.amount > 0.0);
+        // The chat mode dropdown (§5): Local, Radio; it drops above.
+        let mode_rect = Rect::new(l.mode.x + slide, l.mode.y, l.mode.w, l.mode.h);
+        let dd = match self.mode_drop {
+            Some(d) => d,
+            None => {
+                let d = ui.drop_down(
+                    None,
+                    Layout::abs(mode_rect.w, mode_rect.h),
+                    mode_names,
+                    Some(usize::from(self.radio_mode)),
+                    StyleRef::Default,
+                );
+                if let Some(&list) = ui.children(d).get(1) {
+                    ui.set_anchor(
+                        list,
+                        crate::rect::Anchor::TopCenter,
+                        crate::rect::Anchor::BottomCenter,
+                    );
+                }
+                self.mode_drop = Some(d);
+                d
+            }
+        };
+        ui.set_offset(dd, [mode_rect.x, mode_rect.y]);
+        ui.set_visible(dd, controlled && self.amount > 0.0);
+        if ui.drop_down_selected(dd) != Some(usize::from(self.radio_mode)) {
+            ui.select_drop_down(dd, usize::from(self.radio_mode));
+        }
+        for ev in events {
+            if let UiEvent::Chosen(id, index) = *ev
+                && id == dd
+            {
+                self.set_mode(ui, index == 1);
+            }
+        }
+        // The radio channel panel above the holder (§9).
+        let panel = Rect::new(l.channel.x + slide, l.channel.y, l.channel.w, l.channel.h);
+        self.channel.update(
+            ui,
+            panel,
+            controlled && self.amount > 0.0,
+            radio,
+            events,
+            input,
+            actions,
+            mouse_on,
+        );
         let frame = Rect::new(l.frame.x + slide, l.frame.y, l.frame.w, l.frame.h);
         if self.amount > 0.0 && frame.contains(input.mouse) {
             *mouse_on = true;
@@ -460,7 +516,7 @@ impl ChatBox {
                 UiEvent::TextChanged(id) if id == tb => {
                     let text = ui.text_box_text(tb);
                     let color = input_color(&text, self.radio_mode, dead_or_mute);
-                    if let Some((block, _)) = ui.text_box_parts(tb) {
+                    if let Some(block) = super::text_box_block(ui, tb) {
                         ui.set_text_color(block, color);
                     }
                 }
@@ -493,10 +549,7 @@ impl ChatBox {
                 actions.push(CrewAction::Sound(UiSound::Select));
                 self.send(ui, tb, actions);
             }
-            if input.primary_clicked && mode.contains(input.mouse) {
-                actions.push(CrewAction::Sound(UiSound::Select));
-                self.set_mode(ui, !self.radio_mode);
-            }
+            let _ = mode;
             let list = Rect::new(l.list.x + slide, l.list.y, l.list.w, l.list.h);
             if list.contains(input.mouse) && input.wheel != 0.0 {
                 self.scroll =
@@ -522,6 +575,11 @@ impl ChatBox {
     /// removes a leading `r; ` from the input.
     pub fn set_mode(&mut self, ui: &mut Ui, radio: bool) {
         self.radio_mode = radio;
+        if let Some(dd) = self.mode_drop
+            && ui.drop_down_selected(dd) != Some(usize::from(radio))
+        {
+            ui.select_drop_down(dd, usize::from(radio));
+        }
         if !radio && let Some(tb) = self.input {
             let text = ui.text_box_text(tb);
             if let Some(rest) = text.strip_prefix("r; ") {
@@ -532,7 +590,7 @@ impl ChatBox {
 
     fn send(&mut self, ui: &mut Ui, tb: NodeId, actions: &mut Vec<CrewAction>) {
         let text = ui.text_box_text(tb);
-        if let Some((block, _)) = ui.text_box_parts(tb) {
+        if let Some(block) = super::text_box_block(ui, tb) {
             ui.set_text_color(block, DEFAULT_COLOR);
         }
         if !text.trim().is_empty() {
@@ -553,6 +611,21 @@ impl ChatBox {
         }
     }
 
+    /// Draws the send button over the input field (after the GUI tree).
+    pub fn draw_send(&self, ui: &mut Ui, list: &mut UiDrawList, l: &ChatLayout, mouse: [f32; 2]) {
+        if self.amount <= 0.0 {
+            return;
+        }
+        let slide = self.slide(l);
+        let send = Rect::new(l.send.x + slide, l.send.y, l.send.w, l.send.h);
+        let state = if send.contains(mouse) {
+            State::Hover
+        } else {
+            State::None
+        };
+        draw_style(ui, list, "GUIButtonToggleRight", state, send, None);
+    }
+
     /// Draws the box, its toggle button and pop-ups (§5, §6).
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -560,7 +633,8 @@ impl ChatBox {
         ui: &mut Ui,
         list: &mut UiDrawList,
         l: &ChatLayout,
-        mode_names: &[String; 2],
+        radio: Option<&super::channel::RadioModel>,
+        channel_texts: &super::channel::ChannelTexts,
         tip: &mut Option<Tip>,
         mouse: [f32; 2],
         toggle_tip: &str,
@@ -665,28 +739,10 @@ impl ChatBox {
                     1.0,
                 );
             }
-            // Chat mode button (the dropdown's face) and the send button.
-            let mode = at(l.mode);
-            let ms = if mode.contains(mouse) {
-                State::Hover
-            } else {
-                State::None
-            };
-            draw_style(ui, list, "GUIDropDown", ms, mode, None);
-            let name = &mode_names[usize::from(self.radio_mode)];
-            let s = paint::measure(ui, "SmallFont", name);
-            paint::text(
-                ui,
-                list,
-                "SmallFont",
-                name,
-                [
-                    mode.x as f32 + 6.0,
-                    mode.y as f32 + (mode.h as f32 - s[1]) / 2.0,
-                ],
-                Color::WHITE,
-                1.0,
-            );
+            if let Some(r) = radio {
+                self.channel
+                    .draw(ui, list, at(l.channel), r, channel_texts, tip, mouse);
+            }
         }
         // Pop-ups (inside the chat frame, base = the hidden frame's
         // top-left).

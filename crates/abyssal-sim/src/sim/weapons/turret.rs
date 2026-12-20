@@ -83,6 +83,10 @@ pub struct TurretState {
     pub launching: bool,
     /// Linked loaders miss required items (§7.2 step 3).
     pub missing_required: bool,
+    /// The instance's parameters when its saved `<Turret>` element sets any
+    /// (every attribute naming a property wins, §2.1); `None` = the
+    /// prefab's.
+    pub instance: Option<Box<TurretParams>>,
 }
 
 impl TurretState {
@@ -110,6 +114,7 @@ impl TurretState {
             user_timer: 0.0,
             launching: false,
             missing_required: true,
+            instance: None,
         }
     }
 
@@ -211,9 +216,14 @@ pub fn rotate_step(st: &mut TurretState, k: f32, c: f32, v: f32, dt: f32) {
     }
 }
 
-/// Applies the saved `rotationlimits` and `baserotation` of loaded turrets
-/// (§3.4 loading); the barrel starts in the middle.
-pub(crate) fn map_loaded(world: &mut World, records: &crate::World) {
+/// After the map has loaded (§3.4, §2.1): the saved instance values of
+/// each turret replace the prefab's (all of them, saveable or not) and its
+/// saved rotation limits are applied; the barrel starts in the middle.
+pub(crate) fn map_loaded(
+    world: &mut World,
+    records: &crate::World,
+    prefabs: &abyssal_content::prefabs::MapPrefabs,
+) {
     for sub in &records.submarines {
         for e in &sub.entities {
             let crate::EntityKind::Item(item) = &e.kind else {
@@ -228,22 +238,67 @@ pub(crate) fn map_loaded(world: &mut World, records: &crate::World) {
             else {
                 continue;
             };
-            let saved = item.components.get(k).and_then(Option::as_ref);
+            let Some(saved) = item.components.get(k).and_then(Option::as_ref) else {
+                continue;
+            };
+            let Some(base) = prefabs
+                .items
+                .get(item.prefab)
+                .and_then(|p| p.components.get(k))
+                .map(|c| &c.element)
+            else {
+                continue;
+            };
+            let merged = with_instance_values(base, saved);
+            let child_lights = world
+                .get::<Weapon>(entity)
+                .and_then(|w| w.defs.defs.turret.as_ref().map(|t| t.child_lights.clone()))
+                .unwrap_or_default();
+            let instance = TurretParams {
+                child_lights,
+                ..abyssal_content::prefabs::weapons::parse_turret(&merged, k)
+            };
             let limits = saved
-                .and_then(|el| el.attr("rotationlimits"))
+                .attr("rotationlimits")
                 .and_then(|v| abyssal_xml::values::parse_vec2(v).ok());
-            if let Some(l) = limits
-                && let Some(mut w) = world.get_mut::<Weapon>(entity)
+            if let Some(mut w) = world.get_mut::<Weapon>(entity)
                 && let Some(t) = w.turret.as_mut()
             {
-                t.set_limits(l);
+                if let Some(l) = limits {
+                    t.set_limits(l);
+                }
+                t.instance = Some(Box::new(instance));
             }
         }
     }
 }
 
+/// The prefab element with the saved element's attributes put over it
+/// (names compared ignoring case).
+fn with_instance_values(
+    base: &abyssal_xml::Element,
+    saved: &abyssal_xml::Element,
+) -> abyssal_xml::Element {
+    let mut out = base.clone();
+    for (name, value) in &saved.attributes {
+        match out
+            .attributes
+            .iter_mut()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            Some(slot) => slot.1.clone_from(value),
+            None => out.attributes.push((name.clone(), value.clone())),
+        }
+    }
+    out
+}
+
 fn params(world: &World, e: Entity) -> Option<TurretParams> {
-    world.get::<Weapon>(e)?.defs.defs.turret.clone()
+    let w = world.get::<Weapon>(e)?;
+    match w.turret.as_ref().and_then(|t| t.instance.as_deref()) {
+        Some(p) => Some(p.clone()),
+        None => w.defs.defs.turret.clone(),
+    }
 }
 
 fn with_turret<R>(
@@ -430,6 +485,28 @@ pub(crate) fn signal(
                 }
                 sender => {
                     super::item_use::use_without_character(world, e, None, DT, sender);
+                }
+            }
+        }
+        // Child lights (§11): `toggle_light` non-"0" toggles each,
+        // `set_light` sets them on iff the value is not "0".
+        name @ ("toggle_light" | "set_light") => {
+            let toggle = name == "toggle_light";
+            if toggle && s.value == "0" {
+                return;
+            }
+            let Some(id) = gid(world, e) else {
+                return;
+            };
+            let mut net = world.resource_mut::<PowerNet>();
+            for &k in &p.child_lights {
+                if let Some(d) = net.device_of_mut(id, k) {
+                    let on = if toggle {
+                        !d.is_active()
+                    } else {
+                        s.value != "0"
+                    };
+                    d.set_active(on);
                 }
             }
         }
@@ -631,6 +708,61 @@ fn has_power(world: &mut World, e: Entity, p: &TurretParams) -> bool {
     available >= need
 }
 
+/// The turret HUD's battery status (`turret-hud.md` §4.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudPower {
+    /// Σ charge of the directly wired batteries (kW·min).
+    pub charge: f32,
+    /// Σ their effective capacity.
+    pub capacity: f32,
+    /// E: Σ `PowerConsumption` of every powered component of the item
+    /// (the turret's × the active ammunition's power multiplier).
+    pub consumption: f32,
+    /// The turret's own `PowerConsumption` (the required-charge marker).
+    pub own_consumption: f32,
+    /// The batteries' instantaneous power covers one shot (§10.1).
+    pub has_power: bool,
+}
+
+/// The battery status of turret `e` for its operator HUD.
+pub(crate) fn hud_power(world: &mut World, e: Entity) -> Option<HudPower> {
+    let p = params(world, e)?;
+    let id = gid(world, e)?;
+    let multiplier = active_ammo(world, e).map_or(1.0, |a| a.power_consumption_multiplier);
+    let has_power = has_power(world, e, &p);
+    let own = device(world, e, p.component);
+    let mut net = world.resource_mut::<PowerNet>();
+    let item = net.item_index(id)?;
+    let consumption: f32 = net.items()[item]
+        .devices
+        .iter()
+        .map(|&d| {
+            let dev = &net.devices()[d];
+            if dev.component == p.component {
+                dev.power_consumption * multiplier
+            } else {
+                dev.power_consumption
+            }
+        })
+        .sum();
+    let (mut charge, mut capacity) = (0.0, 0.0);
+    if let Some(d) = own {
+        for b in net.direct_batteries(d) {
+            if let Role::Battery(bt) = &net.devices()[b].role {
+                charge += bt.charge();
+                capacity += bt.effective_capacity();
+            }
+        }
+    }
+    Some(HudPower {
+        charge,
+        capacity,
+        consumption,
+        own_consumption: p.power_consumption,
+        has_power,
+    })
+}
+
 /// §10.2: drains one shot's energy from the directly wired batteries.
 fn drain(world: &mut World, e: Entity, p: &TurretParams) {
     let mut needed = shot_energy(world, e, p);
@@ -721,11 +853,13 @@ fn launch_checked(
         with_turret(world, e, |s| {
             s.reload = s.reload.max(p.reload_when_out_of_power)
         });
+        refused(world, e, user, super::LaunchRefusal::LowPower);
         return false;
     }
     // §7.2.
     let mut launched_any: Option<Entity> = None;
     for _ in 0..p.projectile_count.max(0) {
+        let mut loader_broken = false;
         let mut found = find_loaded(world, e);
         if let Some(&first) = found.first() {
             if let Some(container) = crate::sim::effects::container_item(world, first)
@@ -742,6 +876,7 @@ fn launch_checked(
                     .get::<ItemCondition>(l)
                     .is_some_and(|c| c.value <= 0.0)
                 {
+                    loader_broken = true;
                     continue;
                 }
                 let has_container = gid(world, l).is_some_and(|id| {
@@ -776,6 +911,12 @@ fn launch_checked(
             || (missing && !p.launch_without_required_items_in_loaders)
         {
             with_turret(world, e, |s| s.failed_attempts += 1);
+            refused(
+                world,
+                e,
+                user,
+                super::LaunchRefusal::NoAmmo { loader_broken },
+            );
             return false;
         }
         with_turret(world, e, |s| s.failed_attempts = 0);
@@ -804,6 +945,19 @@ fn launch_checked(
     }
     let _ = launched_any;
     true
+}
+
+/// Reports a refused launch attempt to the client (`turret-hud.md` §8.1,
+/// §18: the flashes are the client's).
+fn refused(world: &mut World, e: Entity, user: Option<Entity>, kind: super::LaunchRefusal) {
+    let Some(item) = gid(world, e) else {
+        return;
+    };
+    let user = user.and_then(|u| gid(world, u));
+    super::event(
+        world,
+        super::WeaponEvent::LaunchRefused { item, user, kind },
+    );
 }
 
 /// §9.4: packs a container's items towards slot 0.
@@ -1067,6 +1221,7 @@ mod tests {
             recoil_time: 0.1,
             retraction_delay: 0.0,
             retraction_duration_multiplier: 1.0,
+            child_lights: Vec::new(),
         }
     }
 

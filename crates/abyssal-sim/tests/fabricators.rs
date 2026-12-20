@@ -52,6 +52,19 @@ const ITEMS: &str = r#"<Items>
     </Fabricate>
     <Fabricate suitablefabricators="vendingmachine" requiredtime="1"/>
   </Item>
+  <Item identifier="qfab" tags="qualityfab">
+    <Sprite texture="f.png" sourcerect="0,0,8,8"/>
+    <Fabricator canbeselected="true" powerconsumption="0"/>
+    <ItemContainer capacity="2"/>
+    <ItemContainer capacity="1"/>
+  </Item>
+  <Item identifier="goodtank" health="100">
+    <Sprite texture="t.png" sourcerect="0,0,8,8"/><Pickable slots="Any"/>
+    <Quality><QualityStat stattype="Condition" value="0.1"/></Quality>
+    <Fabricate suitablefabricators="qualityfab" requiredtime="1" quality="2" outcondition="0.5">
+      <RequiredItem identifier="steel"/>
+    </Fabricate>
+  </Item>
   <Item identifier="crowbar" health="100">
     <Sprite texture="b.png" sourcerect="0,0,8,8"/><Pickable slots="Any"/>
     <Deconstruct time="10">
@@ -152,7 +165,7 @@ fn table_order_is_ascending_signed_hash_and_suitability_filters() {
         .flat_map(|p| p.recipes.iter().map(|r| r.hash as i32))
         .collect();
     hashes.sort_unstable();
-    assert_eq!(hashes.len(), 2);
+    assert_eq!(hashes.len(), 3);
 }
 
 #[test]
@@ -313,4 +326,61 @@ fn queue_moves_the_lowest_condition_item() {
     let slots = &store.get(input).expect("i").slots;
     assert_eq!(slots[0], vec![EntityId(3)], "{slots:?}");
     assert!(slots[1].contains(&EntityId(2)), "{slots:?}");
+}
+
+/// §3.11 step 9 with §3.12: a fixed quality 2 and a Condition stat of 0.1
+/// raise the max condition to 100 × 1.2; the output gets outcondition ×
+/// that max.
+#[test]
+fn quality_raises_the_max_condition_of_the_output() {
+    let mut sim = build(
+        r#"<Item ID="1" name="" identifier="qfab" rect="0,0,64,64">
+             <ItemContainer contained="2,"/><ItemContainer contained=""/>
+           </Item>
+           <Item ID="2" name="" identifier="steel" rect="0,0,8,8"/>"#,
+    );
+    let fab = EntityId(1);
+    let view = sim.fabricator_view(fab).expect("fabricator");
+    let hash = view.table[0].2;
+    let output = view.output.expect("output");
+    assert!(sim.start_fabrication(fab, hash, None, 1));
+    for _ in 0..70 {
+        sim.tick();
+    }
+    let store = sim.inventories().expect("inventories");
+    let made = store.get(output).expect("o").all_items();
+    assert_eq!(made.len(), 1);
+    let e = sim
+        .world()
+        .resource::<abyssal_sim::sim::EntityIndex>()
+        .get(made[0])
+        .expect("item");
+    let c = sim
+        .world()
+        .get::<abyssal_sim::sim::ItemCondition>(e)
+        .expect("condition");
+    assert!((c.max - 120.0).abs() < 1e-3, "{c:?}");
+    assert!((c.value - 60.0).abs() < 1e-3, "{c:?}");
+}
+
+/// `game-loop.md` §3.3 step 5: the fabricator updates inside the item
+/// loop at its component's place, after its powered part.
+#[test]
+fn fabricator_runs_in_component_order() {
+    use abyssal_sim::sim::items::{ItemParts, Part};
+    let sim = build(FAB_SUB);
+    let e = sim
+        .world()
+        .resource::<abyssal_sim::sim::EntityIndex>()
+        .get(EntityId(1))
+        .expect("fabricator");
+    let parts = sim.world().get::<ItemParts>(e).expect("parts");
+    let at = parts
+        .slots
+        .iter()
+        .position(|s| s.part == Part::Fabricator)
+        .expect("fabricator slot");
+    let k = parts.slots[at].component;
+    assert!(parts.slots[..at].iter().all(|s| s.component <= k));
+    assert!(parts.slots[at + 1..].iter().all(|s| s.component > k));
 }

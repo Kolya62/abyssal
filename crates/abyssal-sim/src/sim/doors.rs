@@ -7,9 +7,11 @@
 //! Signals (§5.2): the inputs are handled by [`door_signal`], `state_out`
 //! is sent by the item loop after [`update_door`].
 //!
+//! Broken doors (§7.1–§7.3) follow the item condition: at 0 the body turns
+//! into a sensor and the gap opens; repaired above 50 % they close again.
+//!
 //! Not yet: pushing characters out of the doorway (§9), the other-submarine
-//! check (§10), interaction and `activate_out` (§5.3), jamming (§6.3),
-//! condition changes (§7.1, §7.3).
+//! check (§10), interaction and `activate_out` (§5.3), jamming (§6.3).
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_xml::{Element, values};
@@ -54,7 +56,7 @@ pub struct DoorState {
     pub amount: f32,
     /// Broken flag (condition ≤ 0 at load).
     pub broken: bool,
-    /// Item condition in percent (doors are not damaged yet).
+    /// Item condition in percent (synced from the item every update).
     pub condition: f32,
     /// The linked gap.
     pub gap: Option<Entity>,
@@ -244,19 +246,38 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
     let condition = world
         .get::<super::ItemCondition>(e)
         .map(|c| c.ratio() * 100.0);
+    let repair_multiplier = world
+        .get::<super::repair::Durability>(e)
+        .map_or(1.0, |d| d.repair_multiplier);
     let (gap, amount, body) = {
         let mut door = world.get_mut::<DoorState>(e)?;
         // The item condition is authoritative (`game-loop.md` §3.4).
         if let Some(c) = condition {
             door.condition = c;
         }
-        // §7.1: at condition ≤ 0 only the broken update runs (nothing yet).
+        // §7.1: at condition ≤ 0 only the broken update runs.
         if door.condition <= 0.0 {
+            if !door.broken {
+                door.broken = true;
+                // §7.2 step 4: closed at once.
+                door.set_is_open(false);
+                let (gap, impassable, enabled) = (door.gap, door.impassable, door.body_enabled);
+                disable_body(world, id, gap, impassable, enabled);
+            }
             return None;
         }
         door.cooldown_timer -= dt;
         if door.broken {
-            // §7.3: repair clears the flag above 50 % (no repairs yet).
+            // §7.3: repaired above 50 % (strictly) clears the flag and
+            // enables the body; the update stops for this tick.
+            if door.condition * repair_multiplier.max(1.0) > 50.0 {
+                door.broken = false;
+                let enabled = door.body_enabled;
+                world
+                    .resource_mut::<Physics>()
+                    .0
+                    .set_door_physics(id, enabled, false, enabled);
+            }
             return None;
         }
         if door.open && door.is_stuck {
@@ -290,6 +311,28 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
         }
     }
     world.get::<DoorState>(e).map(|d| d.open)
+}
+
+/// §7.2 "disable body": the interior body becomes a sensor (impassable
+/// doors stay solid), the outside fixture stops colliding, the gap opens
+/// fully. The enabled flag is not touched: repair-tool rays still hit a
+/// broken closed door.
+fn disable_body(
+    world: &mut World,
+    id: crate::EntityId,
+    gap: Option<Entity>,
+    impassable: bool,
+    enabled: bool,
+) {
+    world
+        .resource_mut::<Physics>()
+        .0
+        .set_door_physics(id, enabled, !impassable, false);
+    if let Some(g) = gap
+        && let Some(mut gap) = world.get_mut::<GapState>(g)
+    {
+        gap.set_open(1.0);
+    }
 }
 
 /// §4.5 step 3: a hatch whose body just switched off makes every character

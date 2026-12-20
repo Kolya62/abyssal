@@ -40,7 +40,10 @@ pub use assess::{Assessment, KNOWN_CONTENT_TYPES, assess, fatal_load_errors, is_
 pub use discovery::{Discovery, DiscoveryProblem, discover};
 pub use enabled::{EnabledSet, PLAYER_CONFIG, PackageRef, StoredList};
 pub use hash::Md5Hash;
-pub use load::{FileLoadResult, LoadedFile, PackageLoadReport, load_package_files};
+pub use load::{
+    FileLoadResult, LoadedFile, PackageLoadReport, load_package_files,
+    load_package_files_with_progress,
+};
 pub use markers::{Marker, MarkerColor, MarkerLine, has_code, markers};
 pub use order::{OrderCycle, auto_order};
 pub use package::{

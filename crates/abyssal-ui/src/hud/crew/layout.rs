@@ -228,8 +228,11 @@ impl ChatLayout {
         let channel = Rect::new(holder.x, holder.y - ch, holder.w, ch);
         let bh = int(0.125 * frame.h as f32);
         let bottom = Rect::new(frame.x, frame.bottom() - bh, frame.w, bh);
+        // Minimum: the widest option with the paddings (`mode_min`) plus
+        // the dropdown icon (0.6 × height) and its offset on both sides.
+        let icon = int(0.6 * bottom.h as f32) + 2 * 5;
         let mode_w = int(0.1 * bottom.w as f32)
-            .max(mode_min)
+            .max(if mode_min > 0 { mode_min + icon } else { 0 })
             .min(int(0.45 * bottom.w as f32));
         let mode = Rect::new(bottom.x, bottom.y, mode_w, bottom.h);
         let input = Rect::new(mode.right(), bottom.y, bottom.w - mode_w, bottom.h);
@@ -395,4 +398,58 @@ impl WheelSizes {
 /// (`objectives-hud.md` §3.1).
 pub fn objective_spacing(font_line_height: f32) -> i32 {
     font_line_height.trunc() as i32
+}
+
+/// The radio channel panel's elements (`chat.md` §9): a horizontal group
+/// 0.9 × 0.9 centred in the panel, relative spacing 0.01, stretched.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChannelLayout {
+    /// Left arrow button.
+    pub left: Rect,
+    /// Channel field.
+    pub field: Rect,
+    /// Right arrow button.
+    pub right: Rect,
+    /// Preset strip.
+    pub presets: Rect,
+    /// Memory button.
+    pub memory: Rect,
+}
+
+impl ChannelLayout {
+    /// The elements inside the panel rectangle.
+    pub fn new(panel: Rect) -> Self {
+        let w = int(0.9 * panel.w as f32);
+        let h = int(0.9 * panel.h as f32);
+        let x0 = panel.x + (panel.w - w) / 2;
+        let y0 = panel.y + (panel.h - h) / 2;
+        let spacing = int(0.01 * w as f32);
+        // Relative widths and heights: arrow, field, arrow, presets, memory.
+        let rel = [(0.1, 0.8), (0.25, 0.8), (0.1, 0.8), (0.4, 0.6), (0.2, 0.9)];
+        let sum: f32 = rel.iter().map(|r| r.0).sum();
+        let avail = (w - 4 * spacing) as f32;
+        let mut x = x0;
+        let mut out = [Rect::default(); 5];
+        for (k, (rw, rh)) in rel.iter().enumerate() {
+            let cw = int(rw / sum * avail);
+            let ch = int(rh * h as f32);
+            out[k] = Rect::new(x, y0 + (h - ch) / 2, cw, ch);
+            x += cw + spacing;
+        }
+        Self {
+            left: out[0],
+            field: out[1],
+            right: out[2],
+            presets: out[3],
+            memory: out[4],
+        }
+    }
+
+    /// Preset button `i` (0–9) inside the strip.
+    pub fn preset(&self, i: usize) -> Rect {
+        let p = self.presets;
+        let x0 = p.x + (p.w as f32 * i as f32 / 10.0) as i32;
+        let x1 = p.x + (p.w as f32 * (i + 1) as f32 / 10.0) as i32;
+        Rect::new(x0, p.y, x1 - x0, p.h)
+    }
 }

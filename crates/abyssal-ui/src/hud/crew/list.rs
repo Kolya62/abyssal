@@ -448,6 +448,11 @@ impl CrewList {
             .collect()
     }
 
+    /// Forgets the hovered row (the command interface covers the list).
+    pub fn clear_hover(&mut self) {
+        self.hover_row = None;
+    }
+
     /// The character under the mouse (command context, §7.1).
     pub fn hovered(&self) -> Option<u16> {
         self.hover_row.and_then(|i| self.rows.get(i)).map(|r| r.id)
@@ -475,19 +480,39 @@ impl CrewList {
         bar.x += slide;
         // The scroll bar is always drawn (auto-hide off, U2).
         super::draw_child_style(ui, list, "GUIScrollBar", "GUIFrameVertical", bar);
+        // The thumb runs inside the frame's padding (style
+        // `GUIScrollBar`/`GUIFrameVertical`, vanilla 3,15,3,15), so it never
+        // touches the arrows drawn at the frame's ends.
+        let pad = ui
+            .resources()
+            .styles
+            .style("GUIScrollBar")
+            .and_then(|s| s.child("GUIFrameVertical"))
+            .map_or([0.0; 4], |s| s.padding);
+        let track = Rect::new(
+            bar.x + pad[0] as i32,
+            bar.y + pad[1] as i32,
+            (bar.w - (pad[0] + pad[2]) as i32).max(1),
+            (bar.h - (pad[1] + pad[3]) as i32).max(1),
+        );
         let visible_rows = self.visible_rows(model).len();
         let max = l.max_scroll(visible_rows);
         if max > 0 {
             let total = (visible_rows as i32 * (l.row_h + l.spacing)).max(1);
-            let bh = ((l.content.h as f32 / total as f32) * bar.h as f32).max(20.0) as i32;
-            let by = bar.y + ((bar.h - bh) as f32 * self.scroll as f32 / max as f32) as i32;
+            let bh = ((l.content.h as f32 / total as f32) * track.h as f32).max(20.0) as i32;
+            let by = track.y + ((track.h - bh) as f32 * self.scroll as f32 / max as f32) as i32;
             super::draw_child_style(
                 ui,
                 list,
                 "GUIScrollBar",
                 "GUIButtonVertical",
-                Rect::new(bar.x, by, bar.w, bh),
+                Rect::new(track.x, by, track.w, bh),
             );
+        } else {
+            // Nothing to scroll: the bar is disabled and its thumb fills the
+            // whole track (bar size 1), drawn in the disabled colour — the
+            // light strip of the user's screenshot of the original (U2).
+            super::draw_child_style_as(ui, list, "GUIScrollBar", "GUIButtonVertical", track, true);
         }
         let content = Rect::new(l.content.x + slide, l.content.y, l.content.w, l.content.h);
         list.clip(Some(content.to_f32()));
@@ -598,6 +623,20 @@ impl CrewList {
                     icon.color
                 };
                 let color = if mouse_on { base } else { base.mul_alpha(0.75) };
+                // Order highlight: the glow of the bot's current order.
+                if m.highlight
+                    .as_ref()
+                    .is_some_and(|(id, opt)| *id == icon.identifier && *opt == icon.option)
+                {
+                    draw_style(
+                        ui,
+                        list,
+                        "OuterGlowCircular",
+                        State::None,
+                        glow_rect(ir),
+                        Some(tint(base)),
+                    );
+                }
                 if let Some(i) = &icon.icon {
                     paint::icon_fit(list, i, ir.to_f32(), tint(color), 1.0);
                 }
@@ -625,6 +664,33 @@ impl CrewList {
                 if mouse_on {
                     *tip = Some(Tip(screen, icon.tooltip.clone()));
                 }
+            }
+        }
+        // The objective icon (§4.4 step 3): icon × 0.75, light grey on
+        // hover, a light grey circular glow 1.5 × the icon behind it.
+        if let Some(obj) = &m.objective
+            && obj.icon.is_some()
+        {
+            let or = at(rl.objective);
+            let mouse_on = or.contains(mouse);
+            draw_style(
+                ui,
+                list,
+                "OuterGlowCircular",
+                State::None,
+                glow_rect(or),
+                Some(tint(LIGHT_GRAY)),
+            );
+            let c = if mouse_on {
+                LIGHT_GRAY
+            } else {
+                Color::rgba(191, 191, 191, 255)
+            };
+            if let Some(i) = &obj.icon {
+                paint::icon_fit(list, i, or.to_f32(), tint(c), 1.0);
+            }
+            if mouse_on {
+                *tip = Some(Tip(or, obj.tooltip.clone()));
             }
         }
         // Speaking icon (C only, §4.11).
@@ -659,6 +725,16 @@ impl CrewList {
             *tip = Some(Tip(rect, m.tooltip.clone()));
         }
     }
+}
+
+/// `LightGray`, the objective icon's hover and glow colour.
+const LIGHT_GRAY: Color = Color::rgba(211, 211, 211, 255);
+
+/// A glow 1.5 × the icon around its centre.
+fn glow_rect(r: Rect) -> Rect {
+    let w = (r.w as f32 * 1.5) as i32;
+    let h = (r.h as f32 * 1.5) as i32;
+    Rect::new(r.x + r.w / 2 - w / 2, r.y + r.h / 2 - h / 2, w, h)
 }
 
 /// The `GUISoundIcon` style's `sheetindices` (vanilla: (0,1), (1,1),

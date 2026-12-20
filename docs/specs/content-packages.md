@@ -595,7 +595,9 @@ The variant's XML is the parent's XML with the variant's XML merged in:
 5. `<clear/>` deletes all children copied from the parent and then adds the variant's
    elements that follow the `<clear>`; processing of that level stops there.
 6. `<clearall>` containing empty elements `<X/>` deletes all children named `X` from the
-   parent copy.
+   parent copy; the variant's own `X` children that follow are therefore appended, not
+   merged into the deleted ones (vanilla `coilgunharpoonbox_strong` re-adds its
+   `<PreferredContainer>` elements this way, `initial-supplies.md` §12.1).
 
 The resulting element is owned by the variant's package. Variants of overridden parents
 follow the active parent.

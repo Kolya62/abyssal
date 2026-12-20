@@ -205,6 +205,10 @@ pub(crate) fn use_without_character(
             Some(d) if d.defs.turret.as_ref().is_some_and(|t| t.component == k) => {
                 super::turret::try_launch(world, item, user, false)
             }
+            // `repair-tool.md` §4.1 item 3: the tool runs its own use.
+            _ if crate::sim::repair_tool::is_tool(world, item, k) => {
+                crate::sim::repair_tool::use_without_character(world, item, k, dt)
+            }
             _ => true,
         };
         if !ok || world.get_entity(item).is_err() {

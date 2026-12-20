@@ -31,3 +31,10 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Builds for players (AppImage, Windows packages): whole-program optimisation.
+# Much slower to build than `release`, so day-to-day work keeps `release`.
+# `cargo build --profile dist`.
+[profile.dist]
+inherits = "release"
+lto = "fat"

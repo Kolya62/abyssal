@@ -133,7 +133,8 @@ preview's crush-depth helper (not used here) and the hash (§7.1).
 | `requiredcontentpackages` | comma list (also the full-width comma `，`), trimmed | empty | Package names that must be enabled (§4.4) |
 | `gameversion` | version `a.b.c.d` | `0.0.0.0` | Shown for non-vanilla subs |
 | `previewimage` | base64 of a PNG | none | Preview image (§4.6). A decode failure logs an error and leaves no image. |
-| `checkval`, `initialsuppliesspawned`, `noitems`, `lowfuel`, `ismanuallyoutfitted`, `SoldByFaction`, `MinReputationToBuy`, `outposttags`, `triggeroutpostmissionevents`, `layerhiddenbydefault`, type-specific attributes | | | Not used by the setup UI |
+| `checkval`, `noitems`, `lowfuel`, `SoldByFaction`, `MinReputationToBuy`, `outposttags`, `triggeroutpostmissionevents`, `layerhiddenbydefault`, type-specific attributes | | | Not used by the setup UI |
+| `initialsuppliesspawned`, `ismanuallyoutfitted` | bool | false | Not used by the setup UI; the automatic item placer reads and sets them (`initial-supplies.md` §3–§4) |
 
 Attribute names are looked up as in `xml-reading.md` §2 (case-insensitive). Integer,
 float and vector forms follow `xml-reading.md` §4.

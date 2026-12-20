@@ -28,3 +28,6 @@ mods-code-not-supported = Ce mod contient du code (C# ou Lua). Abyssal n'exécut
 
 # review
 view-biome-unknown = Biome inconnu « { $biome } ». Identifiants de génération de niveau valides : { $valid }
+
+# review
+circuitbox-filter = Filtre

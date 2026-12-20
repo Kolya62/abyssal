@@ -94,6 +94,7 @@ attributes are the header documented in `campaign-setup.md` §2.1 (`name`,
 | `gameversion` | Version `a.b[.c[.d]]`, default `0.0.0.0`. Drives every legacy upgrade (§8.3). A value that is not a version (e.g. `abc`) makes the header load throw: the sub cannot be loaded (derived). |
 | `type` | `Player`, `Outpost`, `OutpostModule`, `Wreck`, `BeaconStation`, `AIControlled` (also legacy `EnemySubmarine`, any case), `Ruin`. Outpost types (`Outpost`, `OutpostModule`) and `Ruin` get a static body; outposts change item flags (§6.4); wrecks get no AI targets on hulls/walls; the vent conversion (§3.3.1) only applies to `Player`. |
 | `tags` | `Shuttle` disables the vent conversion. |
+| `initialsuppliesspawned`, `ismanuallyoutfitted` | Bools (default false), not used by the entity loader: the automatic item placer's "already supplied" and "skip as a player sub" flags; every save writes both (`initial-supplies.md` §3). |
 | `layerhiddenbydefault` | Comma list of layer names disabled after load outside the editor (§6.5). |
 | `outposttags`, `triggeroutpostmissionevents` | Read; for `gameversion` < 1.8.0.0 and `outposttags` containing `PvPOutpost`, the event tag `deathmatchweapondrop` is added (legacy). Not used by the entity loader. |
 | Type-specific: `flags`/`moduletypes`, `allowattachto`, `allowedlocationtypes`, `MaxCount`, `Commonness`, gap positions (outpost modules); `WreckContainsThalamus`, `MinLevelDifficulty`, `MaxLevelDifficulty` (wrecks); `AllowDamagedWalls`, `AllowDamagedDevices`, `AllowDisconnectedWires`, `Placement` (beacons); `Reward`, `PreferredDifficulty`, `MissionTags`, `SoldByFaction`, `MinReputationToBuy` (AI subs) | Read into type-specific info; used by level/outpost generation, not by the entity loader. Specified with those systems. |
@@ -937,15 +938,25 @@ Implemented (`crates/abyssal-formats/src/sub_file.rs`, `crates/abyssal-sim/src/i
   5065 containers, 2846 contained items, all inserted (no legacy slots, no refusals).
   Legacy container upgrades (`maxstacksize`, containables) apply by `gameversion`.
 
-Required change (§3.3.2, settled 2026-12-20): component matching must walk the item's
-**full component list** in the order of §3.3.2 (nested components before their parent,
-e.g. a turret's `LightComponent` before `Turret`), not the prefab's top-level children;
-today nested lights lose their saved values (Humpback coilgun 584 `Range="2048"` falls back
-to the prefab's 2500). Every attribute naming a component property must be applied, not
-only properties flagged saveable (turret `Reload`, `RecoilDistance`, `BarrelPos`, …).
+Component list and matching (§3.3.2, done 2026-12-20): the prefab's component list is built
+depth-first with nested components before their parent (`abyssal-content`
+`prefabs/item.rs::add_component`; nested elements are tried against a list of component
+class names, other nested names are the component's own data; nested lights carry their
+parent, `LightDef::parent`); saved elements match the first not-yet-loaded component of
+that list with exactly the element's name. Humpback coilgun 584's light loads
+`Range="2048"`. Saved component elements are kept whole, so every attribute naming a
+property is available to the component's reader (the turret's instance parameters,
+`turrets.md` §2.1; lights, doors, containers, wires as before). §3.3 step 9 "use prefab
+values": `isoverride` ≠ the prefab coming from an `<Override>` (`ItemPrefab::from_override`)
+→ the item scale is the prefab's and component elements keep only the "always use instance
+values" attributes (turret `BaseRotation`, `RotationLimits`; light `IsOn`, `LightColor`,
+`CastShadows`, `DrawBehindSubs`) plus holdable `Attached`, container `contained` and wire
+`nodes`; child elements (connections) are kept. Tests: `content` `nested_components_come_
+before_their_parent`, `abyssal-sim/tests/turret_lights.rs` (order, exact-name matching,
+"use prefab values"), `tests/turret_lights_install.rs` (Humpback 584, R-29 flak cannon).
 
 Not yet: hidden position H (§5 step 3, physics), cross-sub link resolution (§4.5 step
 3), docking placement of linked subs (placed at their `pos`), vent conversion (§3.3.1),
 room name generation (§6.6), waypoint links, backgroundsections, decals, upgrades and
-swaps, light halving for subs older than 0.8.9.0, `isoverride`, dropped stacks, the
+swaps, light halving for subs older than 0.8.9.0, dropped stacks, the
 parity id dump against the original (§10).

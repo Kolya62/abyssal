@@ -11,11 +11,11 @@
 //! it reads this state through [`Simulation`] queries and the events of
 //! [`Simulation::take_crew_events`] and [`Simulation::take_chat_events`].
 //!
-//! AI hooks: there is no human AI yet. Where the original hands an order
-//! to the bot's objective manager (`ai-human.md` §11.9, §12.6 step 7),
-//! resets the AI of a character the player leaves (§5.3) or passes a
-//! report to the problem-reporting hook (§9.4), this module only records
-//! the data; each place is marked `AI hook`.
+//! AI hooks: orders go to the bot's objective manager (`ai-human.md`
+//! §11.9, §12.6 step 7, [`crate::sim::ai`]), the AI of a character the
+//! player leaves is reset (§5.3, `ai-human.md` §11.8), player reports feed
+//! the bots' targets (§9.4, `ai-human.md` §5.4); each place is marked
+//! `AI hook`.
 
 pub mod chat;
 pub mod orders;
@@ -351,29 +351,7 @@ fn radios_of(world: &World, character: EntityId) -> Vec<chat::Radio> {
         let Some(e) = entity_of(world, item) else {
             continue;
         };
-        let mut wifis: Vec<crate::sim::signals::wifi::Wifi> = world
-            .get::<crate::sim::signals::logic::LogicParts>(e)
-            .map(|parts| {
-                parts
-                    .0
-                    .iter()
-                    .filter_map(|p| match &p.kind {
-                        crate::sim::signals::logic::Logic::Wifi(w) if w.link_to_chat => {
-                            Some(w.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if wifis.is_empty()
-            && let Some(r) = world.get::<crate::sim::ItemRef>(e)
-            && let Some(w) = world
-                .get_resource::<RadioLibrary>()
-                .and_then(|l| l.0.get(&r.prefab))
-        {
-            wifis.push(w.clone());
-        }
+        let wifis: Vec<crate::sim::signals::wifi::Wifi> = chat_wifi(world, e).into_iter().collect();
         for w in wifis {
             out.push(chat::Radio {
                 item,
@@ -383,6 +361,7 @@ fn radios_of(world: &World, character: EntityId) -> Vec<chat::Radio> {
                 team: w.team.clone(),
                 allow_cross_team: w.allow_cross_team,
                 jammed: w.jam_timer > 0.0,
+                memory: w.channel_memory,
             });
         }
     }
@@ -394,6 +373,74 @@ fn radios_of(world: &World, character: EntityId) -> Vec<chat::Radio> {
         out.insert(0, r);
     }
     out
+}
+
+/// A radio item's channel state when it has no built signal components
+/// (items spawned at runtime): channel and presets set from the chat box.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct RuntimeWifi(pub crate::sim::signals::wifi::Wifi);
+
+/// The chat-linked wifi of an item: its signal component, else the runtime
+/// state, else the prefab's values.
+fn chat_wifi(world: &World, e: Entity) -> Option<crate::sim::signals::wifi::Wifi> {
+    let built = world
+        .get::<crate::sim::signals::logic::LogicParts>(e)
+        .and_then(|parts| {
+            parts.0.iter().find_map(|p| match &p.kind {
+                crate::sim::signals::logic::Logic::Wifi(w) if w.link_to_chat => Some(w.clone()),
+                _ => None,
+            })
+        });
+    built
+        .or_else(|| world.get::<RuntimeWifi>(e).map(|w| w.0.clone()))
+        .or_else(|| {
+            let r = world.get::<crate::sim::ItemRef>(e)?;
+            world
+                .get_resource::<RadioLibrary>()?
+                .0
+                .get(&r.prefab)
+                .cloned()
+        })
+}
+
+/// Changes an item's chat-linked wifi (channel, presets).
+fn edit_chat_wifi(
+    world: &mut World,
+    item: EntityId,
+    edit: impl FnOnce(&mut crate::sim::signals::wifi::Wifi),
+) -> bool {
+    let Some(e) = entity_of(world, item) else {
+        return false;
+    };
+    if let Some(mut parts) = world.get_mut::<crate::sim::signals::logic::LogicParts>(e)
+        && let Some(w) = parts.0.iter_mut().find_map(|p| match &mut p.kind {
+            crate::sim::signals::logic::Logic::Wifi(w) if w.link_to_chat => Some(w),
+            _ => None,
+        })
+    {
+        edit(w);
+        return true;
+    }
+    let Some(mut w) = chat_wifi(world, e) else {
+        return false;
+    };
+    edit(&mut w);
+    world.entity_mut(e).insert(RuntimeWifi(w));
+    true
+}
+
+/// What hides HUD parts while C uses a selected item (`turret-hud.md`
+/// §2.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HudConditions {
+    /// C's selected (primary) item.
+    pub selected: Option<EntityId>,
+    /// H: the selected item's controller is used by C and hides the HUD.
+    pub hide_hud: bool,
+    /// L: H and C is not using the item's connection panel.
+    pub locked: bool,
+    /// F: the selected item's controller used by C found a focus target.
+    pub focus: bool,
 }
 
 fn speaker_of(world: &World, id: EntityId) -> Option<chat::Speaker> {
@@ -516,7 +563,8 @@ impl Simulation {
         }
         state.events.push(CrewEvent::Added(id));
         // AI hook: a human AI's idle objective takes the job's idle
-        // behaviour (`ai-human.md` §13.1).
+        // behaviour (`ai-human.md` §13.1); the controller reads it when it
+        // is created (`ai::Controller::new`).
         true
     }
 
@@ -589,13 +637,27 @@ impl Simulation {
         self.world().resource::<CrewState>().controlled
     }
 
-    /// Changes `C` (§5.4). The old character keeps its state; AI hook: the
-    /// original resets its AI controller here (§5.3 step 1).
+    /// Changes `C` (§5.4). The old character keeps its state; AI hook: its
+    /// AI controller is reset and takes over (§5.3 step 1, `ai-human.md`
+    /// §11.8); the new one's AI stops while it is controlled.
     pub fn set_controlled(&mut self, id: Option<EntityId>) {
-        let mut state = self.world_mut().resource_mut::<CrewState>();
-        if state.controlled != id {
+        let old = {
+            let mut state = self.world_mut().resource_mut::<CrewState>();
+            if state.controlled == id {
+                return;
+            }
+            let old = state.controlled;
             state.controlled = id;
             state.events.push(CrewEvent::Controlled(id));
+            old
+        };
+        {
+            if let Some(old) = old
+                && let Some(e) = entity_of(self.world(), old)
+                && self.world().contains_resource::<crate::sim::ai::HumanAis>()
+            {
+                crate::sim::ai::controller::controller_reset(self.world_mut(), e);
+            }
         }
     }
 
@@ -670,6 +732,65 @@ impl Simulation {
             &|| blocked,
             &mut || abyssal_core::random::value(&mut rng.0),
         )
+    }
+
+    /// The HUD hiding conditions of a controlled character (`turret-hud.md`
+    /// §2.1). Connection panels have no interface yet, so L = H (hook).
+    pub fn hud_conditions(&self, c: EntityId) -> HudConditions {
+        let world = self.world();
+        let Some(ce) = entity_of(world, c) else {
+            return HudConditions::default();
+        };
+        let Some(item) = world
+            .get::<crate::sim::interaction::Interactor>(ce)
+            .and_then(|i| i.selected)
+        else {
+            return HudConditions::default();
+        };
+        let mut out = HudConditions {
+            selected: world.get::<GameId>(item).map(|g| g.0),
+            ..HudConditions::default()
+        };
+        if let Some(ii) = world.get::<crate::sim::interaction::data::ItemInteract>(item) {
+            for c in ii.controllers.iter().filter(|c| c.user == Some(ce)) {
+                let hide = ii
+                    .components
+                    .get(c.component)
+                    .and_then(|k| k.controller.as_ref())
+                    .is_some_and(|d| d.hide_hud);
+                out.hide_hud |= hide;
+                out.focus |= c.focus_target.is_some();
+            }
+        }
+        // L: H and C is not using the item's connection panel
+        // (`turret-hud.md` §2, `wiring.md` §4).
+        let using_panel = world
+            .get::<crate::sim::wiring::PanelState>(item)
+            .is_some_and(|p| p.user == Some(ce));
+        out.locked = out.hide_hud && !using_panel;
+        out
+    }
+
+    /// The character's radio for the channel panel (`chat.md` §9): the
+    /// transmitting chat-linked radio, jamming ignored.
+    pub fn chat_radio(&self, character: EntityId) -> Option<chat::Radio> {
+        radios_of(self.world(), character).into_iter().next()
+    }
+
+    /// Sets a radio item's channel (clamped 0…10000, SG §11.1).
+    pub fn set_radio_channel(&mut self, item: EntityId, channel: i32) -> bool {
+        edit_chat_wifi(self.world_mut(), item, |w| {
+            w.channel = channel.clamp(0, 10_000)
+        })
+    }
+
+    /// Stores a channel in a radio item's preset `index` (0–9).
+    pub fn set_radio_preset(&mut self, item: EntityId, index: usize, channel: i32) -> bool {
+        edit_chat_wifi(self.world_mut(), item, |w| {
+            if let Some(m) = w.channel_memory.get_mut(index) {
+                *m = channel.clamp(0, 10_000);
+            }
+        })
     }
 
     /// Can the character use a radio (an equipped chat-linked radio that
@@ -840,7 +961,7 @@ impl Simulation {
                 has_order: list.iter().any(|o| o.identifier() == order.identifier()),
                 preferred_job: has(&order.prefab.preferred_jobs),
                 bot: Some(m) != self.controlled(),
-                objective_priority: 0.0,
+                objective_priority: self.ai_objective(m).map_or(0.0, |o| o.priority),
                 skill,
                 can_hear,
             });
@@ -906,6 +1027,11 @@ impl Simulation {
             let ok = orders::add_active(&mut state.active, o, Some(fade), &linked);
             // AI hook: the report goes to the AI's problem reporting
             // (`ai-human.md` §5.4) so bots react.
+            if let Some(h) = entity_of(self.world(), hull)
+                && self.world().contains_resource::<crate::sim::ai::HumanAis>()
+            {
+                crate::sim::ai::controller::player_report(self.world_mut(), &id, h);
+            }
             return ok;
         }
         let Some(target) = order.target_entity() else {
@@ -1003,6 +1129,9 @@ impl Simulation {
         // characters are hooks (`character-info.md`).
         // AI hook (step 7): the bot's objective manager sets the order
         // (`ai-human.md` §11.9); its reply line comes from there.
+        if self.world().contains_resource::<crate::sim::ai::HumanAis>() {
+            crate::sim::ai::controller::set_order(self.world_mut(), e, &order);
+        }
         true
     }
 
@@ -1036,4 +1165,36 @@ impl Simulation {
                 incoming: Some(order.clone()),
             });
     }
+}
+
+/// Self-dismissal of an order whose objective was abandoned or completed
+/// (`ai-human.md` §11.9, single player: through the character, without
+/// speech).
+pub(crate) fn self_dismiss(world: &mut World, e: Entity, order: &Order) {
+    let Some(prefab) = world.resource::<CrewState>().prefabs.dismissal().cloned() else {
+        return;
+    };
+    let dismissal = Order {
+        prefab,
+        option: order.dismissal_option(),
+        manual_priority: order.manual_priority,
+        giver: order.giver,
+        target: OrderTarget::None,
+    };
+    let Some(character) = world.get::<Character>(e).map(|c| c.id) else {
+        return;
+    };
+    let mut list = world
+        .get::<CurrentOrders>(e)
+        .map(|o| o.0.clone())
+        .unwrap_or_default();
+    orders::apply_to_list(&mut list, &dismissal);
+    world.entity_mut(e).insert(CurrentOrders(list));
+    world
+        .resource_mut::<CrewState>()
+        .events
+        .push(CrewEvent::OrdersChanged {
+            character,
+            incoming: Some(dismissal),
+        });
 }

@@ -1263,3 +1263,11 @@ background lights ("draw behind subs") are drawn with the scene's background lig
 the hulls are filled (§4.5); the other per-frame lights after the scene's. Shadowed volumes
 ignore origin and rotation. The character pass accepts client-made textures
 (`CharacterFrame::generated`, glyph atlas pages of `ItemLabel` text).
+
+Turret child lights (2026-12-20, §4.5 "Implementation impact" item 2): `view/turrets.rs`
+draws each beam from the loaded light state (saved `Range`, `CastShadows`, `DrawBehindSubs`
+over the prefab's, with the prefab-upgrade colour rule, via the loader's `LightState`) and the
+simulated on/off and colour (signals, `Simulation::light`); a beam switched off in the save
+or by a signal draws nothing; brightness = voltage (0–1) when the light consumes power.
+Nested light components other than turret children (nav terminal, sonar, controller lights)
+are now in the item's light list and drawn by the static scene like top-level lights.

@@ -191,6 +191,14 @@ fn run(world: &mut World, x: &Explosion<'_>) {
             ],
         }),
     );
+    // The client sonars' disruption blips (`sonar-level-content.md` §7).
+    super::super::sonar_view::record_explosion(
+        world,
+        x.position,
+        range,
+        def.attack.structure_damage > 0.0 || def.attack.item_damage > 0.0,
+        def.emp_strength,
+    );
     // 3.
     if range < 0.1 {
         return;

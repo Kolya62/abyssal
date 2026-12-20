@@ -180,6 +180,9 @@ pub fn create_item(
         }
         store.revision += 1;
     }
+    // Connections, signal components and wire state (`wiring.md` §7,
+    // `circuit-box.md` §5.1).
+    crate::sim::wiring::register_created(world, e, prefab);
     if world
         .get::<ItemFx>(e)
         .is_some_and(|f| f.effects.mask.contains(ActionType::OnSpawn))

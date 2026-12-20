@@ -18,8 +18,7 @@ property effects, afflictions), `character-hud.md` (§10.4 progress bars), `worl
 and aiming), `interaction.md` (§10 when an item is used), `ai-objectives.md` (§5.8 leak
 welding, §3.3 extinguishing), `turrets.md` (turret-driven tools, turret ammo).
 
-Status: spec only; no Abyssal code exists for the tool yet (`wall-damage.md` §4.5 neighbour
-rule is implemented).
+Status: implemented (see §23 for what is a hook).
 
 ## Sources
 
@@ -341,13 +340,16 @@ Let `P` = the item's sim position, `S` = the aim source: the user's aim source p
   point + 0.1 × hit normal, and the world start additionally + the item's submarine sim
   position when the item is in a submarine. (The tool cannot shoot through a wall its
   barrel pokes into.)
-- **Hull correction**: if the item has a hull and the world start lies in **another** hull
-  (hull lookup with the item's hull as guess, world coordinates): intersect the segment
+- **Hull correction**: if the item has a hull and the hull lookup of the world start (the
+  item's hull as guess, world coordinates) finds a hull **other than** the item's: intersect the segment
   `S → local start` (px) with the item hull's rect (local, Y up, top edge at `rect.Y`); if
   there is an intersection point `X` and no gap of the hull with open > 0 contains `X`
   (strict rect test), the world start := `(X − u × 5)/100` (+ the submarine sim position),
   where `u` is the unit direction from `S` to the local start (zero if they coincide).
-  Keeps the spray/weld from starting on the far side of a wall.
+  Keeps the spray/weld from starting on the far side of a wall. When the lookup finds
+  **no hull** (the start pokes outside the submarine, e.g. through an outer wall into the
+  sea) there is **no correction**: the start stays where it is. Only a different, existing
+  hull triggers it.
   The intersection is the first hit of the edges in the order top, bottom, left, right.
   Per edge: the segment must cross the edge's line — the signs of (edge coordinate − each
   endpoint's coordinate) differ (a sign of 0 counts as its own value) — then the crossing
@@ -727,7 +729,9 @@ character are ignored (so only the wielder sees them), except §9.3.
 Requested by the user on every wall fix (§7.1 step 6), **before** this call's damage change:
 - key: structure entity id × 1000 + section index (unique per section);
 - position: the section's position (`wall-damage.md` §3.5) + the submarine's draw position;
-- progress: inverse-lerp(prefab `minhealth`, instance max health, max health − section
+- progress: inverse-lerp(prefab `minhealth`, the wall's max health — the instance's saved
+  `MaxHealth`, 100 when the attribute is absent, never the prefab `health`
+  (`wall-damage.md` §3.4) —, max health − section
   damage) = `(maxHealth − damage − minHealth) / (maxHealth − minHealth)`, clamped by the bar;
 - colours `gui.Red` → `gui.Green`; no text; size 60 × 20.
 Shown also for damaging tools (plasma cutter: the bar falls) and for a fully repaired
@@ -966,8 +970,9 @@ dt = f32(1/60) = 0.016666668. All values from f32 simulation of the rules above.
 
 ### 18.1 Welding a breached shell wall back to full
 
-Wall: `shella0deg`, structure id **90**, rect `-352,-454,1091,96`, `MaxHealth 200`,
-flipped Y, 12 sections, `minhealth` 0 (`wall-damage.md` §14.1). A hammerhead bite left
+Wall: `shella0deg`, structure id **90**, rect `-352,-454,1091,96`, `MaxHealth 200` (the
+instance attribute saved in the `.sub`; that is the wall's max health — the prefab `health`
+is not used, `wall-damage.md` §3.4), flipped Y, 12 sections, `minhealth` 0 (`wall-damage.md` §14.1). A hammerhead bite left
 sections 1–5 at damage 90 (ratio 0.45, gap open 0.2042, no holes).
 
 Engineer with mechanical 60, welder (requires mechanical 50), welding fuel tank, standing in
@@ -1020,8 +1025,11 @@ welded.
   (stuck/100), condition stays 100.
 - Tick **172** (2.87 s): the `Stuck` effect reaches 0 → welded flag cleared; the condition
   effect now damages normally: condition 99.75. The door bar is not requested (weld 0).
-- From tick 173 the item bar appears (same target, value changed): "progressbar.cutting",
-  Red → Green, 0.9975 → …; the door breaks (condition 0, opens per `doors.md` §7) at tick
+- The item bar appears on that same tick **172**: the door became the remembered target on
+  tick 1 with value 1.0, the value stayed 1.0 through tick 171 (unchanged, so the baseline
+  was never replaced), and on tick 172 the bar request runs after this call's effects, sees
+  0.9975 ≠ 1.0 (relative difference 0.00125 > 0.0001) and a weld amount of 0 → bar
+  "progressbar.cutting", Red → Green, 0.9975, then 0.995, …; the door breaks (condition 0, opens per `doors.md` §7) at tick
   **571** (9.52 s) if the user keeps cutting.
 - Compare `doors.md` §6.1's table (300 ticks), which ignores the condition effect (§20).
 
@@ -1069,7 +1077,7 @@ no install data), deterministic RNG injected for the unsynced draws:
    failure path drains fuel and returns not used; no sound/active state.
 4. Environment: in water / air for `Air`, `Water`, `Both`, `None`.
 5. Ray set-up: barrel transform with facing, rotation, turret term; obstacle between
-   shoulder and barrel; hull correction with and without an open gap; spread lerp; ignored
+   shoulder and barrel; hull correction with and without an open gap, start in no hull (no correction); spread lerp; ignored
    limbs by the per-limb draw.
 6. Pick queries: closest-hit clipping, inside-fixture case, all-hits ordering, stale last
    pick, plain Item fixtures never picked, platform exclusion, category subset/superset rule.
@@ -1080,7 +1088,9 @@ no install data), deterministic RNG injected for the unsynced draws:
    `maxFraction` outside subs.
 9. Wall fix: fixable/non-fixable/platform/section −1, stat and quality multipliers by sign,
    turret ammo multiplier, neighbour rule incl. ends, attacker only on the main section,
-   outside-leak talent trigger, bar value before the change.
+   outside-leak talent trigger, bar value before the change. Max health from the wall
+   instance's `MaxHealth` (fixture walls whose `MaxHealth` differs from the prefab
+   `health`, and one without the attribute → 100), also in the bar value.
 10. Items: level resource path short-circuits; `damagedbyrepairtools` false returns false;
     target force; item bar appears from the second hit and only on change; door bar text by
     sign; weld delta passed to the AI hook.
@@ -1173,3 +1183,49 @@ None.
 - `Libraries/Farseer Physics Engine 3.5/Collision/DynamicTree.cs` (append, if an entry
   exists): "Ray cast category pre-filter (mask & fixture categories ≠ 0) used by game picks.
   (spec: docs/specs/repair-tool.md §5.3)"
+
+---
+
+## 23. Implementation status (Abyssal)
+
+Code: `crates/abyssal-content/src/prefabs/repair_tool.rs` (data, §2),
+`crates/abyssal-sim/src/sim/repair_tool/` (`mod.rs` use cycle, active timer, events;
+`ray.rs` frame, environment, barrel, obstacle, hull correction, spread, ignored limbs;
+`pick.rs` the two queries, fixture filter and the last-pick resource; `pass.rs` spaces,
+multi-hit walk, single hit, sever wake-up, extinguishing, fire chance; `fix.rs` `FixBody`,
+per-hit effect target sets, HUD bars), `crates/abyssal/src/view/repair_tools.rs` (barrel and
+hit emitters, the light child). Call sites: `interaction/usage.rs` (character use,
+`TickSet::Characters`), `weapons/item_use.rs` (use without a character), the active timer
+in `TickSet::Items`. The `OnUse` loop is played by the world audio from the `Used`
+interaction event (`view/audio/mod.rs`). Tests: `sim/repair_tool/tests.rs` (picks, filter,
+barrel offset, hull edge intersection, active timer, extinguish sampling, bar comparison,
+§7/§18 f32 numbers) and `crates/abyssal-sim/tests/repair_tools.rs` (§18.1 64/82 ticks and the
+first bar 0.55, the §17.3 hole case 92 ticks, §18.2 1188 / 172 / 571 ticks with the door and
+item bars, §18.3 149 ticks, §18.4 egg 401 ticks, extinguisher through doors but not walls,
+failed rolls draining fuel and stuttering `Used`, no fuel, active timer 7 updates, cutter burns
+a character, flamer fire chance, §8.1 `Character` effects twice on the wielder,
+`<NonFixable>` tags).
+
+Also changed with this spec: the item condition written by status effects goes through the
+door's weld absorption (`effects/props.rs`, §17 item 15); doors break and repair
+(`doors.md` §7.1–§7.3: sensor body, gap open 1, closed; enabled again above 50 %).
+
+Hooks (their systems do not exist yet): level walls and level objects (§7.2), level
+resources and the detach bar (§7.4 step 3, §9.3), ballast flora (§7.5), planters (§6.6),
+turret-mounted tools (barrel, ammo multiplier and colours, §4.7), engine parents (§4.6), AI
+direct use (§4.1 item 2), talent stats (read 0), item quality (level 0), karma, the hint
+"welding door" and the AI door reaction (reported as `RepairToolEvent`s), last damage source
+of hit characters, the requirement message of a missing fuel tank, item highlight (§7.4
+step 4.2), gaps/trigger components/ruin rooms/vine tiles in the custom filters (no such
+bodies exist). The "can be welded" door flag is taken as true.
+
+Spec points settled after implementation (2026-12-20, from the reference): the item bar of
+§18.2 appears on tick **172** (§18.2 corrected; the code already does this); the §4.4 hull
+correction applies only when the lookup finds a different existing hull, never when the
+start is in no hull (spec clarified; the code already does this); wall max health is the
+instance's saved `MaxHealth` (default 100), never the prefab `health` (§9.1, §18.1, §19
+say so). No code change needed.
+
+Abyssal-specific: a submarine's interior bodies live in its hidden frame, which plays the
+role of the sub-local frame; the outside border rect of §4.5 is the union of the sub's hull
+and wall section rects; a held tool's body rotation and facing are the last placed hold pose.

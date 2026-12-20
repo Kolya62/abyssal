@@ -1171,3 +1171,22 @@ None.
   positions, outdoor nodes, obstructed waypoints (level and other subs), visibility and
   pick rays used by navigation. (spec: docs/specs/ai-pathfinding.md §1, §2.8, §4.5,
   §6.4)"
+
+## Implementation status (2026-12-21)
+
+Code: `sim/ai/graph.rs` (graph from the `.sub`: path nodes, hulls, stairs probe,
+`ladders`/`gap` links remapped by the loader, door of the gap), `sim/ai/pathfinder.rs`
+(§3.1 graph, §4.3–§4.6 start/end node choice and search, §5 steering path; pure,
+tested with the §12.1 table: expansion order, G/F, path, cost 65.69),
+`sim/ai/steering.rs` (§6.1–§6.3 accumulator, seek, wander, update, invert
+controls; indoor timers at 1/60 per call), `sim/ai/nav.rs` (§4.5 validity rays,
+§4.8 penalties, §7.1 planning and acceptance, §7.2 following on foot, ladders,
+stairs, swimming, §7.3 door check with integrated buttons and wired/linked buttons,
+§7.6 indoor wander). Install test `tests/ai_install.rs`: Humpback has 227 nodes,
+99 outdoor, 16 ladder, 13 gap/door nodes, all connected, and the §12.1 path.
+
+Not yet: obstacle avoidance ray casts (§6.4), obstructed connections and docking
+(§2.8), blocked cave nodes (§3.3), floor-gap traversability (§2.2), the swimming
+skip-ahead (§7.1 step 3.1), bots outside (§8), the button side and motion-sensor
+rules of the door access penalty (§4.8 uses the access without the button filter),
+wall rays of the indoor wander (hull edges are used), level waypoints.

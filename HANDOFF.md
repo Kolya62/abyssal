@@ -39,7 +39,8 @@ ABYSSAL_GAME_DIR=… cargo test --release -p abyssal-sim --test real_subs -- --i
 ABYSSAL_GAME_DIR=… cargo test --release -p abyssal --bin abyssal install_tests -- --ignored
 ```
 
-Submarine view keys: WASD (the Left/Right/Up/Down bindings) move, Shift/Ctrl faster/
+F3 opens the debug console everywhere (`help` lists commands). Submarine view keys (the debug
+ones below only with `play --dev`, as console lines): WASD (the Left/Right/Up/Down bindings) move, Shift/Ctrl faster/
 slower, wheel zooms about the cursor, middle mouse pans, L lighting, C chromatic
 aberration, V places/removes a debug LOS eye at the cursor (uses `losmode`), F/G hold to
 add/remove water in the hull under the cursor (the original's editwater rate), Escape
@@ -325,6 +326,7 @@ Phase 2 so far:
 | Initial supplies (`initial-supplies.md` §16) | `play --sub` runs the placer by default (non-campaign rules, like the test mode), `--no-supplies`, `--supplies-seed <n>`, `--supplies=campaign`; the outpost seed stays language-dependent (2026-12-20) |
 | Loading screen readout strings (`loading-screen.md` D1) | the five original strings are read at runtime from the player's `Barotrauma.dll` `#US` heap by SHA-256 hash, never stored in the repo; fallback random characters (ADR 0018, 2026-12-20) |
 | Windows build, .NET and Steam API | one `abyssal.exe` (static CRT); C# mods use the install's .NET runtime via its `hostfxr`, Steam uses the install's `steam_api64.dll`/`libsteam_api.so` found by file name (no hash list); loaded as-is without Authenticode or emulator checks — Steam emulators are accepted (ADR 0019, updated 2026-12-20) |
+| Info tab menu (`tab-menu.md` D1–D4) | no health line; no Reputation tab in `play --sub`; talents area from game data, all locked; sub preview click does nothing (2026-12-21, recommended options under the user's standing instruction) |
 | Debug key H (`crew-and-orders.md`) | spawns a human at the cursor and adds it to the crew, no control switch; switch with the crew list / Z / X (2026-12-20) |
 | Objectives HUD in `play --sub` (`objectives-hud.md`) | empty as in the original; implemented now, tested with console `objective add|complete|fail|remove <id>` (2026-12-20) |
 | Performance pass (phase 9, user decision 2026-12-20) | deferred to phase 9 "Release": PGO, mimalloc, fat LTO for release builds, FPS/frame-time counter + Tracy first; free CPU texture copies after upload, atlases/one vertex buffer, load only needed textures, incremental light/shadow updates (later on GPU), deterministic parallel sim (islands, subs, particles, pathfinding), no per-frame allocations; BC7 texture compression allowed by the user (2026-12-20): on by default with a setting to turn it off; textures encoded once and cached in Abyssal's own cache folder (never in the install), encoder crate must be GPL-compatible (e.g. MIT). Nothing that changes the image. Target CPU: baseline x86-64 for every build (no v2/v3/v4 builds; user decision 2026-12-20). |
@@ -407,14 +409,17 @@ Phase 2 so far:
 0a. **Machine agent queue** (running): status monitor DONE (`sim/minimap.rs`, `hud/machines/monitor.rs`; gaps: blueprint bake,
    crew cards/report buttons, turret indicators, docked subs, handhelds, side-by-side with nav) → machine damage audit
    fixes DONE (tests/machine_damage.rs, ignored humpback_timeline_start) → monitor mismatches DONE (blueprint bake on the CPU,
-   `view/blueprint.rs`; finder clear button still a gap) → nav terminal + sonar (running, complete per specs) → remaining machine
+   `view/blueprint.rs`; finder clear button still a gap) → nav terminal + sonar DONE (+ sonar spec answers: wall-only outline, nudge, point blips with sonarsize, explosion
+   blips) → step (c) mostly DONE (fabricator quality, item-loop order, linkuitocomponent, reactor infographic,
+   item-in-use); LEFT: in-game screenshot checks of batteries 344–347, supercaps 352/353, engine 475, terminals 358/359 (`hud/machines/steering.rs`, `sonar.rs`, `sim/sonar_view.rs`; gaps: docking view,
+   markers, level hooks, passive pings; spec questions sent) → remaining machine
    gaps (in-game check of battery/engine/terminal/custom interface, fabricator quality bonus,
    reactor infographic/item-in-use warning/alternative layouts, `linkuitocomponent`, fabricator in
    component order).
-0c. **Holding fixes from the spec answers** (weapons-sim agent, running): controller aiming
+0c. **Holding fixes from the spec answers** DONE, plus the item use path (pipe, food, flares; `vanilla_usable_items_fire_their_use_effects`); bandages/syringes on self need `medical-treatment.md` (queued with medical): controller aiming
    rule (`holdable.md` §6.9), holdable family = Holdable/MeleeWeapon/Throwable only (§2.2), drop hand = any left-hand
    slot decided before the slot is cleared (§10), explosion armour-sector hit point (`attacks-and-explosions.md` §9.3 step 4).
-0d. **Component loading fix** (weapons-client agent, running): build each item's component list depth-first with nested
+0d. **Component loading fix** DONE (+ turret lights; searchlight 478 toggles from periscope 535): build each item's component list depth-first with nested
    components before their parent (turret LightComponent before Turret) and match saved `.sub` elements against it
    (first not-yet-loaded component with the exact name, `submarine-format.md` §3.3.2); apply every serializable
    attribute on load, not only saveable ones, in the sim too (R-29 flak `Reload=1.7`); "use prefab values" keeps only
@@ -424,16 +429,47 @@ Phase 2 so far:
    User-visible bug: Humpback searchlight 478 is toggled by periscope 535 `trigger_out` → searchlight `toggle`
    (wire 1011); it does nothing now. `view/turrets.rs` must draw from the sim light state, not the prefab
    (`world-rendering.md` §4.5/§15). Give it to the weapons-client agent (owns `view/turrets.rs`).
+0e. **Crew HUD fixes from the user's screenshots** DONE (channel panel, dropdown, chat open, wheel portrait, 3 engineer shortcuts, HUD hiding §2): chat box open
+   by default (`chatopen` default true, CB §7.2) and persisted; radio channel panel (channel digits, arrows, MEM, CB §9);
+   chat mode dropdown instead of a toggle; command wheel centre shows the target's portrait with the job icon; job
+   shortcut nodes incl. operate reactor (engineer has 3: reactor, electrical, mechanical); identify the orange round icon
+   at the right edge (not in the original); check report button visibility vs the original.
+0f. **Turret HUD** (`turret-hud.md`): §2 HUD hiding DONE (`hud/crew/hiding.rs`, `Simulation::hud_conditions`); §3+ turret
+   indicators DONE (`hud/inventory/turret.rs`, `view/turrets.rs`; 'no signal' text not yet).
+0g. **Supplies follow-up** (small, next free slot): per `initial-supplies.md` §19 "Code change needed": legacy
+   `cargocontainername` is a content error and otherwise ignored (no identifier/tag/name matching,
+   `map-entity-prefabs.md` §6); start item files are read like generic prefab files (`StartItems` recursion, root
+   `ItemSet`, `Override`/`Clear`, other names are errors, §5.1).
+0h. **Small UI fix** DONE 2026-12-20 (crew HUD cursor now feeds the drawn cursor, `CrewView::cursor_kind`): the radio channel digit field (`hud/crew/channel.rs`) did not show the `IBeam`
+   cursor on hover; it must behave as a text box (`gui-layout.md` cursor states, `ui/cursor.rs` maps TextBox/Caret →
+   IBeam). Screenshot `scratchpad/hud-ref/crew/ours_channel_no_ibeam.png`.
+0i. **Junction box labels overflow** (user, Russian UI): "Энергия"/"Нагрузка" labels next to the digital displays are
+   drawn far too large and clipped (`scratchpad/hud-ref/monitor/ours_junction_labels_overflow.png`); check the text
+   scaling/limit rules in `machine-interfaces.md` (§2.8 limit, auto-scale) for the power transfer interface.
+0j. **Fixed by the coordinator 2026-12-20 (user reports), not yet seen by the user in a build:** name tags and health
+   bars hidden behind LOS segments (`view/hud.rs` `hide_occluded_tags`, `los_segments_now` in abyssal-render); sprite
+   shader no longer calls an entry point from another (wgpu rejected it); button labels of styles without a
+   `GUITextBlock` child get no state sprites (no green backdrop on switches, `gui-layout.md` §10.4); own inventory
+   hidden while stunned/ragdolled > 0.1 s or dead and locked while stunned; crew list scroll bar draws the disabled
+   full-length thumb when nothing scrolls (U2); LOS eye = turret barrel while operating a turret (searchlights visible).
+   Still to verify in game: walking (worked in the user's last run), turret beams from inside.
+0k. **Open, not assigned yet:** crew row "current task" icon + tooltip ("Current task: Idle") → AI agent (sent);
+   info tab menu (`tab-menu.md`, D1–D4 = (a)) + 0g supplies follow-up + 0i junction box labels → one agent, RUNNING. Console + loading screen DONE (debug keys need `--dev`; readout hashes and console wording questions sent to their spec sessions).
 0b. **Crew list, character switching, orders, chat, objectives** DONE (`sim/crew/`, `hud/crew/`, `view/crew.rs`):
    test-mode crew of 3, Z/X switching, command wheel (middle mouse), reports, chat (T/R/B), bubbles; gaps in the
    specs' status sections (contextual orders, target minimap, radio channel panel, AI hooks).
 
 0. **Queued (agreed with the user 2026-12-20), in order as agent slots free up** (done since: item sprites +
    highlight + dynamic items, camera + biome, character HUD, weapons sim + client, holding, armour, severance,
-   prosthetics, machine interfaces, fabricators, status monitor): repair tools (`repair-tool.md`, apply its §20
-   fixes first); initial supplies (`initial-supplies.md`); debug console (`debug-console.md`, incl. `objective`
-   for `objectives-hud.md`) and loading screen (`loading-screen.md`, ADR 0018); then AI (ai-core, pathfinding,
-   human AI with orders, enemy AI), wiring and circuit boxes, docking/ropes/medical/CPR/dragging/misc components,
+   prosthetics, machine interfaces, fabricators, status monitor, crew/orders/chat): repair tools DONE (`sim/repair_tool/`,
+   `view/repair_tools.rs`, status in `repair-tool.md` §23; no screenshots yet); initial supplies DONE (`sim/supplies/`; `--no-supplies`, `--supplies-seed`, `--supplies=campaign`); debug console DONE (`abyssal-ui/src/console/`,
+   `play/console.rs`, `view/console.rs`, ADR 0020, status `debug-console.md` §20) and loading screen DONE
+   (`screens/loading.rs`, `play/loading.rs`, `play/readout.rs`, status `loading-screen.md` §17; the five readout
+   hashes of ADR 0018 are still missing, see there); crew AI DONE (`sim/ai/`: waypoint graph, path finder,
+   steering, human AI controller, objective manager, orders → objectives, idle, find safety, go-to/follow/wait,
+   fix leaks, extinguish, repair, operate reactor/steering/pump, pump water, reduced combat; status sections
+   at the end of `ai-core.md`, `ai-pathfinding.md`, `ai-human.md`, `ai-objectives.md`; install tests
+   `abyssal-sim/tests/ai_install.rs`; crew list objective icon + order highlight); then enemy AI, wiring and circuit boxes RUNNING, docking/ropes/medical/CPR/dragging/misc components,
    decals and upgrades. Phase 4 also still needs: wall damage shader, breach glow and character halo
    (`world-rendering.md` §8.3, §15), monitor blueprint bake, physics parity scenes against the original.
 
@@ -469,7 +505,9 @@ Phase 2 so far:
    order). Answer power.md §16 Q1–Q10 with a trace of the original.
    A .NET 8 probe would confirm the RNG vectors (`random.md` §9.4); no .NET runtime is
    installed.
-3. Phase 5 (decided with the user 2026-12-20): talents and talent trees, disembark perks
+3. Phase 5 (decided with the user 2026-12-20): with levels, implement `sonar-level-content.md` (terrain, ice spires,
+   wrecks/thalamus, other subs, currents, minerals, creatures, markers, depth warnings; §2 lists what the level must
+   provide); talents and talent trees, disembark perks
    (`ledger/disembarkperks.toml`), together with the campaign; specs not written yet.
 4. Later in phase 2's area (small): read-only Mods variant with the pause menu,
    icon font, layout conversion of default letter keys (`key-bindings.md` §4).
@@ -517,9 +555,42 @@ Phase 2 so far:
 
 ## Gotchas
 
-- `play --sub`: debug keys C, B, R and X work only with the free camera; while a character is
-  controlled they are CrewOrders / ChatBox / ToggleChatMode / SelectPreviousCharacter. H spawns a
-  crew human without switching. Objectives debug hook: `ABYSSAL_OBJECTIVES="add:a,add:b/a,complete:b"`.
+- Crew AI (`sim/ai/`): only crew members get a human AI (test/debug humans outside the crew have none,
+  so API tests keep full control). The AI stage runs after `interaction::after_characters`; the
+  controlled character (`CrewState::controlled` or player input) is skipped. Bot speech goes out as
+  `AiLine`s (`Simulation::take_ai_lines`), composed and spoken by `view/crew.rs`; headless runs only
+  queue them. Autonomous objectives are created on a bot's first decision, so order prefabs must be set
+  before the first tick (the crew HUD does it).
+
+- Scripted `hold:D`/`hold:A` steps in screenshot runs show a walking pose but do not move the
+  controlled character (seen by the supplies agent, also with `--no-supplies`); unclear whether
+  scripted input or movement regressed. Real keyboard input to be checked by the user.
+
+- Allocator: `abyssal` uses mimalloc (MIT, `#[global_allocator]` in `main.rs`, user request
+  2026-12-20). Builds for players: `cargo build --profile dist` (fat LTO); day-to-day `release`
+  stays thin LTO. Before/after numbers still to measure once the console's `fpscounter` /
+  `showperf` exist (AGENTS.md §4).
+
+- Debug keys while controlling a character: F9 welder + welding fuel, F10 plasma cutter + oxygen
+  tank, F11 extinguisher (repair tools). Broken doors (`doors.md` §7) now open their gap at 0.
+
+- `play --sub X --reactor-on` powers up every reactor at start (`Simulation::power_up_reactors`,
+  `reactor.md` §13). Use it for scripted runs and screenshots that need power; vanilla subs are
+  saved with the reactor off. Right after the power-up the turbine is 0 until the first power
+  phase gives a load (install test `humpback_reactor_powers_up_immediately`).
+
+- `play --sub`: **the view's debug keys work only with `--dev`** (user decision, `debug-console.md` §18):
+  they run console lines (`view/console.rs::dev_key_command`); scripted runs that press L, H, J, X, K…
+  need `--dev`. Without it use the console: F3, or `--step key:f3 --step "type:spawn human cursor"
+  --step key:enter --step key:f3`. C, B, R, X, E and H are game keys while a character is controlled.
+  Objectives: console `objective add <id> [parent]` (the `ABYSSAL_OBJECTIVES` hook still works).
+- An open debug console pauses the view (no ticks); an ERROR logged through `tracing` opens it
+  (ADR 0020), so a new `tracing::error!` in a per-tick path pauses the game for the user.
+- `play` opens the window first and loads content behind the loading screen (`play/loading.rs`).
+  `--screenshot` counts only frames after the loading screen; runs with `--screenshot` or
+  `--click/--step/--hover` never wait for a key and fail after 120 s (watchdog); the loading
+  loop also stops on the closing flag set by `Running::join` (it does not read scripted input). A plain `play` waits for a
+  key at "PRESS ANY KEY" (like the original); `play --sub` does not.
 - Items spawned at runtime have no `LogicParts`, so wifi/radio state comes from the prefab
   (`RadioLibrary` in `sim/crew/`).
 
@@ -543,8 +614,8 @@ Phase 2 so far:
   makes them differ (the spec now says so; the test computes them from the state).
 
 - Negative numbers in CLI values need `=`: `--camera=-300,0,1` (clap reads `-300` as a flag).
-- `play --sub` still loads the full menu content (styles, texts, sounds) before the
-  view opens, plus the map prefabs (≈1 s).
+- `play --sub` still loads the full menu content (styles, texts, sounds) behind the loading
+  screen before the view opens, plus the map prefabs (≈1 s).
 - The scene is static: `WorldScene.generation` must change for the render thread to
   re-upload textures, sprites, lights and shadow masks.
 - Light volumes (ADR 0016) are cached: static ones built at upload, a moved door

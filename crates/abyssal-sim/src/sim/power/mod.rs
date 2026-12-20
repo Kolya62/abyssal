@@ -443,6 +443,59 @@ impl PowerNet {
             .is_some_and(|c| !c.wires.is_empty())
     }
 
+    /// The two ends of wire item `id` (`None` for unknown wires).
+    pub fn wire_ends(&self, id: EntityId) -> Option<[Option<ConnId>; 2]> {
+        let w = self.wire_by_id.get(&id)?;
+        self.wires.get(w.0 as usize).map(|w| w.ends)
+    }
+
+    /// True if item `id` is a registered wire.
+    pub fn is_wire(&self, id: EntityId) -> bool {
+        self.wire_by_id.contains_key(&id)
+    }
+
+    /// Wire item ids of a connection in wire-set order.
+    pub fn connection_wire_ids(&self, conn: ConnId) -> Vec<EntityId> {
+        let Some(c) = self.conns.get(conn.0 as usize) else {
+            return Vec::new();
+        };
+        c.wires
+            .iter()
+            .filter_map(|w| self.wires.get(w.0 as usize).map(|w| w.id))
+            .collect()
+    }
+
+    /// The connection holds `max_wires` wires or more.
+    pub fn connection_full(&self, conn: ConnId) -> bool {
+        self.conns
+            .get(conn.0 as usize)
+            .is_none_or(|c| c.wires.len() >= c.max_wires)
+    }
+
+    /// Disconnects every wire end on item `id`'s connections and marks it
+    /// disabled (the item was removed). Returns the (wire, end) pairs that
+    /// were disconnected.
+    pub fn detach_item(&mut self, id: EntityId) -> Vec<(EntityId, usize)> {
+        let Some(i) = self.item_index(id) else {
+            return Vec::new();
+        };
+        let conns = self.items[i].connections.clone();
+        let mut out = Vec::new();
+        for c in conns {
+            for wire in self.connection_wire_ids(c) {
+                if let Some(ends) = self.wire_ends(wire) {
+                    for (end, at) in ends.iter().enumerate() {
+                        if *at == Some(c) && self.disconnect_wire(wire, end).is_ok() {
+                            out.push((wire, end));
+                        }
+                    }
+                }
+            }
+        }
+        self.items[i].disabled = true;
+        out
+    }
+
     /// Game id of the item owning `conn`.
     pub fn connection_item(&self, conn: ConnId) -> Option<EntityId> {
         let c = self.conns.get(conn.0 as usize)?;

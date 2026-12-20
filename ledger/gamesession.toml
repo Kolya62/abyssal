@@ -10,7 +10,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/CrewManager.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/crew/"
 source = "reference"
-notes = "Signals: single-player radio chat transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: partial (crew-and-orders.md): crew list, switching, command interface, reports, active orders; no AI, target minimap or contextual orders."
+notes = "Signals: single-player radio chat transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: partial (crew-and-orders.md): crew list, switching, command interface, reports, active orders; no AI, target minimap or contextual orders. Abyssal: reactor/steering shortcuts, portrait in the wheel centre, crewmenuopen persisted, can-report team check."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/Data/CampaignMetadata.cs"
@@ -129,11 +129,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/AutoItemPlacer.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: implemented in sim/supplies/ (initial-supplies.md §19)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/CargoManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Abyssal: cargo crate creation for start items (hook for delivery)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/CrewManager.cs"

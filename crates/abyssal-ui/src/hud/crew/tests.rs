@@ -115,6 +115,7 @@ fn member(id: u16) -> MemberModel {
         job_name: String::new(),
         job_color: Color::WHITE,
         job_icon: None,
+        head: None,
         alive: true,
         incapacitated: false,
         removed: false,
@@ -122,6 +123,8 @@ fn member(id: u16) -> MemberModel {
         hears_c: true,
         orders: Vec::new(),
         tooltip: String::new(),
+        objective: None,
+        highlight: None,
     }
 }
 
@@ -373,4 +376,58 @@ fn bubble_duration() {
     assert!((bubbles::duration("") - 1.0).abs() < 1e-6);
     assert!((bubbles::duration(&"x".repeat(50)) - 4.5).abs() < 1e-6);
     assert!((bubbles::duration(&"x".repeat(300)) - 8.0).abs() < 1e-6);
+}
+
+#[test]
+fn channel_panel_layout_1080p() {
+    let c = ChatLayout::new(&hud(1920, 1080), 5, 0);
+    let l = ChannelLayout::new(c.channel);
+    assert_eq!(l.left, r(33, 758, 36, 33));
+    assert_eq!(l.field, r(73, 758, 91, 33));
+    assert_eq!(l.right, r(168, 758, 36, 33));
+    assert_eq!(l.presets, r(208, 762, 146, 25));
+    assert_eq!(l.memory, r(358, 756, 73, 37));
+    assert_eq!(l.preset(0).x, 208);
+    assert_eq!(l.preset(9).right(), 354);
+}
+
+#[test]
+fn channel_panel_rules() {
+    use super::channel::{ChannelState, RadioModel, channel_text, parse_channel};
+    let mut radio = RadioModel {
+        item: 7,
+        channel: 5,
+        memory: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        jammed: false,
+    };
+    let mut st = ChannelState::default();
+    st.sync(Some(&radio));
+    assert_eq!(st.shown, 5);
+    assert!(st.preset_selected(&radio, 5));
+    assert!(!st.preset_selected(&radio, 4));
+    // A plain preset click sets the preset's channel.
+    assert_eq!(st.preset_click(&radio, 3), (None, 3));
+    // Memory mode: presets deselected, preset 0 locked, the click stores
+    // the field's channel and sets it.
+    st.memory_click();
+    assert!(!st.preset_selected(&radio, 5));
+    assert!(!st.preset_enabled(0) && st.preset_enabled(1));
+    st.shown = 42;
+    assert_eq!(st.preset_click(&radio, 4), (Some((4, 42)), 42));
+    assert!(!st.memory_mode);
+    // A click outside the strip cancels and restores the display.
+    st.memory_click();
+    st.shown = 99;
+    st.cancel(&radio);
+    assert!(!st.memory_mode);
+    assert_eq!(st.shown, 5);
+    // The radio changes: the field follows.
+    radio.item = 8;
+    radio.channel = 12;
+    st.sync(Some(&radio));
+    assert_eq!(st.shown, 12);
+    assert_eq!(parse_channel("abc"), 0);
+    assert_eq!(parse_channel("20000"), 10_000);
+    assert_eq!(parse_channel("0042"), 42);
+    assert_eq!(channel_text(7), "0007");
 }

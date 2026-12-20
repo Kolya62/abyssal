@@ -754,7 +754,11 @@ pub fn build_slot(
             (
                 Logic::Light(LightInputs {
                     device: cx.device,
-                    ignore_continuous_toggle: false,
+                    // `IgnoreContinuousToggle` (§20; e.g. the searchlight).
+                    ignore_continuous_toggle: saved
+                        .and_then(|e| e.attr("ignorecontinuoustoggle"))
+                        .or_else(|| prefab.attr("ignorecontinuoustoggle"))
+                        .is_some_and(parse_serialized_bool),
                     last_toggle: None,
                     last_color: None,
                     color,

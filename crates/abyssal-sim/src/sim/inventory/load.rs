@@ -135,6 +135,22 @@ pub fn create_containers(
                 .and_then(|v| abyssal_xml::values::parse_i32(v).ok())
                 .unwrap_or(c.extra_stack_size);
             let inv = store.create_container(item, k, c, &upgrades_for(c, version), extra);
+            // Saved, editable instance values (§2.1).
+            if let Some(saved) = saved
+                && let Some(state) = store.inv_mut(inv).container_mut()
+            {
+                if let Some(v) = saved
+                    .attr("autofill")
+                    .and_then(|v| abyssal_xml::values::parse_bool(v).ok())
+                {
+                    state.autofill = v;
+                }
+                if let Some(v) = saved.attr("containablerestrictions") {
+                    state.containable_restrictions = abyssal_xml::values::identifier_list(v)
+                        .map(str::to_lowercase)
+                        .collect();
+                }
+            }
             if c.spawn_with_id_once
                 && saved
                     .and_then(|e| e.attr("alwayscontaineditemsspawned"))

@@ -64,6 +64,19 @@ pub fn load_package_files(
     install_root: &Path,
     resolver: &CaseInsensitiveResolver,
 ) -> Vec<PackageLoadReport> {
+    load_package_files_with_progress(packages, installed, install_root, resolver, &|_| {})
+}
+
+/// [`load_package_files`], calling `file_loaded(package index)` after each
+/// file (from worker threads; the loading screen's percentage,
+/// `loading-screen.md` §3.1).
+pub fn load_package_files_with_progress(
+    packages: &[ContentPackage],
+    installed: &[ContentPackage],
+    install_root: &Path,
+    resolver: &CaseInsensitiveResolver,
+    file_loaded: &(dyn Fn(usize) + Sync),
+) -> Vec<PackageLoadReport> {
     packages
         .par_iter()
         .enumerate()
@@ -72,10 +85,9 @@ pub fn load_package_files(
                 .files
                 .par_iter()
                 .map(|entry| {
-                    (
-                        entry.clone(),
-                        load_entry(pkg, entry, installed, install_root, resolver),
-                    )
+                    let loaded = load_entry(pkg, entry, installed, install_root, resolver);
+                    file_loaded(index);
+                    (entry.clone(), loaded)
                 })
                 .collect();
             let hash = hash::package_hash(

@@ -8,7 +8,10 @@
 //! (`docs/adr/0005-client-threads-and-ui-draw-lists.md`).
 
 mod client;
+pub(crate) mod console;
+pub(crate) mod loading;
 mod mods;
+mod readout;
 pub(crate) mod render;
 pub(crate) mod sound;
 
@@ -260,6 +263,24 @@ pub struct TestInput {
     /// Developer mode: debug keys that the original does not have (Q
     /// detaches the camera and cycles control).
     pub dev: bool,
+    /// Submarine view: power up every reactor at start (`reactor.md` §13).
+    pub reactor_on: bool,
+    /// Submarine view: the initial supplies' rules; `None` = no supplies
+    /// (`initial-supplies.md` §16 decision 1).
+    pub supplies: Option<SuppliesRules>,
+    /// Submarine view: seed of the synced stream before the supplies.
+    pub supplies_seed: Option<i32>,
+}
+
+/// Which rules `play --sub` places the initial supplies with
+/// (`initial-supplies.md` §1.2, §16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum SuppliesRules {
+    /// The sub editor's test mode: non-campaign filters, default set.
+    #[default]
+    Test,
+    /// Campaign filters and the campaign setting's start item set.
+    Campaign,
 }
 
 /// Sends one scripted click: move, press, release in separate updates.
@@ -408,18 +429,19 @@ pub fn run(
     game_dir: Option<&Path>,
     screenshot: Option<PathBuf>,
     script: TestInput,
+    console_log: Option<abyssal_core::logging::ConsoleLog>,
 ) -> anyhow::Result<()> {
     let settings = Settings::load(settings_path).settings;
     let install_dir = game_dir
         .map(Path::to_path_buf)
         .or_else(|| settings.game.install_dir.clone());
     let install = GameInstall::discover(install_dir.as_deref())?;
-    let content = load_content(&install, &settings)?;
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let mut app = App {
         proxy: event_loop.create_proxy(),
         settings,
-        content: Some(content),
+        install: Some(install),
+        console_log,
         screenshot,
         script,
         settings_path: settings_path.to_path_buf(),
@@ -437,13 +459,42 @@ pub fn run(
 }
 
 pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Content> {
+    load_content_with(install, settings, None)
+}
+
+/// [`load_content`] with progress reports for the loading screen
+/// (`loading-screen.md` §3.1).
+pub(crate) fn load_content_with(
+    install: &GameInstall,
+    settings: &Settings,
+    mut reporter: Option<&mut loading::Reporter>,
+) -> anyhow::Result<Content> {
     let mut mods = scan_mods(install, settings)?;
     let packages = &mods.packages.clone();
     let enabled = mods.enabled.clone();
     let order: Vec<usize> = enabled.in_priority_order().collect();
     let selected: Vec<ContentPackage> = order.iter().map(|&i| packages[i].clone()).collect();
     let resolver = CaseInsensitiveResolver::new();
-    let loaded = abyssal_content::load_package_files(&selected, packages, &install.root, &resolver);
+    if let Some(r) = reporter.as_deref_mut() {
+        r.set_packages(&selected.iter().map(|p| p.files.len()).collect::<Vec<_>>());
+    }
+    let reporter = reporter.map(|r| &*r);
+    let milestone = |state: f32| {
+        if let Some(r) = reporter {
+            r.set_state(state);
+        }
+    };
+    let loaded = abyssal_content::load_package_files_with_progress(
+        &selected,
+        packages,
+        &install.root,
+        &resolver,
+        &|j| {
+            if let Some(r) = reporter {
+                r.file_loaded(j);
+            }
+        },
+    );
     for report in &loaded {
         if let Some(&index) = order.get(report.package) {
             mods.fatal[index] = abyssal_content::fatal_load_errors(&packages[index], report);
@@ -455,7 +506,7 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
     let mut container_tags = Vec::new();
     let mut tutorial_docs: Vec<(&ContentPackage, &Document)> = Vec::new();
     let mut jobs = Vec::new();
-    let mut item_sets = Vec::new();
+    let mut item_files = Vec::new();
     let mut human: Option<(&ContentPackage, &Document)> = None;
     let mut sound_docs: Vec<(usize, &ContentPackage, &Document)> = Vec::new();
     for report in &loaded {
@@ -477,7 +528,13 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
             } else if entry.kind.eq_ignore_ascii_case("jobs") {
                 jobs.extend(abyssal_content::crew::parse_jobs(&doc.root));
             } else if entry.kind.eq_ignore_ascii_case("startitems") {
-                item_sets.extend(abyssal_content::crew::parse_start_item_sets(&doc.root));
+                // Read like a generic prefab file (`initial-supplies.md`
+                // §5.1); `<Clear>` is applied after every file is read.
+                let file = abyssal_content::crew::read_start_item_file(&doc.root);
+                for e in &file.errors {
+                    tracing::error!("{}: {e}", owner.name);
+                }
+                item_files.push((report.package, file));
             } else if entry.kind.eq_ignore_ascii_case("sounds") {
                 sound_docs.push((report.package, owner, doc));
             } else if entry.kind.eq_ignore_ascii_case("character") {
@@ -491,6 +548,8 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
             }
         }
     }
+
+    let item_sets = abyssal_content::crew::merge_start_item_files(&item_files);
 
     let root = install.root.clone();
     let resolve_for = |owner: &ContentPackage| {
@@ -530,6 +589,10 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         .collect();
     let styles = StyleRegistry::build(&sources);
     tracing::info!("{} UI styles", styles.len());
+    // Fonts and texts are drawable from here on (§2.2 step 4).
+    if let Some(r) = reporter {
+        r.early(&fonts, &text_files);
+    }
 
     // Highest priority first, as the packages are ordered.
     let resolve_sound = |index: usize, file: &str| {
@@ -740,6 +803,7 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         prefabs.structures.len(),
         prefabs.items.len()
     );
+    milestone(75.0);
     let particles = abyssal_content::prefabs::particles::build_from_reports(
         &selected,
         &loaded,
@@ -751,6 +815,7 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         tracing::warn!("{}: {error}", selected[*package].name);
     }
     tracing::info!("{} particle prefabs", particles.prefabs.len());
+    milestone(80.0);
     let characters = abyssal_content::characters::build_from_reports(
         &selected,
         &loaded,
@@ -778,6 +843,7 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         crew.jobs.jobs.len(),
         crew.traits.traits.len()
     );
+    milestone(85.0);
 
     let levels = abyssal_content::levels::build_from_reports(
         &selected,
@@ -790,7 +856,9 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         tracing::warn!("{}: {error}", selected[*package].name);
     }
     tracing::info!("{} level generation entries", levels.entries.len());
+    milestone(90.0);
 
+    milestone(95.0);
     Ok(Content {
         install_root: install.root.clone(),
         fonts,
@@ -830,6 +898,9 @@ struct Running {
     input: Sender<InputEvent>,
     render: Sender<render::RenderMsg>,
     threads: Vec<std::thread::JoinHandle<()>>,
+    /// Set before joining: the loading screen, which may leave the input
+    /// channel unread (scripted runs), stops on it.
+    closing: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Running {
@@ -840,7 +911,9 @@ impl Running {
             input,
             render,
             threads,
+            closing,
         } = self;
+        closing.store(true, std::sync::atomic::Ordering::Relaxed);
         drop((input, render));
         for thread in threads {
             if thread.join().is_err() {
@@ -854,8 +927,11 @@ impl Running {
 struct App {
     proxy: EventLoopProxy<UserEvent>,
     settings: Settings,
-    /// Moved to the client thread when the window opens.
-    content: Option<Content>,
+    /// Moved to the client thread when the window opens; content loads
+    /// there behind the loading screen.
+    install: Option<GameInstall>,
+    /// The debug console's `tracing` feed, moved to the client thread.
+    console_log: Option<abyssal_core::logging::ConsoleLog>,
     /// Save a frame to this PNG and quit.
     screenshot: Option<PathBuf>,
     /// Scripted input sent once the GUI is up.
@@ -915,10 +991,11 @@ impl App {
         };
         tracing::info!("display {refresh} Hz, GUI updates at {rate} Hz");
 
-        let content = self
-            .content
+        let install = self
+            .install
             .take()
             .ok_or_else(|| anyhow::anyhow!("window created twice"))?;
+        let console_log = self.console_log.take();
         let (frames_in, frames_out) = triple_buffer::triple_buffer(&render::Frame::default());
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (render_tx, render_rx) = crossbeam_channel::unbounded();
@@ -939,34 +1016,94 @@ impl App {
             .spawn(move || render::run(setup, frames_out, render_rx, proxy))?;
         let proxy = self.proxy.clone();
         let settings = self.settings.clone();
-        let setup = client::ClientSetup {
-            settings,
+        let mut setup = client::ClientSetup {
+            settings: settings.clone(),
             settings_path: self.settings_path.clone(),
             system,
             size,
             rate_hz: rate,
+            sound: None,
+            console_log: None,
         };
-        let client = match self.script.sub.clone() {
-            Some(sub) => {
-                let view = crate::view::viewer::ViewSetup {
-                    settings: setup.settings,
+        let view = self
+            .script
+            .sub
+            .clone()
+            .map(|sub| crate::view::viewer::ViewSetup {
+                settings: settings.clone(),
+                size,
+                rate_hz: rate,
+                sub,
+                camera: self.script.camera,
+                biome: self.script.biome.clone(),
+                dev: self.script.dev,
+                reactor_on: self.script.reactor_on,
+                supplies: self.script.supplies,
+                supplies_seed: self.script.supplies_seed,
+                settings_path: Some(self.settings_path.clone()),
+                console_log: None,
+            });
+        // The startup loading screen (`loading-screen.md` §2.2, §13): the
+        // menu waits for a key, `play --sub` does not; runs with a
+        // screenshot or scripted input never wait or ask and time out.
+        let unattended = self.screenshot.is_some()
+            || !self.script.click.is_empty()
+            || !self.script.steps.is_empty()
+            || self.script.hover.is_some();
+        let options = loading::StartupOptions {
+            wait_for_key: view.is_none(),
+            unattended,
+            start_sound: view.is_none(),
+            hold_for_screenshot: self.screenshot.is_some()
+                && std::env::var_os("ABYSSAL_LOADING_SCREENSHOT").is_some(),
+        };
+        let mut frames_in = frames_in;
+        let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let client_closing = Arc::clone(&closing);
+        let client = std::thread::Builder::new()
+            .name("client".into())
+            .spawn(move || {
+                let started = loading::startup(
+                    install,
+                    settings,
+                    setup.settings_path.clone(),
                     size,
-                    rate_hz: rate,
-                    sub,
-                    camera: self.script.camera,
-                    biome: self.script.biome.clone(),
-                    dev: self.script.dev,
-                };
-                std::thread::Builder::new()
-                    .name("client".into())
-                    .spawn(move || {
-                        crate::view::viewer::run(content, view, input_rx, frames_in, proxy)
-                    })?
-            }
-            None => std::thread::Builder::new()
-                .name("client".into())
-                .spawn(move || client::run(content, setup, input_rx, frames_in, proxy))?,
-        };
+                    rate,
+                    &input_rx,
+                    &mut frames_in,
+                    options,
+                    &client_closing,
+                );
+                match started {
+                    Ok(Some(started)) => match view {
+                        Some(mut view) => {
+                            view.settings = started.settings;
+                            view.size = started.size;
+                            view.console_log = console_log;
+                            crate::view::viewer::run(
+                                started.content,
+                                view,
+                                input_rx,
+                                frames_in,
+                                proxy,
+                            );
+                        }
+                        None => {
+                            setup.settings = started.settings;
+                            setup.size = started.size;
+                            setup.sound = started.sound;
+                            setup.console_log = console_log;
+                            client::run(started.content, setup, input_rx, frames_in, proxy);
+                        }
+                    },
+                    Ok(None) => {
+                        let _ = proxy.send_event(UserEvent::Exit(None));
+                    }
+                    Err(e) => {
+                        let _ = proxy.send_event(UserEvent::Exit(Some(format!("{e:#}"))));
+                    }
+                }
+            })?;
         // Scripted input: each click is a press and a release in separate
         // GUI updates (the client applies one input batch per update).
         for point in &self.script.click {
@@ -983,6 +1120,7 @@ impl App {
             input: input_tx,
             render: render_tx,
             threads: vec![client, render],
+            closing,
         });
         Ok(())
     }
@@ -1262,7 +1400,7 @@ fn key(key: &Key) -> abyssal_ui::Key {
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_none()
-            && self.content.is_some()
+            && self.install.is_some()
             && let Err(e) = self.create(event_loop)
         {
             self.error = Some(format!("{e:#}"));

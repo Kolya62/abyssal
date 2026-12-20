@@ -112,6 +112,9 @@ pub enum DrawCmd {
     },
     /// Clip everything after this to a rectangle in pixels (`None`: no clip).
     Clip(Option<[f32; 4]>),
+    /// Draw everything after this additively (XNA's additive blend: source ×
+    /// source alpha + destination) or, with `false`, normally again.
+    Additive(bool),
 }
 
 /// Everything the GUI draws in one frame, back to front.
@@ -178,6 +181,11 @@ impl UiDrawList {
             align: LineAlign::Left,
             colors: None,
         });
+    }
+
+    /// Draws the following commands additively (`true`) or normally.
+    pub fn additive(&mut self, on: bool) {
+        self.cmds.push(DrawCmd::Additive(on));
     }
 
     /// Sets the clip rectangle for the following commands.

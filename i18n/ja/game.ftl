@@ -28,3 +28,6 @@ mods-code-not-supported = この MOD にはコード（C# または Lua）が含
 
 # review
 view-biome-unknown = 不明なバイオーム「{ $biome }」。有効なレベル生成の識別子: { $valid }
+
+# review
+circuitbox-filter = フィルター

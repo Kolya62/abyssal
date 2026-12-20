@@ -112,6 +112,12 @@ pub struct ContainerState {
     pub last_refresh: Option<([f32; 2], f32)>,
     /// Positions must be refreshed.
     pub positions_dirty: bool,
+    /// `autofill` of this instance (saved, editable; §2.1): the automatic
+    /// item placer fills only these (`initial-supplies.md` §7.4).
+    pub autofill: bool,
+    /// `containablerestrictions` of this instance, lower-cased (saved,
+    /// editable; `initial-supplies.md` §5.2 step 4.3).
+    pub containable_restrictions: Vec<String>,
 }
 
 impl ContainerState {
@@ -169,6 +175,12 @@ impl ContainerState {
             spawned: false,
             last_refresh: None,
             positions_dirty: true,
+            autofill: def.autofill,
+            containable_restrictions: def
+                .containable_restrictions
+                .iter()
+                .map(|r| r.to_lowercase())
+                .collect(),
         }
     }
 

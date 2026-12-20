@@ -6,6 +6,7 @@
 //! Submarine files (`.sub`): gzip-compressed XML. Save archives (`.save`):
 //! [`save`].
 
+pub mod dotnet_strings;
 pub mod save;
 pub mod sub_file;
 pub mod sub_info;

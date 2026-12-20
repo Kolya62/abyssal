@@ -24,6 +24,9 @@ pub struct Frame {
     pub ui: UiDrawList,
     /// The world view, drawn first.
     pub world: Option<WorldFrame>,
+    /// A loading-screen frame: not counted for `--screenshot`
+    /// (`loading-screen.md` §13).
+    pub loading: bool,
 }
 
 /// Messages from the main thread.
@@ -161,7 +164,7 @@ fn render_loop(
             ui.draw(&gpu, &mut pass, (width, height));
         }
         gpu.queue.submit([encoder.finish()]);
-        if !list.cmds.is_empty() || frame_data.world.is_some() {
+        if (!list.cmds.is_empty() || frame_data.world.is_some()) && !frame_data.loading {
             drawn += 1;
         }
         // Some frames first, so textures are uploaded and scripted input ran.

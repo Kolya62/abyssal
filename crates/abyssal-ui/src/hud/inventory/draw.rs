@@ -22,7 +22,7 @@ use crate::ui::{TooltipPlacement, Ui};
 
 // Matches original behaviour: fixed sprites of `InventoryUIAtlas.png`
 // (inventory-hud.md §2.1, §5.7, §6.4).
-const SLOT_SOURCE: [f32; 4] = [10.0, 6.0, 119.0, 120.0];
+pub(super) const SLOT_SOURCE: [f32; 4] = [10.0, 6.0, 119.0, 120.0];
 const HOTKEY_SOURCE: [f32; 4] = [258.0, 7.0, 120.0, 120.0];
 const EQUIP_X: f32 = 550.0;
 const EQUIP_SIZE: [f32; 2] = [87.0, 16.0];
@@ -43,7 +43,13 @@ pub fn slot_type_name(t: u32) -> Option<&'static str> {
     slot::NAMES.iter().find(|(_, v)| *v == t).map(|(n, _)| *n)
 }
 
-fn quad(list: &mut UiDrawList, texture: &Arc<Path>, src: [f32; 4], dst: [f32; 4], color: Color) {
+pub(super) fn quad(
+    list: &mut UiDrawList,
+    texture: &Arc<Path>,
+    src: [f32; 4],
+    dst: [f32; 4],
+    color: Color,
+) {
     list.quad(
         TextureKey::File(Arc::clone(texture)),
         dst,
@@ -53,7 +59,7 @@ fn quad(list: &mut UiDrawList, texture: &Arc<Path>, src: [f32; 4], dst: [f32; 4]
 }
 
 /// Draws an icon with its origin at `pos`, scaled.
-fn icon_at(list: &mut UiDrawList, icon: &Icon, pos: [f32; 2], scale: f32, color: Color) {
+pub(super) fn icon_at(list: &mut UiDrawList, icon: &Icon, pos: [f32; 2], scale: f32, color: Color) {
     let [_, _, w, h] = icon.source;
     let dst = [
         pos[0] - icon.origin[0] * w * scale,
@@ -65,7 +71,7 @@ fn icon_at(list: &mut UiDrawList, icon: &Icon, pos: [f32; 2], scale: f32, color:
 }
 
 /// A style sprite resolved as an icon (texture and source).
-fn style_icon(ui: &mut Ui, sprite: &UiSprite, origin: [f32; 2]) -> Option<Icon> {
+pub(super) fn style_icon(ui: &mut Ui, sprite: &UiSprite, origin: [f32; 2]) -> Option<Icon> {
     let language = ui.resources().language.clone();
     let r = paint::resolve(&sprite.sprite, &language, ui.textures())?;
     Some(Icon {
@@ -76,18 +82,24 @@ fn style_icon(ui: &mut Ui, sprite: &UiSprite, origin: [f32; 2]) -> Option<Icon> 
 }
 
 /// A named style's first sprite for a state.
-fn style_sprite(ui: &Ui, style: &str, state: State) -> Option<UiSprite> {
+pub(super) fn style_sprite(ui: &Ui, style: &str, state: State) -> Option<UiSprite> {
     ui.resources()
         .styles
         .style(style)
         .and_then(|s| s.sprites_for(state).next().cloned())
 }
 
-fn named_color(ui: &Ui, name: &str, fallback: Color) -> Color {
+pub(super) fn named_color(ui: &Ui, name: &str, fallback: Color) -> Color {
     ui.resources().styles.color(name).unwrap_or(fallback)
 }
 
-fn nine_slice(ui: &mut Ui, list: &mut UiDrawList, sprite: &UiSprite, rect: Rect, color: Color) {
+pub(super) fn nine_slice(
+    ui: &mut Ui,
+    list: &mut UiDrawList,
+    sprite: &UiSprite,
+    rect: Rect,
+    color: Color,
+) {
     let language = ui.resources().language.clone();
     let slice = ui.scale().slice_scale;
     paint::draw_ui_sprite(list, sprite, rect, color, &language, slice, ui.textures());
@@ -176,7 +188,9 @@ impl InventoryHud {
         texts: &dyn HudTexts,
         list: &mut UiDrawList,
     ) {
-        if let (Some(view), Some(chr)) = (self.own.clone(), model.own.as_ref()) {
+        if let (Some(view), Some(chr)) = (self.own.clone(), model.own.as_ref())
+            && !model.own_hidden
+        {
             self.draw_character(ui, model, texts, list, &view, chr, true);
         }
         if let (Some(view), Some(chr)) = (self.grabbed.clone(), model.grabbed.as_ref()) {
@@ -235,7 +249,7 @@ impl InventoryHud {
         texts: &dyn HudTexts,
         list: &mut UiDrawList,
     ) {
-        if model.own.is_some() {
+        if model.own.is_some() && !model.own_hidden {
             self.draw_front(ui, model, texts, list);
         }
         if let Some((r, tip)) = self.type_tooltip() {
@@ -621,7 +635,7 @@ impl InventoryHud {
 
     /// A condition or contained-state bar (§5.3).
     #[allow(clippy::too_many_arguments)]
-    fn draw_bar(
+    pub(super) fn draw_bar(
         &self,
         ui: &mut Ui,
         list: &mut UiDrawList,

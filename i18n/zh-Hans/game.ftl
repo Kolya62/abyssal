@@ -28,3 +28,6 @@ mods-code-not-supported = 此模组包含代码（C# 或 Lua）。Abyssal 目前
 
 # review
 view-biome-unknown = 未知的生物群系“{ $biome }”。有效的关卡生成标识符：{ $valid }
+
+# review
+circuitbox-filter = 筛选

@@ -27,7 +27,8 @@ pub struct Sprite {
     pub color: [f32; 4],
     /// Rotation: angle in radians (clockwise on screen), pivot x and y in
     /// pixels, then the blend mode (0 = normal, 2 = "2× multiply" emulated
-    /// through the alpha blend for grey sources). All zero = not rotated.
+    /// through the alpha blend for grey sources, 3 = additive; additive needs
+    /// the [`BlendMode::Alpha`] pipeline). All zero = not rotated.
     pub rotation: [f32; 4],
 }
 
@@ -60,12 +61,16 @@ pub struct SpriteBatch {
     runs: Vec<Run>,
     instances: Vec<Sprite>,
     clip: Option<ClipRect>,
+    mode: f32,
 }
 
 impl SpriteBatch {
     /// Adds a sprite drawn with `texture`, clipped to the current clip
     /// rectangle.
-    pub fn push(&mut self, texture: TextureId, sprite: Sprite) {
+    pub fn push(&mut self, texture: TextureId, mut sprite: Sprite) {
+        if self.mode != 0.0 {
+            sprite.rotation[3] = self.mode;
+        }
         let index = u32::try_from(self.instances.len()).unwrap_or(u32::MAX);
         match self.runs.last_mut() {
             Some(run) if run.texture == texture && run.clip == self.clip => {
@@ -86,6 +91,12 @@ impl SpriteBatch {
         std::mem::replace(&mut self.clip, clip)
     }
 
+    /// Draws the sprites pushed from now on with blend mode `mode` (see
+    /// [`Sprite::rotation`]; 0 = each sprite's own mode).
+    pub fn set_mode(&mut self, mode: f32) {
+        self.mode = mode;
+    }
+
     /// The current clip rectangle.
     pub fn clip(&self) -> Option<ClipRect> {
         self.clip
@@ -96,6 +107,7 @@ impl SpriteBatch {
         self.runs.clear();
         self.instances.clear();
         self.clip = None;
+        self.mode = 0.0;
     }
 
     /// Number of sprites.
@@ -112,7 +124,8 @@ impl SpriteBatch {
 /// How sprite colours combine with the target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BlendMode {
-    /// Straight alpha: `src × a + dst × (1 − a)`.
+    /// Straight alpha: `src × a + dst × (1 − a)` (premultiplied in the
+    /// shader, so mode-3 sprites can add).
     #[default]
     Alpha,
     /// Premultiplied alpha: `src + dst × (1 − a)`. Textures and tint colours
@@ -211,13 +224,17 @@ impl SpriteRenderer {
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(match blend {
+                    BlendMode::Alpha => "fs_straight",
+                    BlendMode::Premultiplied => "fs_main",
+                }),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: Some(match blend {
-                        BlendMode::Alpha => wgpu::BlendState::ALPHA_BLENDING,
-                        BlendMode::Premultiplied => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                        BlendMode::Alpha | BlendMode::Premultiplied => {
+                            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+                        }
                     }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],

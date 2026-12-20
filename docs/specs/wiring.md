@@ -1036,5 +1036,71 @@ running-game check in §16.)
 
 ## Implementation status (Abyssal)
 
-Not started. Existing code covers only loading of links and nodes
-(`submarine-format.md` §11) and the signal/power side.
+Implemented from this spec (2026-12-21):
+
+- **Simulation** (`crates/abyssal-sim/src/sim/wiring/`): `WireState` (nodes, width,
+  `MaxLength`, `HiddenInGame`, `NoAutoLock`, `UseSpriteDepth`, `DropOnConnect`, own lock,
+  active, edit delay, next node) on wire items and `PanelState` (lock, user, hanging wires,
+  required skills, display data of §2.2 incl. display order, display name tags, max
+  player-connectable wires, circuit-box label overrides) on panel items. Wire ends stay in
+  the `PowerNet`; every end change goes through its connect/disconnect (grid join/split and
+  recipient marking of §8). Rules: try connect / connect at end (§7.2, drop on connect),
+  node placement (§7.3), grid rounding, clean nodes, fix ends, remove from item (§7.6),
+  clear (§7.7), effective panel and wire locks (§3.1, §3.3), rewiring allowed (§3.2, single
+  player; no sub types yet), select (§3.6, §4), panel user validity per tick (§4 steps 2–3),
+  the held wire a panel offers (§5.5), the shock roll with every exemption and `OnFailure`
+  on the character (§6.7, unsynced stream), release on a connector / elsewhere (§6.2–6.3),
+  take-off condition (§6.4), held-wire update: next node, length limit pull-back and
+  1.5 × snap (§7.4), use / secondary use (§7.5), inventory hooks equip / unequip / drop
+  (§7.1). Items created at runtime join the net (`register_created`, called by item
+  creation). Save records: `Simulation::wiring_save` → `PanelSave::to_element` (links
+  sorted by wire id with their end, `disconnectedwires`) and `WireSave::nodes_attr`.
+  `disconnectedwires` is now read at load (`entities::Item::disconnected_wires`).
+- **Interface** (`crates/abyssal-ui/src/hud/machines/connection_panel.rs`, client glue
+  `crates/abyssal/src/view/machines_wiring.rs`): frame from `<GuiFrame>`, label overlap
+  growth (§5.1, capped at 90 % of the screen instead of the HUD-area rule), connector layout
+  (§5.2), labels with tinted 9-slice backgrounds and shadow (§5.3), wires with plug, label,
+  lock line, hover (§5.4), the held wire (§5.5), dragging feedback (§5.6), hanging row
+  (§5.7), front overlay. With a screwdriver the panel in use is the only interface (priority
+  10). The interface model and actions follow the machine-interface pattern
+  (`MachineAction::Rewire`).
+- **Sounds** (§5.10): the `rewire` loop for 5 s after a change while the panel is open,
+  `zap` with probability 1/500 per frame per hanging wire (`view/audio` `play_tag_at`,
+  `rewire_loop`). The shock's own sound comes with its status effect.
+- **World drawing** (§7.10, `crates/abyssal/src/view/items/wires.rs`): wires are drawn per
+  frame from the simulation (the static scene leaves installed wires out); the held wire
+  shows the section to the next node, the stretch to the holder and the 6 × 6 node marker.
+- `turret-hud.md` §2 condition L uses the real panel user (`Simulation::hud_conditions`).
+
+Deviations and gaps:
+
+- Taking a wire off the panel (§6.4, §5.8) does not hand the wire to the inventory's drag:
+  on release outside the frame the wire goes into the character's inventory automatically
+  (or is dropped), then the panel's release runs — the net effect of §6.4 without the slot
+  choice.
+- Hanging-wire labels are drawn level (the draw list has no rotated text), not at 45°.
+- Not done: debug wiring view and connector tooltips (§5.9), world highlight of the hovered
+  wire's items (§5.6), the hand pose while the panel is open (§4 step 4), the arm pose of the
+  length limit, attaching outside hulls (§7.3 step 1, §7.4 outside a hull: a node cannot be
+  placed there), wires crossing submarines (§7.4), outposts' temporary locks, lock all
+  default wires (§3.4), panel item removal (§7.8), sub editor (§9), networking (§11),
+  the "always allows rewiring" submarine types (§3.2).
+- Spec note: §7.6 says the grid rounding sends halves to even multiples of 8; the formula
+  ((p + 8)/8 rounded half to even, × 8 − 8) sends them to **odd** multiples (4 → 8,
+  12 → 8, −4 → −8). The formula is implemented.
+
+Open issue (2026-12-21): in `play --sub Humpback` the captain's panel on junction box 368
+opens (`connection panel of 368 opened`) and closes on the next tick (`the user no longer
+qualifies`), while the same sequence passes headless (`humpback_junction_box_panel_opens`,
+also with the character controlled and the key held for two ticks). The debug line
+`panel user check: selected …, alive …, required items …` names the failing condition;
+check with `RUST_LOG=abyssal_sim=debug … play --sub Humpback --dev --step wait:60
+--step key:k --step move:839,518 --step wait:25 --step key:e` (K now also equips a
+screwdriver).
+
+Tests: `crates/abyssal-sim/tests/wiring.rs` (rewiring updates the signal graph with the
+§13.1 node rules and save links; equip clears; power grid follows rewiring; connector
+limits; length limit and snap; locks; shock roll rate and exemptions), unit tests in
+`sim/wiring/nodes.rs`, `save.rs`, `hud/machines/connection_panel.rs` (§13.1 layout numbers),
+ignored `tests/wiring_install.rs` (every Humpback panel holds the `.sub`'s links, ends and
+hanging wires).

@@ -591,8 +591,8 @@ carry it; docking ports do not):
 | Tool (install) | Effect | Applied | Rate | Full run at dt = f32(1/60) |
 |---|---|---|---|---|
 | welding tool (`tools.xml`) | `Stuck="5.0"` | `OnSuccess` | +5 /s | 0 → ≥ 99 (welded): 1 188 ticks (19.8 s) |
-| plasma cutter (`tools.xml`) | `Stuck="-20.0"` | `OnSuccess` | −20 /s | 100 → 0 (free): 300 ticks (5 s); 30 → 0: 90 ticks |
-| alien tools (`alienitems.xml`, 2 items) | `Stuck="-80.0"` | `OnUse` | −80 /s | 100 → 0: 75 ticks |
+| plasma cutter (`tools.xml`) | `Stuck="-20.0"` and `Condition="-15.0"` (absorbed by the weld) | `OnSuccess` | −20 − 15 = −35 /s while welded | 100 → 0 (free): 172 ticks (2.87 s); the `Stuck` effect alone would take 300 |
+| alien tools (`alienitems.xml`, 2 items) | `Stuck="-80.0"` and `Condition="-24.0"` (absorbed by the weld) | `OnUse` | −80 − 24 = −104 /s while welded | 100 → 0: 58 ticks (75 for the `Stuck` effect alone) |
 
 Rules behind the table: a held tool is used once per tick while the use/shoot input is
 held; each use that hits the door item applies the tool's `OnUse` and `OnSuccess` effects
@@ -604,6 +604,9 @@ not used by a character has 0.5, which never fails) or the tool is in the wrong
 environment; then nothing is applied to the door. The tick counts above are for
 uninterrupted success with f32 accumulation (5 × f32(1/60) per tick). Sequence detail
 (progress bar, AI damage reaction from the weld delta): repair-tool spec.
+The cutting tools also lower the item condition (`OnSuccess`/`OnUse` condition effects on
+every hit item); while the door is welded that drop goes into the weld first (below), so
+the weld falls by both rates (`repair-tool.md` §17 item 15, §18.2).
 
 **Weld absorbs damage** (item condition setter): when the door is welded and the
 condition would drop by `d`: `stuck ← stuck − d` via the setter; if still welded,
@@ -959,7 +962,7 @@ on the hull boundary):
    value truncated (condition 99.9 of 100 → `"99"`), sent after `state_out`.
 6. **Weld**: weld to 100 → welded; cut to 50 → still welded; to 0 → free; welding an open
    door does nothing; welding tool held on a closed door: welded on tick 1 188 (not
-   1 187); plasma cutter 100 → 0 in 300 ticks; a failed success roll leaves `Stuck`
+   1 187); plasma cutter 100 → 0 in 172 ticks (its `Stuck` effect alone: 300); a failed success roll leaves `Stuck`
    unchanged; a door without the `weldable` tag is untouched; opening a door with weld 40 → 10; damage 30 to a door welded at 100
    → weld 70, condition unchanged; damage 120 → weld 0, condition −20.
 7. **Broken**: condition → 0: gap 1, sensor body, flag closed; condition 40 % → still

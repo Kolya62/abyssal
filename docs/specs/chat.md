@@ -610,8 +610,12 @@ the new-messages button), §6.3 pop-ups; §7 slide, toggle, preference, auto-hid
 after send; §8.1 keys (T, R, B), §8.2 input colour, §8.4 history; §10.1–§10.3 bubbles in
 world space (textless bubbles are tracked but not drawn); §12 message sounds.
 
-Not done / deviations: §9 radio channel panel; the chat mode dropdown is a button that
-switches the mode (no drop-down list); §4.3 item speech and §4.4 wifi radio lines (no event
+§9 radio channel panel (`abyssal-ui` `hud/crew/channel.rs`: arrows, DigitalFont field,
+presets, memory mode, jam warning, sounds; channels and presets are stored on the radio
+item, also for items spawned at runtime); the §5 mode dropdown is the framework dropdown
+dropping above the input. `chatopen` is stored in the settings.
+
+Not done / deviations: §4.3 item speech and §4.4 wifi radio lines (no event
 or wifi chat path yet; transmissions are logged); §4.5 conversations (not in test mode);
 required contained items of radios (the headset battery) are not checked; the entry height
 is timestamp + text + 10 g (the sender button is not counted twice).

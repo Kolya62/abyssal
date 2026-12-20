@@ -28,11 +28,15 @@ use abyssal_ui::hud::machines::{
     MachineAction, MachineHud, MachineInput, MachineKeys, MachineModel, MachineOutput,
     MonitorDevice, MonitorDoor, MonitorGap, MonitorHull, MonitorModel, PanelKind, PanelModel,
     PreviewEntry, PumpModel, ReactorAction, ReactorModel, ReactorSprites, RecipeState, RecipeView,
-    RequirementView, TerminalModel, TransferModel,
+    RequirementView, SonarAction, SonarContact, SonarModel, SonarPingView, SonarSprites,
+    SteeringAction, SteeringModel, SteeringView, TerminalModel, TransferModel,
 };
 use abyssal_ui::{Color, InputEvent, MouseButton, Rect, UiDrawList, UiResources};
 
 /// Game texts of the active language.
+#[path = "machines_wiring.rs"]
+mod wiring;
+
 struct Texts(TextStore);
 
 impl HudTexts for Texts {
@@ -52,6 +56,8 @@ struct InputState {
     escape: bool,
     wheel: f32,
     held: Vec<String>,
+    middle: bool,
+    delete: bool,
 }
 
 /// Cached interface data of one fabricator (built when it opens).
@@ -111,6 +117,18 @@ pub struct MachineView {
     bake_textures: super::blueprint::TextureCache,
     /// Next run-time image id.
     next_image: u64,
+    /// Sonar sprites by prefab.
+    sonar_sprites: HashMap<usize, SonarSprites>,
+    /// Steering sprites by prefab.
+    steering_sprites: HashMap<usize, [Option<Icon>; 3]>,
+    /// The selected item and its side-by-side linked items, in panel
+    /// component-offset order.
+    panel_items: Vec<EntityId>,
+    /// The last tick the sonar read explosions for.
+    sonar_tick: u64,
+    /// Connection panel and circuit box state (`wiring.md`,
+    /// `circuit-box.md`).
+    wiring: wiring::WiringUi,
 }
 
 impl MachineView {
@@ -169,6 +187,11 @@ impl MachineView {
             blueprints: HashMap::new(),
             bake_textures: super::blueprint::TextureCache::default(),
             next_image: 1,
+            sonar_sprites: HashMap::new(),
+            steering_sprites: HashMap::new(),
+            panel_items: Vec::new(),
+            sonar_tick: 0,
+            wiring: wiring::WiringUi::new(own.tr("circuitbox-filter")),
         })
     }
 
@@ -192,6 +215,7 @@ impl MachineView {
                     }
                     i.secondary = *pressed;
                 }
+                MouseButton::Middle => i.middle = *pressed,
                 _ => {}
             },
             InputEvent::Key {
@@ -199,6 +223,13 @@ impl MachineView {
             } => {
                 if *key == abyssal_ui::Key::Escape && *pressed && !focused {
                     i.escape = true;
+                }
+                let ctrl = i.held.iter().any(|k| k.ends_with("Control"));
+                if *pressed
+                    && !focused
+                    && (*key == abyssal_ui::Key::Delete || (code.as_deref() == Some("D") && ctrl))
+                {
+                    i.delete = true;
                 }
                 if let Some(code) = code {
                     i.held.retain(|k| k != code);
@@ -242,6 +273,17 @@ impl MachineView {
         std::mem::take(&mut self.sounds)
     }
 
+    /// Tagged item sounds the interfaces triggered (hanging wire sparks,
+    /// `wiring.md` §5.10): (tag, world position).
+    pub fn take_tag_sounds(&mut self) -> Vec<(String, [f32; 2])> {
+        std::mem::take(&mut self.wiring.tag_sounds)
+    }
+
+    /// Where the rewiring loop (`rewire`) plays this frame (§5.10).
+    pub fn rewire_loop(&self, sim: &Simulation) -> Option<[f32; 2]> {
+        self.wiring.rewire_loop(sim)
+    }
+
     /// Runs one frame: builds the model of the controlled character's
     /// selected item, updates the interfaces and applies their actions.
     pub fn update(
@@ -273,10 +315,18 @@ impl MachineView {
             keys,
             wheel: std::mem::take(&mut self.input.wheel),
             dt,
+            modifiers: [
+                self.input.held.iter().any(|k| k.ends_with("Shift")),
+                self.input.held.iter().any(|k| k.ends_with("Control")),
+                self.input.held.iter().any(|k| k.ends_with("Alt")),
+            ],
+            middle_held: self.input.middle,
+            delete: std::mem::take(&mut self.input.delete),
         };
         self.input.primary_down = false;
         self.input.secondary_clicked = false;
         self.input.escape = false;
+        self.wiring_frame(sim, controlled, dt);
         self.model = self.build_model(sim, controlled, prefabs, hud_area, dt);
         let out = self.hud.update(&input, self.model.as_ref(), &self.texts);
         if out.close || !out.actions.is_empty() {
@@ -360,6 +410,12 @@ impl MachineView {
     fn child_sprite(&mut self, el: &abyssal_xml::Element, name: &str) -> Option<Icon> {
         let holder = el.children.iter().find(|c| c.is(name))?;
         let s = holder.children.iter().find(|c| c.is("sprite"))?;
+        self.element_sprite(s)
+    }
+
+    /// A sprite given by an element's own attributes (`texture`,
+    /// `sourcerect`, `origin`).
+    fn element_sprite(&mut self, s: &abyssal_xml::Element) -> Option<Icon> {
         let texture = s.attr("texture")?.trim();
         let path: Arc<Path> = Arc::from(
             self.resolver
@@ -414,23 +470,111 @@ impl MachineView {
         dt: f32,
     ) -> Option<MachineModel> {
         let controlled = controlled?;
-        let item = sim.interaction(controlled)?.selected?;
-        let pidx = prefab_index(sim, item)?;
+        let selected = sim.interaction(controlled)?.selected?;
+        let pidx = prefab_index(sim, selected)?;
         let prefab = prefabs.items.get(pidx)?;
+        // The connection panel in use (screwdriver, priority 10) is the only
+        // interface (`interaction.md` §14.2, `wiring.md` §5).
+        if let Some((k, kind)) = self.connection_panel_kind(sim, prefabs, controlled, selected)
+            && let Some(def) = prefab.components.get(k)
+            && let Some(frame_el) = def.element.children.iter().find(|c| c.is("guiframe"))
+            && let Ok(frame) = GuiFrameDef::parse(frame_el)
+        {
+            self.panel_items = vec![selected];
+            return Some(MachineModel {
+                item: selected.0,
+                title: super::inventory::item_name(prefab, &self.texts),
+                panels: vec![PanelModel {
+                    component: k,
+                    frame,
+                    props: HudProps::parse(&def.element, None),
+                    kind,
+                }],
+                hud_area,
+                disallowed: Vec::new(),
+                language: self.language.clone(),
+                texts: self.frame_texts.clone(),
+                in_use: None,
+            });
+        }
+        // Candidate items (`interaction.md` §14.2): the selected item, then
+        // its linked items marked "display side by side when linked".
+        let mut items = vec![selected];
+        {
+            let world = sim.world();
+            let index = world.resource::<abyssal_sim::sim::EntityIndex>();
+            if let Some(ii) = index
+                .get(selected)
+                .and_then(|e| world.get::<abyssal_sim::sim::interaction::ItemInteract>(e))
+            {
+                for &l in &ii.links {
+                    if let Some(li) = world.get::<abyssal_sim::sim::interaction::ItemInteract>(l)
+                        && li.display_side_by_side
+                        && let Some(g) = world.get::<abyssal_sim::sim::GameId>(l)
+                    {
+                        items.push(g.0);
+                    }
+                }
+            }
+        }
+        // Selectable components with a frame, per candidate item.
+        let mut candidates: Vec<(usize, EntityId, usize, usize)> = Vec::new();
+        for (n, &item) in items.iter().enumerate() {
+            let Some(pi) = prefab_index(sim, item) else {
+                continue;
+            };
+            let Some(p) = prefabs.items.get(pi) else {
+                continue;
+            };
+            for (k, def) in p.components.iter().enumerate() {
+                let selectable = def
+                    .element
+                    .attr("canbeselected")
+                    .and_then(|v| abyssal_xml::values::parse_bool(v.trim()).ok())
+                    .unwrap_or(false);
+                if selectable && def.element.children.iter().any(|c| c.is("guiframe")) {
+                    candidates.push((n, item, pi, k));
+                }
+            }
+        }
+        let several = candidates.len() > 1;
         let mut panels = Vec::new();
-        for (k, def) in prefab.components.iter().enumerate() {
-            let selectable = def
-                .element
-                .attr("canbeselected")
-                .and_then(|v| abyssal_xml::values::parse_bool(v.trim()).ok())
-                .unwrap_or(false);
+        for (n, item, pi, k) in candidates {
+            let Some(def) = prefabs.items.get(pi).and_then(|p| p.components.get(k)) else {
+                continue;
+            };
             let Some(frame_el) = def.element.children.iter().find(|c| c.is("guiframe")) else {
                 continue;
             };
-            if !selectable {
-                continue;
-            }
-            let frame = match GuiFrameDef::parse(frame_el) {
+            // With more than one active interface the component's
+            // <AlternativeLayout> overrides the frame's attributes
+            // (`machine-interfaces.md` §2.4).
+            let alt = several
+                .then(|| {
+                    def.element
+                        .children
+                        .iter()
+                        .find(|c| c.is("alternativelayout"))
+                })
+                .flatten();
+            let frame_el = match alt {
+                Some(a) => {
+                    let mut f = frame_el.clone();
+                    for (name, value) in &a.attributes {
+                        match f
+                            .attributes
+                            .iter_mut()
+                            .find(|(n2, _)| n2.eq_ignore_ascii_case(name))
+                        {
+                            Some(slot) => slot.1 = value.clone(),
+                            None => f.attributes.push((name.clone(), value.clone())),
+                        }
+                    }
+                    f
+                }
+                None => frame_el.clone(),
+            };
+            let frame = match GuiFrameDef::parse(&frame_el) {
                 Ok(f) => f,
                 Err(e) => {
                     tracing::error!("{}: {e}", prefab.identifier);
@@ -439,7 +583,7 @@ impl MachineView {
             };
             let props = HudProps::parse(&def.element, None);
             let kind = match def.name.to_ascii_lowercase().as_str() {
-                "reactor" => self.reactor_model(sim, item, k, pidx, &def.element),
+                "reactor" => self.reactor_model(sim, item, k, pi, &def.element),
                 "fabricator" => self.fabricator_model(sim, item, controlled, prefabs, dt),
                 "deconstructor" => self.deconstructor_model(sim, item, prefabs),
                 "pump" => pump_model(sim, item, k),
@@ -454,13 +598,28 @@ impl MachineView {
                 "terminal" => self.terminal_model(sim, item, k, &def.element),
                 "custominterface" => custom_model(sim, item, k),
                 "minimap" => self.monitor_model(sim, item, controlled, prefabs, dt),
+                "steering" => self.steering_model(sim, item, k),
+                "circuitbox" => self.circuit_box_kind(sim, prefabs, controlled, item),
+                "sonar" => {
+                    let steering = prefabs.items.get(pi).and_then(|p| {
+                        p.components
+                            .iter()
+                            .enumerate()
+                            .find(|(_, c)| c.name.eq_ignore_ascii_case("steering"))
+                            .map(|(sk, c)| (sk, &c.element))
+                    });
+                    let steering =
+                        steering.map(|(sk, e)| (sk + n * LINKED_COMPONENT_STRIDE, sk, e));
+                    self.sonar_model(sim, item, k, pi, &def.element, steering)
+                }
                 _ => None,
             };
             if let Some(kind) = kind {
                 panels.push((
                     props.hud_layer,
                     PanelModel {
-                        component: k,
+                        // Linked items' components get distinct indices.
+                        component: k + n * LINKED_COMPONENT_STRIDE,
                         frame,
                         props,
                         kind,
@@ -468,12 +627,15 @@ impl MachineView {
                 ));
             }
         }
+        let item = selected;
+        self.panel_items = items;
         if panels.is_empty() {
             self.fab = None;
             return None;
         }
         panels.sort_by_key(|(layer, _)| std::cmp::Reverse(*layer));
         let title = super::inventory::item_name(prefab, &self.texts);
+        let in_use = self.in_use_text(sim, controlled, item);
         Some(MachineModel {
             item: item.0,
             title,
@@ -482,7 +644,49 @@ impl MachineView {
             disallowed: Vec::new(),
             language: self.language.clone(),
             texts: self.frame_texts.clone(),
+            in_use,
         })
+    }
+
+    /// The "item in use" warning (`machine-interfaces.md` §2.5): another
+    /// character, not attached to a controller, has the item selected.
+    fn in_use_text(
+        &self,
+        sim: &Simulation,
+        controlled: EntityId,
+        item: EntityId,
+    ) -> Option<String> {
+        let world = sim.world();
+        let index = world.resource::<abyssal_sim::sim::EntityIndex>();
+        let item_e = index.get(item)?;
+        let me = index.get(controlled);
+        let attached: Vec<_> = world
+            .get::<abyssal_sim::sim::interaction::ItemInteract>(item_e)
+            .map(|ii| ii.controllers.iter().filter_map(|c| c.user).collect())
+            .unwrap_or_default();
+        let other = world
+            .resource::<abyssal_sim::sim::EntityOrder>()
+            .characters
+            .iter()
+            .copied()
+            .find(|&c| {
+                Some(c) != me
+                    && !attached.contains(&c)
+                    && world
+                        .get::<abyssal_sim::sim::interaction::Interactor>(c)
+                        .is_some_and(|i| i.selected == Some(item_e))
+            })?;
+        let id = world.get::<abyssal_sim::sim::GameId>(other)?.0;
+        let name = sim
+            .character_info(id)
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
+        Some(
+            self.texts
+                .text("ItemInUse")
+                .unwrap_or_else(|| "ItemInUse".to_owned())
+                .replace("[character]", &name),
+        )
     }
 
     fn reactor_model(
@@ -1047,6 +1251,188 @@ impl MachineView {
         self.icon(&sprite)
     }
 
+    /// The sonar element sprites (§7.4): children with the sprite on the
+    /// element itself.
+    fn sonar_sprites(&mut self, el: &abyssal_xml::Element) -> SonarSprites {
+        let get = |s: &mut Self, name: &str| {
+            el.children
+                .iter()
+                .find(|c| c.is(name))
+                .and_then(|c| s.element_sprite(c))
+        };
+        let mut buttons: [Option<Icon>; 3] = [None, None, None];
+        for c in el.children.iter().filter(|c| c.is("directionalpingbutton")) {
+            let i = c
+                .attr("index")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if i < 3 {
+                buttons[i] = self.element_sprite(c);
+            }
+        }
+        SonarSprites {
+            background: get(self, "screenbackground"),
+            overlay: get(self, "screenoverlay"),
+            ping: get(self, "pingcircle"),
+            directional_ping: get(self, "directionalpingcircle"),
+            directional_background: get(self, "directionalpingbackground"),
+            directional_button: buttons,
+            blip: get(self, "blip"),
+            line: get(self, "linesprite"),
+        }
+    }
+
+    /// The steering component (§6.3–§6.4).
+    fn steering_model(&mut self, sim: &Simulation, item: EntityId, k: usize) -> Option<PanelKind> {
+        let st = sim.steering(item)?;
+        let powered = has_power(sim, item, k);
+        let (descent, velocity, depth) = sub_motion(sim, item);
+        Some(PanelKind::Steering(Box::new(SteeringModel {
+            powered,
+            autopilot: st.autopilot(),
+            maintain_pos: st.maintain_pos,
+            level_selected: [st.level_start_selected, st.level_end_selected],
+            // No level: no start or end location.
+            level_names: [None, None],
+            status: [descent, velocity, depth],
+            docking_mode: false,
+        })))
+    }
+
+    /// The sonar component (§7, §8), with the steering view of the same
+    /// item on a nav terminal.
+    fn sonar_model(
+        &mut self,
+        sim: &Simulation,
+        item: EntityId,
+        k: usize,
+        prefab: usize,
+        el: &abyssal_xml::Element,
+        steering_el: Option<(usize, usize, &abyssal_xml::Element)>,
+    ) -> Option<PanelKind> {
+        let so = sim.sonar(item)?;
+        if !self.sonar_sprites.contains_key(&prefab) {
+            let s = self.sonar_sprites(el);
+            self.sonar_sprites.insert(prefab, s);
+        }
+        let sprites = self.sonar_sprites.get(&prefab).cloned().unwrap_or_default();
+        let world = sim.world();
+        let e = world
+            .resource::<abyssal_sim::sim::EntityIndex>()
+            .get(item)?;
+        let sub = world.get::<abyssal_sim::sim::SubIndex>(e).map(|s| s.0);
+        let sub_pos = sub
+            .and_then(|s| sim.physics().submarine_world_position(s))
+            .unwrap_or([0.0; 2]);
+        let signal = if so.use_transducers {
+            so.transducers
+                .iter()
+                .map(|t| t.strength)
+                .fold(0.0f32, f32::max)
+        } else {
+            1.0
+        };
+        let distortion = world
+            .get::<abyssal_sim::sim::ItemCondition>(e)
+            .map_or(0.0, |c| {
+                if c.max > 0.0 {
+                    (1.0 - c.value / c.max).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            });
+        // The connected subs' outlines (§7.4 step 6) when the sonar does
+        // not detect sub walls.
+        let outlines = match sub {
+            Some(s) if !so.detect_submarine_walls => sim
+                .submarine_outline(s)
+                .map(|o| {
+                    vec![
+                        o.iter()
+                            .map(|p| [p[0] * 100.0 + sub_pos[0], p[1] * 100.0 + sub_pos[1]])
+                            .collect(),
+                    ]
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let contacts = sim
+            .sonar_sources()
+            .into_iter()
+            .map(|c| SonarContact {
+                position: c.position,
+                offset: c.offset,
+                fade: c.fade,
+                scale: c.scale,
+                radius_check: c.radius_check,
+            })
+            .collect();
+        // Explosions since the last frame (`sonar-level-content.md` §7).
+        let now = sim.ticks();
+        let explosions = sim
+            .sonar_explosions_since(self.sonar_tick.min(now))
+            .into_iter()
+            .map(|x| (x.position, x.range, x.damaging, x.emp))
+            .collect();
+        self.sonar_tick = now;
+        let pings = so.pings[..so.active_pings.min(so.pings.len())]
+            .iter()
+            .map(|p| SonarPingView {
+                state: p.state,
+                directional: p.directional,
+                direction: p.direction,
+            })
+            .collect();
+        let steering = steering_el.and_then(|(panel_k, sk, sel)| {
+            let st = sim.steering(item)?;
+            if !self.steering_sprites.contains_key(&prefab) {
+                let s = [
+                    self.element_sprite_child(sel, "steeringindicator"),
+                    self.element_sprite_child(sel, "maintainposindicator"),
+                    self.element_sprite_child(sel, "maintainposoriginindicator"),
+                ];
+                self.steering_sprites.insert(prefab, s);
+            }
+            Some(SteeringView {
+                powered: has_power(sim, item, sk),
+                autopilot: st.autopilot(),
+                maintain: st.position.filter(|_| st.maintain_pos),
+                input: st.steering_input(),
+                target_velocity: st.target_velocity(),
+                sub_position: sub_pos,
+                sprites: self
+                    .steering_sprites
+                    .get(&prefab)
+                    .cloned()
+                    .unwrap_or_default(),
+                component: panel_k,
+            })
+        });
+        Some(PanelKind::Sonar(Box::new(SonarModel {
+            powered: has_power(sim, item, k),
+            active: so.active,
+            zoom: so.zoom(),
+            directional: so.directional,
+            direction: so.direction,
+            mineral_scanner: [so.has_mineral_scanner, so.use_mineral_scanner],
+            pings,
+            signal,
+            range: so.range(),
+            center: sub_pos,
+            distortion,
+            outlines,
+            contacts,
+            sprites,
+            steering,
+            explosions,
+        })))
+    }
+
+    fn element_sprite_child(&mut self, el: &abyssal_xml::Element, name: &str) -> Option<Icon> {
+        let c = el.children.iter().find(|c| c.is(name))?;
+        self.element_sprite(c)
+    }
+
     /// The status monitor (`status-monitor.md`): the simulation's view plus
     /// names, icons and the item finder's data.
     fn monitor_model(
@@ -1263,6 +1649,28 @@ impl MachineView {
                     sim.set_interface_tick_box(EntityId(item), k, s == "true");
                 }
             },
+            MachineAction::Sonar(item, k, a) => {
+                let item = self.panel_item(item, k);
+                if let Some(mut s) = sim.sonar_mut(item) {
+                    match a {
+                        SonarAction::Active(on) => s.active = on,
+                        SonarAction::Zoom(z) => s.set_zoom(z),
+                        SonarAction::Directional(on) => s.directional = on,
+                        SonarAction::Direction(d) => s.direction = d,
+                        SonarAction::MineralScanner(on) => s.use_mineral_scanner = on,
+                    }
+                }
+            }
+            MachineAction::Steering(item, k, a) => {
+                let item = self.panel_item(item, k);
+                self.apply_steering(sim, controlled, item, a);
+            }
+            MachineAction::Rewire { item, wire, target } => {
+                self.apply_rewire(sim, controlled, EntityId(item), EntityId(wire), target);
+            }
+            MachineAction::CircuitBox(item, ref a) => {
+                self.apply_box(sim, controlled, EntityId(item), a);
+            }
             MachineAction::RechargeSpeed(item, v) => {
                 let id = EntityId(item);
                 let mut net = sim.power_mut();
@@ -1273,6 +1681,89 @@ impl MachineView {
                     {
                         b.set_recharge_speed(v);
                         break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The item a panel component belongs to (linked items' components are
+    /// offset by [`LINKED_COMPONENT_STRIDE`]).
+    fn panel_item(&self, item: u16, k: usize) -> EntityId {
+        self.panel_items
+            .get(k / LINKED_COMPONENT_STRIDE)
+            .copied()
+            .unwrap_or(EntityId(item))
+    }
+
+    /// Steering controls (`engine-steering.md` §14 HUD rules).
+    fn apply_steering(
+        &mut self,
+        sim: &mut Simulation,
+        controlled: EntityId,
+        item: EntityId,
+        a: SteeringAction,
+    ) {
+        let user = sim
+            .world()
+            .get_resource::<abyssal_sim::sim::EntityIndex>()
+            .and_then(|i| i.get(controlled));
+        let sub_pos = {
+            let world = sim.world();
+            world
+                .resource::<abyssal_sim::sim::EntityIndex>()
+                .get(item)
+                .and_then(|e| world.get::<abyssal_sim::sim::SubIndex>(e))
+                .and_then(|s| sim.physics().submarine_world_position(s.0))
+        };
+        match a {
+            SteeringAction::Autopilot(on) => {
+                sim.set_autopilot(item, on);
+            }
+            SteeringAction::MaintainPos(on) => {
+                if on {
+                    sim.set_autopilot(item, true);
+                    if let Some(mut s) = sim.steering_mut(item) {
+                        s.maintain_pos = true;
+                        s.level_start_selected = false;
+                        s.level_end_selected = false;
+                        if let Some(p) = sub_pos {
+                            s.position = Some(p);
+                        }
+                    }
+                } else {
+                    // Turning the last option off turns the autopilot off.
+                    let others = sim
+                        .steering(item)
+                        .is_some_and(|s| s.level_start_selected || s.level_end_selected);
+                    if others {
+                        if let Some(mut s) = sim.steering_mut(item) {
+                            s.maintain_pos = false;
+                        }
+                    } else {
+                        sim.set_autopilot(item, false);
+                    }
+                }
+            }
+            SteeringAction::Input(v) => {
+                if let Some(mut s) = sim.steering_mut(item) {
+                    s.set_steering_input(v);
+                    s.user = user;
+                }
+            }
+            SteeringAction::Position(p) => {
+                if let Some(mut s) = sim.steering_mut(item) {
+                    s.maintain_pos = true;
+                    s.position = Some(p);
+                    s.user = user;
+                }
+            }
+            SteeringAction::Keys(delta, set_user) => {
+                if let Some(mut s) = sim.steering_mut(item) {
+                    let cur = s.steering_input();
+                    s.set_steering_input([cur[0] + delta[0], cur[1] + delta[1]]);
+                    if set_user {
+                        s.user = user;
                     }
                 }
             }
@@ -1542,4 +2033,36 @@ fn battery_model(
             level("rechargewarningindicatorhigh"),
         ],
     }))
+}
+
+/// Component indices of linked items' panels are offset by this per link
+/// so they never collide with the selected item's.
+pub const LINKED_COMPONENT_STRIDE: usize = 1000;
+
+/// Whether component `k` of item `id` has power (`power.md` §5.2); a
+/// component outside the power net has power.
+fn has_power(sim: &Simulation, id: EntityId, k: usize) -> bool {
+    let net = sim.power();
+    net.device_of(id, k).is_none_or(|d| net.has_power(d))
+}
+
+/// The status box values (§6.4): descent velocity and velocity (km/h) and
+/// depth (m, no level: −world y ÷ 100) of the item's sub.
+fn sub_motion(sim: &Simulation, item: EntityId) -> (f32, f32, f32) {
+    let world = sim.world();
+    let Some(sub) = world
+        .resource::<abyssal_sim::sim::EntityIndex>()
+        .get(item)
+        .and_then(|e| world.get::<abyssal_sim::sim::SubIndex>(e))
+        .map(|s| s.0)
+    else {
+        return (0.0, 0.0, -1000.0);
+    };
+    let v = sim.physics().submarine_velocity(sub);
+    let p = sim
+        .physics()
+        .submarine_world_position(sub)
+        .unwrap_or([0.0; 2]);
+    // Sim velocity is in m/s.
+    (-v.y * 3.6, v.x * 3.6, -p[1] / 100.0)
 }

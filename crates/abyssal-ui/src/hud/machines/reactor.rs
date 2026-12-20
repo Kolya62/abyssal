@@ -56,6 +56,10 @@ pub struct ReactorUi {
     output_text: NodeId,
     fuel_area: NodeId,
     help: NodeId,
+    frame: NodeId,
+    /// The open infographic (§5.6): its nodes and close button.
+    infographic: Option<(Vec<NodeId>, NodeId)>,
+    info_texts: [String; 7],
     graph_timer: f32,
     out_graph: [f32; GRAPH_SAMPLES],
     load_graph: [f32; GRAPH_SAMPLES],
@@ -424,6 +428,17 @@ impl ReactorUi {
             output_text,
             fuel_area,
             help,
+            frame,
+            infographic: None,
+            info_texts: [
+                t("infographic.reactor.fuelslots"),
+                t("infographic.reactor.fissionrate"),
+                t("infographic.reactor.temperature"),
+                t("infographic.reactor.automaticcontrol"),
+                t("infographic.reactor.power"),
+                t("infographic.reactor.load"),
+                t("closeinfographic"),
+            ],
             graph_timer: 0.0,
             out_graph: [0.0; GRAPH_SAMPLES],
             load_graph: [0.0; GRAPH_SAMPLES],
@@ -476,6 +491,9 @@ impl ReactorUi {
             self.boost_down,
             self.help,
         ]
+        .into_iter()
+        .chain(self.infographic.as_ref().map(|(_, c)| *c))
+        .collect()
     }
 
     /// The fuel window's inventory area.
@@ -498,11 +516,115 @@ impl ReactorUi {
     }
 
     /// One frame (HUD update, §5.3).
+    /// Opens the infographic (§5.6; no-op when shown): a 0.75 black cover
+    /// over the frame and the fuel window, arrows (`InfographicArrow`,
+    /// int(70 × GUI scale)) at the fuel window, the boost-down button, the
+    /// auto-temp switch, the power button, the sliders and the graph, with
+    /// their tooltips, and the close button.
+    fn open_infographic(&mut self, ui: &mut Ui) {
+        if self.infographic.is_some() {
+            return;
+        }
+        let g = ui.scale().scale;
+        let fr = ui.rect(self.frame);
+        let mut nodes = Vec::new();
+        let cover = ui.frame(Some(self.frame), Layout::rel(1.0, 1.0), StyleRef::None);
+        ui.set_color(cover, Color::rgba(0, 0, 0, 191));
+        ui.set_focusable(cover, false);
+        nodes.push(cover);
+        let fuel = ui.rect(self.fuel_area);
+        let dim = ui.frame(
+            Some(self.frame),
+            Layout::abs(fuel.w, fuel.h).offset(fuel.x - fr.x, fuel.y - fr.y),
+            StyleRef::None,
+        );
+        ui.set_color(dim, Color::rgba(0, 0, 0, 191));
+        ui.set_focusable(dim, false);
+        nodes.push(dim);
+        let size = (70.0 * g) as i32;
+        // Matches original behaviour: the arrows' targets and texts of
+        // §5.6; the arrow points down at the top centre of its target, the
+        // tooltip sits above it (placement within the target, derived).
+        let targets = [
+            (self.fuel_area, Some(0)),
+            (self.buttons[0], Some(1)),
+            (self.boost_down, Some(2)),
+            (self.auto_switch, Some(3)),
+            (self.power_button, Some(4)),
+            (self.fission_slider, None),
+            (self.turbine_slider, None),
+            (self.graph, Some(5)),
+        ];
+        for (target, tip) in targets {
+            let r = ui.rect(target);
+            let ax = r.x + r.w / 2 - size / 2 - fr.x;
+            let ay = r.y - size - fr.y;
+            let arrow = ui.frame(
+                Some(self.frame),
+                Layout::abs(size, size).offset(ax, ay),
+                StyleRef::Named("InfographicArrow"),
+            );
+            ui.set_focusable(arrow, false);
+            nodes.push(arrow);
+            if let Some(k) = tip {
+                let w = (250.0 * g) as i32;
+                let h = (60.0 * g) as i32;
+                let t = ui.text(
+                    Some(self.frame),
+                    Layout::abs(w, h).offset(ax + size / 2 - w / 2, ay - h),
+                    &self.info_texts[k],
+                    Alignment::CENTER,
+                    StyleRef::Named("GUIToolTip"),
+                );
+                ui.set_text_options(t, Some("Font"), true, None);
+                ui.set_focusable(t, false);
+                nodes.push(t);
+            }
+        }
+        let close = ui.button(
+            Some(self.frame),
+            Layout::abs((200.0 * g) as i32, (50.0 * g) as i32)
+                .anchor(Anchor::TopRight)
+                .pivot(Anchor::BottomRight)
+                .offset(0, -(50.0 * g) as i32),
+            &self.info_texts[6],
+            Alignment::CENTER,
+            StyleRef::Default,
+        );
+        nodes.push(close);
+        ui.recompute();
+        self.infographic = Some((nodes, close));
+    }
+
+    /// Closes the infographic.
+    fn close_infographic(&mut self, ui: &mut Ui) {
+        if let Some((nodes, _)) = self.infographic.take() {
+            for n in nodes {
+                ui.remove(n);
+            }
+        }
+    }
+
+    /// The open infographic's close button (tests).
+    #[cfg(test)]
+    pub(crate) fn infographic_close(&self) -> Option<NodeId> {
+        self.infographic.as_ref().map(|(_, c)| *c)
+    }
+
     pub fn update(&mut self, ui: &mut Ui, m: &ReactorModel, events: &[UiEvent], ctx: &mut Ctx<'_>) {
         let item = ctx.item;
         self.time = ctx.time;
         for ev in events {
             match *ev {
+                UiEvent::Clicked(id) if id == self.help => self.open_infographic(ui),
+                UiEvent::Clicked(id)
+                    if self
+                        .infographic
+                        .as_ref()
+                        .is_some_and(|(_, close)| *close == id) =>
+                {
+                    self.close_infographic(ui);
+                }
                 UiEvent::Moved(id, v)
                     if id == self.fission_slider && m.power_on && !m.auto_temp =>
                 {

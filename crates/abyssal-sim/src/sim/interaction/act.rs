@@ -406,17 +406,9 @@ fn select(world: &mut World, e: Entity, item: Entity, k: usize) -> bool {
         ComponentRole::Controller => controller::select(world, e, item, k),
         ComponentRole::Door => door_select(world, e, item, k),
         ComponentRole::ItemContainer(index) => container_select(world, e, item, k, index),
-        ComponentRole::ConnectionPanel => {
-            // Refused when rewiring is impossible: a dynamic body outside a
-            // circuit box (circuit boxes do not exist yet).
-            let id = world.get::<GameId>(item).map(|g| g.0);
-            let dynamic = id.is_some_and(|id| {
-                world
-                    .get_resource::<Physics>()
-                    .is_some_and(|p| p.0.dynamic_items().any(|d| d == id))
-            });
-            !dynamic
-        }
+        // `wiring.md` §3.6, §4: refused for a loose dynamic body outside a
+        // circuit box; the character becomes the panel's user.
+        ComponentRole::ConnectionPanel => crate::sim::wiring::select_panel(world, e, item),
         ComponentRole::Generic
         | ComponentRole::Pickable(_)
         | ComponentRole::Repairable
@@ -528,7 +520,7 @@ fn container_pick(world: &mut World, e: Entity, item: Entity, index: usize) -> b
 
 /// The controllers wired (recursively through signal connections) to
 /// item `item`.
-fn connected_controllers(world: &World, item: Entity) -> Vec<(Entity, usize)> {
+pub(crate) fn connected_controllers(world: &World, item: Entity) -> Vec<(Entity, usize)> {
     let Some(net) = world.get_resource::<PowerNet>() else {
         return Vec::new();
     };

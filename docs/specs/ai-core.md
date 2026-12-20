@@ -1016,3 +1016,25 @@ None.
 - `Barotrauma/BarotraumaShared/SharedSource/Characters/Params/CharacterParams.cs`
   (append): "Only the first ai element is parsed into AIParams. (spec:
   docs/specs/ai-core.md §2.2)"
+
+## Implementation status (2026-12-21)
+
+Code: `crates/abyssal-sim/src/sim/ai/` (inside `abyssal-sim`, not a separate
+`abyssal-ai` crate: the decision runs in the character stage and drives
+crate-private interaction, inventory, repair and repair-tool entry points; module
+docs of `sim/ai/mod.rs` say why).
+
+Done: human AI controllers for crew humans (`HumanAis`, created on first sight;
+§2.1 restricted to crew members until NPC spawning exists), the decision in
+`TickSet::Characters` after the interaction stage for every non-controlled AI
+character in list order (§2.3–§2.5: skipped while disabled, dead, incapacitated or
+stunned; inputs cleared at the start, aim/shoot/cursor read by the next control
+step), collider sizes and minimum gap (§2.2, tests), visible-hull cadence (§3.3),
+path queries (§3.5), human steering choice (§3.6, without the steering buffer),
+the take/equip helper (§3.9, simplified), the unsynced stream for every draw (§6).
+
+Not yet: enemy AI and `<ai>` parsing (§2.2 enemy part, `ai-enemy.md`), AI targets
+(§4: sight/sound ranges, fades, item writers, sectors), gap steering and escape
+(§3.7–§3.8), unequip/re-equip helpers, network and save hooks (§7–§8). The AI
+decision runs after all character updates instead of interleaved (documented in
+`sim/ai/mod.rs`).

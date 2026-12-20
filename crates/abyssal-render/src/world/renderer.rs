@@ -2130,13 +2130,26 @@ fn post_aberration(setting: bool, fx: &super::ScreenEffects) -> [f32; 4] {
 
 /// LOS segments (doors cut to their closed part) and their penumbra ends.
 fn los_lists(scene: &WorldScene, door_open: &[f32]) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    let segments = los_segments_now(scene, door_open);
+    let ends = segments
+        .iter()
+        .flat_map(|s| [[s[0], s[1], s[2], s[3]], [s[2], s[3], s[0], s[1]]])
+        .collect();
+    (segments, ends)
+}
+
+/// The LOS segments of this frame: the scene's segments with every door's
+/// segment cut to its closed part at `door_open` (one amount per
+/// [`WorldScene::door_shadows`] entry). The CPU uses the same list as the
+/// LOS pass, e.g. to hide what the pass darkens.
+pub fn los_segments_now(scene: &WorldScene, door_open: &[f32]) -> Vec<[f32; 4]> {
     let mut doors: Vec<Option<(usize, &super::DoorShadow)>> = vec![None; scene.los_segments.len()];
     for (i, d) in scene.door_shadows.iter().enumerate() {
         if let Some(slot) = d.los.and_then(|s| doors.get_mut(s as usize)) {
             *slot = Some((i, d));
         }
     }
-    let segments: Vec<[f32; 4]> = scene
+    scene
         .los_segments
         .iter()
         .zip(&doors)
@@ -2144,12 +2157,7 @@ fn los_lists(scene: &WorldScene, door_open: &[f32]) -> (Vec<[f32; 4]>, Vec<[f32;
             Some((i, d)) => d.los_segments(s, door_open.get(*i).copied().unwrap_or(d.open)),
             None => vec![s],
         })
-        .collect();
-    let ends = segments
-        .iter()
-        .flat_map(|s| [[s[0], s[1], s[2], s[3]], [s[2], s[3], s[0], s[1]]])
-        .collect();
-    (segments, ends)
+        .collect()
 }
 
 type LosBuffer = Option<(wgpu::Buffer, u32)>;

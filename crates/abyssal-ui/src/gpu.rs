@@ -231,6 +231,7 @@ impl UiRenderer {
                 DrawCmd::Clip(clip) => {
                     batch.set_clip(clip.map(to_pixels));
                 }
+                DrawCmd::Additive(on) => batch.set_mode(if *on { 3.0 } else { 0.0 }),
             }
         }
         self.batch = batch;

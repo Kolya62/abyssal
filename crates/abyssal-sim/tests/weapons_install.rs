@@ -217,6 +217,8 @@ struct Humpback {
     sim: Simulation,
     characters: CharacterPrefabs,
     prefabs: MapPrefabs,
+    /// The loaded submarine records, to start over.
+    records: World,
 }
 
 fn humpback() -> Humpback {
@@ -233,10 +235,16 @@ fn humpback() -> Humpback {
         sim,
         characters,
         prefabs,
+        records: world,
     }
 }
 
 impl Humpback {
+    /// A fresh simulation of the same submarine.
+    fn reset(&mut self) {
+        self.sim = Simulation::new(&self.records, &self.prefabs, SimOptions::default());
+    }
+
     fn origin(&self) -> [f32; 2] {
         self.sim
             .physics()
@@ -612,10 +620,16 @@ fn vanilla_usable_items_fire_their_use_effects() {
     use abyssal_sim::sim::interaction::InteractionEvent;
     let mut h = humpback();
     let [left, bottom, width] = h.widest_hull();
-    let human = h.spawn("Human", [left + width * 0.5, bottom + 100.0], true);
-    for _ in 0..60 {
-        h.sim.tick();
-    }
+    let start = [left + width * 0.5, bottom + 100.0];
+    let fresh = |h: &mut Humpback| {
+        h.reset();
+        let human = h.spawn("Human", start, true);
+        for _ in 0..60 {
+            h.sim.tick();
+        }
+        human
+    };
+    let mut human = fresh(&mut h);
     const KINDS: [&str; 6] = [
         "holdable",
         "meleeweapon",
@@ -680,8 +694,14 @@ fn vanilla_usable_items_fire_their_use_effects() {
             skipped.push(format!("{} (melee: OnUse at impact)", case.identifier));
             continue;
         }
-        // Earlier cases may have hurt the human (thrown grenades explode).
+        // Earlier cases may have hurt the human (thrown grenades explode,
+        // shells breach the hull): revive, and start over in a fresh
+        // submarine when the place itself has become lethal.
         h.sim.revive_character(human, true);
+        h.sim.tick();
+        if h.sim.character_health(human).is_none_or(|hc| hc.dead) {
+            human = fresh(&mut h);
+        }
         let Some(item) = h.sim.spawn_item_in_inventory(human, &case.identifier) else {
             skipped.push(format!("{} (does not fit)", case.identifier));
             continue;
@@ -768,7 +788,9 @@ fn vanilla_usable_items_fire_their_use_effects() {
     eprintln!("does not fire ({}): {fails:#?}", fails.len());
     eprintln!("skipped ({}): {skipped:#?}", skipped.len());
 
-    // The captain's pipe smokes its tobacco: −4 per second.
+    // The captain's pipe smokes its tobacco: −4 per second (a fresh
+    // submarine: the sweep may have wrecked this one).
+    human = fresh(&mut h);
     let pipe = h
         .sim
         .spawn_item_in_inventory(human, "captainspipe")

@@ -243,10 +243,7 @@ impl SteeringUi {
                 StyleRef::Named("GUITextBlock"),
             );
             ui.set_text_options(value, Some("DigitalFont"), false, None);
-            ui.set_text_color(
-                value,
-                named(ui, "TextColorDark", Color::rgba(0, 0, 0, 230)),
-            );
+            ui.set_text_color(value, named(ui, "TextColorDark", Color::rgba(0, 0, 0, 230)));
             for id in [left, centre, digital, value] {
                 ui.set_focusable(id, false);
             }
@@ -364,7 +361,13 @@ impl SteeringUi {
     }
 
     /// One frame: events, enabled states, radio boxes and the status values.
-    pub fn update(&mut self, ui: &mut Ui, m: &SteeringModel, events: &[UiEvent], ctx: &mut Ctx<'_>) {
+    pub fn update(
+        &mut self,
+        ui: &mut Ui,
+        m: &SteeringModel,
+        events: &[UiEvent],
+        ctx: &mut Ctx<'_>,
+    ) {
         let disabled = *ctx.disable_controls;
         let item = ctx.item;
         let k = self.component;

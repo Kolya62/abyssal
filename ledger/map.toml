@@ -116,7 +116,7 @@ notes = "Light map composition (ambient clear, background lights, hull darkening
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/LightSource.cs"
 status = "implemented"
 source = "reference"
-notes = "Light parameters, blink/pulse/flicker, light volume visibility polygon with 25-unit rim, UVs, non-shadow sprites, recalculation triggers and budget. (spec: docs/specs/world-rendering.md §4.1-4.4, §10) Prefab/drawing side: Light sprite, LightTexture and DeformableSprite children of light elements. (spec: docs/specs/map-entity-prefabs.md §4.8) Abyssal: light volumes (visibility polygon, fan, 25-unit rim) on the CPU, cached (ADR 0016, world/light_volume.rs). Abyssal: non-shadow lights at the override texture origin, rotated (WorldLight::origin/rotation); per-frame background lights before the hull fill."
+notes = "Light parameters, blink/pulse/flicker, light volume visibility polygon with 25-unit rim, UVs, non-shadow sprites, recalculation triggers and budget. (spec: docs/specs/world-rendering.md §4.1-4.4, §10) Prefab/drawing side: Light sprite, LightTexture and DeformableSprite children of light elements. (spec: docs/specs/map-entity-prefabs.md §4.8) Abyssal: light volumes (visibility polygon, fan, 25-unit rim) on the CPU, cached (ADR 0016, world/light_volume.rs). Abyssal: non-shadow lights at the override texture origin, rotated (WorldLight::origin/rotation); per-frame background lights before the hull fill. Abyssal: turret beams from the saved and simulated light state."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/LinkedSubmarine.cs"
@@ -254,7 +254,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Explosion.cs"
 status = "studying"
 source = "reference"
-notes = "Explosions create no fire sources; they run OnFire effects (dt 1) of items within half the display range. (spec: docs/specs/fire.md §3.2) RangedStructureDamage (3 × range broad check, per-section linear falloff, wall-list order) and wall cover factors 0.01 / 0.1 / none by section state, as hooks. (spec: docs/specs/wall-damage.md §4.4, §7.3) Explosion data, multipliers reset, structure/level/ballast flora/EMP/repair/character/item passes, falloff, cover multipliers, limb-count division with cap 15, forces. (spec: docs/specs/attacks-and-explosions.md §7–§9) Abyssal: ranged structure damage implemented (Simulation::damage_walls_in_range); the explosion itself and wall cover not yet. Abyssal: machine damage audit fixed 2026-12-20 (smoothed engine force wear, repair increment order, default-max repair factor, EMP first-powered rule, power-net writes via the condition setter, eased-surface/waterproof InWater, junction box warning lights); tests/machine_damage.rs."
+notes = "Explosions create no fire sources; they run OnFire effects (dt 1) of items within half the display range. (spec: docs/specs/fire.md §3.2) RangedStructureDamage (3 × range broad check, per-section linear falloff, wall-list order) and wall cover factors 0.01 / 0.1 / none by section state, as hooks. (spec: docs/specs/wall-damage.md §4.4, §7.3) Explosion data, multipliers reset, structure/level/ballast flora/EMP/repair/character/item passes, falloff, cover multipliers, limb-count division with cap 15, forces. (spec: docs/specs/attacks-and-explosions.md §7–§9) Abyssal: ranged structure damage implemented (Simulation::damage_walls_in_range); the explosion itself and wall cover not yet. Abyssal: machine damage audit fixed 2026-12-20 (smoothed engine force wear, repair increment order, default-max repair factor, EMP first-powered rule, power-net writes via the condition setter, eased-surface/waterproof InWater, junction box warning lights); tests/machine_damage.rs. Abyssal: hit point for armour sectors (attacks-and-explosions.md §9.3 step 4)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/FireSource.cs"
@@ -373,6 +373,8 @@ notes = "Inline linked subs: placeholder id from remap max, load conditions, chi
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Map/Location.cs"
 status = "todo"
+source = "reference"
+notes = "Abyssal: TakenItem matching implemented (save attribute is a hook)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Map/LocationConnection.cs"
@@ -469,28 +471,28 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Map/Submarine.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5. NeutralizeBallast: dynamic subs only, last steering's neutral level, ballast hulls from ballast pumps with connection panels, (n − dry-water fraction)·0.9. (spec: docs/specs/pumps-vents-oxygen.md §8) Outpost indestructibility rule (multiplayer, server setting, missions, generation params, IndestructibleInOutposts), god mode, ray casts skipping hole sections. (spec: docs/specs/wall-damage.md §2, §7.3) PickBody nearest-hit ray with start-inside query, used by launches. (spec: docs/specs/projectiles.md §4.1, §8.2; turrets.md §8) AbsRect and the outpost rule that leaves level resources detachable. (spec: docs/specs/level-resources.md §4, §11) Abyssal: NeutralizeBallast implemented (Simulation::neutralize_ballast). Abyssal: interaction parts implemented (interaction.md)."
+notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5. NeutralizeBallast: dynamic subs only, last steering's neutral level, ballast hulls from ballast pumps with connection panels, (n − dry-water fraction)·0.9. (spec: docs/specs/pumps-vents-oxygen.md §8) Outpost indestructibility rule (multiplayer, server setting, missions, generation params, IndestructibleInOutposts), god mode, ray casts skipping hole sections. (spec: docs/specs/wall-damage.md §2, §7.3) PickBody nearest-hit ray with start-inside query, used by launches. (spec: docs/specs/projectiles.md §4.1, §8.2; turrets.md §8) AbsRect and the outpost rule that leaves level resources detachable. (spec: docs/specs/level-resources.md §4, §11) Abyssal: NeutralizeBallast implemented (Simulation::neutralize_ballast). Abyssal: interaction parts implemented (interaction.md). Abyssal: PickBody/PickBodies implemented in sim/repair_tool/pick.rs. Abyssal: initial-supplies flags read; save writer must still write them."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineBody.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Impacts from the previous step handled first, then forces (authority only). (spec: docs/specs/game-loop.md §5.1, §5.2) Physics side: sub body fixtures (walls 50, hulls 100, doors/static items 5), fixed rotation, no sleep, ignores gravity; buoyancy, drag, out-of-bounds forces; impact handling and character entry summarised. (spec: docs/specs/physics.md §3.3, §6.2-§6.4) Abyssal: sub body fixtures, flags and placement, buoyancy and drag (optional) implemented from physics.md §3.3, §6.4; impacts, level bounds, docking not yet. Door outside fixture (interior body size, density 5, at item position, mask toggled by the door). (spec: docs/specs/doors.md §3.3, §8) Wall damage hooks: ApplyImpact ranged damage (range impact × 50, damage impact × 3), destructible level wall touch (range 500), depth damage (5–10 s, 60 s grace, 50–500, range 100), character entry needs a hole or an all-holes wall; sub body fixtures never change with damage. (spec: docs/specs/wall-damage.md §4.5, §7.3, §7.4) Abyssal: character collision handler, limb impacts and ApplyImpact on the crew implemented (physics.md §6.7, sim/characters/sub_contact.rs); level and sub-sub impacts not yet."
+notes = "Impacts from the previous step handled first, then forces (authority only). (spec: docs/specs/game-loop.md §5.1, §5.2) Physics side: sub body fixtures (walls 50, hulls 100, doors/static items 5), fixed rotation, no sleep, ignores gravity; buoyancy, drag, out-of-bounds forces; impact handling and character entry summarised. (spec: docs/specs/physics.md §3.3, §6.2-§6.4) Abyssal: sub body fixtures, flags and placement, buoyancy and drag (optional) implemented from physics.md §3.3, §6.4; impacts, level bounds, docking not yet. Door outside fixture (interior body size, density 5, at item position, mask toggled by the door). (spec: docs/specs/doors.md §3.3, §8) Wall damage hooks: ApplyImpact ranged damage (range impact × 50, damage impact × 3), destructible level wall touch (range 500), depth damage (5–10 s, 60 s grace, 50–500, range 100), character entry needs a hole or an all-holes wall; sub body fixtures never change with damage. (spec: docs/specs/wall-damage.md §4.5, §7.3, §7.4) Abyssal: character collision handler, limb impacts and ApplyImpact on the crew implemented (physics.md §6.7, sim/characters/sub_contact.rs); level and sub-sub impacts not yet. Abyssal: sonar outline implemented (wall-only gift wrap, sim/sonar_view.rs, machine-interfaces.md §7.4.1)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineInfo.cs"
 status = "studying"
 rust = "crates/abyssal-formats/src/sub_info.rs"
 source = "reference"
-notes = "Header attributes and preview image only. (spec: docs/specs/campaign-setup.md §2.1) File opening (.sub gzip / .xml by extension, 512 MiB cap, retries) and root attributes that affect entity loading. (spec: docs/specs/submarine-format.md)"
+notes = "Header attributes and preview image only. (spec: docs/specs/campaign-setup.md §2.1) File opening (.sub gzip / .xml by extension, 512 MiB cap, retries) and root attributes that affect entity loading. (spec: docs/specs/submarine-format.md) Abyssal: initial-supplies flags read (initial_supplies_spawned, manually_outfitted); save writer must still write them."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/WayPoint.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/submarine.rs"
 source = "reference"
-notes = "Waypoint loading: x/y 16x16 rect, spawn flag parsing, linkedtoN sequence, ladder/gap link quirk. (spec: docs/specs/submarine-format.md)"
+notes = "Waypoint loading: x/y 16x16 rect, spawn flag parsing, linkedtoN sequence, ladder/gap link quirk. (spec: docs/specs/submarine-format.md) Abyssal: waypoint graph data implemented (links, ladders, gaps, stairs probe; ai-pathfinding.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/WreckConverter.cs"

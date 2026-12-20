@@ -18,7 +18,7 @@
 //! that adds its own handler (engine, sonar) gets "default first, then
 //! own" by plugging into [`deliver`] after the slot of its powered part.
 
-use abyssal_content::prefabs::MapPrefabs;
+use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
 use abyssal_content::status_effects::conditional;
 use abyssal_xml::values::parse_serialized_bool;
 use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, World};
@@ -64,6 +64,12 @@ pub enum Part {
     /// An item container (index among the item's containers,
     /// `item-containers.md` §7).
     Container(usize),
+    /// A fabricator's own update (`fabricators.md` §3), after its powered
+    /// part.
+    Fabricator,
+    /// A deconstructor's own update (`fabricators.md` §4), after its
+    /// powered part.
+    Deconstructor,
 }
 
 /// One modelled component of an item.
@@ -105,141 +111,166 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
             let Some(entity) = world.resource::<EntityIndex>().get(e.id) else {
                 continue;
             };
-            let power = world.resource::<PowerNet>().item_index(e.id);
-            let hull = machines::hulls::find_item_hull(&hull_rects, sub_index, e.rect.center());
-            let mut slots = Vec::new();
-            let mut parts = LogicParts::default();
-            let mut light_index = 0usize;
-            let door_component = world
-                .get::<DoorState>(entity)
-                .and(prefab.door.as_ref())
-                .map(|d| d.component);
-            let pump = world.get::<PumpState>(entity).map(|p| p.component);
-            let vent = world.get::<VentState>(entity).map(|v| v.component);
-            let generator = world
-                .get::<OxygenGeneratorState>(entity)
-                .map(|g| g.component);
-            for (k, def) in prefab.components.iter().enumerate() {
-                let ignore_signals = def
-                    .element
-                    .attr("ignoresignals")
-                    .is_some_and(parse_serialized_bool);
-                let generic = GenericInputs::for_component(&def.name);
-                let mut push = |part| {
-                    slots.push(Slot {
-                        component: k,
-                        part,
-                        ignore_signals,
-                        generic,
-                    });
-                };
-                let mut device = None;
-                if let Some(p) = power {
-                    let net = world.resource::<PowerNet>();
-                    if let Some(d) = net.items()[p]
-                        .devices
-                        .iter()
-                        .copied()
-                        .find(|&d| net.devices()[d].component == k)
-                    {
-                        device = Some(d);
-                        push(Part::Device(d));
-                    }
-                }
-                if door_component == Some(k) {
-                    push(Part::Door);
-                }
-                if pump == Some(k) {
-                    push(Part::Pump);
-                }
-                if vent == Some(k) {
-                    push(Part::Vent);
-                }
-                if generator == Some(k) {
-                    push(Part::OxygenGenerator);
-                }
-                if let Some(part) = devices::part_of(world, entity, k) {
-                    push(Part::Machine(part));
-                }
-                if let Some(c) = prefab
-                    .inventory
-                    .containers
-                    .iter()
-                    .position(|c| c.component == k)
-                {
-                    push(Part::Container(c));
-                }
-                let name = def.name.to_ascii_lowercase();
-                if name == "repairable" {
-                    push(Part::Repairable);
-                }
-                let saved = item.components.get(k).and_then(Option::as_ref);
-                let cx = logic::BuildCx {
-                    prefab,
-                    item,
-                    entity: e,
-                    sub: sub_index,
-                    power,
-                    hull,
-                    device,
-                    light_index,
-                };
-                if name == "lightcomponent" {
-                    light_index += 1;
-                }
-                let slot = {
-                    let net = world.resource::<PowerNet>();
-                    logic::build_slot(&name, k, &def.element, saved, &cx, net)
-                };
-                if let Some(mut slot) = slot {
-                    slot.init(world);
-                    let index = parts.0.len();
-                    if slot.is_wifi()
-                        && let Some(p) = power
-                    {
-                        wifi.push((entity, index, p));
-                    }
-                    parts.0.push(slot);
-                    push(Part::Logic(index));
-                }
-            }
-            // Component active-state conditionals (`conditionals.md` §8.1).
-            let mut active_when = ActiveConditionals::default();
-            for (k, def) in prefab.components.iter().enumerate() {
-                let mut list = Vec::new();
-                let mut errors = Vec::new();
-                for c in def.element.children.iter().filter(|c| {
-                    c.is("isactive") || c.is("isactiveconditional") || c.is("activeconditional")
-                }) {
-                    list.extend(conditional::parse_conditional(c, &mut errors));
-                }
-                if !list.is_empty() {
-                    let op = conditional::LogicOp::parse(
-                        def.element
-                            .attr("isactiveconditionalcomparison")
-                            .unwrap_or(""),
-                        conditional::LogicOp::And,
-                    );
-                    active_when.0.push((k, list, op));
-                }
-            }
-            if !active_when.0.is_empty() {
-                world.entity_mut(entity).insert(active_when);
-            }
-            if slots.is_empty() {
-                continue;
-            }
-            let mut spawned = world.entity_mut(entity);
-            spawned.insert(ItemParts { power, slots });
-            if !parts.0.is_empty() {
-                spawned.insert(parts);
-            }
+            build_item(
+                world,
+                &hull_rects,
+                sub_index,
+                e,
+                item,
+                prefab,
+                entity,
+                &mut wifi,
+            );
         }
     }
     let items = world.resource::<PowerNet>().items().len();
     let mut bus = SignalBus::new(items);
     bus.wifi = wifi;
     world.insert_resource(bus);
+}
+
+/// Builds one item's [`ItemParts`] and signal components (at load, and
+/// for items created at runtime from a default record).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_item(
+    world: &mut World,
+    hull_rects: &[machines::hulls::HullRect],
+    sub_index: usize,
+    e: &crate::MapEntity,
+    item: &crate::entities::Item,
+    prefab: &ItemPrefab,
+    entity: Entity,
+    wifi: &mut Vec<(Entity, usize, usize)>,
+) {
+    let power = world.resource::<PowerNet>().item_index(e.id);
+    let hull = machines::hulls::find_item_hull(hull_rects, sub_index, e.rect.center());
+    let mut slots = Vec::new();
+    let mut parts = LogicParts::default();
+    let mut light_index = 0usize;
+    let door_component = world
+        .get::<DoorState>(entity)
+        .and(prefab.door.as_ref())
+        .map(|d| d.component);
+    let pump = world.get::<PumpState>(entity).map(|p| p.component);
+    let vent = world.get::<VentState>(entity).map(|v| v.component);
+    let generator = world
+        .get::<OxygenGeneratorState>(entity)
+        .map(|g| g.component);
+    for (k, def) in prefab.components.iter().enumerate() {
+        let ignore_signals = def
+            .element
+            .attr("ignoresignals")
+            .is_some_and(parse_serialized_bool);
+        let generic = GenericInputs::for_component(&def.name);
+        let mut push = |part| {
+            slots.push(Slot {
+                component: k,
+                part,
+                ignore_signals,
+                generic,
+            });
+        };
+        let mut device = None;
+        if let Some(p) = power {
+            let net = world.resource::<PowerNet>();
+            if let Some(d) = net.items()[p]
+                .devices
+                .iter()
+                .copied()
+                .find(|&d| net.devices()[d].component == k)
+            {
+                device = Some(d);
+                push(Part::Device(d));
+            }
+        }
+        if door_component == Some(k) {
+            push(Part::Door);
+        }
+        if pump == Some(k) {
+            push(Part::Pump);
+        }
+        if vent == Some(k) {
+            push(Part::Vent);
+        }
+        if generator == Some(k) {
+            push(Part::OxygenGenerator);
+        }
+        if let Some(part) = devices::part_of(world, entity, k) {
+            push(Part::Machine(part));
+        }
+        if let Some(c) = prefab
+            .inventory
+            .containers
+            .iter()
+            .position(|c| c.component == k)
+        {
+            push(Part::Container(c));
+        }
+        let name = def.name.to_ascii_lowercase();
+        if name == "repairable" {
+            push(Part::Repairable);
+        }
+        let saved = item.components.get(k).and_then(Option::as_ref);
+        let cx = logic::BuildCx {
+            prefab,
+            item,
+            entity: e,
+            sub: sub_index,
+            power,
+            hull,
+            device,
+            light_index,
+        };
+        if name == "lightcomponent" {
+            light_index += 1;
+        }
+        let slot = {
+            let net = world.resource::<PowerNet>();
+            logic::build_slot(&name, k, &def.element, saved, &cx, net)
+        };
+        if let Some(mut slot) = slot {
+            slot.init(world);
+            let index = parts.0.len();
+            if slot.is_wifi()
+                && let Some(p) = power
+            {
+                wifi.push((entity, index, p));
+            }
+            parts.0.push(slot);
+            push(Part::Logic(index));
+        }
+    }
+    // Component active-state conditionals (`conditionals.md` §8.1).
+    let mut active_when = ActiveConditionals::default();
+    for (k, def) in prefab.components.iter().enumerate() {
+        let mut list = Vec::new();
+        let mut errors = Vec::new();
+        for c in def.element.children.iter().filter(|c| {
+            c.is("isactive") || c.is("isactiveconditional") || c.is("activeconditional")
+        }) {
+            list.extend(conditional::parse_conditional(c, &mut errors));
+        }
+        if !list.is_empty() {
+            let op = conditional::LogicOp::parse(
+                def.element
+                    .attr("isactiveconditionalcomparison")
+                    .unwrap_or(""),
+                conditional::LogicOp::And,
+            );
+            active_when.0.push((k, list, op));
+        }
+    }
+    if !active_when.0.is_empty() {
+        world.entity_mut(entity).insert(active_when);
+    }
+    if slots.is_empty() {
+        return;
+    }
+    let mut spawned = world.entity_mut(entity);
+    spawned.insert(ItemParts { power, slots });
+    if !parts.0.is_empty() {
+        spawned.insert(parts);
+    }
 }
 
 /// Registers the item loop in [`TickSet::Items`].
@@ -378,6 +409,8 @@ fn update_slot(
             super::interaction::controller::item_update(world, e, index);
         }
         Part::Machine(part) => devices::update(world, e, power, part),
+        Part::Fabricator => super::fabricators::run::update_fabricator(world, e),
+        Part::Deconstructor => super::fabricators::run::update_deconstructor(world, e),
         Part::Container(index) => {
             super::inventory::update_container(world, e, power, index);
             // Containable effects run at the container's position.
@@ -478,11 +511,19 @@ pub(crate) fn deliver(
             // Vents and oxygen generators have only the generic inputs,
             // applied above on their active flag.
             // Container inputs use the item (item use rules: hook).
-            Part::Vent | Part::OxygenGenerator | Part::Repairable | Part::Container(_) => {}
+            Part::Vent
+            | Part::OxygenGenerator
+            | Part::Repairable
+            | Part::Container(_)
+            | Part::Fabricator
+            | Part::Deconstructor => {}
             Part::Logic(index) => logic::receive(world, item, entity, index, conn, &name, signal),
             Part::Machine(part) => devices::signal(world, entity, part, &name, signal),
         }
     }
+    // A circuit box hands the signal to the pin of this connection
+    // (`circuit-box.md` §4.2).
+    super::wiring::circuit_box::deliver_into_box(world, conn, signal);
     // Status monitors take detector data (`status-monitor.md` §3.3).
     if world.get::<super::minimap::MiniMapState>(entity).is_some() {
         let source = signal.source.and_then(|s| {
@@ -552,7 +593,40 @@ fn apply_generic(
         | Part::OxygenGenerator
         | Part::Repairable
         | Part::Machine(_)
-        | Part::Container(_) => {}
+        | Part::Container(_)
+        | Part::Fabricator
+        | Part::Deconstructor => {}
+    }
+}
+
+/// Adds a component part built after the item loop's parts (fabricators,
+/// deconstructors) after the existing slots of its component, keeping
+/// component order. The part takes no signals of its own.
+pub(crate) fn insert_part(world: &mut World, e: Entity, component: usize, part: Part) {
+    let power = world
+        .get::<super::GameId>(e)
+        .and_then(|g| world.resource::<PowerNet>().item_index(g.0));
+    let slot = Slot {
+        component,
+        part,
+        ignore_signals: true,
+        generic: GenericInputs::for_component(""),
+    };
+    match world.get_mut::<ItemParts>(e) {
+        Some(mut parts) => {
+            let at = parts
+                .slots
+                .iter()
+                .position(|s| s.component > component)
+                .unwrap_or(parts.slots.len());
+            parts.slots.insert(at, slot);
+        }
+        None => {
+            world.entity_mut(e).insert(ItemParts {
+                power,
+                slots: vec![slot],
+            });
+        }
     }
 }
 

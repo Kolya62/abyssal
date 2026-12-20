@@ -73,6 +73,12 @@ pub struct Submarine {
     /// What happened to the saved container contents
     /// (`item-containers.md` §10.2).
     pub containers: ContainerLoadReport,
+    /// `initialsuppliesspawned` (default false): the automatic item placer
+    /// already filled this submarine (`initial-supplies.md` §3).
+    pub initial_supplies_spawned: bool,
+    /// `ismanuallyoutfitted` (default false): the round-start placer skips
+    /// it as a player submarine (`initial-supplies.md` §3, §4).
+    pub manually_outfitted: bool,
 }
 
 impl Submarine {
@@ -89,6 +95,27 @@ pub struct World {
     pub ids: EntityIds,
     /// Loaded submarines, in load order.
     pub submarines: Vec<Submarine>,
+}
+
+/// A component element reduced to what "use prefab values" still reads
+/// (§3.3 step 9): the "always use instance values" properties (turret
+/// `BaseRotation`, `RotationLimits`; light `IsOn`, `LightColor`,
+/// `CastShadows`, `DrawBehindSubs`), the `Attached` state of holdables
+/// (§3.3.3) and the load-time state that is not a property (container
+/// contents, wire nodes); child elements (connections) are kept.
+fn instance_values_only(el: &Element) -> Element {
+    let keep: &[&str] = match el.name.to_ascii_lowercase().as_str() {
+        "turret" => &["baserotation", "rotationlimits"],
+        "lightcomponent" => &["ison", "lightcolor", "castshadows", "drawbehindsubs"],
+        "holdable" => &["attached"],
+        "itemcontainer" => &["contained"],
+        "wire" => &["nodes"],
+        _ => &[],
+    };
+    let mut out = el.clone();
+    out.attributes
+        .retain(|(n, _)| keep.iter().any(|k| n.eq_ignore_ascii_case(k)));
+    out
 }
 
 fn attr_f32(el: &Element, name: &str, default: f32) -> f32 {
@@ -234,8 +261,12 @@ struct Loader<'a> {
     wire_refs: Vec<i64>,
     /// Raw `(wire id, end)` links per connection, by entity index.
     raw_connections: Vec<(usize, RawLinks)>,
+    /// Raw `disconnectedwires` ids of connection panels, by entity index.
+    raw_hanging: Vec<(usize, Vec<i64>)>,
     /// Inline element of each linked sub placeholder, by entity index.
     linked_elements: Vec<(usize, &'a Element)>,
+    /// Raw `ladders` and `gap` ids of waypoints, by entity index.
+    waypoint_refs: Vec<(usize, Option<i64>, Option<i64>)>,
 }
 
 impl<'a> Loader<'a> {
@@ -398,7 +429,14 @@ impl<'a> Loader<'a> {
         let prefab: &ItemPrefab = &self.prefabs.items[index];
         let mut rect = el.attr("rect").and_then(Rect::parse).unwrap_or_default();
         let base_scale = upgraded(&prefab.upgrades, self.version, "scale", prefab.scale);
-        let scale = attr_f32(el, "scale", base_scale).clamp(0.01, 10.0);
+        // "Use prefab values" (§3.3 step 9): the saved `isoverride` differs
+        // from where the prefab now comes from.
+        let use_prefab_values = attr_bool(el, "isoverride", false) != prefab.from_override;
+        let scale = if use_prefab_values {
+            base_scale
+        } else {
+            attr_f32(el, "scale", base_scale).clamp(0.01, 10.0)
+        };
         if rect.w == 0 && rect.h == 0 {
             rect.w = (prefab.size[0] * prefab.scale) as i32;
             rect.h = (prefab.size[1] * prefab.scale) as i32;
@@ -428,8 +466,9 @@ impl<'a> Loader<'a> {
                 .map_or(100.0, |c| if c > 0.0 { 100.0 } else { 0.0 }),
         }
         .clamp(0.0, 100.0);
-        // Component elements matched to the prefab's components by exact
-        // name, in order (§3.3.2).
+        // Component elements matched to the first not-yet-loaded component
+        // of the whole list (nested components included) with exactly that
+        // name (§3.3.2).
         let mut components: Vec<Option<Element>> = vec![None; prefab.components.len()];
         let special = ["upgrade", "itemstats", "previousswapstate"];
         for child in &el.children {
@@ -443,7 +482,11 @@ impl<'a> Loader<'a> {
                 .find(|(i, c)| c.name == child.name && components[*i].is_none())
                 .map(|(i, _)| i)
             {
-                components[slot] = Some(child.clone());
+                components[slot] = Some(if use_prefab_values {
+                    instance_values_only(child)
+                } else {
+                    child.clone()
+                });
             }
         }
         let component = |i: usize| components.get(i).and_then(Option::as_ref);
@@ -531,6 +574,19 @@ impl<'a> Loader<'a> {
                 }
             }
         }
+        for (i, c) in prefab.components.iter().enumerate() {
+            if c.name.eq_ignore_ascii_case("connectionpanel")
+                && let Some(list) = component(i).and_then(|e| e.attr("disconnectedwires"))
+            {
+                let ids: Vec<i64> = list
+                    .split(',')
+                    .filter_map(|v| v.trim().parse::<i64>().ok())
+                    .collect();
+                if !ids.is_empty() {
+                    self.raw_hanging.push((self.entities.len(), ids));
+                }
+            }
+        }
         let (connections, raw_links) = connection_records(prefab, &components);
         if !raw_links.is_empty() {
             self.raw_connections.push((self.entities.len(), raw_links));
@@ -568,6 +624,7 @@ impl<'a> Loader<'a> {
             container: None,
             wire_nodes,
             wire_links: 0,
+            disconnected_wires: Vec::new(),
             connections,
             tags,
             lights,
@@ -708,6 +765,24 @@ impl<'a> Loader<'a> {
         };
         let id = self.take_id(ids, el)?;
         let (layer, _, disabled, _) = Self::common(el);
+        // `linkedtoN` (waypoint links, `ai-pathfinding.md` §2.1) are kept
+        // as the entity's links; `ladders` and `gap` are remapped in
+        // `resolve_references`.
+        let raw_ref = |n: &str| el.attr(n).and_then(|v| values::parse_i32(v.trim()).ok());
+        let mut links = Vec::new();
+        for i in 0.. {
+            let Some(v) = el.attr(&format!("linkedto{i}")) else {
+                break;
+            };
+            if let Ok(v) = values::parse_i32(v.trim()) {
+                links.push(i64::from(v));
+            }
+        }
+        self.waypoint_refs.push((
+            self.entities.len(),
+            raw_ref("ladders").map(i64::from),
+            raw_ref("gap").map(i64::from),
+        ));
         self.push(
             MapEntity {
                 id,
@@ -738,9 +813,11 @@ impl<'a> Loader<'a> {
                     tags: values::identifier_list(el.attr("tags").unwrap_or(""))
                         .map(str::to_owned)
                         .collect(),
+                    ladder: None,
+                    gap: None,
                 }),
             },
-            Vec::new(),
+            links,
             Vec::new(),
         );
         Ok(Some(()))
@@ -911,7 +988,9 @@ impl World {
             container_report: ContainerLoadReport::default(),
             wire_refs: Vec::new(),
             raw_connections: Vec::new(),
+            raw_hanging: Vec::new(),
             linked_elements: Vec::new(),
+            waypoint_refs: Vec::new(),
         };
         let name = root.attr("name").unwrap_or("").to_owned();
         let sub_type = root.attr("type").unwrap_or("Player").to_owned();
@@ -956,10 +1035,19 @@ impl World {
             .iter()
             .map(|(i, e)| (*i, (*e).clone()))
             .collect();
+        let flag = |name: &str| {
+            root.attr(name)
+                .and_then(|v| values::parse_bool(v).ok())
+                .unwrap_or(false)
+        };
+        let initial_supplies_spawned = flag("initialsuppliesspawned");
+        let manually_outfitted = flag("ismanuallyoutfitted");
         self.submarines.push(Submarine {
             id: sub_id,
             name,
             sub_type,
+            initial_supplies_spawned,
+            manually_outfitted,
             game_version: version,
             containers: std::mem::take(&mut loader.container_report),
             entities: loader.entities,
@@ -1053,6 +1141,18 @@ fn resolve_references(loader: &mut Loader<'_>) {
             .collect();
         loader.entities[i].links = links;
     }
+    // Waypoint ladder and gap references (`ai-pathfinding.md` §2.2).
+    for &(i, ladder, gap) in &loader.waypoint_refs {
+        let resolve = |raw: Option<i64>| {
+            raw.map(|r| remap.get(r))
+                .filter(|id| by_id.contains_key(id))
+        };
+        let (ladder, gap) = (resolve(ladder), resolve(gap));
+        if let Some(EntityKind::WayPoint(w)) = loader.entities.get_mut(i).map(|e| &mut e.kind) {
+            w.ladder = ladder;
+            w.gap = gap;
+        }
+    }
     // Container contents with the container rules (item-containers.md
     // §10.2): ids are remapped; the rules decide what ends up inside.
     let raw: Vec<Vec<Vec<Vec<EntityId>>>> = loader
@@ -1111,6 +1211,22 @@ fn resolve_references(loader: &mut Loader<'_>) {
             }
         }
     }
+    // Hanging wires of connection panels (`signals.md` §12.1).
+    for (i, raw) in &loader.raw_hanging {
+        let wires: Vec<EntityId> = raw
+            .iter()
+            .map(|&w| remap.get(w.max(0)))
+            .filter(|w| {
+                by_id.get(w).is_some_and(|&j| {
+                    matches!(&loader.entities[j].kind,
+                        EntityKind::Item(it) if loader.prefabs.items[it.prefab].wire.is_some())
+                })
+            })
+            .collect();
+        if let EntityKind::Item(item) = &mut loader.entities[*i].kind {
+            item.disconnected_wires = wires;
+        }
+    }
     // Doors set the open state of their first linked gap.
     let mut gap_state: Vec<(usize, f32)> = Vec::new();
     for e in &loader.entities {
@@ -1149,6 +1265,39 @@ fn hide_layers(root: &Element, entities: &mut [MapEntity]) {
         if !e.layer.is_empty() && hidden.contains(&e.layer.to_ascii_lowercase()) {
             e.disabled = true;
         }
+    }
+}
+
+/// The record of an item created after loading: prefab values, full
+/// condition, its panel's connections without wires (`circuit-box.md`
+/// §5.1, `wiring.md` §7.2 for runtime wires).
+pub(crate) fn default_item_record(prefab_index: usize, prefab: &ItemPrefab) -> Item {
+    let (connections, _) = connection_records(prefab, &[]);
+    Item {
+        prefab: prefab_index,
+        flipped: [false; 2],
+        rotation: 0.0,
+        sprite_color: prefab.sprite_color,
+        condition: 100.0,
+        max_repair_condition_multiplier: 1.0,
+        health_multiplier: 1.0,
+        invulnerable_to_damage: false,
+        components: vec![None; prefab.components.len()],
+        contained: Vec::new(),
+        containers: Vec::new(),
+        container: None,
+        wire_nodes: Vec::new(),
+        wire_links: 0,
+        disconnected_wires: Vec::new(),
+        connections,
+        tags: prefab.tags.clone(),
+        lights: Vec::new(),
+        door_open: false,
+        attached: false,
+        rotation_limits: None,
+        non_interactable: false,
+        non_player_team_interactable: false,
+        display_side_by_side: false,
     }
 }
 

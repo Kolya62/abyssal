@@ -776,6 +776,17 @@ impl HudView {
         self.hud.draw_world(&mut self.ui, list, &self.model);
     }
 
+    /// Drops the name tags and health bars of characters the LOS pass hides
+    /// from `eye` (`character-hud.md` §12.3): in the original they are
+    /// world-space draws that the LOS darkening covers, so a character
+    /// behind a wall shows no name. `segments` are this frame's LOS
+    /// segments (draw frame).
+    pub fn hide_occluded_tags(&mut self, eye: [f32; 2], segments: &[[f32; 4]]) {
+        self.model
+            .others
+            .retain(|o| !los_blocked(eye, o.position, segments));
+    }
+
     /// Sets the turret the controlled character operates for the next
     /// ticks (`None`: none).
     pub fn set_turret_aim(&mut self, aim: Option<TurretAim>) {
@@ -875,17 +886,9 @@ impl HudView {
             .selected_character
             .and_then(|s| snapshot.iter().find(|x| x.id == s))
             .and_then(|s| self.health_of(sim, s, characters, heads));
-        // Locked HUD (§1): the selected item's controller hides the HUD.
-        model.hud_locked = view
-            .selected
-            .and_then(|i| prefab_of(sim, i))
-            .and_then(|p| prefabs.items.get(p))
-            .is_some_and(|p| {
-                p.interaction
-                    .components
-                    .iter()
-                    .any(|c| c.controller.as_ref().is_some_and(|d| d.hide_hud))
-            });
+        // Locked HUD (§1, `turret-hud.md` §2.1 L): the selected item's
+        // controller is used by C and hides the HUD.
+        model.hud_locked = sim.hud_conditions(c).locked;
         let my_team = me.info.as_ref().map_or(Team::Team1, |i| i.team);
         // Focus (§10.1, §10.2).
         if let Some(item) = view.focused_item
@@ -1367,5 +1370,36 @@ mod tests {
         assert_eq!(resolve_inputs("[InputType.Use]", &names), "E");
         assert_eq!(resolve_inputs("[Shift] More…", &names), "[Shift] More…");
         assert_eq!(resolve_inputs("a [b", &names), "a [b");
+    }
+}
+
+/// True when the segment `eye`→`target` crosses one of the LOS segments
+/// (proper crossing; touching an end does not count).
+fn los_blocked(eye: [f32; 2], target: [f32; 2], segments: &[[f32; 4]]) -> bool {
+    let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    segments.iter().any(|s| {
+        let (p, q) = ([s[0], s[1]], [s[2], s[3]]);
+        let d1 = cross(p, q, eye);
+        let d2 = cross(p, q, target);
+        let d3 = cross(eye, target, p);
+        let d4 = cross(eye, target, q);
+        d1 * d2 < 0.0 && d3 * d4 < 0.0
+    })
+}
+
+#[cfg(test)]
+mod los_tag_tests {
+    use super::los_blocked;
+
+    #[test]
+    fn a_wall_between_eye_and_character_hides_the_tag() {
+        let wall = [[100.0, -50.0, 100.0, 50.0]];
+        assert!(los_blocked([0.0, 0.0], [200.0, 0.0], &wall));
+        assert!(!los_blocked([0.0, 0.0], [50.0, 0.0], &wall));
+        // Past the wall's end the view is open.
+        assert!(!los_blocked([0.0, 0.0], [200.0, 200.0], &wall));
+        assert!(!los_blocked([0.0, 0.0], [200.0, 0.0], &[]));
     }
 }

@@ -300,6 +300,31 @@ pub enum WeaponEvent {
         /// The thrower.
         thrower: EntityId,
     },
+    /// A turret refused a launch attempt (`turret-hud.md` §8.1: the
+    /// client's low-power, no-ammo and broken-loader flashes).
+    LaunchRefused {
+        /// The turret.
+        item: EntityId,
+        /// The character passed to the attempt (a periscope's user), if
+        /// any.
+        user: Option<EntityId>,
+        /// Why.
+        kind: LaunchRefusal,
+    },
+}
+
+/// Why a turret refused to launch (`turrets.md` §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchRefusal {
+    /// The directly wired batteries cannot cover a shot (§7.1).
+    LowPower,
+    /// No projectile, or the loaders miss required items (§7.2);
+    /// `loader_broken`: a linked loader with condition ≤ 0 was met in this
+    /// iteration's loader search.
+    NoAmmo {
+        /// A broken loader was met.
+        loader_broken: bool,
+    },
 }
 
 /// The event outbox (drained by [`Simulation::take_weapon_events`]).
@@ -446,7 +471,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
             world.entity_mut(e).insert(w);
         }
     }
-    turret::map_loaded(world, records);
+    turret::map_loaded(world, records, prefabs);
     world.insert_resource(lib);
     world.insert_resource(counter);
     world.insert_resource(WeaponBodies::default());

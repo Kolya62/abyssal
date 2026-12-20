@@ -1023,7 +1023,7 @@ fails.
 | `MeleeWeapon` | swing | hold pose | `handheld-weapons.md` §4 |
 | `Throwable` | throw | aim/hold | `handheld-weapons.md` §5 |
 | `Holdable` | attachable with a body: attach to the wall at the cursor while aiming (single player directly; MP: client request event); else succeeds with Aim held and `characterusable` (or no user); refused while a ranged weapon blocks usage | sprite depth editing with the scroll inputs (attachables with in-game depth editing), in-game flip | `holdable.md` §7, §8 |
-| `RepairTool` | weld/cut/extinguish | – | repair-tool spec (later) |
+| `RepairTool` | weld/cut/extinguish | – | `repair-tool.md` (§4 use cycle, §8 effects, §11 sounds) |
 | `Sprayer` | spray | – | later |
 | `Propulsion` | push toward the cursor while aiming | – | later |
 | `Wire` | add a wire node (local player only, nothing selected) | node dragging | wiring spec (later) |

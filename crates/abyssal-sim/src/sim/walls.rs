@@ -1685,7 +1685,7 @@ impl Simulation {
 /// Neighbours a repair tool also fixes (§4.5): section 0 when targeting
 /// section 1, the last when targeting the second-to-last, and any
 /// neighbour shorter than 28.8 px (but longer than 0).
-fn repair_neighbours(w: &WallState, target: usize) -> Vec<usize> {
+pub(crate) fn repair_neighbours(w: &WallState, target: usize) -> Vec<usize> {
     let n = w.sections.len();
     let mut out = Vec::new();
     let candidates = [target.checked_sub(1), Some(target + 1)];

@@ -1019,8 +1019,10 @@ impl<'a> SceneBuilder<'a> {
         let p = sub.position;
         let rho = item.rotation.to_radians();
         // Wire sections (§4.8).
+        // Wires drawn per frame (`view/items/wires.rs`) are left out.
         if let Some(wire) = prefab.wire.clone()
             && item.wire_nodes.len() >= 2
+            && !self.item_views.contains(&e.id)
         {
             let sprite = wire.sprite.clone().or_else(|| self.default_wire_sprite());
             if let Some(sprite) = sprite
@@ -1204,6 +1206,11 @@ impl<'a> SceneBuilder<'a> {
             let Some(def) = prefab.lights.get(state.light).cloned() else {
                 continue;
             };
+            // Turret searchlights turn with the barrel: drawn per frame
+            // (`view/turrets.rs`).
+            if def.parent.is_some() && def.parent == prefab.turret.as_ref().map(|t| t.component) {
+                continue;
+            }
             // A view without simulation treats switched-on lights as powered
             // (ADR 0010).
             if !state.is_on || state.color[3] == 0 || state.range < 1.0 {

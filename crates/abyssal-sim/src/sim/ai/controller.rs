@@ -1,0 +1,743 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The human AI controller update and its integration with the crew:
+//! creation, the per-tick decision, reports, order replies, the control
+//! switch reset.
+//!
+//! Rules: docs/specs/ai-core.md §2.3–§2.5 (when the decision runs), §3.3
+//! (visible-hull cadence), §3.6 (steering manager choice);
+//! docs/specs/ai-human.md §3 (update steps), §4.4 (unsafe hulls and
+//! propagation), §5 (reporting), §8.2–§8.3 (movement post-processing and
+//! facing), §11.8 (controller reset), §11.9 (set order, self-dismissal).
+//!
+//! Not implemented (systems missing): attack responses (§3 step 2, §6.4–
+//! §6.6), the outside obstacle check (step 6), enemy spotting (step 7),
+//! crouching rays (step 9), dragging refusal (step 12), own-issue lines
+//! (§5.5), item unequipping (§7.4), mental state and ship command.
+
+use abyssal_physics::Vec2;
+use bevy_ecs::prelude::{Entity, World};
+
+use super::body::Body;
+use super::brain::Brain;
+use super::hulls;
+use super::manager::{Manager, RUN_PRIORITY};
+use super::objective::{Cx, Kind, OrderFacts, Tag};
+use super::objectives::loops::{LoopKind, LoopTag, valid_target};
+use super::steering::Steering;
+use super::summary::Summary;
+use super::{HumanAis, Reported, WaypointGraph};
+use crate::sim::characters::{Character, Ragdoll};
+use crate::sim::crew::{CrewState, CurrentOrders, Order, OrderTarget};
+use crate::sim::interaction::Interactor;
+use crate::sim::water::HullState;
+use crate::sim::{EntityOrder, STEP};
+
+// Matches original behaviour: controller timers (ai-human.md §2, §21).
+const SORT_INTERVAL: f32 = 1.0;
+const REPORT_INTERVAL: f32 = 1.0;
+const CLEAR_INTERVAL: f32 = 30.0;
+const FLIP_INTERVAL: f32 = 0.5;
+const VISIBLE_RESET: f32 = 0.5;
+
+/// A human AI controller.
+#[derive(Debug, Clone)]
+pub struct Controller {
+    /// State outside the manager.
+    pub brain: Brain,
+    /// The objective manager.
+    pub manager: Manager,
+    /// The autonomous objectives were created.
+    pub started: bool,
+}
+
+fn reaction_time(world: &mut World) -> f32 {
+    0.3 * super::nav::rand(world, 0.75, 1.25)
+}
+
+impl Controller {
+    /// A new controller with the construction draws (`ai-core.md` §2.2,
+    /// `ai-human.md` §2).
+    pub fn new(world: &mut World, e: Entity) -> Self {
+        let wander = super::nav::rand(world, 0.0, std::f32::consts::TAU);
+        let path_timer = super::nav::rand(world, 0.0, 1.0);
+        let react = reaction_time(world);
+        let sort = super::nav::rand(world, 0.0, 1.0);
+        let report = super::nav::rand(world, 0.0, 1.0);
+        let idle = crate::sim::info::info_of(world, e)
+            .and_then(|i| i.job.as_ref().map(|j| j.prefab.idle_behavior))
+            .unwrap_or_default();
+        Self {
+            brain: Brain::new(Steering::new(wander, path_timer), sort, report, react, idle),
+            manager: Manager::default(),
+            started: false,
+        }
+    }
+}
+
+/// Characters that get a human AI: humans of the crew (`ai-core.md` §2.1:
+/// the single-player crew is created with AI; `usehumanai` is not parsed
+/// yet, and humans outside the crew — test and debug characters — stay
+/// without AI until NPC spawning exists).
+fn wants_human_ai(world: &World, e: Entity) -> bool {
+    let Some(c) = world.get::<Character>(e) else {
+        return false;
+    };
+    c.species.eq_ignore_ascii_case("human")
+        && c.humanoid
+        && world
+            .get_resource::<CrewState>()
+            .is_some_and(|s| s.members.contains(&c.id))
+}
+
+/// The character is player-controlled now.
+fn controlled(world: &World, e: Entity) -> bool {
+    let ch = world.get::<Character>(e);
+    if ch.is_some_and(|c| c.input.is_some()) {
+        return true;
+    }
+    let id = ch.map(|c| c.id);
+    world
+        .get_resource::<CrewState>()
+        .is_some_and(|s| s.controlled.is_some() && s.controlled == id)
+}
+
+/// The AI stage: one decision per AI character in list order.
+pub(crate) fn decisions(world: &mut World) {
+    if !world.contains_resource::<HumanAis>() {
+        return;
+    }
+    let disabled = world
+        .get_resource::<super::AiSettings>()
+        .is_some_and(|s| s.disable_crew_ai);
+    let chars = world.resource::<EntityOrder>().characters.clone();
+    // Create controllers for new human characters.
+    for &e in &chars {
+        if wants_human_ai(world, e) && !world.resource::<HumanAis>().0.contains_key(&e) {
+            let c = Controller::new(world, e);
+            world.resource_mut::<HumanAis>().0.insert(e, c);
+        }
+    }
+    let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
+        return;
+    };
+    let mut summaries: Vec<Summary> = chars
+        .iter()
+        .filter_map(|&e| {
+            let c = world.resource::<HumanAis>().0.get(&e)?;
+            Some(Summary::of(e, &c.manager, controlled(world, e)))
+        })
+        .collect();
+    for &e in &chars {
+        let Some(mut c) = world.resource_mut::<HumanAis>().0.remove(&e) else {
+            continue;
+        };
+        if !disabled && !controlled(world, e) {
+            decide(world, e, &mut c, &graph, &summaries);
+        }
+        if let Some(s) = summaries.iter_mut().find(|s| s.e == e) {
+            *s = Summary::of(e, &c.manager, controlled(world, e));
+        }
+        world.resource_mut::<HumanAis>().0.insert(e, c);
+    }
+    dismiss_abandoned(world);
+}
+
+fn order_facts(m: &Manager) -> OrderFacts {
+    let current = m.current_objective();
+    OrderFacts {
+        orders: m
+            .orders
+            .iter()
+            .map(|(o, _)| (o.identifier().to_owned(), o.option.clone()))
+            .collect(),
+        current_order: m.current_order().map(|o| o.identifier().to_owned()),
+        has_orders: !m.orders.is_empty(),
+        current_ignores_unsafe: current.is_some_and(|c| {
+            let mut all = Vec::new();
+            c.walk(&mut all);
+            all.iter().any(|o| o.ignores_unsafe())
+        }),
+        current_identifier: current.map(|c| c.identifier.clone()).unwrap_or_default(),
+        current_priority: m.current_priority(),
+    }
+}
+
+/// Runs `f` with a decision context for bot `e`.
+pub(crate) fn with_cx<R>(
+    world: &mut World,
+    e: Entity,
+    c: &mut Controller,
+    graph: &super::pathfinder::Graph,
+    others: &[Summary],
+    f: impl FnOnce(&mut Manager, &mut Cx<'_>) -> R,
+) -> Option<R> {
+    let body = Body::read(world, e)?;
+    let mut manager = std::mem::take(&mut c.manager);
+    let facts = order_facts(&manager);
+    let mut uids = c.brain.uids;
+    let r = {
+        let mut cx = Cx {
+            world,
+            body,
+            brain: &mut c.brain,
+            graph,
+            others,
+            orders: &facts,
+            dt: STEP as f32,
+            uids: &mut uids,
+        };
+        f(&mut manager, &mut cx)
+    };
+    c.brain.uids = uids;
+    c.manager = manager;
+    Some(r)
+}
+
+/// The decision (`ai-human.md` §3).
+fn decide(
+    world: &mut World,
+    e: Entity,
+    c: &mut Controller,
+    graph: &super::pathfinder::Graph,
+    others: &[Summary],
+) {
+    let Some(ch) = world.get::<Character>(e) else {
+        return;
+    };
+    // `ai-core.md` §2.4: no decision while disabled, dead, incapacitated or
+    // stunned.
+    if !ch.enabled || ch.removed || !ch.alive || ch.incapacitated || ch.stun > 0.0 {
+        return;
+    }
+    let dt = STEP as f32;
+    // Clear the inputs (`ai-core.md` §2.5).
+    if let Some(mut st) = world.get_mut::<Interactor>(e) {
+        st.input.aim.held = false;
+        st.input.shoot.held = false;
+        st.input.use_key.held = false;
+    }
+    with_cx(world, e, c, graph, others, |m, cx| {
+        // Pressure protection for the safety view.
+        cx.brain.protected = super::items::has_diving_suit(cx.world, cx.me());
+        // Step 3: visible hulls, refreshed every 2nd decision.
+        if cx.brain.visible_counter > 0.0 {
+            cx.brain.visible_counter -= 1.0;
+        } else {
+            cx.brain.visible_counter = VISIBLE_RESET;
+            cx.brain.visible = hulls::visible(cx.world, cx.body.hull, cx.body.pos);
+        }
+        if cx.brain.visible.is_empty() {
+            cx.brain.visible = hulls::visible(cx.world, cx.body.hull, cx.body.pos);
+        }
+        // Step 4–5.
+        for k in &mut cx.brain.known {
+            k.2 -= dt;
+        }
+        cx.brain.clear_timer -= dt;
+        if cx.brain.clear_timer <= 0.0 {
+            cx.brain.unreachable.clear();
+            cx.brain.ignored_items.clear();
+            cx.brain.clear_timer = CLEAR_INTERVAL;
+        }
+        // Start: the autonomous objectives.
+        if !c_started(m) {
+            m.create_autonomous(cx);
+            m.sort(cx);
+        }
+        // Step 8: steering manager choice (`ai-core.md` §3.6).
+        if cx.body.sub.is_some() || cx.brain.steering.has_valid_path(true, true) {
+            cx.brain.steering.use_indoor();
+        } else {
+            cx.brain.steering.use_outdoor();
+        }
+        // The bot's safety flags (§4.3).
+        flags(m, cx);
+        // Step 10–11.
+        if cx.brain.sort_timer > 0.0 {
+            cx.brain.sort_timer -= dt;
+        } else {
+            m.sort(cx);
+            cx.brain.sort_timer = SORT_INTERVAL;
+        }
+        m.update(cx);
+        // Step 13–14.
+        if cx.brain.report_timer > 0.0 {
+            cx.brain.report_timer -= dt;
+        }
+        if cx.brain.react_timer > 0.0 {
+            cx.brain.react_timer -= dt;
+        } else {
+            react(cx);
+            if cx.brain.report_timer <= 0.0 {
+                report(cx);
+                cx.brain.report_timer = REPORT_INTERVAL;
+            }
+            cx.brain.react_timer = reaction_time(cx.world);
+        }
+        // Step 15–16.
+        if m.current.is_none() {
+            return;
+        }
+        m.do_current(cx);
+        // Step 17: run decision.
+        let current = m.current_objective();
+        let force_walk = current.is_some_and(|c| {
+            let mut all = Vec::new();
+            c.walk(&mut all);
+            all.iter().any(|o| o.force_walk)
+        });
+        let run = match current.map(|c| &c.kind) {
+            Some(Kind::GoTo(g)) => g.run(cx),
+            _ => {
+                !force_walk
+                    && (current.is_some_and(|c| c.force_run())
+                        || m.current_priority() > RUN_PRIORITY)
+            }
+        };
+        // Step 18: the steering update.
+        let speed = cx.body.speeds[usize::from(run)];
+        let steering = cx.brain.steering.update(speed, false);
+        let door_settled = match cx.brain.steering.last_door {
+            None => true,
+            Some((d, open)) => {
+                !open
+                    || cx
+                        .world
+                        .get::<crate::sim::DoorState>(d)
+                        .is_none_or(|s| s.amount >= 1.0)
+            }
+        };
+        if cx.brain.steering.indoor {
+            cx.brain.steering.indoor_timers(door_settled);
+        }
+        // Step 19: post-processing (§8.2) and facing (§8.3).
+        post_process(cx, steering, speed);
+    });
+    c.started = true;
+}
+
+fn c_started(m: &Manager) -> bool {
+    !m.objectives.is_empty() || !m.orders.is_empty() || !m.delayed.is_empty()
+}
+
+/// The bot's own safety flags (§4.3).
+fn flags(m: &Manager, cx: &mut Cx<'_>) {
+    let current = m.current_objective();
+    let extinguishing = cx.orders.has("extinguishfires")
+        || current.is_some_and(|c| {
+            let mut all = Vec::new();
+            c.walk(&mut all);
+            all.iter().any(|o| o.tag() == Tag::ExtinguishFire)
+        });
+    let fighting = m.has_tag(Tag::Loop(LoopTag::FightIntruders));
+    cx.brain.flags = hulls::SafetyFlags {
+        water: false,
+        oxygen: cx.brain.protected,
+        fire: extinguishing,
+        enemies: fighting,
+    };
+}
+
+/// The react cycle (§3 step 14.2): propagate or refresh hull safety.
+fn react(cx: &mut Cx<'_>) {
+    if cx.body.hull.is_some() {
+        let me = cx.me();
+        let pos = cx.body.pos;
+        let visible = cx.brain.visible.clone();
+        let player_team =
+            crate::sim::info::team_of(cx.world, me) == abyssal_content::jobs::Team::Team1;
+        for &h in &visible {
+            cx.brain.refresh(cx.world, me, h, pos);
+            cx.brain.dirty.retain(|d| *d != h);
+        }
+        // Own hull safety with the visible list.
+        let s = cx
+            .brain
+            .safety(cx.world, me, cx.body.hull, Some(&visible), pos);
+        cx.brain.current_safety = s;
+        if player_team {
+            // Propagation to the crew (§4.4): the other bots refresh the
+            // hulls this bot sees.
+            let unsafe_now: Vec<(Entity, bool)> = visible
+                .iter()
+                .map(|&h| (h, cx.brain.unsafe_hulls.contains(&h)))
+                .collect();
+            cx.world
+                .resource_scope(|world, mut ais: bevy_ecs::world::Mut<HumanAis>| {
+                    for (bot, c) in ais.0.iter_mut() {
+                        if crate::sim::info::team_of(world, *bot)
+                            != crate::sim::info::team_of(world, me)
+                        {
+                            continue;
+                        }
+                        for &(h, u) in &unsafe_now {
+                            c.brain.set_unsafe(h, u);
+                        }
+                    }
+                });
+        }
+        let dirty = std::mem::take(&mut cx.brain.dirty);
+        for h in dirty {
+            cx.brain.refresh(cx.world, me, h, pos);
+        }
+    }
+    cx.brain.dirty.clear();
+}
+
+/// Problem reports (§5.1–§5.3): adds targets to the crew and speaks the
+/// report line once while the crew-wide report is active.
+fn report(cx: &mut Cx<'_>) {
+    if cx.body.hull.is_none() {
+        return;
+    }
+    let me = cx.me();
+    let visible = cx.brain.visible.clone();
+    let mut first: Option<(&'static str, Entity)> = None;
+    for &h in &visible {
+        // Intruders.
+        for enemy in hulls::enemies_in(cx.world, me, h) {
+            if add_targets(cx, LoopKind::FightIntruders, enemy) && first.is_none() {
+                first = Some(("reportintruders", h));
+            }
+        }
+        // Fire.
+        if add_targets(cx, LoopKind::Extinguish, h) && first.is_none() {
+            first = Some(("reportfire", h));
+        }
+        // Leaks.
+        let gaps = cx
+            .world
+            .get::<HullState>(h)
+            .map(|s| s.gaps.clone())
+            .unwrap_or_default();
+        for g in gaps {
+            if add_targets(cx, LoopKind::FixLeaks { prioritized: None }, g)
+                && first.is_none()
+                && cx
+                    .world
+                    .get::<crate::sim::water::GapState>(g)
+                    .is_some_and(|gs| !gs.is_room_to_room())
+            {
+                first = Some(("reportbreach", h));
+            }
+        }
+        // Broken devices below the repair-icon threshold (half the repair
+        // threshold).
+        let items: Vec<Entity> = cx.world.resource::<EntityOrder>().items.clone();
+        for i in items {
+            if super::objectives::item_hull(cx.world, i) != Some(h) {
+                continue;
+            }
+            let Some(r) = cx.world.get::<crate::sim::repair::ItemRepair>(i) else {
+                continue;
+            };
+            let pct = crate::sim::repair::percent_of_default_max(cx.world, i).unwrap_or(100.0);
+            if !r.units.iter().any(|u| pct < u.def.repair_threshold / 2.0) {
+                continue;
+            }
+            if add_targets(
+                cx,
+                LoopKind::Repair {
+                    skill: None,
+                    prioritized: None,
+                },
+                i,
+            ) && first.is_none()
+            {
+                first = Some(("reportbrokendevices", h));
+            }
+        }
+    }
+    let Some((id, hull)) = first else {
+        return;
+    };
+    // Crew-wide active order (fade-out from the prefab).
+    let prefab = cx
+        .world
+        .get_resource::<CrewState>()
+        .and_then(|c| c.prefabs.get(id).cloned());
+    let Some(prefab) = prefab else {
+        return;
+    };
+    let Some(hull_id) = super::items::id_of(cx.world, hull) else {
+        return;
+    };
+    let fade = prefab.fade_out_time;
+    let mut order = Order::new(prefab);
+    order.giver = Some(cx.id());
+    order.target = OrderTarget::Entity(hull_id);
+    let mut new = false;
+    if let Some(mut state) = cx.world.get_resource_mut::<CrewState>() {
+        new = !state
+            .active
+            .iter()
+            .any(|a| a.order.identifier() == id && a.order.target_entity() == Some(hull_id));
+        crate::sim::crew::orders::add_active(&mut state.active, order, Some(fade), &|_, _| false);
+    }
+    if new {
+        let room = super::objectives::tasks::room_name(cx.world, hull);
+        cx.say(
+            &format!("OrderDialog.{id}"),
+            &[("roomname", room)],
+            0.0,
+            0.0,
+        );
+    }
+}
+
+/// `AddTargets` (§5.3): the first crew bot (list order) whose loop of this
+/// type accepts the target receives it. Returns whether anyone did.
+fn add_targets(cx: &mut Cx<'_>, kind: LoopKind, target: Entity) -> bool {
+    let tag = match kind {
+        LoopKind::FixLeaks { .. } => LoopTag::FixLeaks,
+        LoopKind::Extinguish => LoopTag::Extinguish,
+        LoopKind::Repair { .. } => LoopTag::Repair,
+        LoopKind::PumpWater { .. } => LoopTag::PumpWater,
+        LoopKind::FightIntruders => LoopTag::FightIntruders,
+    };
+    let me = cx.me();
+    let team = crate::sim::info::team_of(cx.world, me);
+    for s in cx.others {
+        if s.controlled || !s.loops.contains(&tag) {
+            continue;
+        }
+        if crate::sim::info::team_of(cx.world, s.e) != team {
+            continue;
+        }
+        let active = cx
+            .world
+            .get::<Character>(s.e)
+            .is_some_and(|c| c.alive && !c.incapacitated && !c.removed && c.enabled);
+        if !active {
+            continue;
+        }
+        let sub = cx.world.get::<Ragdoll>(s.e).and_then(|r| r.sub);
+        if !valid_target(cx.world, s.e, sub, &kind, target, &[]) {
+            continue;
+        }
+        let Some(mut rep) = cx.world.get_resource_mut::<Reported>() else {
+            return false;
+        };
+        let list = rep.0.entry((s.e, tag)).or_default();
+        if list.contains(&target) {
+            continue;
+        }
+        list.push(target);
+        return true;
+    }
+    false
+}
+
+/// Movement post-processing (§8.2) and facing (§8.3).
+fn post_process(cx: &mut Cx<'_>, steering: Vec2, speed: f32) {
+    let me = cx.me();
+    let path_node = cx
+        .brain
+        .steering
+        .path
+        .as_ref()
+        .and_then(|p| p.current())
+        .map(|n| cx.graph.nodes[n].clone());
+    let next_same_ladder =
+        cx.brain
+            .steering
+            .path
+            .as_ref()
+            .is_some_and(|p| match (p.current(), p.next()) {
+                (Some(a), Some(b)) => {
+                    cx.graph.nodes[a].ladder.is_some()
+                        && cx.graph.nodes[a].ladder == cx.graph.nodes[b].ladder
+                }
+                _ => false,
+            });
+    let mut tm = steering;
+    let mut ignore = tm.y < -0.5 && tm.y.abs() > tm.x.abs();
+    if cx.brain.steering.indoor
+        && let Some(n) = &path_node
+        && n.pos[1] < cx.body.bottom
+    {
+        let d = (cx.body.pos[1] - n.pos[1]) * 0.01;
+        ignore = d < cx.body.impact_tolerance / 2.0;
+    }
+    if cx.body.climbing && next_same_ladder {
+        tm = Vec2::new(0.0, if tm.y == 0.0 { 0.0 } else { tm.y.signum() });
+    }
+    if !cx.body.in_water {
+        tm.y = tm.y.clamp(-1.0, 1.0);
+    }
+    // Movement limits (`animation.md` §4.2): the steering already has the
+    // speed as its length; clamp to it (no health reduction yet).
+    let l = tm.length();
+    if l > speed && l > 0.0 {
+        tm = (speed / l) * tm;
+    }
+    let dt = cx.dt;
+    let flip = cx.brain.flip_timer <= 0.0;
+    let aiming = cx
+        .world
+        .get::<Interactor>(me)
+        .is_some_and(|s| s.input.aim.held);
+    if let Some(mut rd) = cx.world.get_mut::<Ragdoll>(me) {
+        crate::sim::characters::anim::write_target_movement(&mut rd, tm);
+        rd.ignore_platforms = ignore || rd.anim.state.climbing();
+        if flip && !aiming && tm.x.abs() > 0.1 && !rd.in_water {
+            let dir = tm.x.signum();
+            if rd.anim.target_dir != dir {
+                rd.anim.target_dir = dir;
+                cx.brain.flip_timer = FLIP_INTERVAL;
+            }
+        }
+    }
+    cx.brain.flip_timer -= dt;
+}
+
+// ---------------------------------------------------------------------------
+// Crew integration.
+
+/// The objective manager sets an order (`ai-human.md` §11.9, §12.6 step 7)
+/// and the bot replies.
+pub(crate) fn set_order(world: &mut World, character: Entity, order: &Order) {
+    let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
+        return;
+    };
+    if !world.resource::<HumanAis>().0.contains_key(&character) {
+        if !wants_human_ai(world, character) {
+            return;
+        }
+        let c = Controller::new(world, character);
+        world.resource_mut::<HumanAis>().0.insert(character, c);
+    }
+    let list = world
+        .get::<CurrentOrders>(character)
+        .map(|o| o.0.clone())
+        .unwrap_or_default();
+    let is_bot = !controlled(world, character);
+    let Some(mut c) = world.resource_mut::<HumanAis>().0.remove(&character) else {
+        return;
+    };
+    let others = summaries(world);
+    let reply = with_cx(world, character, &mut c, &graph, &others, |m, cx| {
+        if !c_started(m) {
+            m.create_autonomous(cx);
+        }
+        m.set_order(cx, order, &list)
+    })
+    .flatten();
+    world.resource_mut::<HumanAis>().0.insert(character, c);
+    dismiss_abandoned(world);
+    if is_bot && let Some(line) = reply {
+        let id = world.get::<Character>(character).map(|c| c.id);
+        if let Some(id) = id {
+            super::say(world, id, line, &[], 1.0, 0.0);
+        }
+    }
+}
+
+fn summaries(world: &World) -> Vec<Summary> {
+    let chars = world.resource::<EntityOrder>().characters.clone();
+    chars
+        .iter()
+        .filter_map(|&e| {
+            let c = world.resource::<HumanAis>().0.get(&e)?;
+            Some(Summary::of(e, &c.manager, controlled(world, e)))
+        })
+        .collect()
+}
+
+/// Controller reset when the player leaves the character (§11.8).
+pub(crate) fn controller_reset(world: &mut World, character: Entity) {
+    let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
+        return;
+    };
+    let Some(mut c) = world.resource_mut::<HumanAis>().0.remove(&character) else {
+        return;
+    };
+    let others = summaries(world);
+    with_cx(world, character, &mut c, &graph, &others, |m, cx| {
+        cx.brain.steering.reset();
+        cx.brain.steering.reset_path();
+        if c_started(m) {
+            m.controller_reset(cx);
+        }
+    });
+    world.resource_mut::<HumanAis>().0.insert(character, c);
+}
+
+/// Orders whose objective was abandoned or completed dismiss themselves
+/// (§11.9 self-dismissal, single player: through the character without
+/// speech).
+pub(crate) fn take_self_dismissals(world: &mut World) -> Vec<(Entity, Order)> {
+    let Some(mut ais) = world.get_resource_mut::<HumanAis>() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (e, c) in ais.0.iter_mut() {
+        for o in c.manager.take_abandoned_orders() {
+            out.push((*e, o));
+        }
+    }
+    out.sort_by_key(|(e, _)| e.index());
+    out
+}
+
+/// Applies the self-dismissals of abandoned or completed order objectives.
+pub(crate) fn dismiss_abandoned(world: &mut World) {
+    for (e, order) in take_self_dismissals(world) {
+        crate::sim::crew::self_dismiss(world, e, &order);
+    }
+}
+
+/// Player reports (§5.4): the report's hull feeds the crew's targets.
+pub(crate) fn player_report(world: &mut World, identifier: &str, hull: Entity) {
+    let kind = match identifier {
+        "reportfire" => LoopKind::Extinguish,
+        "reportbreach" => LoopKind::FixLeaks { prioritized: None },
+        "reportbrokendevices" => LoopKind::Repair {
+            skill: None,
+            prioritized: None,
+        },
+        "reportintruders" => LoopKind::FightIntruders,
+        _ => return,
+    };
+    let targets: Vec<Entity> = match &kind {
+        LoopKind::Extinguish => vec![hull],
+        LoopKind::FixLeaks { .. } => world
+            .get::<HullState>(hull)
+            .map(|s| s.gaps.clone())
+            .unwrap_or_default(),
+        LoopKind::Repair { .. } => world
+            .resource::<EntityOrder>()
+            .items
+            .clone()
+            .into_iter()
+            .filter(|&i| super::objectives::item_hull(world, i) == Some(hull))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let tag = match kind {
+        LoopKind::Extinguish => LoopTag::Extinguish,
+        LoopKind::FixLeaks { .. } => LoopTag::FixLeaks,
+        LoopKind::Repair { .. } => LoopTag::Repair,
+        _ => LoopTag::FightIntruders,
+    };
+    let bots: Vec<Entity> = summaries(world)
+        .into_iter()
+        .filter(|s| !s.controlled && s.loops.contains(&tag))
+        .map(|s| s.e)
+        .collect();
+    for t in targets {
+        for &b in &bots {
+            let sub = world.get::<Ragdoll>(b).and_then(|r| r.sub);
+            if !valid_target(world, b, sub, &kind, t, &[]) {
+                continue;
+            }
+            let mut rep = world.resource_mut::<Reported>();
+            let list = rep.0.entry((b, tag)).or_default();
+            if !list.contains(&t) {
+                list.push(t);
+            }
+        }
+    }
+}

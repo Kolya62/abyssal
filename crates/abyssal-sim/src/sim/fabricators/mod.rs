@@ -15,7 +15,7 @@
 //! neutral multipliers, no unlocks.
 
 pub mod logic;
-mod run;
+pub(crate) mod run;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,10 +23,10 @@ use std::sync::Arc;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::prefabs::recipes::{Deconstruct, Recipe};
 use abyssal_xml::Element;
-use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Resource, World};
+use bevy_ecs::prelude::{Component, Entity, Resource, World};
 use bevy_ecs::schedule::Schedule;
 
-use super::{EntityIndex, TickSet};
+use super::EntityIndex;
 use crate::sim::inventory::InvId;
 use crate::{EntityId, EntityKind};
 
@@ -49,6 +49,8 @@ pub struct PrefabFacts {
     pub max_stack: i32,
     /// Has a `<Quality>` component.
     pub has_quality: bool,
+    /// `Condition` quality stat per level (max condition bonus).
+    pub quality_condition: f32,
     /// Recipes.
     pub recipes: Arc<Vec<Recipe>>,
     /// `<Deconstruct>`.
@@ -94,6 +96,7 @@ impl FabricationLibrary {
                 price: p.default_price.unwrap_or(0),
                 max_stack: p.inventory.max_stack_size,
                 has_quality: p.has_quality,
+                quality_condition: p.quality_condition,
                 recipes: Arc::new(p.recipes.clone()),
                 deconstruct: p.deconstruct.clone().map(Arc::new),
             });
@@ -434,6 +437,12 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                             _ => {}
                         });
                         world.entity_mut(entity).insert(s);
+                        crate::sim::items::insert_part(
+                            world,
+                            entity,
+                            k,
+                            crate::sim::items::Part::Fabricator,
+                        );
                     }
                     "deconstructor" => {
                         let mut s = DeconstructorState {
@@ -465,6 +474,12 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                             _ => {}
                         });
                         world.entity_mut(entity).insert(s);
+                        crate::sim::items::insert_part(
+                            world,
+                            entity,
+                            k,
+                            crate::sim::items::Part::Deconstructor,
+                        );
                     }
                     _ => {}
                 }
@@ -474,7 +489,9 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
     world.insert_resource(lib);
 }
 
-/// Adds the update system (item stage, after the item loop).
-pub fn add_systems(schedule: &mut Schedule) {
-    schedule.add_systems(run::update_all.in_set(TickSet::Items));
+/// Fabricators have no system of their own any more.
+pub fn add_systems(_schedule: &mut Schedule) {
+    // Fabricators and deconstructors update inside the unified item loop
+    // at their component's place (`sim/items.rs`, `Part::Fabricator`,
+    // `Part::Deconstructor`; `game-loop.md` §3.3 step 5).
 }

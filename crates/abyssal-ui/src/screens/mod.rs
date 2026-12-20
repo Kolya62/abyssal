@@ -6,6 +6,7 @@
 pub mod campaign_settings;
 pub mod host_server;
 pub mod load_game;
+pub mod loading;
 pub mod main_menu;
 pub mod message_box;
 pub mod mods_menu;

@@ -6,7 +6,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ChatBox.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/crew/chat.rs"
 source = "reference"
-notes = "Abyssal: partial (chat.md): layout, entries, pop-ups, input, history, sounds; radio channel panel not yet."
+notes = "Abyssal: partial (chat.md): layout, entries, pop-ups, input, history, sounds; radio channel panel not yet. Abyssal: radio channel panel, mode dropdown, chatopen persisted."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ComponentStyle.cs"
@@ -209,7 +209,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/LoadingScreen.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: implemented (loading-screen.md §17; abyssal-ui/src/screens/loading.rs, play/loading.rs, readout from Barotrauma.dll per ADR 0018)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/MedicalClinicUI.cs"

@@ -54,6 +54,10 @@ pub struct ClientSetup {
     pub system: System,
     pub size: (u32, u32),
     pub rate_hz: u32,
+    /// The sound system the loading screen started (menu music, §9).
+    pub sound: Option<SoundSystem>,
+    /// The debug console's `tracing` feed.
+    pub console_log: Option<abyssal_core::logging::ConsoleLog>,
 }
 
 /// Game texts of the active language plus Abyssal's own strings.
@@ -914,6 +918,34 @@ pub fn run(
     let result = (|| -> anyhow::Result<()> {
         let tick = Duration::from_secs_f64(1.0 / f64::from(setup.rate_hz.max(1)));
         let (texts, language) = Client::texts_for(&setup.settings, &content.text_files);
+        // The debug console (`debug-console.md`): F3 on every screen.
+        let console_log = setup.console_log;
+        let items = super::console::item_list(&content, &texts.game);
+        let mut console = super::console::build(
+            &content,
+            &setup.settings,
+            &language,
+            setup.size,
+            false,
+            console_log.as_ref(),
+        )?;
+        let mut overlay = super::console::Overlay::new(
+            &content.fonts,
+            &language,
+            setup.size,
+            &setup.settings,
+            &content.install_root,
+        );
+        let item_choices: Vec<String> = items
+            .iter()
+            .flat_map(|i| [i.name.clone(), i.identifier.clone()])
+            .collect();
+        let command_names: Vec<String> = console
+            .core
+            .commands()
+            .iter()
+            .map(|c| c.primary().to_owned())
+            .collect();
         let styles = Arc::new(content.styles);
         let fonts = Arc::new(content.fonts);
         let install_root: Arc<Path> = Arc::from(Path::new(&content.install_root));
@@ -940,7 +972,10 @@ pub fn run(
             &install_root,
         );
         let mut settings = setup.settings;
-        let sound = SoundSystem::start(&mut settings.audio, content.sounds);
+        let sound = match setup.sound {
+            Some(s) => s,
+            None => SoundSystem::start(&mut settings.audio, content.sounds),
+        };
         let mut client = Client {
             sound,
             settings,
@@ -987,9 +1022,15 @@ pub fn run(
                         // Screens rebuild on a resolution change
                         // (`main-menu.md` §7, `settings-menu.md` §1.3).
                         client.rebuild((w, h), None)?;
+                        console.event(&InputEvent::Resized(w, h));
                     }
                     Ok(InputEvent::Barrier) => break,
                     Ok(event) => {
+                        // The open console takes the keyboard and the mouse
+                        // over its window; F3 always (§3.1).
+                        if console.event(&event) {
+                            continue;
+                        }
                         if let InputEvent::Key {
                             key: abyssal_ui::Key::Escape,
                             pressed: true,
@@ -1015,6 +1056,29 @@ pub fn run(
             last = now;
             let events = client.ui.update(dt);
             client.update_boxes(&events);
+            overlay.frame(dt);
+            super::console::drain(&mut console, console_log.as_ref());
+            // The menu has no camera: no pause flag (§3.6).
+            console.core.clear_pause();
+            let provider = |command: &str| match command {
+                "spawnitem" | "give" => Some(vec![item_choices.clone()]),
+                "help" => Some(vec![command_names.clone()]),
+                _ => None,
+            };
+            let out = console.update(dt, client.ui.keyboard_focus().is_some(), &provider);
+            for sound in out.sounds {
+                client.sound.play_ui(sound);
+            }
+            for inv in &out.invocations {
+                super::console::run_menu(
+                    &mut console,
+                    &mut overlay,
+                    inv,
+                    &items,
+                    &mut client.settings,
+                    &client.settings_path,
+                );
+            }
             for action in client
                 .menu
                 .update(&mut client.ui, &events, dt, &client.texts)
@@ -1112,9 +1176,12 @@ pub fn run(
             let mut list = UiDrawList::new(client.ui.screen());
             client.menu.draw_background(&mut client.ui, &mut list);
             client.ui.draw(&mut list);
+            overlay.draw(&mut list);
+            console.draw(&mut list);
             frames.write(super::render::Frame {
                 ui: list,
                 world: None,
+                loading: false,
             });
 
             next += tick;

@@ -213,6 +213,8 @@ pub struct Node {
     pub tooltip: String,
     /// Name label (assignment nodes).
     pub label: Option<String>,
+    /// The context character's head (start node portrait).
+    pub head: Option<Icon>,
 }
 
 impl Node {
@@ -231,6 +233,7 @@ impl Node {
             color: Color::WHITE,
             tooltip: String::new(),
             label: None,
+            head: None,
         }
     }
 
@@ -315,6 +318,7 @@ impl CommandWheel {
         let mut start = Node::new(NodeKind::Start, [0, 0], sizes.node);
         if let Some(m) = context.and_then(|c| model.member(c)) {
             start.icon = m.job_icon.clone();
+            start.head = m.head.clone();
             start.color = m.job_color;
             start.tooltip = if m.job_name.is_empty() {
                 m.name.clone()
@@ -1145,6 +1149,28 @@ impl CommandWheel {
                             r,
                             Some(color),
                         );
+                        // The head (as the portrait, CHUD §5: flipped),
+                        // fitted into 0.7 × the node around (x + 0.35 w,
+                        // centre y), then the job icon over it.
+                        if let Some(h) = &n.head {
+                            let [sx, sy, sw, sh] = h.source;
+                            let fit = 0.7 * r.w.min(r.h) as f32;
+                            if sw > 0.0 && sh > 0.0 {
+                                let k = (fit / sw).min(fit / sh);
+                                let (dw, dh) = (sw * k, sh * k);
+                                let c = [
+                                    r.x as f32 + 0.35 * r.w as f32,
+                                    r.y as f32 + r.h as f32 / 2.0,
+                                ];
+                                paint::texture_quad(
+                                    list,
+                                    &h.texture,
+                                    [sx + sw, sy, -sw, sh],
+                                    [c[0] - dw / 2.0, c[1] - dh / 2.0, dw, dh],
+                                    Color::WHITE,
+                                );
+                            }
+                        }
                         if let Some(i) = &n.icon {
                             let jr = [
                                 r.x as f32 + 0.5 * r.w as f32,

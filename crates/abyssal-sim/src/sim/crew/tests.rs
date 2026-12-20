@@ -339,6 +339,7 @@ fn radio(item: u16, pos: [f32; 2], channel: i32) -> chat::Radio {
         team: "None".into(),
         allow_cross_team: false,
         jammed: false,
+        memory: [0; 10],
     }
 }
 

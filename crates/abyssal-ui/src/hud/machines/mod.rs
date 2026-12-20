@@ -15,6 +15,8 @@
 //! drawn by the inventory interface in the rectangles
 //! [`MachineHud::embedded`] reports.
 
+mod circuit_box;
+mod connection_panel;
 mod custom;
 mod deconstructor;
 mod devices;
@@ -22,9 +24,9 @@ mod fabricator;
 pub mod frame;
 mod model;
 mod monitor;
+mod reactor;
 mod sonar;
 mod steering;
-mod reactor;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -32,6 +34,13 @@ mod widgets;
 
 use std::collections::HashMap;
 
+pub use circuit_box::{
+    BoxAction, BoxConnectorModel, BoxEnd, BoxLabelModel, BoxNodeModel, BoxTexts, BoxTileModel,
+    BoxWireModel, BoxWirePrefabModel, CircuitBoxModel,
+};
+pub use connection_panel::{
+    ConnectionPanelModel, PanelConnectionModel, PanelGeometry, PanelWireModel, RewireTarget,
+};
 pub use frame::{GuiFrameDef, HudProps};
 pub use model::*;
 
@@ -61,6 +70,12 @@ pub struct MachineInput {
     pub wheel: f32,
     /// Seconds since the last frame.
     pub dt: f32,
+    /// Shift, Control, Alt held.
+    pub modifiers: [bool; 3],
+    /// Middle button held (circuit box panning).
+    pub middle_held: bool,
+    /// Delete (or Ctrl + D) hit this frame (circuit box removal).
+    pub delete: bool,
 }
 
 /// Movement bindings held this frame.
@@ -107,6 +122,9 @@ struct Open {
     allow_overlap: bool,
     locked: bool,
     close_outside: bool,
+    /// `LinkUIToComponent`: the open interface whose screen offset this
+    /// frame copies (§2.4 step 4).
+    link: Option<usize>,
 }
 
 /// The built contents of an interface.
@@ -123,6 +141,8 @@ enum Panel {
     Monitor(Box<monitor::MonitorUi>),
     Steering(Box<steering::SteeringUi>),
     Sonar(Box<sonar::SonarUi>),
+    Connections(Box<connection_panel::ConnectionPanelUi>),
+    CircuitBox(Box<circuit_box::CircuitBoxUi>),
 }
 
 /// Shared state a panel's update reads and writes.
@@ -264,82 +284,85 @@ impl MachineHud {
                 .copied()
                 .unwrap_or(p.props.lock_position);
             let handle = widgets::DragHandle::build(&mut self.ui, frame, &p.frame, locked);
-            let panel = match &p.kind {
-                PanelKind::Reactor(m) => Panel::Reactor(Box::new(reactor::ReactorUi::build(
-                    &mut self.ui,
-                    frame,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Fabricator(m) => Panel::Fabricator(Box::new(
-                    fabricator::FabricatorUi::build(&mut self.ui, frame, m, &model.title, texts),
-                )),
-                PanelKind::Deconstructor(m) => {
-                    Panel::Deconstructor(Box::new(deconstructor::DeconstructorUi::build(
+            let panel =
+                match &p.kind {
+                    PanelKind::Reactor(m) => Panel::Reactor(Box::new(reactor::ReactorUi::build(
                         &mut self.ui,
                         frame,
                         m,
-                        &model.title,
                         texts,
-                    )))
-                }
-                PanelKind::Pump(m) => Panel::Pump(Box::new(devices::PumpUi::build(
-                    &mut self.ui,
-                    frame,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Engine(m) => Panel::Engine(Box::new(devices::EngineUi::build(
-                    &mut self.ui,
-                    frame,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Transfer(m) => Panel::Transfer(Box::new(devices::TransferUi::build(
-                    &mut self.ui,
-                    frame,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Battery(m) => Panel::Battery(Box::new(devices::BatteryUi::build(
-                    &mut self.ui,
-                    frame,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Terminal(m) => Panel::Terminal(Box::new(terminal::TerminalUi::build(
-                    &mut self.ui,
-                    frame,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Steering(m) => Panel::Steering(Box::new(steering::SteeringUi::build(
-                    &mut self.ui,
-                    frame,
-                    p.component,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Sonar(m) => Panel::Sonar(Box::new(sonar::SonarUi::build(
-                    &mut self.ui,
-                    frame,
-                    p.component,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Monitor(m) => Panel::Monitor(Box::new(monitor::MonitorUi::build(
-                    &mut self.ui,
-                    frame,
-                    m,
-                    texts,
-                ))),
-                PanelKind::Custom(m) => Panel::Custom(Box::new(custom::CustomUi::build(
-                    &mut self.ui,
-                    frame,
-                    m,
-                    texts,
-                ))),
-            };
+                    ))),
+                    PanelKind::Fabricator(m) => {
+                        Panel::Fabricator(Box::new(fabricator::FabricatorUi::build(
+                            &mut self.ui,
+                            frame,
+                            m,
+                            &model.title,
+                            texts,
+                        )))
+                    }
+                    PanelKind::Deconstructor(m) => {
+                        Panel::Deconstructor(Box::new(deconstructor::DeconstructorUi::build(
+                            &mut self.ui,
+                            frame,
+                            m,
+                            &model.title,
+                            texts,
+                        )))
+                    }
+                    PanelKind::Pump(m) => Panel::Pump(Box::new(devices::PumpUi::build(
+                        &mut self.ui,
+                        frame,
+                        m,
+                        texts,
+                    ))),
+                    PanelKind::Engine(m) => Panel::Engine(Box::new(devices::EngineUi::build(
+                        &mut self.ui,
+                        frame,
+                        m,
+                        texts,
+                    ))),
+                    PanelKind::Transfer(m) => Panel::Transfer(Box::new(
+                        devices::TransferUi::build(&mut self.ui, frame, m, texts),
+                    )),
+                    PanelKind::Battery(m) => Panel::Battery(Box::new(devices::BatteryUi::build(
+                        &mut self.ui,
+                        frame,
+                        m,
+                        texts,
+                    ))),
+                    PanelKind::Terminal(m) => Panel::Terminal(Box::new(
+                        terminal::TerminalUi::build(&mut self.ui, frame, m, texts),
+                    )),
+                    PanelKind::Steering(m) => Panel::Steering(Box::new(
+                        steering::SteeringUi::build(&mut self.ui, frame, p.component, m, texts),
+                    )),
+                    PanelKind::Sonar(m) => Panel::Sonar(Box::new(sonar::SonarUi::build(
+                        &mut self.ui,
+                        frame,
+                        p.component,
+                        m,
+                        texts,
+                    ))),
+                    PanelKind::Monitor(m) => Panel::Monitor(Box::new(monitor::MonitorUi::build(
+                        &mut self.ui,
+                        frame,
+                        m,
+                        texts,
+                    ))),
+                    PanelKind::Custom(m) => Panel::Custom(Box::new(custom::CustomUi::build(
+                        &mut self.ui,
+                        frame,
+                        m,
+                        texts,
+                    ))),
+                    PanelKind::ConnectionPanel(m) => Panel::Connections(Box::new(
+                        connection_panel::ConnectionPanelUi::build(&mut self.ui, frame, m, texts),
+                    )),
+                    PanelKind::CircuitBox(m) => Panel::CircuitBox(Box::new(
+                        circuit_box::CircuitBoxUi::build(&mut self.ui, frame, m, texts),
+                    )),
+                };
             let offset = self
                 .offsets
                 .get(&(model.item, p.component))
@@ -354,7 +377,24 @@ impl MachineHud {
                 allow_overlap: p.props.allow_ui_overlap,
                 locked,
                 close_outside: p.props.close_by_clicking_outside,
+                link: None,
             });
+        }
+        // Resolve `LinkUIToComponent` by the linked component's element
+        // name among the open interfaces.
+        for (i, p) in model.panels.iter().enumerate() {
+            let Some(name) = &p.props.link_ui_to_component else {
+                continue;
+            };
+            let target = model
+                .panels
+                .iter()
+                .position(|q| q.kind.element_name().eq_ignore_ascii_case(name));
+            if let (Some(o), Some(t)) = (self.open.get_mut(i), target)
+                && t != i
+            {
+                o.link = Some(t);
+            }
         }
         self.layout(model, false);
     }
@@ -367,6 +407,9 @@ impl MachineHud {
         let mut moving: Vec<usize> = Vec::new();
         let mut rects: Vec<Rect> = Vec::new();
         for (i, o) in self.open.iter_mut().enumerate() {
+            if o.link.is_some() {
+                continue;
+            }
             self.ui.set_screen_offset(o.frame, [0, 0]);
             self.ui.recompute();
             let base = self.ui.rect(o.frame);
@@ -399,7 +442,22 @@ impl MachineHud {
             o.offset = [rects[k].x - base.x, rects[k].y - base.y];
             self.ui.set_screen_offset(o.frame, o.offset);
         }
+        self.sync_links();
         self.ui.recompute();
+    }
+
+    /// Linked frames copy the screen offset of their component (§2.4 step 4).
+    fn sync_links(&mut self) {
+        for i in 0..self.open.len() {
+            let Some(t) = self.open[i].link else { continue };
+            let Some(offset) = self.open.get(t).map(|o| o.offset) else {
+                continue;
+            };
+            if self.open[i].offset != offset {
+                self.open[i].offset = offset;
+                self.ui.set_screen_offset(self.open[i].frame, offset);
+            }
+        }
     }
 
     /// Runs one frame: (re)builds the interfaces of the model, updates the
@@ -482,11 +540,18 @@ impl MachineHud {
                 (Panel::Sonar(p), PanelKind::Sonar(m)) => {
                     p.update(&mut self.ui, m, &events, &mut ctx);
                 }
+                (Panel::Connections(p), PanelKind::ConnectionPanel(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::CircuitBox(p), PanelKind::CircuitBox(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
                 _ => {}
             }
         }
         out.disable_controls = disable;
         self.update_handles(input, model, &events, &mut out);
+        self.sync_links();
         out.mouse_on_ui = self.ui.mouse_on().is_some();
         // The close rule (§2.6) over every frame that closes by clicks
         // outside it; the client adds "not on the inventory".
@@ -603,6 +668,7 @@ impl MachineHud {
         let Some(model) = model else { return };
         let time = self.time;
         let open = &mut self.open;
+        let frames: Vec<NodeId> = open.iter().map(|o| o.frame).collect();
         self.ui.draw_layers(list, &mut |ui, id, list| {
             for o in open.iter_mut() {
                 let Some(pm) = model.panels.iter().find(|p| p.component == o.component) else {
@@ -622,18 +688,76 @@ impl MachineHud {
                     (Panel::Sonar(p), PanelKind::Sonar(m)) => {
                         p.draw_custom(ui, id, list, m);
                     }
+                    (Panel::Connections(p), PanelKind::ConnectionPanel(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
+                    (Panel::CircuitBox(p), PanelKind::CircuitBox(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
                     _ => {}
                 }
             }
+        });
+        if let Some(text) = &model.in_use {
+            self.draw_in_use(list, &frames, text);
+        }
+    }
+
+    /// The "item in use" warning (§2.5): a text block under the merged
+    /// rectangle of the frames (lower than the screen), as wide as it
+    /// (inset by W/4 on each side when wider than W/2), int(50 × GUI scale)
+    /// high.
+    fn draw_in_use(&mut self, list: &mut UiDrawList, frames: &[NodeId], text: &str) {
+        let (w, h) = (self.screen.0 as i32, self.screen.1 as i32);
+        let mut merged: Option<Rect> = None;
+        for &f in frames {
+            let r = self.ui.rect(f);
+            if r.h >= h {
+                continue;
+            }
+            merged = Some(match merged {
+                None => r,
+                Some(m) => {
+                    let (x0, y0) = (m.x.min(r.x), m.y.min(r.y));
+                    let (x1, y1) = (m.right().max(r.right()), m.bottom().max(r.bottom()));
+                    Rect::new(x0, y0, x1 - x0, y1 - y0)
+                }
+            });
+        }
+        let Some(mut m) = merged.filter(|m| m.w > 0 && m.h > 0) else {
+            return;
+        };
+        if m.w > w / 2 {
+            m = Rect::new(m.x + w / 4, m.y, m.w - w / 2, m.h);
+        }
+        let g = self.ui.scale().scale;
+        let block = Rect::new(m.x, m.bottom(), m.w, (50.0 * g) as i32);
+        let Some(font) = self.ui.font("Font") else {
+            return;
+        };
+        let size = self
+            .ui
+            .text_renderer()
+            .measure(&font, text)
+            .unwrap_or((0.0, 0.0));
+        let color = widgets::named(&self.ui, "TextColorNormal", Color::rgba(228, 217, 167, 255));
+        list.cmds.push(crate::draw::DrawCmd::Text {
+            font,
+            text: text.to_owned(),
+            origin: [
+                block.x as f32 + (block.w as f32 - size.0) / 2.0,
+                block.y as f32 + (block.h as f32 - size.1) / 2.0,
+            ],
+            color: color.to_f32(),
+            scale: 1.0,
+            align: abyssal_font::LineAlign::Left,
+            colors: None,
         });
     }
 
     /// The hull status container size of item `item`'s open status monitor
     /// (`status-monitor.md` §6.2), for baking its blueprint.
-    pub fn monitor_container(&self, item: ItemId, model: &MachineModel) -> Option<[f32; 2]> {
-        if model.item != item {
-            return None;
-        }
+    pub fn monitor_container(&self, _item: ItemId, model: &MachineModel) -> Option<[f32; 2]> {
         self.open.iter().find_map(|o| {
             let pm = model.panels.iter().find(|p| p.component == o.component)?;
             match (&o.panel, &pm.kind) {
@@ -694,6 +818,23 @@ impl MachineHud {
 
 #[cfg(test)]
 impl MachineHud {
+    /// The interaction state of a named element of the open sonar or
+    /// steering interfaces (tests).
+    #[cfg(test)]
+    pub(crate) fn debug_state(&self, name: &str) -> Option<crate::style::State> {
+        for o in &self.open {
+            let named = match &o.panel {
+                Panel::Steering(p) => p.named(),
+                Panel::Sonar(p) => p.named(),
+                _ => continue,
+            };
+            if let Some((_, id)) = named.into_iter().find(|(n, _)| *n == name) {
+                return self.ui.state_of(id);
+            }
+        }
+        None
+    }
+
     /// Named rectangles of the open interfaces (layout tests): the frame,
     /// the drag icon and settings button, and the panel's own names.
     pub(crate) fn debug_rects(&self) -> Vec<(String, Rect)> {
@@ -709,6 +850,9 @@ impl MachineHud {
             if let Panel::Reactor(r) = &o.panel {
                 for (n, id) in r.named() {
                     out.push((n.to_owned(), self.ui.rect(id)));
+                }
+                if let Some(c) = r.infographic_close() {
+                    out.push(("infographic_close".to_owned(), self.ui.rect(c)));
                 }
             }
             if let Panel::Fabricator(r) = &o.panel {
@@ -753,6 +897,8 @@ impl Open {
             Panel::Monitor(p) => p.controls(),
             Panel::Steering(p) => p.controls(),
             Panel::Sonar(p) => p.controls(),
+            Panel::Connections(p) => p.controls(),
+            Panel::CircuitBox(p) => p.controls(),
         };
         let mut cur = Some(node);
         while let Some(c) = cur {

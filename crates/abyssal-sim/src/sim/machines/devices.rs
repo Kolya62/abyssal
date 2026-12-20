@@ -528,7 +528,12 @@ fn update_fuel(world: &mut EcsWorld, e: Entity) {
 }
 
 fn update_reactor(world: &mut EcsWorld, e: Entity, item: Option<usize>) {
-    let dt = STEP;
+    update_reactor_dt(world, e, item, STEP);
+}
+
+/// The full reactor update (§4) with step `dt`; `item` is `None` when no
+/// signals should be sent (power-up helper, §13).
+fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f32) {
     let Some(id) = world.get::<GameId>(e).map(|g| g.0) else {
         return;
     };
@@ -1103,9 +1108,76 @@ pub fn handles_kind(kind: PoweredKind) -> bool {
     )
 }
 
+/// "Power up immediately" (`reactor.md` §13) for reactor entity `e`:
+/// power on, automatic control on, then 100 rounds of the full reactor
+/// update and one automatic control step at speed 100, each with dt = 1/6 s,
+/// restoring the available fuel after each round. No power phase runs in
+/// between, so load and consumption keep their values.
+fn power_up_immediately(world: &mut EcsWorld, e: Entity) {
+    const ROUNDS: usize = 100;
+    const DT: f32 = 1.0 / 6.0;
+    const SPEED: f32 = 100.0;
+    let Some(id) = world.get::<GameId>(e).map(|g| g.0) else {
+        return;
+    };
+    let Some(component) = world.get::<ReactorState>(e).map(|r| r.component) else {
+        return;
+    };
+    // Abyssal addition for worlds that have not ticked yet: the container
+    // fuel effects (§3.1) have not run, so take the fuel the contents give.
+    let missing_fuel = world
+        .get::<ReactorState>(e)
+        .is_some_and(|r| r.available_fuel <= 0.0);
+    if missing_fuel {
+        let contents = reactor_contents(world, e);
+        let fuel: f32 = contents
+            .iter()
+            .filter_map(|c| {
+                let condition = world
+                    .get::<ItemCondition>(c.entity)
+                    .map_or(0.0, |c| c.value);
+                c.fuel.filter(|_| !(c.exclude_broken && condition <= 0.0))
+            })
+            .sum();
+        if let Some(mut r) = world.get_mut::<ReactorState>(e) {
+            r.available_fuel = fuel;
+        }
+    }
+    let Some(fuel) = world.get_mut::<ReactorState>(e).map(|mut r| {
+        r.power_on = true;
+        r.auto_temp = true;
+        r.available_fuel
+    }) else {
+        return;
+    };
+    for _ in 0..ROUNDS {
+        update_reactor_dt(world, e, None, DT);
+        let info = device_info(world, id, component);
+        let (output, load) = info.map_or((0.0, 0.0), |i| (-i.consumption, i.load));
+        if let Some(mut r) = world.get_mut::<ReactorState>(e) {
+            r.auto_control(SPEED, DT, false, output, load);
+            r.available_fuel = fuel;
+        }
+    }
+}
+
 impl Simulation {
     fn machine_entity(&self, id: EntityId) -> Option<Entity> {
         self.world.resource::<EntityIndex>().get(id)
+    }
+
+    /// Powers up every reactor immediately (`reactor.md` §13), as the
+    /// original does for generated content and the debug command. Used by
+    /// `play --reactor-on` and by tests that need a powered sub.
+    pub fn power_up_reactors(&mut self) -> usize {
+        let mut query = self
+            .world
+            .query_filtered::<Entity, bevy_ecs::query::With<ReactorState>>();
+        let reactors: Vec<Entity> = query.iter(&self.world).collect();
+        for &e in &reactors {
+            power_up_immediately(&mut self.world, e);
+        }
+        reactors.len()
     }
 
     /// The reactor model of item `id`.
@@ -1187,5 +1259,16 @@ impl Simulation {
     /// pings).
     pub fn machine_events(&self) -> &[MachineEvent] {
         &self.world.resource::<MachineEvents>().0
+    }
+}
+
+/// AI hook (`ai-objectives.md` §5.4): after the autopilot setter asked for
+/// it, takes the position to maintain from the controlled sub.
+pub(crate) fn refresh_steering(world: &mut EcsWorld, e: Entity) {
+    if world
+        .get::<SteeringState>(e)
+        .is_some_and(|s| s.needs_refresh)
+    {
+        refresh_position(world, e);
     }
 }

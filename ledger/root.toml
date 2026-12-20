@@ -16,7 +16,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/ChatManager.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/crew/chat.rs"
 source = "reference"
-notes = "Abyssal: input history implemented (chat.md)."
+notes = "Abyssal: input history implemented (chat.md). Abyssal: console input history implemented (debug-console.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/DebugConsole.ShowSoldItems.cs"
@@ -24,7 +24,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/DebugConsole.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: implemented (debug-console.md §20; abyssal-ui/src/console, play/console.rs, view/console.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameMain.cs"
@@ -54,7 +56,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/DebugConsole.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Abyssal: server commands are phase 6 (debug-console.md §19)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameMain.cs"
@@ -86,9 +90,9 @@ notes = "Coroutine stage after screen and network updates; delta time; runs whil
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DebugConsole.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "fixwalls/fixhulls: −100000 per section of every wall. (spec: docs/specs/wall-damage.md §4.5) Abyssal: spawn adds humans to the crew (H key, spawn_crew_human)."
+notes = "fixwalls/fixhulls: −100000 per section of every wall. (spec: docs/specs/wall-damage.md §4.5) Abyssal: spawn adds humans to the crew (H key, spawn_crew_human). Abyssal: shared command parts implemented (debug-console.md §20)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Enums.cs"

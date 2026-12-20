@@ -690,6 +690,9 @@ pub struct TurretParams {
     pub retraction_delay: f32,
     /// `RetractionDurationMultiplier` (client, 1).
     pub retraction_duration_multiplier: f32,
+    /// Component indices of the light components nested in the turret
+    /// (its child lights, §11 `toggle_light`/`set_light`).
+    pub child_lights: Vec<usize>,
 }
 
 /// `<TurretAmmo>` (turrets §2.2).
@@ -794,7 +797,15 @@ impl WeaponDefs {
                     defs.projectile = Some(parse_projectile(el, k, attack));
                 }
                 "turret" if defs.turret.is_none() => {
-                    defs.turret = Some(parse_turret(el, k));
+                    defs.turret = Some(TurretParams {
+                        child_lights: prefab
+                            .lights
+                            .iter()
+                            .filter(|l| l.parent == Some(k))
+                            .map(|l| l.component)
+                            .collect(),
+                        ..parse_turret(el, k)
+                    });
                 }
                 "turretammo" if defs.turret_ammo.is_none() => {
                     for child in &el.children {
@@ -920,7 +931,10 @@ fn parse_projectile(el: &Element, component: usize, attack: Option<AttackDef>) -
     }
 }
 
-fn parse_turret(el: &Element, component: usize) -> TurretParams {
+/// The turret parameters of a `<Turret>` element (a prefab's, or a
+/// prefab's merged with a saved instance's attributes,
+/// `turrets.md` §2.1).
+pub fn parse_turret(el: &Element, component: usize) -> TurretParams {
     TurretParams {
         component,
         reload: f32_or(el, "reload", 5.0),
@@ -970,6 +984,7 @@ fn parse_turret(el: &Element, component: usize) -> TurretParams {
         recoil_time: f32_or(el, "recoiltime", 0.1),
         retraction_delay: f32_or(el, "retractiondelay", 0.0),
         retraction_duration_multiplier: f32_or(el, "retractiondurationmultiplier", 1.0),
+        child_lights: Vec::new(),
     }
 }
 

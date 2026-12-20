@@ -632,10 +632,14 @@ ahead by at most 10 (unit as in the AI spec).
   turret's active state, rotated with the barrel (light rotation = barrel rotation − item
   rotation; light source rotation = −barrel rotation) and get × 10 priority.
 - **Crosshair** (operated turret): drawn along the barrel at the cursor's distance,
-  dimmed to 20 % while reloading, uncharged, at the projectile limit or without ammo;
-  the cursor is hidden.
-- **Particles/sound** on launch at the firing position, angle −firing rotation; HUD
-  power, charge and ammo indicators; low-power / no-ammo / broken-loader flashes.
+  dimmed to 20 % unless ready: reload ≤ 0, the directly wired batteries **charged**
+  (battery charge, not the wind-up charge of §6), the projectile limit not reached and at
+  least one item in the turret's own or linked containers (`turret-hud.md` §9); the cursor
+  is hidden.
+- **Particles/sound** on launch at the firing position, angle −firing rotation.
+- **HUD** while operated (screen tint, battery charge bar, ammunition slots, low-power /
+  no-ammo / broken-loader flashes and their sound, what the rest of the HUD does):
+  `turret-hud.md`.
 
 ## 14. Network hooks (for the network spec)
 
@@ -822,11 +826,13 @@ Client drawing (2026-12-20, from §3 and §13 only; `crates/abyssal/src/view/ite
   `Fired` event, counted down every tick; the §13 three-phase offset along the firing
   rotation, the fixed firing rotation of §3.3), charge sprites and barrel/rail charge offsets
   (`ChargeOffset`/`chargetarget`, `ChargeRotation`) by the charge ratio.
-- Searchlights: `LightComponent` children of the turret element (parsed into
-  `TurretDef::lights`; the loader drops them from the item's component list) are per-frame
+- Searchlights: the light components nested in the turret (`LightDef::parent`, in the
+  item's component list before the turret, `submarine-format.md` §3.3.2) are per-frame
   lights at the item position, texture origin from `LightTexture`, rotated by −barrel
-  rotation; background ("draw behind subs") lights are drawn with the scene's background
-  lights. The renderer's lights without shadows gained origin and rotation
+  rotation, with the loaded state (saved `Range`, `CastShadows`, `DrawBehindSubs`) and the
+  simulated on/off and colour (signals), brightness = voltage clamped to 0–1 when the light
+  consumes power (no fade, no flicker); background ("draw behind subs") lights are drawn
+  with the scene's background lights. The renderer's lights without shadows gained origin and rotation
   (`world-rendering.md` §4.4).
 - Crosshair of the operated turret (user = controlled character, actively used): along the
   barrel at the cursor's distance, dimmed to 20 % while reloading, uncharged or at
@@ -838,10 +844,18 @@ Client drawing (2026-12-20, from §3 and §13 only; `crates/abyssal/src/view/ite
 
 Not yet (client): spinning barrels (constants UNVERIFIED), the ammunition check of the
 crosshair dimming, HUD power/charge/ammo indicators and their flashes, `HudTint`, the
-rotation-limit indicator (not in §13), light flicker of the searchlight (per-frame lights have
-brightness 1), shadowed directional lights (volumes ignore origin and rotation), the
-instance values of nested light components (e.g. Humpback's coilgun saves `Range="2048"`;
-the prefab's 2500 is used).
+rotation-limit indicator (not in §13), light flicker and the brightness fade of the
+searchlight, shadowed directional lights (volumes ignore origin and rotation).
+
+Simulation (2026-12-20, questions 3 and 4): the instance's saved `<Turret>` attributes are
+merged over the prefab element after the map loads and parsed into
+`TurretState::instance` (every turret property, saveable or not; §2.1), which the turret
+uses instead of the prefab's parameters (R-29 flak cannon: reload 1.7 s). Child lights are
+the nested light components (`TurretParams::child_lights`); `toggle_light` (non-"0" toggles
+each) and `set_light` (on iff ≠ "0") switch their powered state (§11). The light's own
+inputs and `IgnoreContinuousToggle` are `signal-components.md` §20. Tests:
+`tests/turret_lights.rs` (fixture), `tests/turret_lights_install.rs` (Humpback coilgun light
+range 2048, R-29 flak reload, Humpback periscope 535 → searchlight 478 toggle).
 
 Client questions (settled 2026-12-20):
 3. Settled: §2.1 was wrong. Every attribute of the saved `<Turret>` element that names a

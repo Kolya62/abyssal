@@ -166,6 +166,15 @@ impl Simulation {
     }
 }
 
+impl Simulation {
+    /// The battery status a turret's operator HUD shows
+    /// (`turret-hud.md` §4.2).
+    pub fn turret_hud_power(&mut self, id: EntityId) -> Option<super::weapons::turret::HudPower> {
+        let e = self.world().resource::<EntityIndex>().get(id)?;
+        super::weapons::turret::hud_power(self.world_mut(), e)
+    }
+}
+
 fn draw_state(world: &World, e: Entity) -> Option<ItemDrawState> {
     let r = world.get_entity(e).ok()?;
     let id = r.get::<GameId>()?.0;

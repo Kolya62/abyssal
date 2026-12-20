@@ -15,7 +15,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/SpawnItemPerk.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Abyssal: spawn_in_suitable_containers API exists (sim/supplies/)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/SubItemSwapPerk.cs"

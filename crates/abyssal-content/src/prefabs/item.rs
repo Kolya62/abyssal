@@ -44,6 +44,9 @@ pub struct ContainedSprite {
 pub struct LightDef {
     /// Index among the item's components.
     pub component: usize,
+    /// The component this light is nested in (its index), e.g. a turret's
+    /// searchlight (`submarine-format.md` §3.3.2).
+    pub parent: Option<usize>,
     /// Range in world units.
     pub range: f32,
     /// Colour; alpha scales intensity.
@@ -160,8 +163,6 @@ pub struct TurretDef {
     pub crosshair: Option<SpriteDef>,
     /// `CrosshairPointer`.
     pub crosshair_pointer: Option<SpriteDef>,
-    /// Light components nested in the turret element (searchlights).
-    pub lights: Vec<LightDef>,
     /// Barrel position from the item's top-left, × scale.
     pub barrel_pos: [f32; 2],
     /// Rotation limits in degrees.
@@ -418,6 +419,9 @@ pub struct ItemPrefab {
     pub sounds: crate::round_sound::ItemSoundDefs,
     /// `fireproof`: fires do not reach it (`fire.md` §9.2).
     pub fireproof: bool,
+    /// `sonarsize` (sonar point blips, `machine-interfaces.md` §7.6; 0 = not
+    /// sonar-visible).
+    pub sonar_size: f32,
     /// Root element attributes as written (initial values of item
     /// properties status effects read, `status-effects.md` §6.2).
     pub attributes: Vec<(String, String)>,
@@ -433,6 +437,9 @@ pub struct ItemPrefab {
     pub default_price: Option<i32>,
     /// Has a `<Quality>` component.
     pub has_quality: bool,
+    /// The `<Quality>` component's `Condition` stat value per quality level
+    /// (`repair.md` §1.1 `q(Condition)`; 0 without one).
+    pub quality_condition: f32,
     /// `<UpgradePreviewSprite>` (status monitor electrical view).
     pub upgrade_preview: Option<SpriteDef>,
     /// Errors of the recipe data (the original refuses the package).
@@ -442,7 +449,110 @@ pub struct ItemPrefab {
     /// `<Wearable>` components with their sprites (`character-rendering.md`
     /// §5.6), in component order.
     pub wearables: Vec<super::wearable::WearableDef>,
+    /// The prefab comes from an `<Override>` (an item's saved `isoverride`
+    /// differing from this means "use prefab values",
+    /// `submarine-format.md` §3.3 step 9).
+    pub from_override: bool,
+    /// Numeric id (`xml-reading.md` §4.8), assigned by the registry.
+    pub uint_id: u32,
+    /// What the automatic item placer reads (`initial-supplies.md` §6).
+    pub supplies: super::preferred::SupplyData,
 }
+
+/// Item component class names (lowercase): child elements of a component
+/// with one of these names are nested components (`submarine-format.md`
+/// §3.3.2 step 2); other nested names are the component's own data.
+const COMPONENT_CLASSES: &[&str] = &[
+    "addercomponent",
+    "andcomponent",
+    "buttonterminal",
+    "circuitbox",
+    "colorcomponent",
+    "concatcomponent",
+    "connectionpanel",
+    "controller",
+    "custominterface",
+    "deconstructor",
+    "delaycomponent",
+    "demultiplexercomponent",
+    "dividecomponent",
+    "dockingport",
+    "door",
+    "electricaldischarger",
+    "engine",
+    "entityspawnercomponent",
+    "equalscomponent",
+    "exponentiationcomponent",
+    "fabricator",
+    "functioncomponent",
+    "geneticmaterial",
+    "greatercomponent",
+    "growable",
+    "holdable",
+    "idcard",
+    "inheritconditionfromlinkedwall",
+    "itemcomponent",
+    "itemcontainer",
+    "itemlabel",
+    "ladder",
+    "lightcomponent",
+    "linkedcontrollercharactercomponent",
+    "meleeweapon",
+    "memorycomponent",
+    "minimap",
+    "modulocomponent",
+    "motionsensor",
+    "multiplexercomponent",
+    "multiplycomponent",
+    "nametag",
+    "notcomponent",
+    "orcomponent",
+    "oscillatorcomponent",
+    "outpostterminal",
+    "oxygendetector",
+    "oxygengenerator",
+    "pickable",
+    "planter",
+    "powercontainer",
+    "powerdistributor",
+    "powered",
+    "powertransfer",
+    "projectile",
+    "propulsion",
+    "pump",
+    "quality",
+    "rangedweapon",
+    "reactor",
+    "regexfindcomponent",
+    "relaycomponent",
+    "remotecontroller",
+    "repairable",
+    "repairtool",
+    "rope",
+    "scanner",
+    "signalcheckcomponent",
+    "singularityreactor",
+    "smokedetector",
+    "sonar",
+    "sonartransducer",
+    "sprayer",
+    "statushud",
+    "steering",
+    "subtractcomponent",
+    "swappableprosthetic",
+    "terminal",
+    "throwable",
+    "triggercomponent",
+    "trigonometricfunctioncomponent",
+    "turret",
+    "turretammo",
+    "vent",
+    "waterdetector",
+    "wearable",
+    "wificomponent",
+    "wire",
+    "xorcomponent",
+];
 
 /// Child elements of an item that are not components.
 const NOT_COMPONENTS: &[&str] = &[
@@ -506,13 +616,6 @@ fn parse_turret(el: &Element, component: usize, ctx: TextureContext<'_>) -> Turr
             .collect(),
         crosshair: sprite_child(el, &["crosshair"], ctx, false),
         crosshair_pointer: sprite_child(el, &["crosshairpointer"], ctx, false),
-        // Child light components belong to the turret (`turrets.md` §13).
-        lights: el
-            .children
-            .iter()
-            .filter(|c| c.is("lightcomponent"))
-            .map(|c| parse_light(c, component, ctx))
-            .collect(),
         barrel_pos: vec2_or(el, "barrelpos", [0.0; 2]),
         rotation_limits: vec2_or(el, "rotationlimits", [0.0, 0.0]),
         hide_barrel_when_broken: bool_or(el, "hidebarrelwhenbroken", false),
@@ -544,6 +647,7 @@ fn parse_light(el: &Element, component: usize, ctx: TextureContext<'_>) -> Light
         });
     LightDef {
         component,
+        parent: None,
         range: f32_or(el, "range", 100.0).clamp(0.0, 4096.0),
         color: color_or(el, "lightcolor", color_or(el, "color", [255; 4])),
         cast_shadows: bool_or(el, "castshadows", true),
@@ -615,8 +719,17 @@ fn insert_broken(list: &mut Vec<BrokenSprite>, sprite: BrokenSprite) {
 /// Parses an item prefab element (identifier already decided, variants
 /// already merged).
 pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> ItemPrefab {
+    let supplies = super::preferred::SupplyData::parse(
+        el,
+        &identifier,
+        abyssal_xml::variant::parent_identifier(el).is_some(),
+    );
     let mut prefab = ItemPrefab {
         fireproof: bool_or(el, "fireproof", false),
+        sonar_size: el
+            .attr("sonarsize")
+            .and_then(|v| abyssal_xml::values::parse_f32(v.trim()).ok())
+            .unwrap_or(0.0),
         attributes: el.attributes.clone(),
         name: str_or(el, "name").to_owned(),
         aliases: Vec::new(),
@@ -672,10 +785,25 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         categories: super::recipes::parse_categories(el),
         default_price: super::recipes::parse_default_price(el),
         has_quality: el.children.iter().any(|c| c.is("quality")),
+        quality_condition: el
+            .children
+            .iter()
+            .filter(|c| c.is("quality"))
+            .flat_map(|q| q.children.iter().filter(|s| s.is("qualitystat")))
+            .filter(|s| {
+                s.attr("stattype")
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("condition"))
+            })
+            .filter_map(|s| s.attr("value"))
+            .filter_map(|v| abyssal_xml::values::parse_f32(v.trim()).ok())
+            .sum(),
         upgrade_preview: None,
         recipe_errors: Vec::new(),
         recipe_warnings: Vec::new(),
         wearables: Vec::new(),
+        from_override: false,
+        uint_id: 0,
+        supplies,
     };
     prefab.aliases = abyssal_xml::values::string_list(str_or(el, "aliases"))
         .filter(|a| !a.is_empty())
@@ -731,46 +859,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
             }
             _ if NOT_COMPONENTS.contains(&lower.as_str()) => {}
             _ => {
-                let index = prefab.components.len();
-                prefab.components.push(ComponentDef {
-                    name: child.name.clone(),
-                    element: child.clone(),
-                });
-                match lower.as_str() {
-                    "lightcomponent" => prefab.lights.push(parse_light(child, index, ctx)),
-                    "wearable" => prefab
-                        .wearables
-                        .push(super::wearable::parse_wearable(child, index, ctx)),
-                    "door" => {
-                        prefab.door = Some(DoorDef {
-                            component: index,
-                            sprite: sprite_child(child, &["sprite"], ctx, true),
-                            welded: sprite_child(child, &["weldedsprite"], ctx, true),
-                            horizontal: bool_or(child, "horizontal", false),
-                            window: child.attr("window").map(super::attrs::vec4),
-                            impassable: bool_or(child, "impassable", false),
-                        });
-                    }
-                    "itemcontainer" if prefab.container.is_none() => {
-                        prefab.container = Some(parse_container(child, index));
-                    }
-                    "ladder" => {
-                        prefab.ladder = sprite_child(child, &["backgroundsprite"], ctx, false);
-                    }
-                    "turret" => prefab.turret = Some(parse_turret(child, index, ctx)),
-                    "wire" => {
-                        prefab.wire = Some(WireDef {
-                            sprite: sprite_child(child, &["wiresprite"], ctx, false),
-                            width: f32_or(child, "width", 0.3),
-                            use_sprite_depth: bool_or(child, "usespritedepth", false),
-                        });
-                    }
-                    "holdable" => {
-                        prefab.attachable = bool_or(child, "attachable", false);
-                        prefab.attached_by_default = bool_or(child, "attachedbydefault", false);
-                    }
-                    _ => {}
-                }
+                add_component(&mut prefab, child, None, ctx);
             }
         }
     }
@@ -822,6 +911,76 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
     prefab
 }
 
+/// Adds a component and, before it, the components nested in it,
+/// depth-first (`submarine-format.md` §3.3.2 steps 2–3). Returns the
+/// component's index.
+fn add_component(
+    prefab: &mut ItemPrefab,
+    child: &Element,
+    parent_lights: Option<&mut Vec<usize>>,
+    ctx: TextureContext<'_>,
+) -> usize {
+    let lower = child.name.to_ascii_lowercase();
+    let mut nested_lights = Vec::new();
+    for c in &child.children {
+        if COMPONENT_CLASSES.contains(&c.name.to_ascii_lowercase().as_str()) {
+            add_component(prefab, c, Some(&mut nested_lights), ctx);
+        }
+    }
+    let index = prefab.components.len();
+    prefab.components.push(ComponentDef {
+        name: child.name.clone(),
+        element: child.clone(),
+    });
+    // Lights nested directly in this component get it as their parent.
+    for l in nested_lights {
+        if let Some(light) = prefab.lights.get_mut(l) {
+            light.parent = Some(index);
+        }
+    }
+    if lower == "lightcomponent"
+        && let Some(list) = parent_lights
+    {
+        list.push(prefab.lights.len());
+    }
+    match lower.as_str() {
+        "lightcomponent" => prefab.lights.push(parse_light(child, index, ctx)),
+        "wearable" => prefab
+            .wearables
+            .push(super::wearable::parse_wearable(child, index, ctx)),
+        "door" => {
+            prefab.door = Some(DoorDef {
+                component: index,
+                sprite: sprite_child(child, &["sprite"], ctx, true),
+                welded: sprite_child(child, &["weldedsprite"], ctx, true),
+                horizontal: bool_or(child, "horizontal", false),
+                window: child.attr("window").map(super::attrs::vec4),
+                impassable: bool_or(child, "impassable", false),
+            });
+        }
+        "itemcontainer" if prefab.container.is_none() => {
+            prefab.container = Some(parse_container(child, index));
+        }
+        "ladder" => {
+            prefab.ladder = sprite_child(child, &["backgroundsprite"], ctx, false);
+        }
+        "turret" => prefab.turret = Some(parse_turret(child, index, ctx)),
+        "wire" => {
+            prefab.wire = Some(WireDef {
+                sprite: sprite_child(child, &["wiresprite"], ctx, false),
+                width: f32_or(child, "width", 0.3),
+                use_sprite_depth: bool_or(child, "usespritedepth", false),
+            });
+        }
+        "holdable" => {
+            prefab.attachable = bool_or(child, "attachable", false);
+            prefab.attached_by_default = bool_or(child, "attachedbydefault", false);
+        }
+        _ => {}
+    }
+    index
+}
+
 fn has_descendant(el: &Element, name: &str) -> bool {
     el.children
         .iter()
@@ -849,6 +1008,61 @@ mod tests {
             fade_in: false,
             offset: [0.0; 2],
         }
+    }
+
+    fn item(xml: &str) -> ItemPrefab {
+        let doc = abyssal_xml::Document::parse(xml).expect("xml");
+        let none = |_: &str| -> Option<std::path::PathBuf> { None };
+        let ctx = TextureContext {
+            folder: "",
+            resolve: &none,
+        };
+        parse_item(&doc.root, "x".into(), ctx)
+    }
+
+    #[test]
+    fn nested_components_come_before_their_parent() {
+        // submarine-format.md §3.3.2: coilgun → [LightComponent, Turret,
+        // ConnectionPanel]; turret sprites are the turret's own data.
+        let p = item(
+            r#"<Item identifier="coilgun"><Sprite texture="t.png" sourcerect="0,0,8,8"/>
+                 <Turret barrelpos="126,82">
+                   <BarrelSprite texture="t.png" sourcerect="0,0,8,8"/>
+                   <LightComponent range="2500" ison="true" drawbehindsubs="true"/>
+                 </Turret>
+                 <ConnectionPanel><input name="toggle_light"/></ConnectionPanel>
+               </Item>"#,
+        );
+        let names: Vec<&str> = p.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["LightComponent", "Turret", "ConnectionPanel"]);
+        assert_eq!(p.turret.as_ref().map(|t| t.component), Some(1));
+        assert_eq!(p.lights.len(), 1);
+        assert_eq!((p.lights[0].component, p.lights[0].parent), (0, Some(1)));
+        // A reactor with two nested lights and two top-level lights, and a
+        // trigger nested in a trigger.
+        let p = item(
+            r#"<Item identifier="r"><Sprite texture="t.png" sourcerect="0,0,8,8"/>
+                 <SingularityReactor><LightComponent/><LightComponent/></SingularityReactor>
+                 <LightComponent/><LightComponent/><ConnectionPanel/>
+                 <TriggerComponent><TriggerComponent/></TriggerComponent>
+               </Item>"#,
+        );
+        let names: Vec<&str> = p.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "LightComponent",
+                "LightComponent",
+                "SingularityReactor",
+                "LightComponent",
+                "LightComponent",
+                "ConnectionPanel",
+                "TriggerComponent",
+                "TriggerComponent",
+            ]
+        );
+        let parents: Vec<Option<usize>> = p.lights.iter().map(|l| l.parent).collect();
+        assert_eq!(parents, [Some(2), Some(2), None, None]);
     }
 
     #[test]

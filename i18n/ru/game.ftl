@@ -17,3 +17,5 @@ mods-folder-readonly = Abyssal не изменяет папку игры. Сде
 mods-code-not-supported = Этот мод содержит код (C# или Lua). Abyssal пока не запускает код модов: загружаются только его файлы контента.
 
 view-biome-unknown = Неизвестный биом «{ $biome }». Допустимые идентификаторы параметров генерации уровня: { $valid }
+
+circuitbox-filter = Фильтр

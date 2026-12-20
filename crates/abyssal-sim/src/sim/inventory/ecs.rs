@@ -174,6 +174,15 @@ impl Facts for EcsFacts<'_> {
             .map_or(100.0, |c| c.max)
     }
 
+    fn quality(&self, item: EntityId) -> i32 {
+        self.entity(item)
+            .and_then(|e| {
+                self.world
+                    .get::<crate::sim::fabricators::run::ItemQuality>(e)
+            })
+            .map_or(0, |q| q.0)
+    }
+
     fn loose_body(&self, item: EntityId) -> bool {
         let Some(physics) = self.world.get_resource::<Physics>() else {
             return false;
@@ -314,6 +323,35 @@ const CONTAINED_OUTPUTS: [&str; 3] = [
     "contained_items",
 ];
 
+/// The "item loaded" step of a runtime-created item's containers (§9.1):
+/// `spawnwithid` contents of each of its inventories. Returns the spawn
+/// requests (container item, container index, prefab identifier) instead
+/// of reporting them as hooks, so the caller queues them on the entity
+/// spawner.
+pub(crate) fn item_loaded_spawns(
+    world: &mut World,
+    item: EntityId,
+) -> Vec<(EntityId, usize, String)> {
+    let invs: Vec<InvId> = world.resource::<Inventories>().owned_by(item).to_vec();
+    for inv in invs {
+        spawn_contents(world, inv);
+    }
+    let mut store = world.resource_mut::<Inventories>();
+    let mut out = Vec::new();
+    store.events.retain(|e| match e {
+        InventoryEvent::SpawnRequest {
+            container,
+            index,
+            identifier,
+        } => {
+            out.push((*container, *index, identifier.clone()));
+            false
+        }
+        _ => true,
+    });
+    out
+}
+
 /// Spawning contents (§9.2): one request per listed identifier the
 /// inventory can probably take; the item creation itself belongs to the
 /// entity spawner (hook).
@@ -427,6 +465,9 @@ pub fn flush_events(world: &mut World) {
             _ => {}
         }
     }
+    // Wires react to being equipped, unequipped and dropped (`wiring.md`
+    // §7.1).
+    crate::sim::wiring::inventory_events(world, &events);
     let moved = events.iter().any(|e| {
         matches!(
             e,

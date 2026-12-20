@@ -512,7 +512,9 @@ which only matters for UI placement (client hook).
   y up; clamped per component to ±100) in manual mode, or the position to maintain :=
   sub position + offset ÷ display radius × sonar range ÷ zoom in maintain mode; keys:
   a := lerp(0.2, 1, `helm` ÷ 100); with the run key S += input × 200 dt; otherwise an
-  accumulating nudge (rate 5/s, up to 0.2 per frame, decaying). Nudge buttons: enable
+  accumulating nudge in steering-input units (accumulation 5/s up to 1; a carried vector
+  grows by 0.2 × accumulation per HUD update and is added to S whole each update while its
+  length exceeds 0.1; exact rules and a worked example: `machine-interfaces.md` §6.6). Nudge buttons: enable
   the autopilot at the sub position if needed and move the position by the button
   amount × 500 ÷ zoom.
 

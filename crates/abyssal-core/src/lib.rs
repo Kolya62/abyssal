@@ -7,6 +7,7 @@
 pub mod logging;
 pub mod perlin;
 pub mod random;
+pub mod sha256;
 pub mod version;
 
 pub use version::{GameVersion, SUPPORTED_GAME_VERSIONS};

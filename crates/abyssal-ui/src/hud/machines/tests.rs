@@ -50,6 +50,7 @@ fn model(kind: PanelKind, frame_xml: &str, props: HudProps) -> MachineModel {
         disallowed: Vec::new(),
         language: "English".into(),
         texts: FrameTexts::default(),
+        in_use: None,
     }
 }
 
@@ -473,4 +474,285 @@ fn status_monitor_alternative_layout_rectangles() {
     assert_eq!(r["bottom"], Rect::new(335, 471, 236, 40));
     assert_eq!(r["map"], Rect::new(217, 283, 473, 188));
     assert_eq!(r["back"], Rect::new(217, 286, 473, 188));
+}
+
+fn nav_terminal() -> MachineModel {
+    let steering_frame = r#"<GuiFrame relativesize="0.55,0.59" anchor="Center" style="OuterGlow" color="0,0,0,0.8" relativeoffset="0.14,-0.05" draggable="false"/>"#;
+    let sonar_frame = r#"<GuiFrame relativesize="0.55,0.59" anchor="Center" relativeoffset="0.14,-0.05" draggable="false"/>"#;
+    let props = |layer| HudProps {
+        allow_ui_overlap: true,
+        hud_layer: layer,
+        ..HudProps::default()
+    };
+    let mut m = model(
+        PanelKind::Steering(Box::default()),
+        steering_frame,
+        props(-1),
+    );
+    m.panels[0].component = 1;
+    m.panels.push(PanelModel {
+        component: 2,
+        frame: frame(sonar_frame),
+        props: props(-2),
+        kind: PanelKind::Sonar(Box::new(SonarModel {
+            zoom: 1.0,
+            range: 10_000.0,
+            signal: 1.0,
+            steering: Some(SteeringView::default()),
+            ..SonarModel::default()
+        })),
+    });
+    m
+}
+
+#[test]
+fn nav_terminal_rectangles_at_1080p() {
+    // machine-interfaces.md §6.8.
+    let mut h = hud();
+    let m = nav_terminal();
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let r = rects(&h);
+    assert!(
+        near(r["sonar_view"], Rect::new(700, 139, 694, 694)),
+        "{:?}",
+        r["sonar_view"]
+    );
+    assert!(
+        near(r["sonar_box"], Rect::new(1382, 168, 348, 203)),
+        "{:?}",
+        r["sonar_box"]
+    );
+    assert!(
+        near(r["sonar_switch"], Rect::new(1407, 199, 59, 69)),
+        "{:?}",
+        r["sonar_switch"]
+    );
+    assert!(
+        near(r["passive_light"], Rect::new(1466, 206, 208, 24)),
+        "{:?}",
+        r["passive_light"]
+    );
+    assert!(
+        near(r["active_light"], Rect::new(1466, 237, 208, 24)),
+        "{:?}",
+        r["active_light"]
+    );
+    assert!(
+        near(r["zoom_slider"], Rect::new(1511, 280, 149, 24)),
+        "{:?}",
+        r["zoom_slider"]
+    );
+    assert!(
+        near(r["directional_switch"], Rect::new(1407, 318, 89, 24)),
+        "{:?}",
+        r["directional_switch"]
+    );
+    assert!(
+        near(r["steering_box"], Rect::new(1408, 372, 348, 229)),
+        "{:?}",
+        r["steering_box"]
+    );
+    assert!(
+        near(r["steering_switch"], Rect::new(1433, 403, 59, 69)),
+        "{:?}",
+        r["steering_switch"]
+    );
+    assert!(
+        near(r["manual_light"], Rect::new(1492, 410, 238, 24)),
+        "{:?}",
+        r["manual_light"]
+    );
+    assert!(
+        near(r["maintain_radio"], Rect::new(1480, 475, 205, 30)),
+        "{:?}",
+        r["maintain_radio"]
+    );
+    assert!(
+        near(r["status_box"], Rect::new(1382, 602, 348, 203)),
+        "{:?}",
+        r["status_box"]
+    );
+    assert!(
+        near(r["docking_box"], Rect::new(1467, 633, 210, 203)),
+        "{:?}",
+        r["docking_box"]
+    );
+    assert!(
+        near(r["dock_button"], Rect::new(1509, 674, 126, 121)),
+        "{:?}",
+        r["dock_button"]
+    );
+    assert!(
+        near(r["nudge_up"], Rect::new(1523, 633, 98, 34)),
+        "{:?}",
+        r["nudge_up"]
+    );
+}
+
+#[test]
+fn sonar_monitor_rectangles_at_1080p() {
+    // §8.3.
+    let mut h = hud();
+    let m = model(
+        PanelKind::Sonar(Box::new(SonarModel {
+            zoom: 1.0,
+            range: 10_000.0,
+            signal: 1.0,
+            ..SonarModel::default()
+        })),
+        r#"<GuiFrame relativesize="0.6,0.60" anchor="Center" relativeoffset="0.12,-0.05" style="OuterGlow" color="0,0,0,0.8"/>"#,
+        HudProps::default(),
+    );
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let r = rects(&h);
+    assert!(
+        near(r["frame"], Rect::new(614, 162, 1152, 648)),
+        "{:?}",
+        r["frame"]
+    );
+    assert!(
+        near(r["sonar_box"], Rect::new(614, 551, 380, 259)),
+        "{:?}",
+        r["sonar_box"]
+    );
+    assert!(
+        near(r["sonar_switch"], Rect::new(639, 582, 66, 95)),
+        "{:?}",
+        r["sonar_switch"]
+    );
+    assert!(
+        near(r["zoom_slider"], Rect::new(754, 695, 165, 33)),
+        "{:?}",
+        r["zoom_slider"]
+    );
+    assert!(
+        near(r["sonar_view"], Rect::new(1164, 357, 453, 453)),
+        "{:?}",
+        r["sonar_view"]
+    );
+}
+
+#[test]
+fn linked_frame_copies_the_offset_of_its_component() {
+    // §2.4 step 4: the steering frame (`linkuitocomponent="Sonar"`) is not
+    // laid out itself; it copies the sonar frame's screen offset.
+    let mut h = hud();
+    let mut m = nav_terminal();
+    let off_screen = r#"<GuiFrame relativesize="0.55,0.59" anchor="Center" relativeoffset="0.4,0" draggable="false"/>"#;
+    for p in &mut m.panels {
+        p.frame = frame(off_screen);
+    }
+    m.panels[0].props.link_ui_to_component = Some("Sonar".to_owned());
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let frames: Vec<Rect> = h
+        .debug_rects()
+        .into_iter()
+        .filter(|(n, _)| n == "frame")
+        .map(|(_, r)| r)
+        .collect();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0], frames[1]);
+    // The sonar frame was clamped into the screen.
+    assert!(frames[1].right() <= 1920, "{:?}", frames[1]);
+}
+
+fn click_at(h: &mut MachineHud, m: &MachineModel, x: f32, y: f32) {
+    for (ev, held, down) in [
+        (InputEvent::PointerMoved([x, y]), false, false),
+        (
+            InputEvent::Button {
+                button: crate::input::MouseButton::Left,
+                pressed: true,
+            },
+            true,
+            true,
+        ),
+        (
+            InputEvent::Button {
+                button: crate::input::MouseButton::Left,
+                pressed: false,
+            },
+            false,
+            false,
+        ),
+    ] {
+        h.event(&ev);
+        let input = MachineInput {
+            mouse: [x, y],
+            primary_held: held,
+            primary_down: down,
+            ..MachineInput::default()
+        };
+        h.update(&input, Some(m), &NoTexts);
+    }
+}
+
+#[test]
+fn reactor_help_opens_and_closes_the_infographic() {
+    // §5.6: the help button opens it; the close button (200 × 50, above the
+    // frame's top right corner) closes it.
+    let mut h = hud();
+    let m = model(
+        PanelKind::Reactor(Box::new(ReactorModel {
+            fuel_inventory: Some(InvKey(3)),
+            ..ReactorModel::default()
+        })),
+        REACTOR_FRAME,
+        HudProps::default(),
+    );
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let help = rects(&h)["help"];
+    click_at(&mut h, &m, help.x as f32 + 5.0, help.y as f32 + 5.0);
+    let r = rects(&h);
+    let close = r["infographic_close"];
+    let frame = r["frame"];
+    assert_eq!((close.w, close.h), (200, 50));
+    assert_eq!(close.right(), frame.right());
+    assert_eq!(close.bottom(), frame.y - 50);
+    click_at(&mut h, &m, close.x as f32 + 10.0, close.y as f32 + 10.0);
+    assert!(!rects(&h).contains_key("infographic_close"));
+}
+
+fn move_to(h: &mut MachineHud, m: &MachineModel, x: f32, y: f32) {
+    h.event(&InputEvent::PointerMoved([x, y]));
+    let input = MachineInput {
+        mouse: [x, y],
+        ..MachineInput::default()
+    };
+    h.update(&input, Some(m), &NoTexts);
+}
+
+#[test]
+fn switches_lose_their_hover_state() {
+    use crate::style::State;
+    // Hover over a switch, then move away: back to the normal state
+    // (also after a click toggled it).
+    let mut h = hud();
+    let m = nav_terminal();
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    for name in ["sonar_switch", "steering_switch", "directional_switch"] {
+        let r = rects(&h)[name];
+        let (x, y) = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        move_to(&mut h, &m, x, y);
+        assert_eq!(h.debug_state(name), Some(State::Hover), "{name}");
+        move_to(&mut h, &m, 5.0, 5.0);
+        assert_eq!(
+            h.debug_state(name),
+            Some(State::None),
+            "{name} after leaving"
+        );
+        click_at(&mut h, &m, x, y);
+        move_to(&mut h, &m, 5.0, 5.0);
+        move_to(&mut h, &m, 6.0, 5.0);
+        assert_ne!(
+            h.debug_state(name),
+            Some(State::Hover),
+            "{name} after a click"
+        );
+        assert_ne!(
+            h.debug_state(name),
+            Some(State::HoverSelected),
+            "{name} after a click"
+        );
+    }
 }

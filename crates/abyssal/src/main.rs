@@ -15,6 +15,12 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+// mimalloc (MIT): faster than the system allocator for the many small
+// allocations of content loading, the UI and particles. It does not change
+// results, so determinism is unaffected.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "abyssal",
@@ -84,6 +90,23 @@ enum Command {
         /// control, middle mouse pans the free camera).
         #[arg(long)]
         dev: bool,
+        /// Submarine view: power up every reactor at once with automatic
+        /// control (`reactor.md` §13), so the sub has power from the start.
+        #[arg(long)]
+        reactor_on: bool,
+        /// Submarine view: the rules of the initial supplies placed at start
+        /// (`initial-supplies.md`): `test` like the original's sub editor test
+        /// mode, or `campaign` (campaign filters and the campaign setting's
+        /// start item set).
+        #[arg(long, value_name = "RULES", value_enum, default_value_t = play::SuppliesRules::Test)]
+        supplies: play::SuppliesRules,
+        /// Submarine view: no initial supplies (an empty sub).
+        #[arg(long)]
+        no_supplies: bool,
+        /// Submarine view: seed the synced random stream with this value
+        /// before the supplies are placed (reproducible contents).
+        #[arg(long, value_name = "SEED", allow_negative_numbers = true)]
+        supplies_seed: Option<i32>,
     },
     /// Validate the game install and all content packages, then print a report.
     CheckInstall {
@@ -98,8 +121,16 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    abyssal_core::logging::init("warn");
     let cli = Cli::parse();
+    // The game feeds its debug console from `tracing` too
+    // (`debug-console.md` §13); other commands only log to stderr.
+    let console_log = match cli.command {
+        Some(Command::Play { .. }) => abyssal_core::logging::init_with_console("warn"),
+        _ => {
+            abyssal_core::logging::init("warn");
+            None
+        }
+    };
     let config = cli
         .config
         .clone()
@@ -120,6 +151,10 @@ fn main() -> ExitCode {
             camera,
             biome,
             dev,
+            reactor_on,
+            supplies,
+            no_supplies,
+            supplies_seed,
         }) => {
             let script = play::TestInput {
                 click,
@@ -130,8 +165,17 @@ fn main() -> ExitCode {
                 camera,
                 biome,
                 dev,
+                reactor_on,
+                supplies: (!no_supplies).then_some(supplies),
+                supplies_seed,
             };
-            match play::run(&config, cli.game_dir.as_deref(), screenshot, script) {
+            match play::run(
+                &config,
+                cli.game_dir.as_deref(),
+                screenshot,
+                script,
+                console_log,
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     tracing::error!("{e:#}");
@@ -224,6 +268,36 @@ mod tests {
                 assert_eq!(biome.as_deref(), Some("GreatSeaBasic"));
                 assert!(dev);
             }
+            other => panic!("{other:?}"),
+        }
+        let cli = Cli::try_parse_from([
+            "abyssal",
+            "play",
+            "--supplies=campaign",
+            "--supplies-seed",
+            "-7",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Play {
+                supplies,
+                no_supplies,
+                supplies_seed,
+                ..
+            }) => {
+                assert_eq!(supplies, play::SuppliesRules::Campaign);
+                assert!(!no_supplies);
+                assert_eq!(supplies_seed, Some(-7));
+            }
+            other => panic!("{other:?}"),
+        }
+        let cli = Cli::try_parse_from(["abyssal", "play", "--no-supplies"]).unwrap();
+        match cli.command {
+            Some(Command::Play {
+                supplies,
+                no_supplies,
+                ..
+            }) => assert!(no_supplies && supplies == play::SuppliesRules::Test),
             other => panic!("{other:?}"),
         }
         let cli = Cli::try_parse_from(["abyssal", "play", "--camera=-300,0,1.2"]).unwrap();

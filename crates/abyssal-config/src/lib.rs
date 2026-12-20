@@ -205,6 +205,10 @@ pub struct GameplaySettings {
     pub show_enemy_health_bars: EnemyHealthBars,
     /// `chatspeechbubbles`.
     pub chat_speech_bubbles: bool,
+    /// `chatopen`: the chat box's remembered open state.
+    pub chat_open: bool,
+    /// `crewmenuopen`: the crew list's remembered open state.
+    pub crew_menu_open: bool,
     /// `interactionlabeldisplaymode`.
     pub interaction_labels: InteractionLabels,
     /// `disableingamehints`.
@@ -226,6 +230,8 @@ impl Default for GameplaySettings {
             enable_mouse_look: true,
             show_enemy_health_bars: EnemyHealthBars::ShowAll,
             chat_speech_bubbles: true,
+            chat_open: true,
+            crew_menu_open: true,
             interaction_labels: InteractionLabels::Everything,
             disable_in_game_hints: false,
             tutorial_skip_warning: true,
@@ -526,6 +532,26 @@ pub struct DiagnosticsSettings {
     pub vulkan_validation: bool,
     /// Log filter (`tracing` syntax, e.g. `"info"`).
     pub log_level: String,
+    /// `verboselogging`: extra console messages, also saved to the console
+    /// log file (`debug-console.md` §6.1, §7).
+    pub verbose_logging: bool,
+    /// `savedebugconsolelogs`: write the console log file (§7).
+    pub save_debug_console_logs: bool,
+    /// `<debugconsolemapping>`: key → console command bindings (§9).
+    pub debug_console_mapping: Vec<ConsoleBinding>,
+    /// `enablesplashscreen`: kept for the round trip; Abyssal plays no
+    /// intro videos (`loading-screen.md` §10).
+    pub enable_splash_screen: bool,
+}
+
+/// One `<Keybind key="…" command="…"/>` of `<debugconsolemapping>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ConsoleBinding {
+    /// Key name as written.
+    pub key: String,
+    /// Console command line.
+    pub command: String,
 }
 
 impl Default for DiagnosticsSettings {
@@ -533,6 +559,10 @@ impl Default for DiagnosticsSettings {
         Self {
             vulkan_validation: false,
             log_level: "info".to_owned(),
+            verbose_logging: false,
+            save_debug_console_logs: false,
+            debug_console_mapping: Vec::new(),
+            enable_splash_screen: true,
         }
     }
 }
@@ -642,6 +672,7 @@ impl Settings {
         }
         original::read_gameplay(&root, &mut self.gameplay);
         original::read_controls(&root, &mut self.controls);
+        original::read_debug(&root, &mut self.diagnostics);
         if let Some(c) = root.child("campaignsettings") {
             self.campaign = CampaignSettings::from_element(c);
         }

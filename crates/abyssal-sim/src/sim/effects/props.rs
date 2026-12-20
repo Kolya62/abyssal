@@ -853,6 +853,17 @@ fn write_item(world: &mut World, e: Entity, name: &str, v: &Value) -> WriteResul
                 Err(m) => return Some(Err(m)),
             };
             let id = world.get::<GameId>(e)?.0;
+            // The condition setter (`repair.md` §1.2 step 4): a welded
+            // door's weld absorbs the drop first (`repair-tool.md` §17
+            // item 15: cutting a welded door loses weld from both effects).
+            let current = world.get::<ItemCondition>(e)?.value;
+            let x = match world.get_mut::<DoorState>(e) {
+                Some(mut door) => match door.absorb_damage(current, x) {
+                    Some(v) => v,
+                    None => return done(Ok(())),
+                },
+                None => x,
+            };
             let mut c = world.get_mut::<ItemCondition>(e)?;
             let crossed = c.set(x);
             let now = c.value;

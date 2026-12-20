@@ -19,7 +19,7 @@ inside of the repair interface (`repair.md` §8), the wiring view (wiring spec, 
 in parallel), container windows (`inventory-hud.md` §4), fabricator/deconstructor
 interfaces (fabricator spec), status monitor / mini map, power distributor, button
 terminal, circuit box, outpost terminals, the in-game property editor of signal items
-(hooks only, §17), level-dependent sonar content beyond the hooks in §7.9, tutorials and
+(hooks only, §17), level-dependent sonar content (`sonar-level-content.md`), tutorials and
 hints (hooks).
 
 Written in our own words; no code copied. "Derived" = follows from reading the reference
@@ -62,6 +62,15 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
   (network throttle, docking-mode flag, ice-spire flag, autopilot setter)
 - `C/Items/Components/Machines/Sonar.cs`, `S/Items/Components/Machines/Sonar.cs`
   (constants, zoom setter, mode setter, mineral scanner flag)
+- Sub outline and blip sources (§7.4.1, §7.6): `S/Map/SubmarineBody.cs` (outline vertex
+  set, built at body creation and on horizontal flip), `S/Map/Structure.cs` (wall list
+  membership, transformed quad), `S/Map/MapEntity.cs` (rect centre), `S/Map/Submarine.cs`
+  (`HullVertices`), `S/Items/Item.cs` and `S/Items/ItemPrefab.cs` (`SonarSize`, the
+  sonar-visible item list), `S/Characters/Animation/Ragdoll.cs` (character mass = sum of
+  limb masses), `S/Utils/Rand.cs` (random vector of exact length), `S/Items/Components/
+  Holdable/Holdable.cs` (active while equipped); the gift-wrap and orientation helpers in
+  `Libraries/BarotraumaLibs/BarotraumaCore/Utils/MathUtils.cs` (same licence as the game:
+  reference only)
 - `C/Items/Components/Power/PowerContainer.cs`, `S/Items/Components/Power/PowerContainer.cs`
 - `C/Items/Components/Power/PowerTransfer.cs`, `S/Items/Components/Power/PowerTransfer.cs`,
   `S/Items/Components/Signal/RelayComponent.cs` (display load)
@@ -970,9 +979,48 @@ of signal control (§2.9.2, §2.9.6 #4).
   maintain := sub world position + offset ÷ sonar display radius × sonar range ÷ zoom (no
   sub: the item's sub or item position); else steering input := offset (setter clamps,
   `engine-steering.md` §14); unsent changes, user := controlled character.
-- Keyboard (manual, controls disabled by the mouse rule, no text focus):
-  `engine-steering.md` §14 (adjust speed from `helm`; run key: input += dir × 200 dt;
-  else accumulating nudge rate 5/s up to 0.2, decaying by (1 − 5 dt)).
+- Keyboard steering (client HUD update, after the mouse rule).
+  - **Units.** Everything is in **steering-input units**: the same units as S, the steering
+    input, which is clamped to ±100 per axis (`engine-steering.md` §14). Mouse steering
+    writes the mouse offset in screen pixels 1:1 into S, so one unit equals one pixel of
+    mouse offset from the steering view centre. These are not world pixels and not a
+    fraction.
+  - **State** (client only, not saved, not sent): an accumulation level c in [0, 1] and a
+    carried nudge vector k. Both start at 0.
+  - **Gate.** The rule runs when the steering is in manual mode, character controls are
+    disabled (in practice by the mouse rule above, i.e. the mouse is over the steering
+    area) and no text box has focus. Otherwise c := 0 and k := (0, 0), and nothing else
+    happens.
+  - **Each HUD update** (one per tick, dt = 1/60):
+    1. a := lerp(0.2, 1, `helm` ÷ 100) of the using character (no character: the default
+       adjust speed).
+    2. d := the held direction keys: Left −x, Right +x, Up +y, Down −y. Opposite keys
+       cancel, so each component is −1, 0 or 1.
+    3. **Run key held:** S += d × 200 × dt (not normalized: diagonals are √2 faster).
+       Then c := 0, k := (0, 0) and unsent changes := true. The user is **not** updated
+       (quirk).
+    4. **Otherwise:**
+       - step := 5 × dt.
+       - c := clamp(c + step, 0, 1) while d ≠ 0, else clamp(c − step, 0, 1).
+       - If d ≠ 0: k += normalize(d) × 0.2 × c.
+       - If |k|² > 0.01 (single precision): S += k (the setter clamps each axis to ±100),
+         unsent changes := true, user := controlled character, then k ×= clamp(1 − step,
+         0, 1).
+       - Else k is left untouched: no decay below length 0.1.
+  - **Per update, not per second.** k is added once per HUD update without dt, so the
+    nudge is tied to the 60 Hz tick.
+  - **Worked example** (60 Hz, single precision, S starts at 0; numbers checked by
+    simulation):
+    - Holding Right:
+      - Updates 1–2 apply nothing: k = 0.017, then 0.05.
+      - Update 3: k = 0.1 is just over the threshold, S = 0.1, and k decays to 0.092.
+      - c reaches 1 on update 12, with S = 4.85.
+      - k then approaches 2.2, so S grows by about 2.4 per update (about 144 per second).
+      - S reaches 100 (the clamp) on update 59, about 1 s.
+    - Releasing after 30 updates (S = 35.7): S coasts on to 57.7, and the last
+      application is on update 65.
+    - A 1- or 2-update tap applies nothing and leaves k = 0.017 / 0.05 stored. That
+      remainder is added at the next press, unless the gate resets it first.
 - Tips and warnings (HUD update): without power the tip shows `SteeringNoPowerTip` and
   nothing else updates (return). Else tip visible iff autopilot, text
   `SteeringAutoPilotMaintainPosTip` / `SteeringAutoPilotLocationTip` with
@@ -1087,9 +1135,12 @@ view half-width (so a drag that started inside keeps steering out to the edge).
 4. Signal strength s = 1 without transducers, else the maximum transducer signal strength.
 5. Blips (§7.6), additive blending.
 6. If the item is in a sub and the sonar does not detect sub walls: docking ports and the
-   docking indicator (§7.7), then the connected subs' hull outlines: each hull-vertex edge
-   (sim units × display scale × 100, y flipped) clipped to the display circle, XNA
-   LightBlue × s × 0.5, width 4. Otherwise the display offset is reset.
+   docking indicator (§7.7), then the connected subs' outlines: each edge of the sub's
+   outline polygon (§7.4.1; vertex i to vertex i + 1, the last back to the first), each
+   vertex placed at (vertex + (sub world position − transducer centre) ÷ 100) × display
+   scale × 100, y flipped, clipped to the display circle, XNA LightBlue × s × 0.5, width
+   4. A sub without an outline (no hulls) draws nothing. Otherwise the display offset is
+   reset.
 7. Directional sector lines (two lines from the centre at ±15° of the ping direction,
    length R, XNA LightCyan × 0.2 × v, width 3), v = 1 when directional and active, else a
    fade timer.
@@ -1098,7 +1149,78 @@ view half-width (so a drag that started inside keeps steering out to the edge).
    `SonarSignalWeak` in XNA Orange), visible; **stop** (no markers). Else hide it.
 10. Markers (§7.8).
 
-Line sprites: a `LineSprite` child sprite if given (vanilla none) else plain lines.
+Line sprites: the `LineSprite` child sprite if given, else plain lines. Every vanilla sonar
+has one (`NavUI.png` source rect 181,141,109,4, origin (0, 0.5)): it is drawn from the
+start point, rotated to the line and stretched along it (x scale = length ÷ 109, y scale
+1), so the **width argument is ignored** and lines are 4 px thick. This covers the sub
+outlines, the docking indicator and the sector lines; docking-port lines (§7.7) always
+use plain lines (corrected by `sonar-level-content.md`).
+
+#### 7.4.1 Sub outline polygon ("hull vertices")
+
+The outline is a property of the sub's physics body, not of the sonar. Step 6 draws it,
+and §7.6 turns other subs' outlines into blips. It is **the convex hull of the corners of
+the sub's walls only**: rooms (hulls), gaps, items and doors contribute nothing.
+
+- **When built.** Built once, when the sub's body is created, and rebuilt when the sub is
+  flipped horizontally. It is not rebuilt when walls are damaged, broken or removed later.
+  A sub with **no hulls** gets no outline at all: its body is a 1 × 1 placeholder and the
+  vertex list is absent. Step 6 and the line blips of §7.6 then skip that sub.
+- **Input points.** One entry per structure of the sub in the *wall list*. A structure is
+  in the wall list when its prefab declares a body (`body="true"`), even if collision is
+  disabled for this instance. Background structures without a body are not in it. The
+  input is in wall-list order (creation order). Each wall contributes four corners of its
+  `rect`, in sub-local display units (y up, `rect.Y` = top edge), in this order:
+  top-left (x, y), top-right (x + w, y), bottom-left (x, y − h), bottom-right (x + w,
+  y − h).
+- **Rotation.** Each corner is rotated about the rect centre (x + w ÷ 2, y − h ÷ 2) by
+  +θ, θ = the wall's rotation in radians, with the standard rotation (x′ = x cos θ − y sin
+  θ, y′ = x sin θ + y cos θ, y up). Flipping is ignored. **Quirk (reproduce):** the
+  wall's collider and its transformed quad rotate by −θ (by +θ when flipped on exactly one
+  axis). So for a rotated, unflipped wall, the outline uses the mirrored rotation of the
+  wall you see. Unrotated walls (almost all vanilla walls) are unaffected.
+- **No walls.** The point list is the fallback triangle (−1, 1), (1, 1), (0, −1) in display
+  units (a speck on the display).
+- **Hull (gift wrapping).**
+  - **Start:** the first input point with the smallest x. Ties keep the earliest point
+    (strict "less than").
+  - **Each step from the current point P:**
+    1. The candidate Q is the first input point.
+    2. Scan the other points in input order. Skip any point within 0.0001 of P on both
+       axes.
+    3. A scanned point R replaces Q when Q is *exactly* equal to P, or when R lies
+       strictly to the left of the directed line P → Q, i.e. (Q − P) × (R − P) =
+       (Qx − Px)(Ry − Py) − (Rx − Px)(Qy − Py) > 0, y up. Collinear points (cross product
+       0) never replace the candidate.
+    4. Append P to the output and continue from Q.
+  - **Stop:** when Q is exactly equal to the start point.
+  - **Result:** the vertices in **clockwise order (y up), starting at the leftmost
+    point**. Collinear points on a hull edge appear as extra vertices or not, depending
+    on which came first in the input. This changes only how the §7.6 line blips are split
+    into segments, not the drawn shape.
+  - **Abyssal guard:** stop after (input count + 1) steps and report an error.
+    Degenerate input (all points nearly equal) could otherwise loop forever. Vanilla subs
+    never reach the guard.
+- **Units.** Each vertex is divided by 100 (sim units) and kept relative to the sub's
+  position. The outline moves with the sub and never rotates (subs do not rotate).
+- **Worked example.** One wall, rect x −100, y 50, w 200, h 100, rotation 0:
+  - Points: A (−100, 50), B (100, 50), C (−100, −50), D (100, −50).
+  - Start at A: C ties on x but comes later.
+  - From A: Q starts as A (= P), so B replaces it. C and D are to the right of A → B,
+    so the next point is B.
+  - From B: Q = A. C is left of B → A (cross (−200)(−100) − (−200)(0) = 20000 > 0) and
+    replaces A. D is left of B → C and replaces C. The next point is D.
+  - From D: C replaces A, B is to the right. The next point is C.
+  - From C: nothing replaces A, and A is the start, so the hull is closed.
+  - Outline: (−1, 0.5), (1, 0.5), (1, −0.5), (−1, −0.5), clockwise.
+  - Add a second wall (x −100, y 150, w 10, h 100) standing on the first; its bottom-left
+    corner coincides with A.
+    - Listed **after** the first wall: the start stays at A (it is the first point with
+      x = −100). The hull is (−100, 50), (−100, 150), (−90, 150), (100, 50), (100, −50),
+      (−100, −50), which is 6 vertices.
+    - Listed **before** it: the start is (−100, 150). The hull is (−100, 150), (−90, 150),
+      (100, 50), (100, −50), (−100, −50), which is 5 vertices. The collinear A is skipped.
+    - The drawn shape is identical, but the list (and the §7.6 segments) differ.
 
 ### 7.5 Pings and passive pings (HUD update)
 
@@ -1118,6 +1240,9 @@ Line sprites: a `LineSprite` child sprite if given (vanilla none) else plain lin
   the transducer centre is in the target's sector, add a blip at the target (fade 1,
   scale clamp(r ÷ 2000, 1, 5)).
 - This runs whether or not the sonar has power (derived; §19).
+- A sonar that uses transducers with none connected stops its HUD update right after
+  the mineral cluster cache: no ping blips, no level work, no long-range or passive
+  blips. The full update order and the level parts: `sonar-level-content.md` §3.
 
 ### 7.6 Blip generation and drawing (no-level parts)
 
@@ -1129,16 +1254,77 @@ Line sprites: a `LineSprite` child sprite if given (vanilla none) else plain lin
   0.5 ÷ zoom per blip, alpha starting at strength × U(1.5, 2), first step −0.5 (max 1.5),
   then −0.1 per blip), each jittered by U-vector(150 ÷ zoom), fade = alpha × (1 − distance
   ÷ range), scale 1 + (distance + z) ÷ R; active pings drop blips outside the display or
-  outside the directional sector; closer weaker blips within 200 ÷ zoom are replaced.
-  Other subs' edges: step 200, z step 2, strength 1, own-sub vertices jittered by 500
-  (vanilla: own sub is normally skipped). Pinging from inside another sub's docked borders
+  outside the directional sector; existing blips with a smaller fade within a square of
+  half-size int(200 ÷ zoom) are replaced. Before each point a throttle skips it when a
+  random integer in [0, blip count) exceeds 500. The annulus bounds of lines are
+  inclusive. The exact routine (including how sector- or visibility-rejected column
+  blips advance z): `sonar-level-content.md` §4.4; structure mode for docked borders
+  and outposts: §5.2 there.
+  Other subs' edges (each edge of the §7.4.1 outline, vertices + sub world position): step
+  200, z step 2, strength 1; for the sonar's own sub each endpoint gets its own random
+  offset of length exactly 500 on every ping (vanilla: own sub is normally skipped). Pinging from inside another sub's docked borders
   (or an outpost that always shows structures): that sub's walls and closed doors (door
   blip colours) instead.
-- Sonar-visible items (prefab sonar size > 0, outside hulls, not hidden in a container),
-  characters outside hulls (whole body when simplified physics, else per limb) produce
-  single blips with fade and scale from size/mass (clamped), subject to the same
-  visibility rules; spotting a character fires a hint (hook).
-- Level walls, level bottom/top edges, triggers, flows, spores, disruptions, minerals:
+- **Point blips** (after the line and level parts of the same ping).
+  - These run for every ping: active pings with strength p = 2, and passive pings from AI
+    targets with p = 0.5 (§7.5).
+  - They do not run when the early return "inside a hull with wall detection" was taken.
+  - Notation:
+    - D² = (distance from the **ping source** × display scale)². For passive pings the
+      ping source is the target, not the transducer.
+    - The **annulus test** is prev radius² < D² < radius² (both strict).
+    - **Visible(blip)**: for active pings, the blip must lie within the display circle
+      measured from the transducer centre and, while a directional ping is current,
+      inside its sector. A failed check also zeroes the blip's fade. With a sector-limited
+      passive ping, the blip must also be inside the target's sector.
+    - "Random offset of length L" is a uniformly random direction scaled to **exactly** L
+      (a point on a circle, not inside a disc), from the unsynced client RNG.
+    - Blip arguments are (position, fade timer, scale). The scale is the "blip scale" in
+      the drawing rule below. The fade is clamped to ≥ 0 at creation.
+  - **Items.** The sonar-visible item list holds every item whose **prefab** `sonarsize`
+    attribute is > 0.
+    - **Prefab attribute.** `sonarsize` is a float on the `<Item>` element, default 0, and
+      is not saved per item. Variants inherit it like other prefab attributes.
+    - **Membership** is fixed when the item is created and removed when it is removed.
+    - **Per ping**, each listed item outside any hull (its current hull is none)
+      qualifies when it is visible:
+      - it is in no inventory, or
+      - it has a `Holdable` component that is active (equipped), or
+      - its container item's first `ItemContainer` has `hideitems` false.
+    - If it passes the annulus test (no display-radius test of its own), the blip is:
+      position = item world position + random offset of length `sonarsize`; fade =
+      clamp(`sonarsize`, 0.1, p); scale = clamp(`sonarsize` × 0.1, 0.1, 10). The blip is
+      kept only if Visible.
+    - **Vanilla values:** depth charges, decoys and the boarding pod 5; coilgun, chaingun
+      and flak bolts 2, flak shrapnel 1; alien artifacts and the piezo crystal 30; some
+      creature loot 2–4; minerals (see the mineral-scanner hook). So a depth charge
+      under an active ping makes a blip with fade 2, scale 0.5, 5 world px from it.
+  - **Characters.** Skip a character when:
+    - it is in a hull, or disabled;
+    - its params hide it on sonar and it is conscious (unconscious hidden characters still
+      show);
+    - it is undetectable;
+    - the sonar's item is in a hull and the sonar detects sub walls (unreachable after the
+      early return; harmless).
+  - **m** = the character's mass, i.e. the sum of its limbs' body masses, summed when the
+    limbs are added (`ragdoll.md`).
+  - **Simplified physics** (one body):
+    - Skip if D² > R² (R = display radius), measured from the ping source.
+    - On the annulus test: blip at the character's world position (no offset); fade =
+      clamp(m, 0.1, p); scale = clamp(m × 0.03, 0.1, 2).
+    - If Visible: add the blip and fire the sonar-spotted-character hint (hook). Done with
+      this character.
+  - **Full ragdoll:** for each limb whose body is enabled and whose sim position is not
+    exactly (0, 0), skipping D² > R²:
+    - On the annulus test: blip at limb world position + random offset of length (limb
+      mass ÷ 10); fade = clamp(limb mass, 0.1, p); scale = clamp(limb mass × 0.1, 0.1, 2).
+    - If Visible: add it and fire the hint, once per visible limb.
+  - **Worked example:** a 70-mass simplified creature under an active ping gives fade 2
+    and scale 2 (70 × 0.03 = 2.1, clamped). The same creature heard by a passive ping
+    gives fade 0.5. A 5-mass limb gives fade 2, scale 0.5, offset 0.5 px. A 0.05-mass limb
+    gives fade 0.1 and scale 0.1.
+- Level walls, level bottom/top edges, triggers, flows, spores, disruptions, minerals
+  (now specified in `sonar-level-content.md` §3–§4):
   level spec hooks (constants in the reference; not needed for a test sub).
 - Drawing a blip: strength = clamp(fade ÷ 2 × s, 0, 1); with distortion d, each axis is
   mirrored when U(0.5, 2) < d; blips outside the display are killed; scale = (strength +
@@ -1178,7 +1364,8 @@ Line sprites: a `LineSprite` child sprite if given (vanilla none) else plain lin
 
 ### 7.8 Markers
 
-Drawn only with signal strength > 0.5, in this order: AI targets with a sonar label
+Drawn only with signal strength > 0.5, in this order (everything after the AI-target
+markers needs a game session; `sonar-level-content.md` §8.1): AI targets with a sonar label
 (detectable, sound range > 0, transducer within sound range × on-sonar multiplier; radius
 0.975 R); level start/end locations, caves, PvP enemy, mission labels (level/session
 hooks); mineral clusters (active mode, scanner on, powered; text only on mouse-over); other
@@ -1187,12 +1374,14 @@ hidden; icon `shuttle` or `submarine`; radius 0.95 R).
 
 A marker: distance = straight-line distance; beyond the sonar range the label uses a
 path-finding distance over waypoints, cached and refreshed after a random 1–5 s (4–7 s
-when unreachable) (level hook). Position = offset × display scale (y flipped), clamped to
+when unreachable), and only when the sonar or the target moved > 500 px since
+(`sonar-level-content.md` §8.8). Position = offset × display scale (y flipped), clamped to
 the given radius along its direction, truncated to whole pixels. Alpha: inside the radius
 = max(normalised distance − 0.4, 0) + (150 − mouse distance) ÷ 150 when the mouse is
 within 150 px; outside = 1; "text only on mouse-over" → 0 unless the mouse is within 5
 px. Icon: the matching `<icon identifier>` sprite of the sonar element with its colour,
-else a 6 × 6 red outline square (thickness 2). Label (alpha > 0): name wrapped to 150 px
+else a 6 × 6 red outline square (thickness 2); an empty icon identifier matches the
+vanilla `<icon identifier="">` (a 4 × 4 dot; `sonar-level-content.md` §8.7). Label (alpha > 0): name wrapped to 150 px
 (`SmallFont`) + line break + `meterformat` with `[meters]` = int(distance ÷ 100); text
 alpha = clamp(1.5 − distance ÷ 50000, 0.5, 1); drawn at (x + 10, y) in XNA LightBlue ×
 text alpha × alpha on a black × text alpha × 0.8 × alpha background with 2 px padding,
@@ -1201,7 +1390,13 @@ marker points left **or** its right end passes the frame's **left** edge — alw
 inside the display — provided that keeps it on screen (x − text width > 0). Reproduce:
 labels are effectively always on the left.
 
-### 7.9 Level-dependent hooks
+### 7.9 Level-dependent content
+
+Specified in `sonar-level-content.md` (level interface §2, HUD update §3, level blips
+§4, other subs §5, creatures §6, explosions §7, markers §8, depth and ice-spire warnings
+§9). The docking zoom steps below stay here.
+
+Former hook list:
 
 Disruption directions, level objects (every 1 s within range × zoom), water-flow and spore
 blips, outside-level flow blips, mineral clusters (cached per level, `ore` tag), cave and
@@ -1779,6 +1974,13 @@ For `ledger/gui.toml`:
 - `Barotrauma/BarotraumaClient/ClientSource/GUI/GUIScrollBar.cs` (append) — "Disabled bar
   skips its update (frozen drag), relative drag by mouse delta. (spec:
   docs/specs/machine-interfaces.md §2.9.3)"
+- `Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineBody.cs` (append) — "Sub outline
+  polygon: gift-wrapped wall corners (+rotation), no hulls, rebuilt on flip. (spec:
+  docs/specs/machine-interfaces.md §7.4.1)"
+- `Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Sonar.cs` and
+  `Steering.cs` (append) — "Point blips of items (`sonarsize`) and characters (mass
+  clamps); keyboard steering nudge in steering-input units. (spec:
+  docs/specs/machine-interfaces.md §6.6, §7.6)"
 
 ---
 
@@ -1847,7 +2049,7 @@ last received force (sticky values otherwise stay); reactor and battery knobs fo
 targets each frame while not dragged, so signal pulls show (§2.9.6 #5, #6); custom
 interface elements are disabled with the interface's enabled flag; the reactor ignores the
 generic `toggle`/`set_active` (its handler replaces the default one, `reactor.md` §7.2).
-Steering (`velocity_in`) is not done (no nav terminal interface yet). Disabled-control
+Steering (`velocity_in`): the interface shows no sign of signal control (§2.9.2). Disabled-control
 drags freezing (§2.9.3 last-but-one point) follow the generic scroll bar, which simply
 skips its update while disabled.
 
@@ -1858,13 +2060,100 @@ Assumptions and deviations:
    to the item's `GuiFrameOffset`/`LockGuiFramePosition` or saves.
 3. The reactor's temperature column is sized after layout (meter = column − 2 buttons − 2
    spacings) instead of the stretch result (±2 px against §5.4).
-4. The infographic (§5.6), the item-in-use warning (§2.5), alternative layouts and linked
-   frames (`linkuitocomponent`), disallowed areas (no crew list or chat box yet) and the
-   sonar/steering contents are not implemented.
+4. The infographic (§5.6), the item-in-use warning (§2.5) and disallowed areas (no crew
+   list or chat box yet) are not implemented. Alternative layouts and linked side-by-side
+   items are (below).
 5. Custom interface: number inputs are text boxes; text box values are not sent yet; key
    bindings of buttons (§12.3) are not handled.
 6. The graph samples are taken by the client every 500 ms of frame time.
 
-Not yet: navigation terminal (steering + sonar, §6–§7), sonar monitor (§8), the in-world
-battery charge indicator (§9.5), the repair interface (§14), connection panel (§15),
-screenshot parity against the original (§19.2), other resolutions.
+Navigation terminal and sonar (2026-12-20; `hud/machines/steering.rs`, `sonar.rs`, client
+`steering_model`/`sonar_model`/`apply_steering` in `view/machines.rs`):
+- §6.1 the three components with their frames, layers and overlap rules; the steering
+  graphics are drawn by the sonar view after its picture (the original draws the hidden
+  steering area from the sonar's draw callback); the steering tip is a child of the view.
+- §6.2 sonar control box (mode switch with `UISwitch`, passive/active lights with tips,
+  zoom label and slider, divider, directional switch and label, mineral scanner row with
+  the box resizes; labels normalized), §6.3 steering control box (switch, lights,
+  autopilot box with the three radio boxes, limited and normalized labels, the end box
+  shown only with an end location; enabled states refreshed on autopilot/disable
+  changes), §6.4 status box (three rows, columns normalized, values "0.0"/"0.0"/int, no
+  controlled sub → 0/0/−1000) and docking box (button and four nudges; hidden: docking
+  mode needs docking targets, which the level-less view has none of), §6.8 rectangles
+  (test `nav_terminal_rectangles_at_1080p`, ±2 px).
+- §6.6 steering view: FG-squircular input arrow (`SteeringIndicator`, 100 px), target
+  velocity arrow (gray, 90 px, y scale 0.7), the red 8 × 8 square when the mouse is in
+  the inset area, maintain-position indicators (orange pulse, clamped offset); mouse
+  steering inside the steer radius (input or position to maintain), controls disabled
+  over the view, keyboard steering (run: 200/s; else the accumulating nudge). Tip:
+  `SteeringNoPowerTip` without power, the maintain-position tip in autopilot.
+- §7.1–§7.4 sonar view: geometry (R = half width × 0.8, display scale), focus only inside
+  the inscribed circle, zoom slider and wheel, directional ring with hover/drag button
+  sprites and drag, steer radius coupling, draw order (background, directional
+  background and button, ping circles (directional rotated), blips, the own sub's
+  outline in LightBlue × s × 0.5 width 4 with the `LineSprite`, clipped to the display;
+  sector lines with their fade; overlay; signal warning ≤ 0.5).
+- §7.5–§7.6 blips: aging with the distortion rate; generated by each ping's annulus from
+  characters outside hulls (directional sector respected), drawn twice (main and jittered
+  half-alpha) with the default colour gradient and the §7.6 scale.
+- §8 sonar monitor layout (control box with the 16:9 max size, view bottom right with the
+  ratio offset; test `sonar_monitor_rectangles_at_1080p`).
+- Linked side-by-side items (`interaction.md` §14.2) and `<AlternativeLayout>` (§2.4):
+  the selected item's linked items marked `DisplaySideBySideWhenLinked` add their
+  interfaces; with more than one interface, components with an alternative layout use it
+  (Humpback: the status monitor beside the nav terminal). Their component indices are
+  offset per link (`LINKED_COMPONENT_STRIDE`) and actions are routed to their item.
+- Sounds: the ping's OnUse item sounds and the OnUse status-effect far sounds
+  (`sonar.md` §4.2, run by the simulation on every ping); `UISwitch` on the mode
+  switches; `Select` on the other buttons.
+
+Sonar/steering not yet: docking ports and the docking indicator (§7.7), markers (§7.8,
+no AI targets with sonar labels, no other subs or level in the level-less view), the
+level hooks of §7.9, items outside hulls as blips (prefab sonar size is not loaded), other
+subs' wall blips, passive pings (no AI targets with sound ranges yet), long-range blips,
+pressure and ice-spire warnings (need a level), the client network (§6.7, §7.2
+multiplayer).
+
+Spec answers (2026-12-20), **implemented**: the outline is built at sim build from the
+wall corners (`sim/sonar_view.rs`: `wall_corners`, `gift_wrap` with the guard, the
+fallback triangle, sim units, `None` without hulls; tests `worked_example_outlines`,
+`rotation_is_plus_theta_about_the_centre`, `sonar_sources_from_items_outside_hulls`);
+subs never flip in Abyssal yet, so the horizontal-flip rebuild has no caller. The keyboard
+nudge is `sonar.rs` `Nudge` (test `keyboard_nudge_worked_example`: 0.1 / 4.85 / 100,
+release → 57.7, tap → k 0.05); the run key does not set the user. Point blips use
+`Simulation::sonar_sources` (characters: simplified body or enabled limbs with
+non-zero positions, body masses; items with prefab `sonarsize` outside hulls, loose, held
+in a hand slot or in a container whose first `ItemContainer` shows its items) and
+`point_blips` (annulus, radius pre-check from the ping source, exact-length offsets,
+Visible; test `point_blip_worked_examples`). The rules were:
+1. **Sub outline (§7.4.1).**
+   - Build it from **wall corners only**: structures whose prefab declares a body. Do not
+     use hull (room) rectangles.
+   - Rotate the corners by **+rotation**, ignoring flips.
+   - Use the gift-wrap rules: start at the first leftmost point; clockwise; collinear
+     points kept by input order.
+   - Store the result in sim units relative to the sub, built at body creation and on
+     horizontal flip, with no outline for a sub without hulls.
+   - Tests: the two worked examples (single wall; two walls in both input orders: 6 vs 5
+     vertices).
+2. **Keyboard steering (§6.6).**
+   - Units are steering-input units (S is ±100 per axis).
+   - Keep the client state (c, k). Add the **accumulated vector** k to S each update
+     while |k|² > 0.01. Do not add `dir × 0.2 c`.
+   - Decay k only when it was applied. Reset both on the gate. The run key path does not
+     set the user.
+   - Test the worked example: S = 0.1 on update 3, 4.85 on update 12, 100 on update 59;
+     a release after 30 updates coasts to 57.7; a 2-update tap stores k = 0.05.
+3. **Point blips (§7.6).**
+   - Characters: simplified → fade clamp(m, 0.1, p), scale clamp(0.03 m, 0.1, 2), no
+     offset. Limbs → fade clamp(limb mass, 0.1, p), scale clamp(0.1 × limb mass, 0.1, 2),
+     random offset of exact length limb mass ÷ 10. The display-radius pre-check is
+     measured from the ping source.
+   - Load `sonarsize` on item prefabs (`abyssal-content`). Make items outside hulls
+     visible by the §7.6 rule (inventory, holdable or container visibility; annulus only;
+     offset of length `sonarsize`; fade clamp(size, 0.1, p); scale clamp(0.1 × size,
+     0.1, 10)).
+
+Not yet: the in-world battery charge indicator (§9.5), the repair interface (§14),
+connection panel (§15), screenshot parity against the original (§19.2), other
+resolutions.

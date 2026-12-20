@@ -27,6 +27,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 crossbeam-channel = "0.5.17"
 jiff = "0.2"
 dirs = "7.0.0"
+mimalloc = { version = "0.1.52", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 open = "5.4.5"
 rayon = "1.12"

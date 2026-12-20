@@ -13,7 +13,9 @@ pub mod inventory;
 pub mod inventory_ui;
 pub mod item;
 pub mod particles;
+pub mod preferred;
 pub mod recipes;
+pub mod repair_tool;
 pub mod repairable;
 pub mod sprite;
 pub mod structure;
@@ -280,8 +282,9 @@ impl MapPrefabs {
                 folder: &files[*folder_file].folder,
                 resolve: file.resolve,
             };
-            let prefab = item::parse_item(element, c.identifier.clone(), ctx);
-            for e in &prefab.recipe_errors {
+            let mut prefab = item::parse_item(element, c.identifier.clone(), ctx);
+            prefab.from_override = c.is_override;
+            for e in prefab.recipe_errors.iter().chain(&prefab.supplies.errors) {
                 self.errors.push((file.priority, e.clone()));
             }
             for w in &prefab.recipe_warnings {
@@ -296,6 +299,26 @@ impl MapPrefabs {
             self.item_ids
                 .insert(c.identifier.to_ascii_lowercase(), self.items.len());
             self.items.push(prefab);
+        }
+        self.assign_item_numeric_ids();
+    }
+
+    /// Numeric ids of the item prefabs (`xml-reading.md` §4.8): the
+    /// identifier hash, incremented past numbers already taken, in load
+    /// order. The automatic item placer orders prefabs by it
+    /// (`initial-supplies.md` §7.2).
+    fn assign_item_numeric_ids(&mut self) {
+        let mut taken = std::collections::HashSet::new();
+        for prefab in &mut self.items {
+            let mut id = crate::afflictions::uint_identifier(&prefab.identifier);
+            while !taken.insert(id) {
+                tracing::warn!(
+                    "item \"{}\": numeric id {id} is taken; using the next free one",
+                    prefab.identifier
+                );
+                id = id.wrapping_add(1);
+            }
+            prefab.uint_id = id;
         }
     }
 

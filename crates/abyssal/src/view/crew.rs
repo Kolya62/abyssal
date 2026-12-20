@@ -23,7 +23,7 @@ use abyssal_sim::sim::crew::{ChatEvent, ChatSender, ChatSound, CrewEvent, Order,
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::crew::{
     Art, CategoryDef, ChatLine, CrewAction, CrewHud, CrewInput, CrewKeys, CrewModel, CrewTexts,
-    IssueTarget, MemberModel, OptionDef, OrderDef, OrderIcon, WheelData, WheelTexts,
+    IssueTarget, MemberModel, ObjectiveIcon, OptionDef, OrderDef, OrderIcon, WheelData, WheelTexts,
 };
 use abyssal_ui::hud::inventory::Icon;
 use abyssal_ui::{
@@ -88,6 +88,43 @@ fn sprite_icon(
         source,
         origin: [0.5, 0.5],
     })
+}
+
+/// The order key, the UI style and the text key of an objective
+/// identifier (`ai-human.md` §20.1, `crew-and-orders.md` §4.4): spaces
+/// dropped, lower case; `<key>objectiveicon`, `objective.<key>`.
+fn objective_keys(identifier: &str) -> (String, String, String) {
+    let key: String = identifier
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    let style = format!("{key}objectiveicon");
+    let text = format!("objective.{key}");
+    (key, style, text)
+}
+
+#[cfg(test)]
+mod objective_icon_tests {
+    #[test]
+    fn idle_and_find_safety_keys() {
+        assert_eq!(
+            super::objective_keys("idle"),
+            (
+                "idle".into(),
+                "idleobjectiveicon".into(),
+                "objective.idle".into()
+            )
+        );
+        assert_eq!(
+            super::objective_keys("find safety"),
+            (
+                "findsafety".into(),
+                "findsafetyobjectiveicon".into(),
+                "objective.findsafety".into()
+            )
+        );
+    }
 }
 
 /// A rectangle of a texture as an icon.
@@ -180,10 +217,15 @@ pub struct CrewView {
     hud_scale: f32,
     inventory_scale: f32,
     speech_bubbles: bool,
-    last_selected: Option<EntityId>,
     sorted: bool,
     time: f32,
     escape_used: bool,
+    /// The settings file and the open states read from it
+    /// (`chatopen`, `crewmenuopen`), written back when they change.
+    settings_path: Option<PathBuf>,
+    loaded_prefs: (bool, bool),
+    /// Auto-hide events of the crew list and chat (`turret-hud.md` §2.2).
+    hiding: abyssal_ui::hud::crew::hiding::Hiding,
 }
 
 impl CrewView {
@@ -194,6 +236,7 @@ impl CrewView {
         settings: &Settings,
         size: (u32, u32),
         sim: &mut Simulation,
+        settings_path: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
@@ -229,9 +272,20 @@ impl CrewView {
         ] {
             bindings.insert(name, controls.binding(name));
         }
-        // The chat and crew list start from their preferences (default
-        // open; the settings keys are not stored yet).
-        let mut hud = CrewHud::new(size.0, size.1, g.hud_scale, g.inventory_scale, true, true);
+        // The chat and crew list start from their preferences
+        // (`chatopen`, `crewmenuopen`, default open; CO §4.1, CB §7.2).
+        let prefs = (
+            settings.gameplay.crew_menu_open,
+            settings.gameplay.chat_open,
+        );
+        let mut hud = CrewHud::new(
+            size.0,
+            size.1,
+            g.hud_scale,
+            g.inventory_scale,
+            prefs.0,
+            prefs.1,
+        );
         let mut view = Self {
             ui,
             texts,
@@ -246,10 +300,12 @@ impl CrewView {
             hud_scale: g.hud_scale,
             inventory_scale: g.inventory_scale,
             speech_bubbles: settings.gameplay.chat_speech_bubbles,
-            last_selected: None,
             sorted: false,
             time: 0.0,
             escape_used: false,
+            settings_path,
+            loaded_prefs: prefs,
+            hiding: Default::default(),
             hud: CrewHud::new(1, 1, 1.0, 1.0, true, true),
         };
         hud.data = view.wheel_data();
@@ -282,7 +338,7 @@ impl CrewView {
             .iter()
             .map(|t| abyssal_ui::hud::character::paint::measure(&mut view.ui, "SmallFont", t)[0])
             .fold(0.0, f32::max);
-        hud.mode_min = (widest + pad + 12.0) as i32;
+        hud.mode_min = (widest + pad) as i32;
         view.hud = hud;
         // Debug hook until the debug console exists (`debug-console.md`):
         // `ABYSSAL_OBJECTIVES=add:<id>,add:<id>/<parent>,complete:<id>,
@@ -318,6 +374,17 @@ impl CrewView {
             ],
             new_messages: self.texts.or_key("chat.shownewmessages"),
             objective_tooltip: self.texts.get("Tutorial.Objective").unwrap_or_default(),
+            channel: abyssal_ui::hud::crew::channel::ChannelTexts {
+                field_tooltip: self.texts.get("currentradiochannel").unwrap_or_default(),
+                preset_tooltip: self.texts.get("radiochannelpreset").unwrap_or_default(),
+                memory: self.texts.or_key("saveradiochannelbutton"),
+                memory_tooltip: self
+                    .texts
+                    .get("saveradiochannelbuttontooltip")
+                    .unwrap_or_default(),
+                jammed: self.texts.or_key("radiojammedwarning"),
+                jammed_hint: self.texts.get("hint.radiojammed").unwrap_or_default(),
+            },
             report_tooltips: self
                 .prefabs
                 .report_buttons(false)
@@ -560,6 +627,14 @@ impl CrewView {
         std::mem::take(&mut self.escape_used)
     }
 
+    /// The cursor the crew HUD asks for (`gui-layout.md` §6): e.g. the
+    /// I-beam over the chat input or the radio channel field; `None` when
+    /// it shows the default cursor.
+    pub fn cursor_kind(&self) -> Option<abyssal_ui::CursorKind> {
+        let kind = self.ui.cursor_kind();
+        (kind != abyssal_ui::CursorKind::Default).then_some(kind)
+    }
+
     /// The chat input has the keyboard focus.
     pub fn has_text_focus(&self) -> bool {
         self.ui.keyboard_focus().is_some()
@@ -605,6 +680,33 @@ impl CrewView {
                 }
                 CrewEvent::Controlled(_) => {}
             }
+        }
+        // Bot lines (`ai-human.md` §5.2, §11.9; `chat.md` §4.2): the game
+        // text with its `[name]` replacements, spoken through the queue.
+        for line in sim.take_ai_lines() {
+            let Some(text) = self.texts.get(&line.identifier) else {
+                tracing::debug!("bot line {} has no text", line.identifier);
+                continue;
+            };
+            let mut text = text;
+            for (k, v) in &line.args {
+                let v = match v.strip_prefix('@') {
+                    Some(key) => self.texts.or_key(key),
+                    None => v.clone(),
+                };
+                text = text.replace(&format!("[{k}]"), &v);
+            }
+            let kind = line
+                .order
+                .then_some(abyssal_sim::sim::crew::ChatKind::Order);
+            sim.speak(
+                line.speaker,
+                &text,
+                kind,
+                line.delay,
+                Some(&line.identifier),
+                line.min_interval,
+            );
         }
         for ev in sim.take_chat_events() {
             match ev {
@@ -678,6 +780,63 @@ impl CrewView {
             })
             .collect();
         self.hud.bubbles.update(dt, &|id| anchors.get(&id).copied());
+    }
+
+    /// The objective icon of a bot's row (`crew-and-orders.md` §4.4 step 3,
+    /// `ai-human.md` §20.1): an order objective highlights its order icon;
+    /// another objective shows the option sprite, else the order symbol of
+    /// an order with its identifier, else the UI style
+    /// `<identifier>ObjectiveIcon`; tooltip `crewlistobjectivetooltip`
+    /// with the order name or `objective.<identifier>`.
+    fn objective_icon(
+        &mut self,
+        sim: &Simulation,
+        id: EntityId,
+    ) -> (Option<ObjectiveIcon>, Option<(String, String)>) {
+        let Some(o) = sim.ai_objective(id) else {
+            return (None, None);
+        };
+        if o.is_order {
+            return (None, Some((o.identifier, o.option)));
+        }
+        let (key, style, text_key) = objective_keys(&o.identifier);
+        let (icon, name) = match self.prefabs.get(&key).cloned() {
+            Some(p) => {
+                let el = (!o.option.is_empty())
+                    .then(|| p.option_sprite(&o.option).cloned())
+                    .flatten()
+                    .or_else(|| p.symbol.clone());
+                let icon = el.and_then(|el| sprite_icon(&el, &*self.resolve, &mut self.sizes));
+                (icon, self.order_name(&p.identifier))
+            }
+            None => {
+                let icon = self
+                    .ui
+                    .resources()
+                    .styles
+                    .style(&style)
+                    .and_then(|st| st.sprites.first().map(|(_, s)| s.sprite.clone()))
+                    .and_then(|sp| {
+                        let texture = sp.texture?;
+                        let source = sp
+                            .source
+                            .map(|r| r.map(|v| v as f32))
+                            .unwrap_or([0.0, 0.0, sp.size[0], sp.size[1]]);
+                        Some(Icon {
+                            texture,
+                            source,
+                            origin: [0.5, 0.5],
+                        })
+                    });
+                (icon, self.texts.or_key(&text_key))
+            }
+        };
+        let tooltip = self
+            .texts
+            .get("crewlistobjectivetooltip")
+            .map(|t| t.replace("[objective]", &name))
+            .unwrap_or(name);
+        (Some(ObjectiveIcon { icon, tooltip }), None)
     }
 
     fn order_icon(&mut self, o: &Order) -> OrderIcon {
@@ -843,6 +1002,7 @@ impl CrewView {
         health_window: bool,
         hud_shown: bool,
         fires: &[abyssal_sim::sim::FireSnapshot],
+        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
         dt: f32,
     ) -> CrewFrame {
         let mut frame = CrewFrame::default();
@@ -859,13 +1019,36 @@ impl CrewView {
                 sim.set_crew_list_index(EntityId(id), i);
             }
         }
-        // Auto-hide while C has an item selected (§4.5, CB §7.2).
-        let selected = c.and_then(|c| sim.interaction(c)).and_then(|v| v.selected);
-        if selected.is_some() != self.last_selected.is_some() {
-            self.hud.auto_hide(selected.is_some());
+        // HUD hiding by the selected item (`turret-hud.md` §2.2): the crew
+        // list hides when an item is selected and returns when none is; the
+        // chat hides once at the first focus target of a controller use
+        // and returns when that use ends.
+        let cond = c.map(|c| sim.hud_conditions(c)).unwrap_or_default();
+        let ev = self.hiding.step(
+            c.map(|c| c.0),
+            abyssal_ui::hud::crew::hiding::Conditions {
+                selected: cond.selected.is_some(),
+                controller_user: controller_user(sim, c),
+                hide_hud: cond.hide_hud,
+                locked: cond.locked,
+                focus: cond.focus,
+            },
+        );
+        if let Some(hide) = ev.crew_list {
+            self.hud.hide_crew_list(hide);
         }
-        self.last_selected = selected;
-        self.build_model(sim, prefabs, health_window, hud_shown, fires);
+        if let Some(hide) = ev.chat {
+            self.hud.hide_chat(hide);
+        }
+        self.build_model(
+            sim,
+            prefabs,
+            health_window,
+            hud_shown,
+            fires,
+            heads,
+            cond.locked,
+        );
         let typing = self.ui.keyboard_focus().is_some();
         let digit = |d: usize| {
             let code = format!("D{d}");
@@ -995,11 +1178,22 @@ impl CrewView {
                 } => {
                     sim.send_player_chat(&message, &typed, radio);
                 }
+                CrewAction::SetChannel { item, channel } => {
+                    sim.set_radio_channel(EntityId(item), channel);
+                }
+                CrewAction::StorePreset {
+                    item,
+                    index,
+                    channel,
+                } => {
+                    sim.set_radio_preset(EntityId(item), index, channel);
+                }
             }
         }
         frame
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_model(
         &mut self,
         sim: &mut Simulation,
@@ -1007,6 +1201,8 @@ impl CrewView {
         health_window: bool,
         hud_shown: bool,
         fires: &[abyssal_sim::sim::FireSnapshot],
+        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        locked: bool,
     ) {
         let c = sim.controlled();
         let cs = c.and_then(|c| sim.member_state(c));
@@ -1035,15 +1231,22 @@ impl CrewView {
                 self.texts.or_key(&format!("JobName.{job}"))
             };
             let job_color = prefab.as_ref().map_or(Color::WHITE, |p| color(p.ui_color));
+            // Hearing is needed when the wheel opens (node blocking,
+            // shortcuts), so it is kept current every frame.
             let hears = match c {
-                Some(c) if wheel => sim.can_hear(id, c),
-                _ => true,
+                Some(c) => sim.can_hear(id, c),
+                None => true,
             };
             let orders: Vec<OrderIcon> = sim
                 .character_orders(id)
                 .iter()
                 .map(|o| self.order_icon(o))
                 .collect();
+            let (objective, highlight) = if Some(id) == c {
+                (None, None)
+            } else {
+                self.objective_icon(sim, id)
+            };
             let tooltip = if job.is_empty() {
                 String::new()
             } else {
@@ -1060,6 +1263,11 @@ impl CrewView {
                 id: id.0,
                 name: s.name.clone(),
                 job_icon: self.job_icon(&job),
+                head: heads(id).map(|(texture, source)| Icon {
+                    texture,
+                    source,
+                    origin: [0.5, 0.5],
+                }),
                 job,
                 job_name,
                 job_color,
@@ -1070,14 +1278,24 @@ impl CrewView {
                 hears_c: hears,
                 orders,
                 tooltip,
+                objective,
+                highlight,
             });
         }
         let can_issue = cs.as_ref().is_some_and(|s| s.speech_impediment < 100.0);
-        // Report buttons (§8.2).
+        // Report buttons (§8.2): C in a hull of a submarine of C's team,
+        // speech impediment < 100, a usable radio; hidden while the HUD is
+        // locked (`turret-hud.md` §2.2). Wrecks are not flagged yet.
+        let sub_team = cs.as_ref().and_then(|s| s.sub).and_then(|i| {
+            sim.world()
+                .get_resource::<abyssal_sim::sim::info::SubAccess>()
+                .and_then(|a| a.0.get(i).map(|x| x.team))
+        });
         let can_report = c.is_some_and(|c| sim.can_use_radio(c))
-            && cs
-                .as_ref()
-                .is_some_and(|s| s.hull.is_some() && s.speech_impediment < 100.0);
+            && cs.as_ref().is_some_and(|s| {
+                s.hull.is_some() && s.speech_impediment < 100.0 && sub_team == Some(s.team)
+            })
+            && !locked;
         let hull = cs.as_ref().and_then(|s| s.hull);
         let report_glow = self
             .hud
@@ -1097,17 +1315,17 @@ impl CrewView {
                 _ => false,
             })
             .collect();
-        let targets = if wheel {
-            let sub = cs.as_ref().and_then(|s| s.sub).unwrap_or(0);
-            self.prefabs
-                .orders
-                .iter()
-                .filter(|o| o.must_set_target)
-                .map(|o| (o.identifier.clone(), matching_items(sim, prefabs, o, sub)))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // Matching targets: the wheel reads them at opening (§7.4.2, §7.5).
+        let sub = cs.as_ref().and_then(|s| s.sub).unwrap_or(0);
+        let targets: Vec<(String, Vec<u16>)> = self
+            .prefabs
+            .orders
+            .iter()
+            .filter(|o| o.must_set_target)
+            .map(|o| (o.identifier.clone(), matching_items(sim, prefabs, o, sub)))
+            .collect();
+        let _ = wheel;
+        let (shortcut_reactor, shortcut_steer) = machine_shortcuts(sim, prefabs, sub);
         let active_reports = sim
             .active_orders()
             .iter()
@@ -1137,11 +1355,19 @@ impl CrewView {
             assault_available: false,
             active_reports,
             controlled_orders,
-            shortcut_reactor: None,
-            shortcut_steer: None,
+            shortcut_reactor,
+            shortcut_steer,
             mouse_on_portrait: false,
             texts,
             time: self.time,
+            radio: c.and_then(|c| sim.chat_radio(c)).map(|r| {
+                abyssal_ui::hud::crew::channel::RadioModel {
+                    item: r.item.0,
+                    channel: r.channel,
+                    memory: r.memory,
+                    jammed: r.jammed,
+                }
+            }),
         };
     }
 
@@ -1210,6 +1436,108 @@ impl CrewView {
             }
         }
     }
+}
+
+impl Drop for CrewView {
+    /// Leaving the game screen writes the open preferences
+    /// (`chatopen`, `crewmenuopen`; CO §4.5, CB §7.2).
+    fn drop(&mut self) {
+        let now = (self.hud.crew_preference, self.hud.chat.preference);
+        if now == self.loaded_prefs {
+            return;
+        }
+        let Some(path) = &self.settings_path else {
+            return;
+        };
+        let mut settings = Settings::load(path).settings;
+        settings.gameplay.crew_menu_open = now.0;
+        settings.gameplay.chat_open = now.1;
+        if let Err(e) = settings.save(path) {
+            tracing::warn!("cannot save the chat and crew list states: {e}");
+        }
+    }
+}
+
+/// Is C the user of a controller of its selected item?
+fn controller_user(sim: &Simulation, c: Option<EntityId>) -> bool {
+    let Some(c) = c else {
+        return false;
+    };
+    let world = sim.world();
+    let Some(index) = world.get_resource::<abyssal_sim::sim::EntityIndex>() else {
+        return false;
+    };
+    let Some(ce) = index.get(c) else {
+        return false;
+    };
+    let Some(item) = world
+        .get::<abyssal_sim::sim::interaction::Interactor>(ce)
+        .and_then(|i| i.selected)
+    else {
+        return false;
+    };
+    world
+        .get::<abyssal_sim::sim::interaction::data::ItemInteract>(item)
+        .is_some_and(|ii| ii.controllers.iter().any(|u| u.user == Some(ce)))
+}
+
+/// An item's prefab, if it is on submarine `sub`.
+fn item_prefab_on<'a>(
+    sim: &Simulation,
+    prefabs: &'a MapPrefabs,
+    id: EntityId,
+    sub: usize,
+) -> Option<&'a abyssal_content::prefabs::ItemPrefab> {
+    let world = sim.world();
+    let e = world
+        .get_resource::<abyssal_sim::sim::EntityIndex>()?
+        .get(id)?;
+    if world
+        .get::<abyssal_sim::sim::SubIndex>(e)
+        .is_some_and(|s| s.0 != sub)
+    {
+        return None;
+    }
+    let r = world.get::<abyssal_sim::sim::ItemRef>(e)?;
+    prefabs.items.get(r.prefab)
+}
+
+/// The reactor and steering shortcut targets (CO §7.4.2 steps 1–2): a
+/// reactor tagged `reactor` that produces nothing, and a powered nav
+/// terminal tagged `navterminal`, each not selected by any crew member.
+fn machine_shortcuts(
+    sim: &Simulation,
+    prefabs: &MapPrefabs,
+    sub: usize,
+) -> (Option<u16>, Option<u16>) {
+    let selected: Vec<EntityId> = sim
+        .crew_members()
+        .into_iter()
+        .filter_map(|m| sim.interaction(m).and_then(|v| v.selected))
+        .collect();
+    let tagged = |id: EntityId, tag: &str| {
+        item_prefab_on(sim, prefabs, id, sub)
+            .is_some_and(|p| p.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
+    };
+    let snap = sim.snapshot();
+    let reactor = snap
+        .reactors
+        .iter()
+        .find(|r| tagged(r.id, "reactor") && r.output <= 0.0 && !selected.contains(&r.id))
+        .map(|r| r.id.0);
+    let steer = snap
+        .steering
+        .iter()
+        .find(|s| {
+            tagged(s.id, "navterminal")
+                && !selected.contains(&s.id)
+                && snap
+                    .powered
+                    .iter()
+                    .any(|p| p.id == s.id && p.voltage > 0.0 && p.voltage >= p.min_voltage)
+        })
+        .map(|s| s.id.0);
+    (reactor, steer)
 }
 
 fn color(c: [u8; 4]) -> Color {

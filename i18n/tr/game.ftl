@@ -28,3 +28,6 @@ mods-code-not-supported = Bu mod kod içeriyor (C# veya Lua). Abyssal henüz mod
 
 # review
 view-biome-unknown = Bilinmeyen biyom "{ $biome }". Geçerli seviye oluşturma tanımlayıcıları: { $valid }
+
+# review
+circuitbox-filter = Filtre

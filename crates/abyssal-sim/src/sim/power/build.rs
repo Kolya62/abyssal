@@ -15,9 +15,9 @@ use super::device::{ConsumerKind, Device, PoweredKind, Role};
 use super::math::parse_serialized_f32;
 use super::slots::SlotList;
 use super::{ConnId, Connection, PowerItem, PowerNet, Wire, WireId};
-use crate::World;
 use crate::entities::{EntityKind, WireLink};
 use crate::sim::EntityIndex;
+use crate::{EntityId, World};
 
 impl PowerNet {
     /// Builds the net for every loaded submarine (items in creation order).
@@ -49,93 +49,10 @@ impl PowerNet {
                 let Some(prefab) = prefabs.items.get(it.prefab) else {
                     continue;
                 };
-                let kinds: Vec<(usize, PoweredKind)> = prefab
-                    .components
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(k, c)| PoweredKind::from_element(&c.name).map(|p| (k, p)))
-                    .collect();
-                if kinds.is_empty() && it.connections.is_empty() {
-                    continue;
-                }
                 let Some(entity) = index.get(e.id) else {
                     continue;
                 };
-                let item_index = net.items.len();
-                let max_condition = prefab.max_condition;
-                let mut item = PowerItem {
-                    entity,
-                    id: e.id,
-                    sub: sub_index,
-                    position: e.rect.center(),
-                    condition: it.condition / 100.0 * max_condition,
-                    max_condition,
-                    default_max_condition: max_condition,
-                    guard: (false, false),
-                    joins_any: it.tags.iter().any(|t| {
-                        t.eq_ignore_ascii_case("junctionbox") || t.eq_ignore_ascii_case("dock")
-                    }),
-                    repairable: prefab
-                        .components
-                        .iter()
-                        .any(|c| c.name.eq_ignore_ascii_case("repairable")),
-                    disabled: e.disabled,
-                    connections: Vec::new(),
-                    devices: Vec::new(),
-                };
-                for (k, rec) in it.connections.iter().enumerate() {
-                    let c = ConnId(net.conns.len() as u32);
-                    net.conns.push(Connection {
-                        item: item_index,
-                        index: k,
-                        name: rec.name.clone(),
-                        is_output: rec.output,
-                        is_power: rec.power,
-                        max_wires: rec.max_wires,
-                        priority: 0,
-                        grid: None,
-                        wires: SlotList::default(),
-                        recipients: Vec::new(),
-                        recipients_dirty: true,
-                    });
-                    item.connections.push(c);
-                    if !rec.wires.is_empty() {
-                        links.push((c, rec.wires.clone()));
-                    }
-                }
-                for (k, kind) in kinds {
-                    let mut dev = Device::new(item_index, k, kind);
-                    for (name, value) in &prefab.components[k].element.attributes {
-                        dev.apply_attribute(name, value);
-                    }
-                    dev.finish_construction();
-                    let saved = it.components.get(k).and_then(Option::as_ref);
-                    if let Some(el) = saved {
-                        for (name, value) in &el.attributes {
-                            dev.apply_attribute(name, value);
-                        }
-                    }
-                    if matches!(
-                        kind,
-                        PoweredKind::Consumer(
-                            ConsumerKind::Pump
-                                | ConsumerKind::OxygenGenerator
-                                | ConsumerKind::Engine
-                        )
-                    ) {
-                        dev.machine.repair_threshold = repair_threshold(prefab, it);
-                    }
-                    net.assign_roles(&mut dev, &item, &prefab.identifier);
-                    if let Role::Distributor(_, dist) = &mut dev.role {
-                        dist.groups = vec![Default::default(); dev.power_outs.len()];
-                        let source = saved.unwrap_or(&prefab.components[k].element);
-                        apply_power_groups(&mut dist.groups, source);
-                    }
-                    item.devices.push(net.devices.len());
-                    net.devices.push(dev);
-                }
-                net.item_by_id.insert(e.id, item_index);
-                net.items.push(item);
+                net.push_item(sub_index, e, it, prefab, entity, &mut links);
             }
         }
         for (c, wires) in links {
@@ -144,6 +61,118 @@ impl PowerNet {
             }
         }
         net
+    }
+
+    /// Adds one item (its connections and powered components) when it has
+    /// any; returns its index. Saved links are collected into `links`.
+    pub(crate) fn push_item(
+        &mut self,
+        sub_index: usize,
+        e: &crate::MapEntity,
+        it: &crate::entities::Item,
+        prefab: &abyssal_content::prefabs::ItemPrefab,
+        entity: bevy_ecs::prelude::Entity,
+        links: &mut Vec<(ConnId, Vec<WireLink>)>,
+    ) -> Option<usize> {
+        let net = self;
+        let kinds: Vec<(usize, PoweredKind)> = prefab
+            .components
+            .iter()
+            .enumerate()
+            .filter_map(|(k, c)| PoweredKind::from_element(&c.name).map(|p| (k, p)))
+            .collect();
+        if kinds.is_empty() && it.connections.is_empty() {
+            return None;
+        }
+        let item_index = net.items.len();
+        let max_condition = prefab.max_condition;
+        let mut item = PowerItem {
+            entity,
+            id: e.id,
+            sub: sub_index,
+            position: e.rect.center(),
+            condition: it.condition / 100.0 * max_condition,
+            max_condition,
+            default_max_condition: max_condition,
+            guard: (false, false),
+            joins_any: it
+                .tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("junctionbox") || t.eq_ignore_ascii_case("dock")),
+            repairable: prefab
+                .components
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case("repairable")),
+            disabled: e.disabled,
+            connections: Vec::new(),
+            devices: Vec::new(),
+        };
+        for (k, rec) in it.connections.iter().enumerate() {
+            let c = ConnId(net.conns.len() as u32);
+            net.conns.push(Connection {
+                item: item_index,
+                index: k,
+                name: rec.name.clone(),
+                is_output: rec.output,
+                is_power: rec.power,
+                max_wires: rec.max_wires,
+                priority: 0,
+                grid: None,
+                wires: SlotList::default(),
+                recipients: Vec::new(),
+                recipients_dirty: true,
+            });
+            item.connections.push(c);
+            if !rec.wires.is_empty() {
+                links.push((c, rec.wires.clone()));
+            }
+        }
+        for (k, kind) in kinds {
+            let mut dev = Device::new(item_index, k, kind);
+            for (name, value) in &prefab.components[k].element.attributes {
+                dev.apply_attribute(name, value);
+            }
+            dev.finish_construction();
+            let saved = it.components.get(k).and_then(Option::as_ref);
+            if let Some(el) = saved {
+                for (name, value) in &el.attributes {
+                    dev.apply_attribute(name, value);
+                }
+            }
+            if matches!(
+                kind,
+                PoweredKind::Consumer(
+                    ConsumerKind::Pump | ConsumerKind::OxygenGenerator | ConsumerKind::Engine
+                )
+            ) {
+                dev.machine.repair_threshold = repair_threshold(prefab, it);
+            }
+            net.assign_roles(&mut dev, &item, &prefab.identifier);
+            if let Role::Distributor(_, dist) = &mut dev.role {
+                dist.groups = vec![Default::default(); dev.power_outs.len()];
+                let source = saved.unwrap_or(&prefab.components[k].element);
+                apply_power_groups(&mut dist.groups, source);
+            }
+            item.devices.push(net.devices.len());
+            net.devices.push(dev);
+        }
+        net.item_by_id.insert(e.id, item_index);
+        net.items.push(item);
+        Some(item_index)
+    }
+
+    /// Registers a wire item created after loading (no ends yet).
+    pub fn register_wire(&mut self, id: EntityId) -> WireId {
+        if let Some(&w) = self.wire_by_id.get(&id) {
+            return w;
+        }
+        let w = WireId(self.wires.len() as u32);
+        self.wires.push(Wire {
+            id,
+            ends: [None; 2],
+        });
+        self.wire_by_id.insert(id, w);
+        w
     }
 
     /// Connection roles of a powered component (§2.3).

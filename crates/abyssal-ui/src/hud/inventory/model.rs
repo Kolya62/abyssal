@@ -291,6 +291,9 @@ pub struct HudModel {
     pub items: HashMap<ItemId, HudItem>,
     /// The controlled character's inventory (`None`: not drawn).
     pub own: Option<HudCharacter>,
+    /// The own inventory is not drawn: a controller C uses hides the HUD
+    /// (`turret-hud.md` §2.2).
+    pub own_hidden: bool,
     /// The selected (grabbed) character's inventory, when accessible.
     pub grabbed: Option<HudCharacter>,
     /// The container window of the selected item.

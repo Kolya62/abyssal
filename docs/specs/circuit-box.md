@@ -872,4 +872,51 @@ container cannot take it.
 
 ## Implementation status (Abyssal)
 
-Not started.
+Implemented from this spec (2026-12-21):
+
+- **Simulation** (`crates/abyssal-sim/src/sim/wiring/circuit_box/`): the `CircuitBox`
+  component (pins in display order, input/output nodes with overrides, components, wires,
+  labels, the two containers), loading the saved element after the map has loaded (§9.2,
+  broken children reported and skipped), the save element (§9.1: floats shortest round
+  trip, colour `#RRGGBB[AA]`, `slot,stack` backing ids, empty targets for pins), ids
+  (§2.6), box links and pin feeds (§4.1) rebuilt from the wire lists into the `BoxLinks`
+  resource, delivery (§4.2: pin feeds into components without step increment, the box
+  sends through output pins with the step increment; box links after the wire walk in
+  `signals::walk`), adding components with the resource rule (§5.1: recursive search of
+  drawn containers, `fpgacircuit` last, editor records `fpgacircuit`), removing with refund
+  (§5.2), moving (§5.3, lock not checked — quirk), making wires with every rule (§6.1),
+  internal wires as wire items with `DropOnConnect` false, removing wires (§6.3), labels
+  (§7.1: add, edit, resize clamp, remove), pin renames (§7.2: 32-character rejection, blank
+  removes; overrides become the panel's display overrides), locks (§3).
+- **Decisions (§17):** the "Filter" label is Abyssal's i18n key `circuitbox-filter` in
+  every language; a component-to-component wire is refused with
+  `CircuitBoxError::ContainerFull` when the wire container cannot take the wire item.
+- **Interface** (`crates/abyssal-ui/src/hud/machines/circuit_box.rs`): circuit area with
+  camera (zoom 0.25–2 about the cursor, middle / Alt + primary pan, clamp), out-of-bounds
+  tint and 128 grid, labels, wires (square line with two quadratic Béziers of 10 samples,
+  backwards pieces), component and I/O nodes with headers, icons, titles and connectors
+  (§8.3.1 sizes and positions), selection highlight, drag ghosts, resize outline, the
+  dragged wire, the component menu (slide, toggle, filter box, indicator, tiles enabled by
+  container and resource, held component), the wire picker, the mouse state machine (§8.5:
+  16-unit threshold, move set, rectangle selection, click selection, wire selection), the
+  context menu (add label, delete), Delete / Ctrl + D, and the locked banner.
+
+Deviations and gaps:
+
+- Single player only: changes apply at once (the original spawns in game on the next
+  spawner flush, same tick). No networking (§11), no multiplayer cursors (§8.9).
+- Not done in the interface: the label edit prompt and the pin rename prompt (§7.1–§7.2
+  modal dialogs; the simulation supports both), "edit label" / "rename connections"
+  context entries, the settings button menu (reset view, find), the component editing panel
+  (§8.7), connector knob/screw/plug sprites (drawn as plain squares), debug wiring glows,
+  scaled text (drawn at the zoom clamped to 0.5–1.5).
+- Wifi components placed by a user do not get the user's team (no teams yet).
+- Cloning (§9.3) and deconstruction/selling hooks (§10) are not implemented.
+
+Tests: `crates/abyssal-sim/tests/wiring.rs` (§13.2-style worked example on a small box:
+resource order, pin → AND → pin, the box's send at step 2, save element, delete with refund;
+internal wires and the full wire container; a saved box with a pass-through wire, unknown
+wire prefab skipped, overrides, renames, locks), unit tests in `circuit_box/mod.rs` (ids,
+colours, clamp) and `hud/machines/circuit_box.rs` (square line, curve samples, node
+geometry, label resize), ignored `tests/wiring_install.rs` (Humpback item 296: components,
+wires, labels, backing ids, overrides, save element).

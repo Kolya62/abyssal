@@ -187,14 +187,32 @@ fn map_prefabs() -> MapPrefabs {
         )
         .expect("walls"),
     ));
-    let prefabs = MapPrefabs::build(&[PrefabFile {
-        root: &walls.root,
-        priority: 0,
-        package: "Test",
-        folder: String::new(),
-        resolve: &none,
-        kind: PrefabKind::Structure,
-    }]);
+    let items: &'static Document = Box::leak(Box::new(
+        Document::parse(
+            r#"<Items><Item identifier="headset" tags="smallitem"><Sprite texture="h.png" sourcerect="0,0,8,8"/>
+              <Wearable slots="Head,Any"/>
+              <WifiComponent range="35000" LinkToChat="true"/></Item></Items>"#,
+        )
+        .expect("items"),
+    ));
+    let prefabs = MapPrefabs::build(&[
+        PrefabFile {
+            root: &walls.root,
+            priority: 0,
+            package: "Test",
+            folder: String::new(),
+            resolve: &none,
+            kind: PrefabKind::Structure,
+        },
+        PrefabFile {
+            root: &items.root,
+            priority: 0,
+            package: "Test",
+            folder: String::new(),
+            resolve: &none,
+            kind: PrefabKind::Item,
+        },
+    ]);
     assert!(prefabs.errors.is_empty(), "{:?}", prefabs.errors);
     prefabs
 }
@@ -352,4 +370,31 @@ fn orders_beyond_hearing_are_ignored() {
     // Quick assignment picks someone who can hear.
     let o = order(&sim, "fixleaks", a);
     assert_eq!(sim.quick_assign(&o, a), b);
+}
+
+#[test]
+fn radio_channel_and_presets() {
+    let mut sim = room();
+    let chars = characters();
+    let a = walker(&mut sim, &chars, "Alice", -100.0);
+    sim.add_to_crew(a);
+    sim.set_controlled(Some(a));
+    assert!(sim.chat_radio(a).is_none());
+    let item = sim.spawn_item_in_inventory(a, "headset").expect("headset");
+    assert!(sim.chat_radio(a).is_none(), "not equipped: in an Any slot");
+    assert!(sim.equip_item(a, item));
+    sim.tick();
+    let radio = sim.chat_radio(a).expect("an equipped chat-linked radio");
+    assert_eq!(radio.item, item);
+    assert_eq!(radio.channel, 0);
+    assert!(sim.can_use_radio(a));
+    assert!(sim.set_radio_channel(item, 42));
+    assert_eq!(sim.chat_radio(a).map(|r| r.channel), Some(42));
+    assert!(sim.set_radio_channel(item, 20_000));
+    assert_eq!(sim.chat_radio(a).map(|r| r.channel), Some(10_000));
+    assert!(sim.set_radio_preset(item, 3, 77));
+    assert_eq!(sim.chat_radio(a).map(|r| r.memory[3]), Some(77));
+    // Nothing selected: no HUD hiding.
+    let c = sim.hud_conditions(a);
+    assert!(!c.hide_hud && !c.locked && !c.focus && c.selected.is_none());
 }

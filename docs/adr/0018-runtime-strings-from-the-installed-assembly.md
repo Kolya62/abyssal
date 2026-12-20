@@ -21,6 +21,14 @@ strings on screen.
   patched or written; the file is not copied.
 - If the file is missing, unreadable, from another game version, or no entry matches, the
   readout uses its normal random characters instead (no error dialog; one log line).
+- The hashes (lowercase hex; SHA-256 of the UTF-16LE bytes of a `#US` entry, without its
+  length prefix and its trailing flag byte), in the original's list order, each checked to
+  occur in the `#US` heap of the 1.15.40.0 `Barotrauma.dll`:
+  1. `7c7841fddeb4b784a9179e419c74762b56db8972cbbb28df7438fa003b18f5cb`
+  2. `896756a6673d81eea77ea4adfb2317fb738a66f6d86e1a361c82442d76c50c48`
+  3. `aca3774f4ddf84860c9ab3e131e1c6f6c2d87dbb0e81fae0974dcd20dba611f6`
+  4. `75d97e6f404928175eeb68d8117b1f28454c230c2ecb957d627cb4ecfeec1111`
+  5. `aad5e19c2798c3b197058693385a0e76ad858939102f2b02295940441e273d78`
 - The parser is our own minimal, safe Rust code (no `unsafe`), with unit tests on
   hand-built byte fixtures; no original bytes are committed.
 

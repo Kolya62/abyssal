@@ -249,6 +249,8 @@ pub struct WorldAudio {
     weapons: weapons::WeaponAudio,
     time: f64,
     flooded: bool,
+    /// The connection panel's rewiring loop (`wiring.md` §5.10).
+    rewire: Option<VoiceId>,
 }
 
 impl WorldAudio {
@@ -348,6 +350,7 @@ impl WorldAudio {
             weapons: weapons::WeaponAudio::new(Box::new(|_| None)),
             time: 0.0,
             flooded: false,
+            rewire: None,
         }
     }
 
@@ -676,11 +679,13 @@ impl WorldAudio {
                         rng,
                     );
                 }
+                // `repair-tool.md` §11: a repair tool's loop plays while
+                // its uses succeed and stops on the first update without.
                 if used.contains(&(id, k))
-                    && prefab
-                        .components
-                        .get(k)
-                        .is_some_and(|d| d.name.eq_ignore_ascii_case("holdable"))
+                    && prefab.components.get(k).is_some_and(|d| {
+                        d.name.eq_ignore_ascii_case("holdable")
+                            || d.name.eq_ignore_ascii_case("repairtool")
+                    })
                 {
                     c.used = true;
                     c.play(ActionType::OnUse, None, &env, &cx, &mut out, decoder, rng);
@@ -987,6 +992,93 @@ impl WorldAudio {
                 &mut self.decoder,
                 &mut self.rng,
             );
+        }
+    }
+
+    /// A random entry of a sound tag at a world position (`world-audio.md`
+    /// §2.1 form B), e.g. the sparks of hanging wires (`wiring.md` §5.10).
+    pub fn play_tag_at(&mut self, tag: &str, position: [f32; 2], engine: Option<&AudioEngine>) {
+        let graph = HullGraph::default();
+        let cx = Cx {
+            listener: self.listener,
+            graph: &graph,
+            hearing: None,
+            controlled: None,
+            dt: abyssal_sim::sim::STEP as f32,
+        };
+        let mut out = EngineOut {
+            engine,
+            voices: &mut self.voices,
+        };
+        play_tag(
+            tag,
+            position,
+            None,
+            None,
+            None,
+            &cx,
+            &self.sounds,
+            &mut out,
+            &mut self.decoder,
+            &mut self.rng,
+        );
+    }
+
+    /// The rewiring loop (`wiring.md` §5.10): tag `rewire` at `at`, started
+    /// again whenever it ends; faded out when `at` is `None`.
+    pub fn rewire_loop(&mut self, at: Option<[f32; 2]>, engine: Option<&AudioEngine>) {
+        let playing = {
+            let out = EngineOut {
+                engine,
+                voices: &mut self.voices,
+            };
+            self.rewire.is_some_and(|v| out.playing(v))
+        };
+        match at {
+            Some(p) if playing => {
+                let mut out = EngineOut {
+                    engine,
+                    voices: &mut self.voices,
+                };
+                if let Some(v) = self.rewire {
+                    out.set_position(v, p);
+                }
+            }
+            Some(p) => {
+                let graph = HullGraph::default();
+                let cx = Cx {
+                    listener: self.listener,
+                    graph: &graph,
+                    hearing: None,
+                    controlled: None,
+                    dt: abyssal_sim::sim::STEP as f32,
+                };
+                let mut out = EngineOut {
+                    engine,
+                    voices: &mut self.voices,
+                };
+                self.rewire = play_tag(
+                    "rewire",
+                    p,
+                    None,
+                    None,
+                    None,
+                    &cx,
+                    &self.sounds,
+                    &mut out,
+                    &mut self.decoder,
+                    &mut self.rng,
+                );
+            }
+            None => {
+                if let Some(v) = self.rewire.take() {
+                    let mut out = EngineOut {
+                        engine,
+                        voices: &mut self.voices,
+                    };
+                    out.fade_out(v);
+                }
+            }
         }
     }
 

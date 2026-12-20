@@ -48,10 +48,12 @@ notes = "Damage particles and structure sound type (hook). (spec: docs/specs/att
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Character.cs"
 status = "todo"
+notes = "Locked HUD: see also turret-hud.md §2."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/CharacterHUD.cs"
-status = "todo"
+status = "implemented"
+notes = "Inventory drawn unless a hidehud controller is used; inventory input (incl. number keys) off while the HUD is locked. (spec: docs/specs/turret-hud.md §2) Abyssal: inventory not drawn under H, no input under L (turret-hud.md §2) implemented."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/CharacterInfo.cs"
@@ -79,7 +81,7 @@ notes = "Fake fires: max 10, interval lerp(240,30,strength/100), random hull of 
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/CharacterHealth.cs"
 status = "studying"
 source = "reference"
-notes = "Network read, blood particles, oxygen sounds, tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md §8.3, §9.3, §16.3; docs/specs/afflictions.md §6) Abyssal: health screen effects implemented (character-hud.md §8; view/screen_effects.rs, render screen_fx.rs); heartbeat and drowning sounds."
+notes = "Network read, blood particles, oxygen sounds, tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md §8.3, §9.3, §16.3; docs/specs/afflictions.md §6) Abyssal: health screen effects implemented (character-hud.md §8; view/screen_effects.rs, render screen_fx.rs); heartbeat and drowning sounds. Locked HUD: see also turret-hud.md §2."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/DamageModifier.cs"
@@ -131,7 +133,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/AIController.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/AITarget.cs"
@@ -143,9 +147,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/HumanAIController.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
 source = "reference"
-notes = "Level resource theft exemption hook. (spec: docs/specs/level-resources.md §11)"
+notes = "Level resource theft exemption hook. (spec: docs/specs/level-resources.md §11) Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ISteerable.cs"
@@ -153,7 +158,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/IndoorsSteeringManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/LatchOntoAI.cs"
@@ -169,7 +176,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjective.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveChargeBatteries.cs"
@@ -189,11 +198,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveCombat.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveContainItem.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveDeconstructItem.cs"
@@ -213,15 +226,21 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveExtinguishFire.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveExtinguishFires.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFightIntruders.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindDivingGear.cs"
@@ -229,7 +248,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindSafety.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindThieves.cs"
@@ -237,11 +258,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFixLeak.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFixLeaks.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGardening.cs"
@@ -253,7 +278,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGetItem.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGetItems.cs"
@@ -261,11 +288,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGoTo.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveIdle.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveInspectNoises.cs"
@@ -281,11 +312,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveLoop.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveMoveItem.cs"
@@ -293,7 +328,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveOperateItem.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectivePrepare.cs"
@@ -301,15 +338,21 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectivePumpWater.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveRepairItem.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveRepairItems.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveRescue.cs"
@@ -332,7 +375,9 @@ notes = "Abyssal: order instances, list rules, dismissals, priority (ai-human.md
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/PathFinder.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/PetBehavior.cs"
@@ -376,11 +421,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/SteeringManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/SteeringPath.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/"
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/SwarmBehavior.cs"
@@ -448,7 +497,7 @@ notes = "Cause types. (spec: docs/specs/character-health.md §11.1) Abyssal: imp
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Character.cs"
 status = "studying"
 source = "reference"
-notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5) Health parts: pressure timer and implosion, oxygen available, stun, damage entry points, kill, revive, health multiplier. (spec: docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12) Body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13) Input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4) ApplyAttack entry: impulse from target impulse + target force × dt, world impulses, severance attempt. (spec: docs/specs/attacks-and-explosions.md §6.1) Abyssal: ragdoll.md §13 body steps, stun/can-move predicates, ragdolling decision, spawn and teleport implemented (sim/characters/control.rs, mod.rs). Signals: single-player bot radio lines transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: input to target movement, movement limits, can-run, cursor facing implemented (animation.md §4). Abyssal: status effect owner and affliction cascade implemented; limb owner not. Abyssal: interaction parts implemented (interaction.md)."
+notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5) Health parts: pressure timer and implosion, oxygen available, stun, damage entry points, kill, revive, health multiplier. (spec: docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12) Body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13) Input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4) ApplyAttack entry: impulse from target impulse + target force × dt, world impulses, severance attempt. (spec: docs/specs/attacks-and-explosions.md §6.1) Abyssal: ragdoll.md §13 body steps, stun/can-move predicates, ragdolling decision, spawn and teleport implemented (sim/characters/control.rs, mod.rs). Signals: single-player bot radio lines transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: input to target movement, movement limits, can-run, cursor facing implemented (animation.md §4). Abyssal: status effect owner and affliction cascade implemented; limb owner not. Abyssal: interaction parts implemented (interaction.md). Selected-item setter auto-hides / restores the crew list (client). (spec: docs/specs/turret-hud.md §2.2) Abyssal: selected-item auto-hide implemented (Simulation::hud_conditions)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterEventData.cs"
@@ -1010,7 +1059,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityRegenerateLoot.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Abyssal: regenerate_loot API exists (sim/supplies/)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityTandemFire.cs"

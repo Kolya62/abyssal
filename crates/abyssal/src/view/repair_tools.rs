@@ -1,0 +1,255 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The submarine view's side of repair tools: barrel and hit particle
+//! emitters and the light of an active tool. The use loop sound is played
+//! by the world audio from the `Used` interaction event (`audio/`).
+//!
+//! Rules: `docs/specs/repair-tool.md` §10.1 (barrel emitters), §10.2 (hit
+//! emitters), §10.3 (light while active), `particles.md` §3 (emitters).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use abyssal_content::prefabs::MapPrefabs;
+use abyssal_content::prefabs::particles::EmitterPrefab;
+use abyssal_content::prefabs::repair_tool::RepairToolDefs;
+use abyssal_sim::EntityId;
+use abyssal_sim::sim::repair_tool::{ActiveRepairTool, HitTarget, RepairToolEvent};
+use abyssal_xml::values;
+
+use super::particles::emitter::{EmitCall, EmitterState, emit};
+use super::particles::{Env, ParticleSystem};
+
+/// The emitters of one tool component.
+#[derive(Debug, Default)]
+struct ToolEmitters {
+    barrel: Vec<EmitterPrefab>,
+    structure: Vec<EmitterPrefab>,
+    character: Vec<EmitterPrefab>,
+    /// Item emitters with their identifier/tag list and excluded list.
+    item: Vec<(EmitterPrefab, Vec<String>, Vec<String>)>,
+}
+
+/// Which list an emitter state belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Slot {
+    Barrel,
+    Structure,
+    Character,
+    Item,
+}
+
+/// A light of an active tool (world position in the simulation frame).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolLight {
+    /// World position (simulation frame, px).
+    pub position: [f32; 2],
+    /// Range (px).
+    pub range: f32,
+    /// Colour 0–1 with the flicker applied to alpha.
+    pub color: [f32; 4],
+    /// Casts shadows.
+    pub cast_shadows: bool,
+}
+
+/// Repair-tool visuals of the view.
+#[derive(Debug, Default)]
+pub struct RepairToolVisuals {
+    emitters: HashMap<(usize, usize), Arc<ToolEmitters>>,
+    tools: HashMap<usize, Option<Arc<RepairToolDefs>>>,
+    states: HashMap<(EntityId, usize, Slot, usize), EmitterState>,
+}
+
+fn list(value: Option<&str>) -> Vec<String> {
+    value
+        .map(|v| {
+            values::identifier_list(v)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl RepairToolVisuals {
+    fn emitters(&mut self, prefabs: &MapPrefabs, prefab: usize, k: usize) -> Arc<ToolEmitters> {
+        self.emitters
+            .entry((prefab, k))
+            .or_insert_with(|| {
+                let mut out = ToolEmitters::default();
+                if let Some(c) = prefabs.items.get(prefab).and_then(|p| p.components.get(k)) {
+                    for el in &c.element.children {
+                        if el.is("particleemitter") {
+                            out.barrel.push(EmitterPrefab::parse(el));
+                        } else if el.is("particleemitterhitstructure") {
+                            out.structure.push(EmitterPrefab::parse(el));
+                        } else if el.is("particleemitterhitcharacter") {
+                            out.character.push(EmitterPrefab::parse(el));
+                        } else if el.is("particleemitterhititem") {
+                            let ids =
+                                list(el.attr("identifiers").or_else(|| el.attr("identifier")));
+                            let excluded = list(
+                                el.attr("excludedidentifiers")
+                                    .or_else(|| el.attr("excludedidentifier")),
+                            );
+                            out.item.push((EmitterPrefab::parse(el), ids, excluded));
+                        }
+                    }
+                }
+                Arc::new(out)
+            })
+            .clone()
+    }
+
+    fn tool_defs(&mut self, prefabs: &MapPrefabs, prefab: usize) -> Option<Arc<RepairToolDefs>> {
+        self.tools
+            .entry(prefab)
+            .or_insert_with(|| {
+                let defs = RepairToolDefs::parse(prefabs.items.get(prefab)?);
+                (!defs.tools.is_empty()).then(|| Arc::new(defs))
+            })
+            .clone()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_list(
+        &mut self,
+        particles: &mut ParticleSystem,
+        env: &Env,
+        key: (EntityId, usize, Slot),
+        index: usize,
+        em: &EmitterPrefab,
+        call: &EmitCall,
+    ) {
+        let state = self.states.entry((key.0, key.1, key.2, index)).or_default();
+        emit(particles, env, em, state, call);
+    }
+
+    /// One tick: particles of this tick's repair-tool events.
+    pub fn tick(
+        &mut self,
+        events: &[RepairToolEvent],
+        prefabs: &MapPrefabs,
+        particles: &mut ParticleSystem,
+        env: &Env,
+        dt: f32,
+    ) {
+        for e in events {
+            match e {
+                RepairToolEvent::Barrel {
+                    item,
+                    prefab,
+                    component,
+                    position,
+                    angle,
+                    tracer,
+                } => {
+                    let ems = self.emitters(prefabs, *prefab, *component);
+                    for (i, em) in ems.barrel.iter().enumerate() {
+                        let call = EmitCall {
+                            angle: *angle,
+                            particle_rotation: if em.copy_entity_angle { -*angle } else { 0.0 },
+                            tracer: Some(*tracer),
+                            ..EmitCall::new(dt, *position)
+                        };
+                        self.emit_list(
+                            particles,
+                            env,
+                            (*item, *component, Slot::Barrel),
+                            i,
+                            em,
+                            &call,
+                        );
+                    }
+                }
+                RepairToolEvent::Hit {
+                    item,
+                    prefab,
+                    component,
+                    target,
+                    position,
+                    angle,
+                    tracer,
+                } => {
+                    let ems = self.emitters(prefabs, *prefab, *component);
+                    let call = EmitCall {
+                        angle: *angle,
+                        particle_rotation: -*angle + std::f32::consts::PI,
+                        tracer: Some(*tracer),
+                        ..EmitCall::new(dt, *position)
+                    };
+                    let key = |slot| (*item, *component, slot);
+                    match target {
+                        HitTarget::Structure => {
+                            for (i, em) in ems.structure.iter().enumerate() {
+                                self.emit_list(particles, env, key(Slot::Structure), i, em, &call);
+                            }
+                        }
+                        HitTarget::Character => {
+                            for (i, em) in ems.character.iter().enumerate() {
+                                self.emit_list(particles, env, key(Slot::Character), i, em, &call);
+                            }
+                        }
+                        HitTarget::Item(hit) => {
+                            let Some(p) = prefabs.items.get(*hit) else {
+                                continue;
+                            };
+                            let matches = |names: &[String]| {
+                                names.iter().any(|n| {
+                                    p.identifier.eq_ignore_ascii_case(n)
+                                        || p.tags.iter().any(|t| t.eq_ignore_ascii_case(n))
+                                })
+                            };
+                            for (i, (em, ids, excluded)) in ems.item.iter().enumerate() {
+                                if matches(ids) && !matches(excluded) {
+                                    self.emit_list(particles, env, key(Slot::Item), i, em, &call);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The light child of every active tool (§10.3), flickering with the
+    /// light's own animation at time `t` (s).
+    pub fn lights(
+        &mut self,
+        active: &[ActiveRepairTool],
+        prefabs: &MapPrefabs,
+        t: f32,
+    ) -> Vec<ToolLight> {
+        let mut out = Vec::new();
+        for a in active {
+            let Some(defs) = self.tool_defs(prefabs, a.prefab) else {
+                continue;
+            };
+            let Some(light) = defs.tool(a.component).and_then(|d| d.light) else {
+                continue;
+            };
+            let scale = prefabs.items.get(a.prefab).map_or(1.0, |p| p.scale);
+            let ox = light.offset[0] * scale * a.dir;
+            let oy = light.offset[1] * scale;
+            let (s, c) = a.rotation.sin_cos();
+            let anim = abyssal_render::world::LightAnim {
+                flicker: light.flicker,
+                flicker_speed: light.flicker_speed,
+                ..Default::default()
+            };
+            let b = super::scene::light_brightness(&anim, t);
+            let col = light.color.map(|v| f32::from(v) / 255.0);
+            out.push(ToolLight {
+                position: [
+                    a.position[0] + ox * c - oy * s,
+                    a.position[1] + ox * s + oy * c,
+                ],
+                range: light.range,
+                color: [col[0], col[1], col[2], col[3] * b],
+                cast_shadows: light.cast_shadows,
+            });
+        }
+        out
+    }
+}

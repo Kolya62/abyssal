@@ -228,8 +228,9 @@ the console is closed (derived). There is no separate error indicator or counter
 
 ### 3.6 Pause command (client)
 
-`pause` toggles the debug pause flag in single player and prints `Game paused: True` /
-`False`; in multiplayer it only prints that it cannot pause. The flag is cleared
+`pause` toggles the debug pause flag in single player and prints the new state
+(`console-pause-state`, §11.1); in multiplayer it only prints that it cannot pause
+(`console-pause-multiplayer`). The flag is cleared
 automatically when the selected screen has no camera. (Debug builds also toggle it with P.)
 
 ## 4. Input
@@ -321,8 +322,8 @@ The first token is the command name; the rest are its arguments.
 - No argument: one help row (§2.3) for every command in list order whose help text is
   not empty (commands with an empty help text are hidden, including `help` itself).
 - With an argument: the first command having an alias equal to it (ignoring case) gets
-  a help row (even with an empty help text); none → red message
-  `Command <arg> not found.`
+  a help row (even with an empty help text); none → red message `console-help-unknown`
+  (§11.1).
 - Server (dedicated): the primary name in cyan, then the help text in gray, as messages.
 
 ### 4.7 Question prompts
@@ -350,7 +351,8 @@ Commands that take a character name use one rule:
    (ignoring case) against all characters (some commands exclude other players' remote
    characters, some allow bots only). After a match, the first later argument that is an
    integer is taken as an index.
-3. No match: red message `No matching character found!` (not an error); nothing happens.
+3. No match: red message `console-no-matching-character` (§11.1; not an error); nothing
+   happens.
 4. Matches are ordered living first, then humans first.
 5. No index and several matches: a light-gray hint to add an index `0…n−1`; the first
    match is used. Index out of range: error (opens the console), nothing happens.
@@ -372,14 +374,13 @@ order. Processing stops at the first line that is empty, whitespace or a lone `\
 For each line:
 
 1. A pending question (§4.7) takes the line.
-2. Split (§4.4). No tokens (e.g. only quotes) → error `Failed to execute command "<line>"!`.
+2. Split (§4.4). No tokens (e.g. only quotes) → error `console-no-tokens` (§11.1).
 3. Echo the line as a **command message** (white), unless the first token is `admin`.
 4. Find the command by name (ignoring case). Not found → error
-   `Command "<name>" not found.` (opens the console).
+   `console-unknown-command` (§11.1; opens the console).
 5. **Cheat gate**: if the command is a cheat, cheats are not enabled, and the context
-   does not allow cheats → two red messages: that cheats must be enabled with
-   `enablecheats` before using `<primary name>`, and that enabling them disables
-   achievements for the session. Nothing else happens.
+   does not allow cheats → two red messages, `console-cheat-required` (with the primary
+   name) and `console-cheat-achievements` (§11.1). Nothing else happens.
    *Allowed context* (client): no network session **and** (sub editor test mode game, or
    an editor screen is selected). So in test mode and editors every cheat works without
    `enablecheats`.
@@ -396,7 +397,7 @@ crash handling, out of scope.)
 After the echo (step 3), when connected to a server:
 
 - Command unknown locally → the line is sent to the server as-is (it may be a server-only
-  or modded command) and a cyan message `Server command: <line>` is printed.
+  or modded command) and the cyan message `console-sent-to-server` (§11.1) is printed.
 - The client holds console permission for it (the console-commands permission plus the
   command, or any of its aliases, in its permitted list) → if the command's relay flag is
   on, send to the server (+ the cyan message); otherwise run the client-side action
@@ -408,7 +409,7 @@ After the echo (step 3), when connected to a server:
   `togglevoicechatfilters`, `bindkey`, `savebinds`, `unbindkey`, `wikiimage_character`,
   `wikiimage_sub`; `kick` / `ban`, `banip`, `banaddress` / `unban`, `unbanip` with the
   kick / ban / unban permission) fall through to §5.2 steps 4–6 locally. Anything else →
-  error `You're not permitted to use the command "<name>"!`.
+  error `console-not-permitted` (§11.1).
 - A sent command carries the line and the cursor's world position.
 
 ### 5.4 Server side of a client request [phase 6 hook]
@@ -460,12 +461,12 @@ with a time budget per update.
 | Plain message | as given | as given (default White) | no | no |
 | Debug-only message | as given | as given | no | — (dropped in release builds) |
 | Verbose log | as given; only while `verboselogging` is on | Gray (128, 128, 128) | no | no |
-| Warning | `WARNING: ` + text, then assembly and package prefixes (§6.3) | Yellow (255, 255, 0) | no | no |
+| Warning | `console-warning` around the text (§11.1), then assembly and package prefixes (§6.3) | Yellow (255, 255, 0) | no | no |
 | Logged error | package prefix + text | Red (or given) | **yes** | no |
 | Thrown error (§6.2) | assembly and package prefixes + text + exception details | Red | **yes** | **yes**, unless a message box is requested |
 | "Safe" error | text | Red | **no** in release (a thrown error in debug builds) | no |
 | Error once | thrown error, but only the first time per identifier in the session | Red | yes | yes |
-| Relay notice (§5.3) | `Server command: <line>` | Cyan (0, 255, 255) | no | no |
+| Relay notice (§5.3) | `console-sent-to-server` (§11.1) | Cyan (0, 255, 255) | no | no |
 | Audio driver error callback | driver text | Orange (255, 165, 0) | no | no |
 
 Commands use other colours for their own output (Yellow for toggles, Green/Red for on/off,
@@ -477,7 +478,8 @@ named colours per `ui-style.md` §5.2. Empty texts are never logged.
 1. Prefixes are added (§6.3).
 2. With an exception: ` {` + exception message + `}` and a newline, then its stack trace
    (with the build machine's source path replaced by `<DEV>`); with an inner exception,
-   a blank line, `Inner exception: ` + the innermost exception's message and its trace.
+   a blank line, `console-inner-exception` (§11.1) with the innermost exception's message,
+   and its trace.
    Without an exception but with "append stack trace" requested: a newline and the
    current stack trace.
 3. Client: if a message box was requested, a message box titled with text key `Error`,
@@ -555,7 +557,7 @@ spec names its own console messages; this spec only defines the channel.
 
 - `enablecheats` (client, relayed online): sets the cheats flag; disables achievements
   for the rest of the process; in a campaign marks the campaign as cheated; prints two
-  red lines (cheats on; achievements off for this session).
+  red lines, `console-cheats-enabled` and `console-achievements-off` (§11.1).
 - A campaign save stores `cheatsenabled="true"` on its campaign element once cheated;
   loading such a save turns cheats on (and achievements off, with a message box /
   server message) [phase 5 hook, `campaign-setup.md`, saves must round-trip it].
@@ -603,7 +605,7 @@ arguments in `[]`.
 |---|---|---|---|---|---|
 | `help` | [command] | | §4.6 | this spec | P4 |
 | `enablecheats` | | | §8 | this spec | P4 |
-| `verboselogging` | | | toggles the `verboselogging` setting in memory (not saved); prints Enabled/Disabled (white) | `settings.md`, §6.1, §7 | P4 |
+| `verboselogging` | | | toggles the `verboselogging` setting in memory (not saved); prints the new state (`console-toggle`, white, §11.1) | `settings.md`, §6.1, §7 | P4 |
 | `dumptofile` | [file name…] | | writes the text of every message in the message list (§6.5) to the file (default `consoleOutput.txt`), relative to the working directory | §6.5 | P4 (own folder, §18) |
 | `bindkey` / `unbindkey` / `savebinds` | key, command / key / — | | §9 | `key-bindings.md`, `settings.md` | P4 |
 | `pause` | | | §3.6 | `game-loop.md` §1.4 | P4 |
@@ -624,10 +626,10 @@ arguments in `[]`.
 | Command (aliases) | Arguments | Cheat | What it does | Touches | Scope |
 |---|---|---|---|---|---|
 | `spawnitem` | item, [place], [amount], [condition %], [quality] | ✓ | §10.12.1 | `inventory.md`, `game-loop.md` §3.7, `map-entity-prefabs.md` | P4 |
-| `give` (`giveitem`) | item, [amount], [condition %], [quality] | ✓ | needs a controlled character (else error "No character is selected!"); same as `spawnitem <item> inventory …`; no item → error | as above | P4 |
+| `give` (`giveitem`) | item, [amount], [condition %], [quality] | ✓ | needs a controlled character (else error `console-no-controlled-character`); same as `spawnitem <item> inventory …`; no item → error `console-give-no-item` (§11.1) | as above | P4 |
 | `spawn` (`spawncharacter`) | species or job, [`near`/`inside`/`outside`/`cursor`], [team], [add to crew], [name] | ✓ | spawns a creature or a human (with job items) through the spawn queue; rules in `character-info.md` §10.5 | `character-info.md`, `spec-character-bodies` | P4 |
 | `spawnnpc` | NPC set or `any`, NPC id, [place], [team], [add to crew] | ✓ | spawns a preconfigured outpost NPC with its items | NPC sets | P5 |
-| `items` (`itemlist`) | | | lists item prefabs: `- Name (tags), Links: …`, cyan for vanilla, purple for mods, between `***` lines | prefabs | P4 |
+| `items` (`itemlist`) | | | lists item prefabs (`console-prefab-entry`, §11.1), cyan for vanilla, purple for mods, between `***` lines | prefabs | P4 |
 | `itemassemblies` | | | the same for item assemblies | prefabs | P5 |
 | `spawnsub` | sub name, [is thalamus] | ✓ | spawns a saved submarine at the cursor | `submarine-format.md` | P5 |
 | `startitems` (`startitemset`) | set id | | changes the default start item set for non-campaign rounds | `initial-supplies.md` | P5 |
@@ -643,9 +645,9 @@ arguments in `[]`.
 | `healme` | [`all`] | ✓ | `heal` on the controlled character | `character-health.md` | P4 |
 | `revive` | [character] | ✓ | brings the character back to life (default: controlled); online gives control back to its client | `character-health.md` | P4 |
 | `kill` | [character] | ✓ | kills it (cause unknown); default controlled | `character-health.md` | P4 |
-| `killall` | | ✓ | kills every character, printing `Killed <name>.` per character | `character-health.md` | P4 |
+| `killall` | | ✓ | kills every character, printing `console-killed` (§11.1) per character | `character-health.md` | P4 |
 | `killmonsters` | | ✓ | every enemy-AI character that is not a pet gets its damage set to 200 (bleeding and burns 0); ballast flora and wreck AI are killed | `character-health.md`, `ai-enemy.md` | P4 (characters), P5 (flora, wrecks) |
-| `godmode` | [character/`/me`/`/crew`] [remove afflictions] | ✓ | toggles god mode (no health changes, `character-health.md`); with `/crew` all follow the first character's new state; `true` second arg removes all afflictions first; `Enabled godmode on X` (LimeGreen) / `Disabled …` (Gray) | `character-health.md` | P4 |
+| `godmode` | [character/`/me`/`/crew`] [remove afflictions] | ✓ | toggles god mode (no health changes, `character-health.md`); with `/crew` all follow the first character's new state; `true` second arg removes all afflictions first; prints `console-godmode-on` (LimeGreen) / `console-godmode-off` (Gray) per character (§11.1) | `character-health.md` | P4 |
 | `giveaffliction` | affliction, strength, [character], [limb type], [relative] | ✓ | §10.12.4 | `afflictions.md`, `character-health.md` | P4 |
 | `severlimb` | character, limb type, limb type | ✓ | severs the unsevered joint between the two limbs, with hints (errors for every missing piece) | `ragdoll.md` §9.5, `prosthetics.md` | P4 |
 | `makenugget` | character | ✓ | runs `severlimb` for both elbows and both knees | `prosthetics.md` | P4 |
@@ -676,7 +678,7 @@ arguments in `[]`.
 | `oxygen` (`air`) | | ✓ | every hull's oxygen = 100 % | `pumps-vents-oxygen.md`, `hull-water.md` | P4 |
 | `water` (`editwater`) | | ✓ | toggles water editing: hold primary to add, secondary to remove water in the hull under the cursor (`Water editing on/off`, white) | `hull-water.md` | P4 |
 | `fire` (`editfire`) | | ✓ | toggles fire editing: primary click starts fires (`fire.md` §3.2 table) (`Fire spawning on/off`, white) | `fire.md` | P4 |
-| `explosion` | [range 500] [force 10] [damage 50] [structure 20] [item 100] [EMP 0] [ballast flora 50] | ✓ | explosion at the cursor; an argument that does not parse becomes **0** (derived) | `attacks-and-explosions.md` | P4 |
+| `explosion` | [range 500] [force 10] [damage 50] [structure 20] [item 100] [EMP 0] [ballast flora 50] | ✓ | explosion at the cursor, built in code (`attacks-and-explosions.md` §7, legacy constructor): `damage` becomes one **`internaldamage`** affliction of that strength (none when ≤ 0), applied to every limb in range × its distance factor and **not divided by the limb count** (a code-built affliction does not divide); no bleeding, burn or stun; sever probability 1; no attacker and no damage source; an argument that does not parse becomes **0** (derived) | `attacks-and-explosions.md` | P4 |
 | `lock` | | ✓ | toggles horizontal lock and sets vertical lock to the same value | `physics.md` (debug locks) | P4 |
 | `lockx` / `locky` | | ✓ | toggle horizontal / vertical lock of the main sub | `physics.md` | P4 |
 | `godmode_mainsub` | | ✓ | toggles main-sub god mode (no wall damage) | `wall-damage.md` | P4 |
@@ -819,9 +821,9 @@ granted as permissions (`control`, `los`, `lighting`, `ambientlight`, `debugdraw
    equals the first argument ignoring case (several: prefer not hidden in menus, then a
    non-variant), else the prefab with that identifier. If the name matches a non-item
    map entity first, the result is "not found" (derived). Not found → error
-   `Item "<arg>" not found!`, plus ` Did you mean "<Name>"?` when some item name starts
-   with the argument (and, if that name contains a space, a hint to quote multi-word
-   names).
+   `console-item-not-found`, plus
+   `console-item-did-you-mean` when some item name starts with the argument (and
+   `console-item-quote-hint` if that name contains a space) (§11.1).
 2. **Place**: the first argument (any position, including the first) that is exactly
    one of `cursor`, `inventory`, `cargo`, or a name of a character that has an
    inventory (server: also a client name). Keywords are case-sensitive. `random` is not
@@ -856,8 +858,9 @@ characters are cut to 32. Unknown species: nothing.
 #### 10.12.3 `heal`
 
 Sets all damage, bleeding and burns to 0, oxygen to 100, blood loss to 0, removes stun;
-with `all` also removes every affliction. Prints yellow
-`Healed <name>[ (you)]: damage and common afflictions` or `…: all afflictions`.
+with `all` also removes every affliction. Prints yellow `console-healed` or
+`console-healed-all` (§11.1), the name marked with `console-character-you` when it is the
+controlled character.
 
 #### 10.12.4 `giveaffliction`
 
@@ -890,6 +893,108 @@ is teleported and its body woken up; no character → yellow "Invalid arguments"
 - Fonts: rows use `SmallFont` and the default font of the active language (`ui-style.md`
   §2.2), so non-Latin text in messages renders with the language's font; the fall-back
   rules of `ui-style.md` §2.4 apply per string.
+
+### 11.1 Output lines: text key or literal
+
+Checked against the reference for every command in P4 scope and the console core: **no
+short status or error line is a text key.** The only text keys are the five above (plus
+`close`, used by `listicons`' test message box). Every line below is a hard-coded English
+literal in the original's code, so Abyssal **does not copy it** (AGENTS.md §2.2): it uses
+its own wording, as a Fluent message in `i18n/<lang>/console.ftl`, in every supported
+language (AGENTS.md §6; machine drafts marked `# review`). What must match the original is
+the **meaning, the arguments, the kind and the colour** given here, not the words. The
+English wording in the table is Abyssal's own proposal; implementers may refine it.
+
+Rules for every line:
+
+- Format arguments (names, identifiers, the typed line) are inserted unchanged, without
+  Fluent's bidi isolation marks (the console shows raw text).
+- Lines sent to a remote client (phase 6) are formatted in the sending side's language;
+  the wire carries plain text (§5.4), as in the original.
+- Punctuation-only lines (the `***************` separators of `items`/`listlocations`),
+  the `[<name>] ` prefixes (§6.3), stack traces, `>>` before a question (§4.7) and the
+  debug-only `^C`/`^D`/`^Z` echo are formats, not texts; they stay as described.
+- Commands registered for later phases follow the same rule: each output line of the
+  original is a literal (checked for the whole file: no command output goes through text
+  keys) and gets an Abyssal key when the command is implemented.
+- A toggle line is one message `console-toggle` with the feature's name (its own key
+  `console-feature-*`) and the new state, so each feature name is translated once.
+
+| Key (Abyssal) | Where (§) | When | Arguments | Kind / colour | Original | Abyssal wording (en) |
+|---|---|---|---|---|---|---|
+| `console-no-tokens` | §5.2 step 2 | the line splits into no tokens | `$line` | thrown error | literal | `Nothing to run in "{ $line }".` |
+| `console-unknown-command` | §5.2 step 4 | no command by that name | `$name` (first token as typed) | thrown error | literal | `Unknown command "{ $name }". Type help for the list.` |
+| `console-help-unknown` | §4.6 | `help <name>` names no command | `$name` | message, Red | literal | `No command called "{ $name }".` |
+| `console-cheat-required` | §5.2 step 5 | cheat command with cheats off | `$command` (primary name) | message, Red | literal | `"{ $command }" is a cheat command. Turn cheats on first with enablecheats.` |
+| `console-cheat-achievements` | §5.2 step 5 (second line) | same | — | message, Red | literal | `Turning cheats on disables achievements until the game is restarted.` |
+| `console-cheats-enabled` | §8 | `enablecheats` | — | message, Red | literal | `Cheat commands are on.` |
+| `console-achievements-off` | §8 (second line) | `enablecheats` | — | message, Red | literal | `Achievements are off for the rest of this session.` |
+| `console-not-permitted` | §5.3 [P6] | client lacks permission | `$name` | thrown error | literal | `You don't have permission to use "{ $name }".` |
+| `console-sent-to-server` | §5.3, §6.1 [P6] | line relayed to the server | `$line` | message, Cyan | literal | `Sent to the server: { $line }` |
+| `console-warning` | §6.1 | every warning | `$text` | warning, Yellow | literal (`WARNING: ` prefix) | `Warning: { $text }` |
+| `console-inner-exception` | §6.2 step 2 | error with a cause chain | `$text` (innermost cause) | part of a thrown error | literal | `Caused by: { $text }` |
+| `console-no-matching-character` | §4.8 step 3 | no character matches | — | message, Red | literal | `No character matches.` |
+| `console-several-characters` | §4.8 step 5 | several matches, no index | `$max` (count − 1) | message, LightGray | literal | `Several characters match. Add an index from 0 to { $max } to pick one.` |
+| `console-character-index-range` | §4.8 step 5 | index out of range | `$max` | thrown error | literal | `Index out of range. Use 0 to { $max }.` |
+| `console-character-you` | §10.12.3 | name of the controlled character in `heal` output | `$name` | — | literal (` (you)`) | `{ $name } (you)` |
+| `console-no-controlled-character` | §10.2 `give` | nobody is controlled | — | thrown error | literal | `You aren't controlling a character.` |
+| `console-give-no-item` | §10.2 `give` | no item argument | — | thrown error | literal | `Name the item to give.` |
+| `console-item-not-found` | §10.12.1 step 1 | unknown item | `$item` | thrown error (with the two suffixes below) | literal | `There is no item "{ $item }".` |
+| `console-item-did-you-mean` | §10.12.1 step 1 | suffix: an item name starts with the argument | `$name` | appended after a space | literal | `Maybe "{ $name }"?` |
+| `console-item-quote-hint` | §10.12.1 step 1 | suffix: that name has a space | `$name` | appended after a space | literal | `Put names with spaces in quotes: spawnitem "{ $name }"` |
+| `console-item-spawn-failed` | §5.2 | the item helper failed unexpectedly | `$args` (arguments joined by spaces) | thrown error with the cause | literal | `Spawning an item failed (arguments: { $args }).` |
+| `console-spawn-bad-team` | §10.12.2 | team argument not a team | `$value` | thrown error | literal | `"{ $value }" is not a team.` |
+| `console-spawn-bad-crew-flag` | §10.12.2 | add-to-crew not `true`/`false` | `$value`, `$default` | thrown error | literal | `Could not read "{ $value }" as add-to-crew; using { $default }.` |
+| `console-teleport-not-in-round` | §10.12.5 | not on the game screen | — | message, Yellow | literal | `Teleporting works only during a round.` |
+| `console-teleport-unknown-location` | §10.12.5 | unknown location | `$location` | thrown error | literal | `Unknown teleport location "{ $location }".` |
+| `console-teleport-no-character` | §10.12.5 | no character to move | — | message, Yellow | literal | `Nothing to teleport; check the arguments.` |
+| `console-godmode-on` / `console-godmode-off` | §10.3 `godmode` | per affected character | `$name` | message, LimeGreen / Gray | literal | `God mode on for { $name }` / `God mode off for { $name }` |
+| `console-affliction-no-strength` | §10.12.4 | exactly one argument | — | thrown error | literal | `Give a strength for the affliction.` |
+| `console-affliction-unknown` | §10.12.4 | no such affliction | `$name` | thrown error | literal | `Unknown affliction "{ $name }".` |
+| `console-affliction-bad-strength` | §10.12.4 | strength does not parse | `$value` | thrown error | literal | `"{ $value }" is not a valid strength.` |
+| `console-healed` / `console-healed-all` | §10.12.3 | after healing | `$name` (with `console-character-you` when controlled) | message, Yellow | literal | `{ $name }: damage and common afflictions removed` / `{ $name }: every affliction removed` |
+| `console-killed` | §10.3 `killall` | per character | `$name` (display name) | message, White | literal | `{ $name }: killed` |
+| `console-freecam-on` / `console-freecam-off` | §10.5 `freecam` | entering / leaving | — | message, Yellow | literal | `Free camera on` / `Free camera off` |
+| `console-freecam-lost-character` | §10.5 `freecam` | previous character dead or removed | — | message, Red | literal | `Can't return to the previous character: it is dead or gone.` |
+| `console-pause-state` | §3.6 | `pause` in single player | `$paused` (`true`/`false`) | message, White | literal | `{ $paused -> [true] Game paused *[false] Game resumed }` |
+| `console-pause-multiplayer` | §3.6 | `pause` online | — | message, White | literal | `The game can't be paused in multiplayer.` |
+| `console-toggle` | toggles below | after the flip | `$feature`, `$on` (`true`/`false`) | see each toggle | literal (per-command sentences) | `{ $feature }: { $on -> [true] on *[false] off }` |
+| `console-bind-missing` | §9 `bindkey` | key or command missing | — | thrown error | literal | `Give a key and a command.` |
+| `console-bind-bad-key` | §9 `bindkey`/`unbindkey` | key name not recognised | `$key` | thrown error | literal | `"{ $key }" is not a key or mouse button.` |
+| `console-bind-done` | §9 `bindkey` | bound | `$key`, `$command` | message, Green | literal | `{ $key } now runs "{ $command }".` |
+| `console-bind-duplicate` | §9 `bindkey` | key already bound | `$key`, `$existing` | warning | literal | `{ $key } already runs "{ $existing }"; pressing it will run both.` |
+| `console-unbind-missing` | §9 `unbindkey` | no key | — | thrown error | literal | `Give the key to unbind.` |
+| `console-unbind-done` | §9 `unbindkey` | removed (also when the key had no binding) | — | message, Green | literal | `Key binding removed.` |
+| `console-savebinds-question` | §9 `savebinds` | prompt (§4.7) | `$count` | question row, Cyan | literal | `Saving key bindings can make the game hard to control. Save { $count } binding(s)? Y/N` |
+| `console-savebinds-aborted` | §9 `savebinds` | answer is not `y` | — | message, Red | literal | `Key bindings not saved.` |
+| `console-prefab-entry` | §10.2 `items` | one line per prefab | `$name`, `$tags`, `$links` | message, Cyan / Purple | literal (`Links:` label) | `- { $name } ({ $tags }), links: { $links }` |
+
+Toggles (`console-toggle`; feature key → English name; colour):
+
+| Command | Feature key | Name (en) | Colour | State printed |
+|---|---|---|---|---|
+| `los` | `console-feature-los` | Line of sight | Yellow | new LOS state |
+| `lighting` (`lights`) | `console-feature-lighting` | Lighting | Yellow | new lighting state |
+| `debugdraw` | `console-feature-debugdraw` | Debug drawing | Yellow | new state |
+| `debugdrawlos` | `console-feature-debugdrawlos` | Line-of-sight debug drawing | Yellow | new state |
+| `debugwiring` | `console-feature-debugwiring` | Wiring debug mode | Yellow | new state |
+| `devmode` | `console-feature-devmode` | Developer mode | Yellow | new state |
+| `debugdrawlocalization` | `console-feature-debugdrawlocalization` | Text key debug drawing | Yellow | new state |
+| `fpscounter` | `console-feature-fpscounter` | FPS counter | Yellow | the FPS counter's own state (the original reports `debugdraw`'s, §14; not reproduced, decision 3) |
+| `showperf` | `console-feature-showperf` | Performance statistics | Yellow | new state |
+| `hudlayoutdebugdraw` | `console-feature-hudlayoutdebugdraw` | HUD layout debug drawing | Yellow | new state |
+| `interactdebugdraw` | `console-feature-interactdebugdraw` | Interaction debug drawing | Yellow | new state |
+| `togglehud` (`hud`) | `console-feature-hud` | HUD | Yellow | HUD shown = on |
+| `water` (`editwater`) | `console-feature-editwater` | Water editing | White | new state |
+| `fire` (`editfire`) | `console-feature-editfire` | Fire placing | White | new state |
+| `verboselogging` | `console-feature-verboselogging` | Verbose logging | White | new state |
+| `godmode_mainsub` | `console-feature-godmode-mainsub` | Main submarine god mode | White | new state |
+
+Commands in P4 scope that print nothing on success (checked): `spawnitem`, `give`,
+`spawn`, `heal` aside from the line above, `revive`, `kill`, `killmonsters`, `ragdoll`,
+`freeze`, `control`, `teleport` on success, `fixitems`, `fixhulls`, `power`, `oxygen`,
+`explosion`, `dumptofile`, `copyitemnames`, `loslightingfreecam`. `gameversion` prints the
+program's own version text (Abyssal: its `menu-version` message).
 
 ## 12. Sounds
 
@@ -985,11 +1090,12 @@ systems they drive (an explosion, spawned items, …).
 
 ### 15.2 A misspelt item
 
-`spawnitem revolvr` → error `Item "revolvr" not found!` (red, error flag). No item name
-starts with `revolvr`, so no suggestion. With `spawnitem harpoon` (vanilla has no item
-named or identified `harpoon`; English names start with "Harpoon …"): `Item "harpoon" not
-found! Did you mean "<first item whose name starts with harpoon>"?` plus the quoting hint
-when that name contains a space (which item comes first depends on prefab order; derived).
+`spawnitem revolvr` → error `console-item-not-found` with `revolvr` (red, error flag). No
+item name starts with `revolvr`, so no suggestion. With `spawnitem harpoon` (vanilla has no
+item named or identified `harpoon`; English names start with "Harpoon …"):
+`console-item-not-found` with `harpoon`, then `console-item-did-you-mean` with the first
+item whose name starts with `harpoon`, then `console-item-quote-hint` because that name
+contains a space (which item comes first depends on prefab order; derived).
 
 ### 15.3 An XML error appears
 
@@ -1038,6 +1144,12 @@ Unit (hand-written fixtures, no install):
    (§4.8) ordering and index.
 10. Key bindings (§9): config parsing incl. skipped entries, `bindkey` key/mouse parsing,
     firing only when closed and unfocused.
+10a. Output lines (§11.1): each case in the table prints its key with the listed
+    arguments, kind and colour (tests compare keys and arguments, not English text);
+    `cargo xtask i18n-check` finds every `console-*` key in every language.
+10b. `explosion` (§10.4): a fixture character in range receives only `internaldamage`,
+    strength = damage × distance factor on every limb in range (not divided by the limb
+    count).
 
 Install-based (`#[ignore]`, `ABYSSAL_GAME_DIR`):
 
@@ -1096,8 +1208,8 @@ with the same config, HUD/text scale 1, English):
    English in its binary. Options: (a) reproduce them verbatim (exact parity, but copies
    ~300 original strings into the repository); (b) own English wording for help texts,
    verbatim only for short status/error lines that users and mods compare (not found,
-   cheat gate, permission, `Server command:`); (c) own wording everywhere, translated via
-   `i18n/` (AGENTS.md §6 treats our own user-visible errors as i18n strings). Also: keep
+   cheat gate, permission, `Server command:`) — **superseded, see below**; (c) own
+   wording everywhere, translated via `i18n/` (AGENTS.md §6 treats our own user-visible errors as i18n strings). Also: keep
    the two cosmetic bugs (§14 `fpscounter`, `ambientlight`)? Recommendation: (b), English
    only (the console is a developer tool and mods print English into it), bugs not
    reproduced.
@@ -1122,6 +1234,14 @@ with the same config, HUD/text scale 1, English):
 not reproduced; 4 the proposed `tracing` level mapping; 5 debug-build-only commands only
 behind `--dev`; 6 the out-of-scope groups are not implemented; 7 the §7 log file follows
 the original's settings, Abyssal's `tracing` log stays independent.
+
+**Update to decision 3 (2026-12-21, requested by the implementing session):** the
+"verbatim short lines" part cannot apply. Every such line is a hard-coded literal in the
+original's code, none is a text key (§11.1), and AGENTS.md §2.2 forbids copying original
+code in any amount. So the short lines use Abyssal's own wording as Fluent messages in
+every supported language (§11.1, AGENTS.md §6); meaning, arguments, kind and colour match
+the original. Help texts stay as decided: Abyssal's own English wording. The two cosmetic
+bugs stay unreproduced.
 
 ## 19. Ledger notes (to apply)
 
@@ -1167,3 +1287,77 @@ One line per original file (`notes = "…"`, source = "reference"):
   `.../Implementation/ImplDebugConsole.cs` (plugins.toml) — "Plugin console API (messages,
   errors, warnings, command registration); phase 7 compat hook. (spec:
   docs/specs/debug-console.md §13)"
+
+## 20. Implementation status
+
+Implemented (2026-12-20, from this spec only):
+
+- **Core** (`crates/abyssal-ui/src/console/`): token splitting (§4.4, `tokens.rs`), input
+  history (§4.2, `history.rs`), Tab completion with seed/cycle/quoting (§4.3,
+  `complete.rs`), message kinds, colours, prefixes, exception text, timestamps (§1, §6.1–§6.3,
+  `message.rs`), 300-message list, row queue, error catcher, `error_once`, dispatch with echo,
+  `admin`, not-found error, cheat gate with the test-mode context, multi-line input, question
+  prompts and Ctrl+C/D/Z cancel (§5.1–§5.2, §4.7, `mod.rs`), command list with Abyssal's own
+  English help texts (§10, decision 3; `commands.rs`), key bindings (§9, `bindings.rs`), the
+  log file (§7, `logfile.rs`: `<data dir>/abyssal/ConsoleLogs`, never the install; same name
+  and line format, 800-message buffer, written on exit).
+- **Window** (`console/window.rs`): §2.1 layout (frame, title from `DebugConsoleHelpText`,
+  close button, list box, text box with 1000 characters), message rows, help rows, prompt row
+  kept last, 301-row cap, scroll to bottom, copy context menu (`editor.copytoclipboard`), F3
+  toggle (not with Ctrl), Escape, close button, auto-open on errors without focus, Tab with left
+  Shift, Up/Down, Enter without focus, UI sounds of §12.
+- **`tracing` feed** (§13, decision 4): `abyssal-core::logging::init_with_console` adds a layer
+  with its own filter (INFO+ always, DEBUG/TRACE of `abyssal*` targets while verbose) into a
+  bounded channel the client thread drains; ERROR = thrown error, WARN = warning, INFO white,
+  DEBUG/TRACE verbose gray. Messages from content loading go in inside an error catcher.
+- **Integration**: the main menu (`crates/abyssal/src/play/client.rs`, `play/console.rs`) and
+  the submarine view (`view/viewer.rs`, `view/console.rs`). Open console or `pause` pauses the
+  view (no ticks); the open console takes the keyboard and the mouse over its frame. The view
+  is the test mode: cheats work without `enablecheats`.
+- **Commands with systems** (view): `help`, `enablecheats`, `verboselogging`, `dumptofile`,
+  `bindkey`/`unbindkey`/`savebinds`, `pause`, `gameversion`, `fpscounter`, `showperf` (own
+  overlay at the bottom left), `items`, `copyitemnames` (menu), `spawnitem`, `give`, `spawn`
+  (`human`, a job → human with a random job, a species), `heal`/`healme`, `revive`, `kill`,
+  `killall`, `killmonsters`, `godmode`, `giveaffliction`, `ragdoll`, `freeze`, `teleport`
+  (`cursor`, `mainsub`), `control`, `freecam`, `loslightingfreecam`, `fixitems`, `fixhulls`,
+  `power`, `oxygen`, `water`/`editwater` (mouse buttons), `fire`/`editfire` (click),
+  `explosion`, `godmode_mainsub`, `listlocations`, `lighting`, `los`, `devmode`, `togglehud`,
+  `objective add|complete|fail|remove <id> [parent]` (user decision; the
+  `ABYSSAL_OBJECTIVES` hook is kept too). Toggles without a drawing yet (`debugdraw`,
+  `debugdrawlos`, `debugwiring`, `interactdebugdraw`, `hudlayoutdebugdraw`,
+  `debugdrawlocalization`) flip and print their state. Other registered P4 commands print
+  "not available in Abyssal yet"; in the menu, world commands say they need a round.
+- **Abyssal-only commands** (decision 2): `abyssal.aberration`, `abyssal.loseye`,
+  `abyssal.door`, `abyssal.doors`, `abyssal.breakwalls`, `abyssal.fire`, `abyssal.explosion`,
+  `abyssal.kit <k|m|y|u|f9|f10|f11>`, `abyssal.lowoxygen`, `abyssal.nextaffliction`,
+  `abyssal.cycle`. The view's debug keys work only with `play --dev` and run these lines
+  (decision 1 (b)); F/G water editing stays a `--dev` hold key.
+- Settings: `verboselogging`, `savedebugconsolelogs`, `<debugconsolemapping>` (and
+  `enablesplashscreen`) live in `[diagnostics]` and are imported from `config_player.xml`.
+
+Deviations and gaps:
+
+- **Code must change (2026-12-21, §11.1 and the update to decision 3):** the console's
+  status and error lines are English literals in Rust, several of them copies of the
+  original's literals (cheat gate and `enablecheats`, `heal`, `killall`, `godmode`, toggles,
+  `freecam`, `pause`, key bindings, not-found and character-matching lines, the `WARNING: `
+  prefix). Replace every one with the §11.1 Fluent messages (`i18n/<lang>/console.ftl`, all
+  supported languages, `# review` drafts where needed) and adjust the tests that compare the
+  old strings. Found in `crates/abyssal-ui/src/console/{mod,message,tests}.rs`,
+  `crates/abyssal/src/view/console.rs`, `crates/abyssal/src/play/console.rs`,
+  `crates/abyssal/src/view/viewer.rs` (search for the §11.1 meanings, not only these files).
+  Help texts in `commands.rs` stay English (decision 3).
+- **Code must change:** `explosion`'s `damage` must create `internaldamage`, not
+  `explosiondamage`, with divide-by-limb-count **off** and probability 1 (§10.4 row,
+  `attacks-and-explosions.md` §7). No longer UNVERIFIED.
+- `spawn`/`spawnitem` without `cursor` use the cursor (characters) or the main sub's centre
+  (items) until spawn points exist; quality is ignored (no quality system yet); `spawn` ignores
+  team, crew and name arguments.
+- `heal` without `all` reduces afflictions of type damage, bleeding, burn, bloodloss and stun;
+  `heal all` uses the revive path (removes all afflictions).
+- `giveaffliction` ignores the limb and "relative" arguments; `teleport` knows `cursor` and
+  `mainsub` only (no caves without levels).
+- While paused by `pause`, the camera does not move (§3.5 allows it with the flag).
+- Package-coloured prefixes (§6.3) exist as helpers; Abyssal's log lines carry no package yet.
+- Not yet: screenshot parity tests (§16 items 13–18), install-based command tests (items
+  11–12), the multiplayer routing of §5.3–§5.6 (phase 6), the plugin API (phase 7).

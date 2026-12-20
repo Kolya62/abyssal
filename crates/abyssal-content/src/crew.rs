@@ -48,6 +48,39 @@ pub struct StartItemSet {
     pub order: i32,
     /// True if the element was inside `<Override>`.
     pub is_override: bool,
+    /// The items, in file order (`initial-supplies.md` §5.1).
+    pub entries: Vec<StartItem>,
+}
+
+/// One entry of a start item set (`initial-supplies.md` §5.1). Element
+/// names are not checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartItem {
+    /// `identifier`: the item prefab, as written (trimmed).
+    pub identifier: String,
+    /// `amount` (default 1).
+    pub amount: i32,
+    /// `multiplayeronly` (default false): skipped in single-player modes.
+    pub multiplayer_only: bool,
+}
+
+/// The set to use (§5.2 step 1 of `initial-supplies.md`): among the sets
+/// with `identifier` (letter case ignored), an override wins over the
+/// base definition; otherwise the first one.
+pub fn find_start_item_set<'a>(
+    sets: &'a [StartItemSet],
+    identifier: &str,
+) -> Option<&'a StartItemSet> {
+    let mut matching = sets
+        .iter()
+        .filter(|s| s.identifier.eq_ignore_ascii_case(identifier.trim()));
+    let first = matching.next()?;
+    Some(
+        std::iter::once(first)
+            .chain(matching)
+            .find(|s| s.is_override)
+            .unwrap_or(first),
+    )
 }
 
 /// Collects prefab elements named `prefab` under `e`, descending into the
@@ -132,20 +165,98 @@ pub fn parse_jobs(root: &Element) -> Vec<JobInfo> {
         .collect()
 }
 
-/// Reads the item sets of a `StartItems` content file (root `StartItems`, a
-/// single `ItemSet` or `Override`).
+/// A `StartItems` content file read like a generic prefab file
+/// (`initial-supplies.md` §5.1, `content-packages.md` §5.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartItemFile {
+    /// The item sets in file order.
+    pub sets: Vec<StartItemSet>,
+    /// The file has a `<Clear>` element: it is an override file for start
+    /// item sets.
+    pub clears: bool,
+    /// Content errors (invalid element names, sets without an identifier).
+    /// Each one fails the package in the original (`content-packages.md`
+    /// §6.3).
+    pub errors: Vec<String>,
+}
+
+/// Reads a `StartItems` content file (§5.1): from the root, `StartItems`
+/// recurses into its children (nested plural elements too), `ItemSet` is
+/// one set (the root may itself be one), `Override` handles its children
+/// as overrides, `Clear` marks the file as an override file, and any other
+/// element name is a content error.
+pub fn read_start_item_file(root: &Element) -> StartItemFile {
+    let mut out = StartItemFile::default();
+    walk_start_items(root, false, &mut out);
+    out
+}
+
+fn walk_start_items(e: &Element, in_override: bool, out: &mut StartItemFile) {
+    if e.is("startitems") {
+        for child in &e.children {
+            walk_start_items(child, in_override, out);
+        }
+    } else if e.is("override") {
+        for child in &e.children {
+            walk_start_items(child, true, out);
+        }
+    } else if e.is("clear") {
+        out.clears = true;
+    } else if e.is("itemset") {
+        let id = e.attr("identifier").unwrap_or("").trim();
+        if id.is_empty() {
+            out.errors.push(format!(
+                "start item set on line {} has no identifier",
+                e.line
+            ));
+            return;
+        }
+        out.sets.push(StartItemSet {
+            identifier: id.to_lowercase(),
+            order: int_attr(e, "order", 0),
+            is_override: in_override,
+            entries: e
+                .children
+                .iter()
+                .map(|item| StartItem {
+                    identifier: item.attr("identifier").unwrap_or("").trim().to_owned(),
+                    amount: int_attr(item, "amount", 1),
+                    multiplayer_only: bool_attr(item, "multiplayeronly"),
+                })
+                .collect(),
+        });
+    } else {
+        out.errors.push(format!(
+            "invalid element <{}> on line {} in a start item file",
+            e.name, e.line
+        ));
+    }
+}
+
+/// Reads the item sets of a `StartItems` content file (§5.1); content
+/// errors are logged. See [`read_start_item_file`].
 pub fn parse_start_item_sets(root: &Element) -> Vec<StartItemSet> {
-    let mut elements = Vec::new();
-    collect_prefabs(root, "itemset", "startitems", false, true, &mut elements);
-    elements
-        .into_iter()
-        .filter_map(|(e, is_override)| {
-            Some(StartItemSet {
-                identifier: identifier(e)?,
-                order: int_attr(e, "order", 0),
-                is_override,
-            })
-        })
+    let file = read_start_item_file(root);
+    for e in &file.errors {
+        tracing::error!("{e}");
+    }
+    file.sets
+}
+
+/// The start item sets of every loaded `StartItems` file, given as
+/// (package load priority, file) in load order (`content-packages.md`
+/// §5.2): when some file has `<Clear>`, sets from packages with a lower
+/// priority index than the highest-index clearing package are hidden.
+pub fn merge_start_item_files(files: &[(usize, StartItemFile)]) -> Vec<StartItemSet> {
+    let floor = files
+        .iter()
+        .filter(|(_, f)| f.clears)
+        .map(|(p, _)| *p)
+        .max();
+    files
+        .iter()
+        .filter(|(p, _)| floor.is_none_or(|floor| *p >= floor))
+        .flat_map(|(_, f)| f.sets.iter().cloned())
         .collect()
 }
 
@@ -403,6 +514,34 @@ mod tests {
     }
 
     #[test]
+    fn start_item_entries_and_set_choice() {
+        let sets = parse_start_item_sets(&element(
+            r#"<StartItems>
+                <ItemSet identifier="normal"><Item identifier=" a " amount="3"/><Thing identifier="b" MultiPlayerOnly="true"/></ItemSet>
+                <Override><ItemSet identifier="Normal"><Item identifier="c"/></ItemSet></Override>
+              </StartItems>"#,
+        ));
+        assert_eq!(
+            sets[0].entries,
+            [
+                StartItem {
+                    identifier: "a".into(),
+                    amount: 3,
+                    multiplayer_only: false
+                },
+                StartItem {
+                    identifier: "b".into(),
+                    amount: 1,
+                    multiplayer_only: true
+                }
+            ]
+        );
+        let chosen = find_start_item_set(&sets, "NORMAL").unwrap();
+        assert!(chosen.is_override);
+        assert!(find_start_item_set(&sets, "hard").is_none());
+    }
+
+    #[test]
     fn reads_start_item_sets() {
         let sets = parse_start_item_sets(&element(
             r#"<StartItems>
@@ -417,20 +556,90 @@ mod tests {
                 StartItemSet {
                     identifier: "easy".into(),
                     order: 2,
-                    is_override: false
+                    is_override: false,
+                    entries: vec![StartItem {
+                        identifier: "x".into(),
+                        amount: 1,
+                        multiplayer_only: false
+                    }],
                 },
                 StartItemSet {
                     identifier: "plain".into(),
                     order: 0,
-                    is_override: false
+                    is_override: false,
+                    entries: Vec::new(),
                 },
                 StartItemSet {
                     identifier: "hard".into(),
                     order: 0,
-                    is_override: true
+                    is_override: true,
+                    entries: Vec::new(),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn start_item_files_are_read_like_generic_prefab_files() {
+        // Nested plural elements recurse; an override inside a plural
+        // element and a plural element inside an override.
+        let file = read_start_item_file(&element(
+            r#"<StartItems>
+                <startitems><ItemSet identifier="a"/></startitems>
+                <Override><StartItems><ItemSet identifier="b"/></StartItems></Override>
+                <Clear/>
+              </StartItems>"#,
+        ));
+        let ids: Vec<_> = file
+            .sets
+            .iter()
+            .map(|s| (s.identifier.as_str(), s.is_override))
+            .collect();
+        assert_eq!(ids, [("a", false), ("b", true)]);
+        assert!(file.clears);
+        assert!(file.errors.is_empty());
+        // The root may itself be one set, or an override.
+        let single = read_start_item_file(&element(r#"<itemset identifier="solo"/>"#));
+        assert_eq!(single.sets[0].identifier, "solo");
+        let over = read_start_item_file(&element(
+            r#"<Override><ItemSet identifier="x"/></Override>"#,
+        ));
+        assert!(over.sets[0].is_override);
+        // Any other element name is a content error; the rest still loads.
+        let bad = read_start_item_file(&element(
+            r#"<StartItems><Item identifier="loose"/><ItemSet identifier="ok"/><ItemSet/></StartItems>"#,
+        ));
+        assert_eq!(bad.sets.len(), 1);
+        assert_eq!(bad.errors.len(), 2, "{:?}", bad.errors);
+        assert!(bad.errors[0].contains("<Item>"));
+        let bad_root = read_start_item_file(&element(r#"<Items/>"#));
+        assert!(bad_root.sets.is_empty());
+        assert_eq!(bad_root.errors.len(), 1);
+    }
+
+    #[test]
+    fn clear_hides_start_item_sets_of_lower_priority_indices() {
+        let file = |id: &str, clears: bool| StartItemFile {
+            sets: vec![StartItemSet {
+                identifier: id.into(),
+                order: 0,
+                is_override: false,
+                entries: Vec::new(),
+            }],
+            clears,
+            errors: Vec::new(),
+        };
+        let ids = |sets: Vec<StartItemSet>| -> Vec<String> {
+            sets.into_iter().map(|s| s.identifier).collect()
+        };
+        let files = [(0, file("a", false)), (1, file("b", false))];
+        assert_eq!(ids(merge_start_item_files(&files)), ["a", "b"]);
+        let files = [
+            (0, file("a", false)),
+            (1, file("b", true)),
+            (2, file("c", false)),
+        ];
+        assert_eq!(ids(merge_start_item_files(&files)), ["b", "c"]);
     }
 
     const NAMES: &str = r#"<names format="[firstname] [lastname]!">
@@ -523,6 +732,18 @@ mod tests {
         assert!(crew.iter().all(|(i, v)| *v < jobs[*i].variants));
 
         let sets = parse_start_item_sets(&install_file("Content/Items/StartItems.xml").unwrap());
+        // `initial-supplies.md` §5.1: `normal` has 27 entries, 61 items, 60
+        // without the multiplayer-only book.
+        let normal = find_start_item_set(&sets, "Normal").unwrap();
+        assert_eq!(normal.entries.len(), 27);
+        let total: i32 = normal.entries.iter().map(|e| e.amount).sum();
+        let single: i32 = normal
+            .entries
+            .iter()
+            .filter(|e| !e.multiplayer_only)
+            .map(|e| e.amount)
+            .sum();
+        assert_eq!((total, single), (61, 60));
         let sets: Vec<_> = sets
             .iter()
             .map(|s| (s.identifier.as_str(), s.order))

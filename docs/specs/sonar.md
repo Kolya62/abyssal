@@ -231,8 +231,8 @@ stations are set active by generation, §7).
 
 ## 9. Display hooks (client; values read)
 
-For the renderer/UI spec: display radius = half view width × (1 − display border size)
-(vanilla border −0.1); display scale = display radius ÷ range × zoom; active ping circles
+For the renderer/UI spec (`machine-interfaces.md` §7): display radius = half view width
+× 0.8 (the client hard-codes the border as 0.2; the XML `displaybordersize` is not used); display scale = display radius ÷ range × zoom; active ping circles
 at radius display radius × state ÷ zoom; level walls, subs, characters revealed by the
 expanding ping and by passive "pings" every second from AI targets with sound range > 0
 (distance² ≤ 2 × (sound range × on-sonar multiplier)² from the centre, gated by
@@ -240,6 +240,16 @@ expanding ping and by passive "pings" every second from AI targets with sound ra
 for characters with a distant-sonar range; disruption from level objects and explosions;
 mineral clusters when the scanner is on in active mode; docking view centred between
 the active ports. None of these change simulation state.
+
+The own sub's outline and the other subs' line blips use the sub body's outline polygon:
+the convex hull of the sub's wall corners only, not its hulls (`machine-interfaces.md`
+§7.4.1).
+
+Level and session content (level walls, currents, spores, disruptions, long-range and
+explosion blips, other subs in a level, mineral scanner, level and mission markers, depth
+and ice-spire warnings): `sonar-level-content.md`. The point blips of sonar-visible items (prefab `sonarsize` > 0) and of
+characters outside hulls use the exact fade, scale and offset rules of
+`machine-interfaces.md` §7.6.
 
 ## 10. Constants
 
@@ -343,7 +353,12 @@ and the `Range` rule of §2.1 belong to the AI target spec (the prefab loader do
 keep `aitarget` yet). §4.2 item use is the `SonarPing` hook event (OnUse effects,
 sounds, handheld battery drain).
 
-Not implemented: §6 AI report, §7 beacon stations, §8 network and saving, §9 display.
+§4.2 (2026-12-20): every ping runs the OnUse status effects of all the item's components
+(test `a_ping_runs_on_use_effects`); the client plays the OnUse item sounds from the
+`SonarPing` event and the effects' sounds from their presentation hooks. §9 display:
+`machine-interfaces.md` §7 (implementation status there).
+
+Not implemented: §6 AI report, §7 beacon stations, §8 network and saving.
 
 Spec questions: §12 says the AI target reaches the 8000 cap "on tick 97"; in single
 precision 96 increments of 1/120 sum to just under 0.8, so 10 000 × state first

@@ -14,6 +14,7 @@ abyssal-content = { version = "0.1.0", path = "../abyssal-content" }
 abyssal-config = { version = "0.1.0", path = "../abyssal-config" }
 abyssal-formats = { version = "0.1.0", path = "../abyssal-formats" }
 abyssal-font = { version = "0.1.0", path = "../abyssal-font" }
+abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
 abyssal-render = { version = "0.1.0", path = "../abyssal-render" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
 fastrand = "2.5.0"

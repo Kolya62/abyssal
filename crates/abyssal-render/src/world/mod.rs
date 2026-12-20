@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use characters::{CharacterFrame, HighlightFrame};
-pub use renderer::WorldRenderer;
+pub use renderer::{WorldRenderer, los_segments_now};
 
 /// Texture index meaning "solid white" (filled rectangles).
 pub const WHITE_TEXTURE: u32 = u32::MAX;

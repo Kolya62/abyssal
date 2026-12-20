@@ -1,0 +1,543 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The debug console: message log, input history and completion, line
+//! execution with the cheat gate, built-in commands, key bindings, the log
+//! file and the window ([`window::ConsoleWindow`]).
+//! Rules: docs/specs/debug-console.md.
+//!
+//! Commands that act on the game are not run here: [`ConsoleCore::execute`]
+//! returns [`Invocation`]s that the screen owning the world applies, and
+//! the screen prints the results back (§13 "Threading").
+
+pub mod bindings;
+pub mod commands;
+pub mod complete;
+pub mod history;
+pub mod logfile;
+pub mod message;
+pub mod tokens;
+pub mod window;
+
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+
+use crate::color::Color;
+
+pub use bindings::Bindings;
+pub use commands::CommandDef;
+pub use message::{Kind, Message, Stamp, colors};
+
+/// Messages kept in the message list (§6.5).
+pub const MAX_MESSAGES: usize = 300;
+
+/// A command for the screen to run: the primary name and the arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    /// Primary command name.
+    pub command: &'static str,
+    /// Arguments after splitting (§4.4).
+    pub args: Vec<String>,
+}
+
+/// A row for the window: a message, a help row or the question prompt
+/// (§2.2–§2.3, §4.7).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    /// A message row.
+    Message(Message),
+    /// A help row: primary name and help text.
+    Help {
+        /// Primary name.
+        name: String,
+        /// Help text.
+        text: String,
+    },
+    /// The pending question (`   >>` + text, cyan).
+    Prompt(String),
+}
+
+/// A pending follow-up question (§4.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Question {
+    prompt: String,
+    command: &'static str,
+}
+
+/// Collects error-flagged messages while content loads; restores the open
+/// state at the end (§6.6).
+#[derive(Debug, Clone)]
+struct Catcher {
+    was_open: bool,
+    caught: Vec<Message>,
+}
+
+/// Where and how the console starts.
+#[derive(Debug, Clone, Default)]
+pub struct ConsoleConfig {
+    /// `savedebugconsolelogs` (§7).
+    pub save_logs: bool,
+    /// `verboselogging` (§6.1, §7).
+    pub verbose: bool,
+    /// Folder of the log files and `dumptofile` (Abyssal's data folder).
+    pub data_dir: Option<PathBuf>,
+    /// `<debugconsolemapping>` entries.
+    pub bindings: Vec<(String, String)>,
+    /// Text printed by `gameversion`.
+    pub version_text: String,
+    /// Cheats are allowed without `enablecheats` (sub editor test mode
+    /// and editors, §5.2 step 5).
+    pub cheat_context: bool,
+}
+
+/// The console's state without the window.
+pub struct ConsoleCore {
+    commands: Vec<CommandDef>,
+    open: bool,
+    messages: VecDeque<Message>,
+    rows: Vec<Row>,
+    /// Input history (§4.2).
+    pub history: history::History,
+    /// Tab completion state (§4.3).
+    pub completion: complete::Completion,
+    question: Option<Question>,
+    cheats: bool,
+    achievements_off: bool,
+    cheat_context: bool,
+    verbose: bool,
+    save_logs: bool,
+    log: logfile::LogFile,
+    data_dir: Option<PathBuf>,
+    catchers: Vec<Catcher>,
+    errors_once: HashSet<String>,
+    clock: Box<dyn Fn() -> Stamp + Send>,
+    /// Key → command bindings (§9).
+    pub bindings: Bindings,
+    /// Game actions by key name, for the `bindkey` warning.
+    pub action_keys: Vec<(String, String)>,
+    version_text: String,
+    paused: bool,
+}
+
+impl std::fmt::Debug for ConsoleCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsoleCore")
+            .field("open", &self.open)
+            .field("messages", &self.messages.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConsoleCore {
+    /// A closed console; `clock` reads the local time.
+    pub fn new(config: ConsoleConfig, clock: Box<dyn Fn() -> Stamp + Send>) -> Self {
+        Self {
+            commands: commands::sorted(),
+            open: false,
+            messages: VecDeque::new(),
+            rows: Vec::new(),
+            history: history::History::default(),
+            completion: complete::Completion::default(),
+            question: None,
+            cheats: false,
+            achievements_off: false,
+            cheat_context: config.cheat_context,
+            verbose: config.verbose,
+            save_logs: config.save_logs,
+            log: logfile::LogFile::new(config.data_dir.as_ref().map(|d| d.join("ConsoleLogs"))),
+            data_dir: config.data_dir,
+            catchers: Vec::new(),
+            errors_once: HashSet::new(),
+            clock,
+            bindings: Bindings::from_config(&config.bindings),
+            action_keys: Vec::new(),
+            version_text: config.version_text,
+            paused: false,
+        }
+    }
+
+    /// The command list in `help` order.
+    pub fn commands(&self) -> &[CommandDef] {
+        &self.commands
+    }
+
+    /// Every name with its command's primary name (completion).
+    pub fn names(&self) -> Vec<(&'static str, &'static str)> {
+        self.commands
+            .iter()
+            .flat_map(|c| c.names.iter().map(move |n| (*n, c.primary())))
+            .collect()
+    }
+
+    /// Is the console open?
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Opens or closes the console (the window handles focus and sound).
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    /// Cheats enabled by `enablecheats`?
+    pub fn cheats_enabled(&self) -> bool {
+        self.cheats
+    }
+
+    /// Achievements are off for this session (cheats were enabled).
+    pub fn achievements_disabled(&self) -> bool {
+        self.achievements_off
+    }
+
+    /// Sets whether cheats are allowed without `enablecheats`.
+    pub fn set_cheat_context(&mut self, allowed: bool) {
+        self.cheat_context = allowed;
+    }
+
+    /// Verbose logging on?
+    pub fn verbose(&self) -> bool {
+        self.verbose
+    }
+
+    /// The `pause` command's flag (§3.6).
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Clears the pause flag (a screen without a camera).
+    pub fn clear_pause(&mut self) {
+        self.paused = false;
+    }
+
+    /// The message list, oldest first (§6.5).
+    pub fn messages(&self) -> impl Iterator<Item = &Message> {
+        self.messages.iter()
+    }
+
+    /// Rows added since the last call (the window takes them).
+    pub fn take_rows(&mut self) -> Vec<Row> {
+        std::mem::take(&mut self.rows)
+    }
+
+    /// The pending question's prompt, if any.
+    pub fn question(&self) -> Option<&str> {
+        self.question.as_ref().map(|q| q.prompt.as_str())
+    }
+
+    /// Adds a message of `kind` (§6.1). Empty texts are never logged.
+    pub fn add(&mut self, kind: Kind, text: &str) {
+        if text.is_empty() || (kind == Kind::Verbose && !self.verbose) {
+            return;
+        }
+        let m = kind.build(text, (self.clock)().message_time());
+        if m.error {
+            for c in &mut self.catchers {
+                c.caught.push(m.clone());
+            }
+        }
+        if kind.opens() {
+            self.open = true;
+        }
+        if (self.save_logs || self.verbose) && self.log.push(&m) {
+            self.write_log();
+        }
+        if self.messages.len() >= MAX_MESSAGES {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(m.clone());
+        self.rows.push(Row::Message(m));
+        // Any new row restarts the history navigation (§4.2).
+        self.history.reset();
+    }
+
+    /// A plain message.
+    pub fn print(&mut self, text: &str, color: Color) {
+        self.add(Kind::Plain(color), text);
+    }
+
+    /// A red message that is not an error.
+    pub fn print_red(&mut self, text: &str) {
+        self.add(Kind::Plain(colors::RED), text);
+    }
+
+    /// A thrown error: red, error flag, opens the console (§6.2).
+    pub fn error(&mut self, text: &str) {
+        self.add(Kind::ThrownError, text);
+    }
+
+    /// A thrown error only the first time per `id` in the session.
+    pub fn error_once(&mut self, id: &str, text: &str) {
+        if self.errors_once.insert(id.to_owned()) {
+            self.error(text);
+        }
+    }
+
+    /// A warning (`WARNING: `, yellow).
+    pub fn warn(&mut self, text: &str) {
+        self.add(Kind::Warning, text);
+    }
+
+    /// A `tracing` record (§18 decision 4): ERROR opens the console,
+    /// WARN is a warning, INFO white, DEBUG/TRACE verbose gray.
+    pub fn from_tracing(&mut self, level: tracing::Level, text: &str) {
+        let kind = match level {
+            tracing::Level::ERROR => Kind::ThrownError,
+            tracing::Level::WARN => Kind::Warning,
+            tracing::Level::INFO => Kind::Plain(colors::WHITE),
+            _ => Kind::Verbose,
+        };
+        self.add(kind, text);
+    }
+
+    /// Starts an error catcher (content loading, §6.6).
+    pub fn begin_catch(&mut self) {
+        self.catchers.push(Catcher {
+            was_open: self.open,
+            caught: Vec::new(),
+        });
+    }
+
+    /// Ends the innermost catcher: restores the open state it saw at the
+    /// start and returns the error messages caught.
+    pub fn end_catch(&mut self) -> Vec<Message> {
+        match self.catchers.pop() {
+            Some(c) => {
+                self.open = c.was_open;
+                c.caught
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Writes the unsaved log buffer (normal exit, crash report, full
+    /// buffer).
+    pub fn write_log(&mut self) {
+        let now = (self.clock)();
+        if let Err(e) = self.log.write(&now) {
+            self.error(&e);
+        }
+    }
+
+    /// Enter: stores the line in the history and runs it (§4.1).
+    pub fn submit(&mut self, input: &str) -> Vec<Invocation> {
+        if input.trim().is_empty() {
+            return Vec::new();
+        }
+        self.history.store(input);
+        self.execute(input)
+    }
+
+    /// Commands bound to keys hit this frame (console closed, no text
+    /// focus, §9).
+    pub fn fire_bindings(&mut self, hits: &[String]) -> Vec<Invocation> {
+        let lines: Vec<String> = self.bindings.fired(hits).map(str::to_owned).collect();
+        lines.iter().flat_map(|l| self.execute(l)).collect()
+    }
+
+    /// Runs input of one or more lines (§5.1–§5.2).
+    pub fn execute(&mut self, input: &str) -> Vec<Invocation> {
+        let mut out = Vec::new();
+        if input.is_empty() || input == "\\" || input == "\n" {
+            return out;
+        }
+        for line in input.split('\n') {
+            if line.trim().is_empty() || line == "\\" {
+                break;
+            }
+            if let Some(q) = self.question.take() {
+                // The answer goes to the command that asked; the rest of
+                // the input is discarded.
+                self.add(Kind::Command, line);
+                out.push(Invocation {
+                    command: q.command,
+                    args: vec![line.to_owned()],
+                });
+                break;
+            }
+            let tokens = tokens::split_command(line);
+            let Some(name) = tokens.first() else {
+                self.error(&format!("Failed to execute command \"{line}\"!"));
+                continue;
+            };
+            if !name.eq_ignore_ascii_case("admin") {
+                self.add(Kind::Command, line);
+            }
+            let Some(def) = commands::find(&self.commands, name).copied() else {
+                self.error(&format!("Command \"{name}\" not found."));
+                continue;
+            };
+            if def.cheat && !self.cheats && !self.cheat_context {
+                self.print_red(&format!(
+                    "You need to enable cheats using the command \"enablecheats\" before you can use the command \"{}\".",
+                    def.primary()
+                ));
+                self.print_red(
+                    "Enabling cheats will disable achievements during this play session.",
+                );
+                continue;
+            }
+            let args = tokens[1..].to_vec();
+            if !self.builtin(def.primary(), &args) {
+                out.push(Invocation {
+                    command: def.primary(),
+                    args,
+                });
+            }
+        }
+        out
+    }
+
+    /// Asks a follow-up question; the next executed line answers it.
+    fn ask(&mut self, prompt: &str, command: &'static str) {
+        self.question = Some(Question {
+            prompt: prompt.to_owned(),
+            command,
+        });
+        self.rows.push(Row::Prompt(prompt.to_owned()));
+    }
+
+    /// Cancels a pending question (Ctrl+C/D/Z, §4.7).
+    pub fn cancel_question(&mut self) {
+        self.question = None;
+    }
+
+    /// Commands the console runs itself; false for the screen's commands.
+    fn builtin(&mut self, command: &str, args: &[String]) -> bool {
+        match command {
+            "help" => self.help(args.first().map(String::as_str)),
+            "enablecheats" => {
+                self.cheats = true;
+                self.achievements_off = true;
+                self.print_red("Enabled cheat commands.");
+                self.print_red("Achievements are disabled for the rest of this session.");
+            }
+            "verboselogging" => {
+                self.verbose = !self.verbose;
+                let state = if self.verbose { "Enabled" } else { "Disabled" };
+                self.print(&format!("{state} verbose logging."), colors::WHITE);
+            }
+            "dumptofile" => self.dump(args),
+            "bindkey" => self.bindkey(args),
+            "unbindkey" => match args.first() {
+                Some(key) if self.bindings.unbind(key) => {
+                    self.print(&format!("Unbound {key}."), colors::GREEN);
+                }
+                Some(key) => self.print_red(&format!("No command is bound to {key}.")),
+                None => self.error("Please specify a key."),
+            },
+            "savebinds" => {
+                // An answer given as an argument skips the question.
+                if args.is_empty() {
+                    self.ask(
+                        "Save the command key bindings to the settings file? (y/n)",
+                        "savebinds",
+                    );
+                    return true;
+                }
+                return false;
+            }
+            "gameversion" => {
+                let text = self.version_text.clone();
+                self.print(&text, colors::WHITE);
+            }
+            "pause" => {
+                self.paused = !self.paused;
+                let state = if self.paused { "True" } else { "False" };
+                self.print(&format!("Game paused: {state}"), colors::WHITE);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `help` (§4.6).
+    fn help(&mut self, name: Option<&str>) {
+        match name {
+            None => {
+                let rows: Vec<Row> = self
+                    .commands
+                    .iter()
+                    .filter(|c| !c.help.is_empty())
+                    .map(|c| Row::Help {
+                        name: c.primary().to_owned(),
+                        text: c.help.to_owned(),
+                    })
+                    .collect();
+                self.rows.extend(rows);
+                self.history.reset();
+            }
+            Some(n) => match commands::find(&self.commands, n).copied() {
+                Some(c) => {
+                    self.rows.push(Row::Help {
+                        name: c.primary().to_owned(),
+                        text: c.help.to_owned(),
+                    });
+                    self.history.reset();
+                }
+                None => self.print_red(&format!("Command {n} not found.")),
+            },
+        }
+    }
+
+    /// `dumptofile` (§10.1): into Abyssal's data folder, never the install.
+    fn dump(&mut self, args: &[String]) {
+        let name = if args.is_empty() {
+            "consoleOutput.txt".to_owned()
+        } else {
+            logfile::sanitize_file_name(&args.join(" "))
+        };
+        let Some(dir) = self.data_dir.clone() else {
+            self.error("No data folder to write the file into.");
+            return;
+        };
+        let path = dir.join(name);
+        let text: Vec<&str> = self.messages.iter().map(|m| m.text.as_str()).collect();
+        let result = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&path, text.join("\n") + "\n"));
+        match result {
+            Ok(()) => self.print(
+                &format!("Wrote {} messages to {}.", text.len(), path.display()),
+                colors::WHITE,
+            ),
+            Err(e) => self.error(&format!("Failed to write {}: {e}", path.display())),
+        }
+    }
+
+    /// `bindkey` (§9).
+    fn bindkey(&mut self, args: &[String]) {
+        let (Some(key), Some(command)) = (args.first(), args.get(1)) else {
+            self.error("Please specify a key and a command (quote commands with spaces).");
+            return;
+        };
+        match self.bindings.bind(key, command) {
+            Some(name) => {
+                self.print(&format!("\"{command}\" bound to {name}."), colors::GREEN);
+                let used: Vec<String> = self
+                    .action_keys
+                    .iter()
+                    .filter(|(_, k)| k.eq_ignore_ascii_case(&name))
+                    .map(|(a, _)| a.clone())
+                    .collect();
+                for action in used {
+                    self.warn(&format!(
+                        "{name} is also bound to \"{action}\"; both will run when the key is pressed."
+                    ));
+                }
+            }
+            None => self.error(&format!("Invalid key \"{key}\".")),
+        }
+    }
+}
+
+impl Drop for ConsoleCore {
+    /// Normal exit writes the remaining log buffer (§7).
+    fn drop(&mut self) {
+        let now = (self.clock)();
+        if let Err(e) = self.log.write(&now) {
+            tracing::warn!("{e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

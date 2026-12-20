@@ -55,6 +55,14 @@ const ITEMS: &str = r#"<Items>
       <output name="current_velocity_x"/><output name="current_velocity_y"/>
       <output name="current_position_x"/><output name="current_position_y"/>
     </ConnectionPanel></Item>
+  <Item identifier="charge" sonarsize="5"><Sprite texture="c.png" sourcerect="0,0,8,8"/>
+    <Pickable slots="Any"/></Item>
+  <Item identifier="opencrate"><Sprite texture="c.png" sourcerect="0,0,8,8"/>
+    <ItemContainer capacity="2" hideitems="false"/></Item>
+  <Item identifier="closedcrate"><Sprite texture="c.png" sourcerect="0,0,8,8"/>
+    <ItemContainer capacity="2"/></Item>
+  <Item identifier="pinger"><Sprite texture="p.png" sourcerect="0,0,8,8"/>
+    <Sonar powerconsumption="0"><StatusEffect type="OnUse" target="This" Condition="-1"/></Sonar></Item>
   <Item identifier="transducer"><Sprite texture="t.png" sourcerect="0,0,8,8"/>
     <SonarTransducer/>
     <ConnectionPanel><output name="data_out"/></ConnectionPanel></Item>
@@ -481,4 +489,72 @@ fn sonar_pings_and_transducers() {
         sim.steering(EntityId(2)).expect("steering").controlled_sub,
         Some(0)
     );
+}
+
+/// `sonar.md` §4.2: every ping uses the item, so the sonar's OnUse status
+/// effects run (one per ping).
+#[test]
+fn a_ping_runs_on_use_effects() {
+    let mut sim = build(r#"<Item ID="2" name="" identifier="pinger" rect="0,0,8,8"/>"#);
+    sim.sonar_mut(EntityId(2)).expect("sonar").active = true;
+    let condition = |sim: &Simulation| {
+        let e = sim
+            .world()
+            .resource::<abyssal_sim::sim::EntityIndex>()
+            .get(EntityId(2))
+            .expect("item");
+        sim.world()
+            .get::<abyssal_sim::sim::ItemCondition>(e)
+            .expect("condition")
+            .value
+    };
+    let mut pings = 0;
+    for _ in 0..250 {
+        sim.tick();
+        pings += sim
+            .machine_events()
+            .iter()
+            .filter(|e| matches!(e, MachineEvent::SonarPing { .. }))
+            .count();
+    }
+    assert_eq!(pings, 3, "a ping every 121 ticks");
+    assert_eq!(condition(&sim), 97.0);
+}
+
+/// `machine-interfaces.md` §7.6: items with a prefab `sonarsize` outside
+/// the hulls are blip sources when loose or in a container that shows its
+/// items; the source carries offset = size, fade = size, scale = 0.1 ×
+/// size. Inside a hull or a hiding container: none.
+#[test]
+fn sonar_sources_from_items_outside_hulls() {
+    let mut sim = build(
+        r#"<Item ID="2" name="" identifier="charge" rect="2000,4,8,8"/>
+           <Item ID="3" name="" identifier="charge" rect="0,4,8,8"/>
+           <Item ID="4" name="" identifier="opencrate" rect="3000,4,8,8"><ItemContainer contained="5"/></Item>
+           <Item ID="5" name="" identifier="charge" rect="3000,4,8,8"/>
+           <Item ID="6" name="" identifier="closedcrate" rect="4000,4,8,8"><ItemContainer contained="7"/></Item>
+           <Item ID="7" name="" identifier="charge" rect="4000,4,8,8"/>"#,
+    );
+    sim.tick();
+    let sources = sim.sonar_sources();
+    assert_eq!(sources.len(), 2, "{sources:?}");
+    for s in &sources {
+        assert_eq!(
+            (s.offset, s.fade, s.scale, s.radius_check),
+            (5.0, 5.0, 0.5, false)
+        );
+    }
+    assert!(
+        sources
+            .iter()
+            .any(|s| (s.position[0] - 2004.0).abs() < 50.0)
+    );
+    assert!(
+        sources
+            .iter()
+            .any(|s| (s.position[0] - 3004.0).abs() < 50.0)
+    );
+    // The test sub has a hull but no walls: the fallback triangle.
+    let outline = sim.submarine_outline(0).expect("outline");
+    assert_eq!(outline.len(), 3);
 }

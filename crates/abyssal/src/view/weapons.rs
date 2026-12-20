@@ -367,6 +367,11 @@ pub fn held_ranged(sim: &Simulation, character: EntityId) -> Option<(EntityId, b
 pub fn give_kit(sim: &mut Simulation, id: EntityId, key: &str) {
     let (gun, ammo, count) = match key {
         "U" => ("harpoongun", "spear", 4),
+        // Repair tools (`repair-tool.md`): welder, plasma cutter,
+        // extinguisher.
+        "F9" => ("weldingtool", "weldingfueltank", 1),
+        "F10" => ("plasmacutter", "oxygentank", 1),
+        "F11" => ("extinguisher", "", 0),
         _ => ("revolver", "revolverround", 6),
     };
     let Some(g) = sim.spawn_item_in_inventory(id, gun) else {

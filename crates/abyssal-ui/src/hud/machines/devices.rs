@@ -471,11 +471,34 @@ impl TransferUi {
         normalize(ui, &[powered, high, low]);
         normalize(ui, &[pl, ll]);
         normalize(ui, &[pu, lu]);
-        // The value texts fit their frames (placeholder "8888").
+        // The value texts (placeholder "8888") are scaled to their height
+        // (§2.8: max((height − 10) ÷ line height, 0.1)), then normalized in
+        // both directions so the digits also fit the frame's width.
+        let line = ui
+            .font("DigitalFont")
+            .and_then(|f| ui.text_renderer().measure(&f, "8").ok())
+            .map_or(0.0, |(_, h)| h);
+        let mut value_scale = f32::INFINITY;
         for v in [pv, lv] {
-            let h = ui.rect(v).h as f32;
-            let scale = ((h - 10.0) / h.max(1.0)).max(0.1);
-            ui.freeze_text_scale(v, scale.min(1.0));
+            let r = ui.rect(v);
+            let by_height = if line > 0.0 {
+                ((r.h as f32 - 10.0) / line).max(0.1)
+            } else {
+                1.0
+            };
+            let width = ui
+                .font("DigitalFont")
+                .and_then(|f| ui.text_renderer().measure(&f, "8888").ok())
+                .map_or(0.0, |(w, _)| w);
+            let by_width = if width > 0.0 {
+                (r.w as f32 / width).max(0.1)
+            } else {
+                by_height
+            };
+            value_scale = value_scale.min(by_height.min(by_width));
+        }
+        for v in [pv, lv] {
+            ui.freeze_text_scale(v, value_scale);
         }
         Self {
             powered,

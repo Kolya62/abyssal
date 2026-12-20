@@ -48,8 +48,14 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+// The shared colour rule of both entry points (WGSL forbids calling an
+// entry point from another function).
+fn shade(in: VertexOut) -> vec4<f32> {
     let texel = textureSample(sprite_texture, sprite_sampler, in.uv) * in.color;
-    if (in.mode > 1.5) {
+    if (in.mode > 1.5 && in.mode < 2.5) {
         // "2× multiply" (dst × 2 × src) through the straight-alpha blend,
         // for grey sources: darkening is exact (black at 1 − v), brightening
         // blends toward white (an approximation; character-hud.md §7.4).
@@ -60,4 +66,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0, 1.0, 1.0, min(v - 1.0, 1.0));
     }
     return texel;
+}
+
+// The GUI's entry point: the same colours, premultiplied for a
+// `One, OneMinusSrcAlpha` blend, which gives straight-alpha blending for
+// ordinary sprites and lets mode 3 add (XNA's additive blend: source ×
+// source alpha + destination).
+@fragment
+fn fs_straight(in: VertexOut) -> @location(0) vec4<f32> {
+    let c = shade(in);
+    if (in.mode > 2.5) {
+        return vec4<f32>(c.rgb * c.a, 0.0);
+    }
+    return vec4<f32>(c.rgb * c.a, c.a);
 }

@@ -13,7 +13,7 @@ inventory HUD.
 Not covered (boundaries, §17): the inventory grid, container windows and drag and drop
 (`inventory-hud.md`), machine interfaces (`interaction.md` §14, future
 `machine-interfaces.md`), the repair interface (`repair.md`), turret HUD parts
-(`turrets.md` §13), the chat box, crew list, command interface, tab menu, objective list,
+(`turrets.md` §13, `turret-hud.md`), the chat box, crew list, command interface, tab menu, objective list,
 voting, death prompt (later specs, §17), the simulation of health (`character-health.md`,
 `afflictions.md`), the GUI component model (`gui-layout.md`) and styles (`ui-style.md`).
 
@@ -1011,10 +1011,10 @@ Callers (hooks; their logic is in the named specs):
 | Caller | Object | Progress | Colours | Text key | Size |
 |---|---|---|---|---|---|
 | timed pick (INT §11.2) | pickable | elapsed / required | `gui.Red` → `gui.Green` | `pickingmsg`, else door `progressbar.opening`/`closing`, else `progressbar.deattaching` | 100 × 20 |
-| repair tool on a wall section | structure id × 1000 + section | inverse-lerp(min health, health, health − section damage) | Red → Green | — | 60 × 20 |
-| repair tool on an item | item | repair-tool progress | Red → Green | `progressbar.cutting` while decreasing | 60 × 20 |
-| welding/cutting a door | door | stuck / 100 | DarkGray × 0.5 → White | `progressbar.cutting` / `progressbar.welding` | 60 × 20 |
-| detaching a level resource | repair tool | detach timer / duration | Red → Green | `progressbar.deattaching` | 100 × 20 |
+| repair tool on a wall section (`repair-tool.md` §9.1) | structure id × 1000 + section | inverse-lerp(min health, health, health − section damage), with the section damage **before** this call's repair | Red → Green | — | 60 × 20 |
+| repair tool on an item (`repair-tool.md` §9.2) | item | condition percentage / 100; requested only from the **second** consecutive hit on the same item and only when the value changed (not nearly equal) | Red → Green | `progressbar.cutting` when the value fell, else empty | 60 × 20 |
+| welding/cutting a door (`repair-tool.md` §9.4) | door | stuck / 100; requested only while the weld amount is > 0 **after** the effect | DarkGray × 0.5 → White | `progressbar.cutting` (negative `stuck` effect) / `progressbar.welding` | 60 × 20 |
+| detaching a level resource (`repair-tool.md` §9.3) | repair tool | detach timer / duration; only for `showhealthbar` prefabs; requested on the **controlled** character when it is the user or can see the tool (spectators too) | Red → Green | `progressbar.deattaching` | 100 × 20 |
 | melee/projectile hit on an item with `showhealthbar` | item | condition / max | `HealthBarColorLow` → `High` | item name if `shownameinhealthbar` | 100 × 20 |
 | attached scanner | scanner | scan timer / duration | Red → Green | `progressbar.scanning` | 100 × 20 |
 | planter (growth/health) | planter | plant state | caller's | caller's | 100 × 20 |
@@ -1318,9 +1318,10 @@ goggles: range 3000, red overlay (176, 0, 0, 120), no texts, dead hidden; botani
 ### 13.7 Controllers, remote controllers, turrets (hooks)
 
 - Controller (periscope etc.): when its focus target is C's view target, the target's
-  components that should draw draw their HUDs (turret crosshair: `turrets.md` §13); if
-  the target is a turret not actively used by C, `sonarnosignal` in LargeFont, `gui.Red`,
-  background black × 0.66, centred at (W / 2, 0.3 H).
+  components that should draw draw their HUDs (turret crosshair: `turrets.md` §13; turret
+  HUD: `turret-hud.md`); if the target is a turret not actively used by C,
+  `sonarnosignal` in LargeFont, `gui.Red`, background black × 0.66, centred at
+  (W / 2, 0.3 H).
 - Remote controller: forwards HUD update and draw to its current target item.
 
 ---
@@ -1405,11 +1406,11 @@ goggles: range 3000, red overlay (176, 0, 0, 120), no texts, dead hidden; botani
 
 | Element | Where | Recommended spec |
 |---|---|---|
-| Top-left buttons: crew list toggle (`CrewListToggleButton`, tooltip `hudbutton.crewlist`, `CrewOrders` key), command interface (`CommandButton`, `hudbutton.commandinterface`, `Command`), info tab (`TabMenuButton`, `hudbutton.tabmenu`, `InfoTab`) with talent/event-log notification dots; respawn/death choice info frame | horizontal group in the top button area, spacing p, button size from the session (toggle button size) | `crew-and-orders.md` §3 (notification dots, death frame: later) |
+| Top-left buttons: crew list toggle (`CrewListToggleButton`, tooltip `hudbutton.crewlist`, `CrewOrders` key), command interface (`CommandButton`, `hudbutton.commandinterface`, `Command`), info tab (`TabMenuButton`, `hudbutton.tabmenu`, `InfoTab`) with talent/event-log notification dots; respawn/death choice info frame | horizontal group in the top button area, spacing p, button size from the session (toggle button size) | `crew-and-orders.md` §3; notification dots `tab-menu.md` §2.4; death frame: later |
 | Crew list (character entries, order icons, voice indicators) | crew area | `crew-and-orders.md` §4–§6 |
 | Command interface (order wheel, contextual orders, dragged order symbol), report buttons | full-screen command frame, order key 1 | `crew-and-orders.md` §7–§8 |
 | Chat box (single player: inside the crew manager frame with report buttons; multiplayer: client HUD), radio channel, jam warning | chat box area (§2.4) | `chat.md` §5–§9 |
-| Tab menu (crew, mission, reputation, talents, event log) | session | `tab-menu.md` |
+| Tab menu (crew, mission with the event log, reputation, submarine, character/talents) | session | `tab-menu.md` |
 | Objective list (tutorial, campaign-tutorial and event objectives) | tutorial list area | `objectives-hud.md` |
 | Vote interface | voting area | `voting.md` |
 | Death prompt (respawn/spectate choices) | session | `death-prompt.md` |

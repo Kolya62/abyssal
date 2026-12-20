@@ -926,3 +926,14 @@ impl super::Simulation {
         true
     }
 }
+
+/// AI entry point (`ai-objectives.md` §4.2 "start repairing"): starts a
+/// repair action of `character` on component `k` with the success roll.
+pub(crate) fn ai_start_repair(world: &mut World, e: Entity, k: usize, character: Entity) -> bool {
+    fix::start(world, e, k, character, RepairAction::Repair)
+}
+
+/// AI entry point: stops the character's action on component `k`.
+pub(crate) fn ai_stop_repair(world: &mut World, e: Entity, k: usize, character: Entity) -> bool {
+    fix::stop(world, e, k, character)
+}

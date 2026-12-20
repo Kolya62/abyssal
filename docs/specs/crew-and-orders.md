@@ -17,7 +17,7 @@ Not covered (boundaries, §15): AI execution of orders (`ai-human.md` §11.9, §
 `ai-objectives.md`), the order data model and the per-character order list rules
 (`ai-human.md` §12, referenced, not repeated), multiplayer (order chat messages, voice chat,
 traitor vote buttons, moderation menus, team headers in PvP, spectating), campaign UI (HR
-manager, reserve bench, hiring, renaming), the tab menu, the death prompt, tutorials and
+manager, reserve bench, hiring, renaming), the tab menu (`tab-menu.md`), the death prompt, tutorials and
 hints, NPC conversations (only their hook), the status monitor's own map (`status-monitor.md`).
 
 Written in our own words; no code copied. "Derived" = follows from reading the reference
@@ -176,12 +176,12 @@ in order:
 |---|---|---|---|
 | crew list | `CrewListToggleButton` | `hudbutton.crewlist`, `[key]` = `CrewOrders` binding | toggle *crew menu open* (also sets the preference) |
 | command | `CommandButton` | `hudbutton.commandinterface`, `[key]` = `Command` binding | toggle the command interface (§7.1) |
-| tab menu | `TabMenuButton` | `hudbutton.tabmenu` | tab menu (boundary) |
+| tab menu | `TabMenuButton` | `hudbutton.tabmenu`, `[key]` = `InfoTab` binding | toggle the tab menu (`tab-menu.md` §2.1) |
 
 Each frame, when the buttons are shown: crew button *selected* = crew menu open; command
 button selected = command interface open (or closed this update), **enabled** = can issue
-orders; tab button selected = tab menu open. The group (plus the respawn/death-choice frame
-and notification dots, boundary) is rebuilt on resolution change and HUD-scale change.
+orders; tab button selected = tab menu open. The group (plus the respawn/death-choice frame,
+boundary, and the tab button's notification dots, `tab-menu.md` §2.4) is rebuilt on resolution change and HUD-scale change.
 Shown unless the HUD is disabled, the campaign map/UI is open, or a level/sub transition is
 running.
 
@@ -352,7 +352,7 @@ scroll bar (the list itself is unfocusable but interactable, so the wheel works 
 and gaps alike) and only when the rows do not fit (GL §10.7). Because auto-hide is off, the
 scroll bar (style `GUIScrollBar`, vertical, on the left edge of the crew area, full height)
 **is always drawn**, also when nothing needs scrolling; it is only enabled when needed
-(UNVERIFIED U2). The content area is the crew area minus the bar's width at all times.
+(U2 verified 2026-12-20 on the user's screenshot of the original: with nothing to scroll the disabled thumb fills the whole track and shows as a light strip). The content area is the crew area minus the bar's width at all times.
 Selecting C's row from code scrolls it into view (§4.4).
 
 ### 4.7 Row order, saved index, rearranging
@@ -1392,8 +1392,10 @@ Done:
   order nodes per category (sorted), option nodes, return node and history, assignment
   rings (≤ 10 characters), block icons (no targets, cannot hear), hotkey badges, digit
   hotkeys, clickless selection by bearing, connectors, node animation, closing rules.
-  Shortcut nodes: report-based ones and the context character's job orders and dismissal;
-  the reactor and steering shortcuts need machine state (model fields exist, not filled).
+  Shortcut nodes: all of §7.4.2 (reactor and steering from the reactor output, the
+  powered nav terminal and the crew's selections; reports; job orders; dismissal). The
+  start node with a character context shows its head (as the portrait, flipped) with the
+  job icon over it.
 - §8: report buttons (sorted, flipped symbols, tooltips, slide with the chat box, glows for
   fire, breach and intruders, pulse), click → report on C's hull. Drag and drop of reports
   is not done.
@@ -1411,6 +1413,13 @@ Not done / deviations:
   drop, §4.9 rebuild details (the layout is recomputed on resize; rows keep their state).
 - Target matching (§7.5 missing targets) checks tags/identifier and the component type on
   C's submarine only (no require-items, interactability or connected subs).
-- `crewmenuopen` and `chatopen` are not stored in the settings yet (default open).
+- `crewmenuopen` and `chatopen` live in `config.toml` `[gameplay]` (`crew_menu_open`,
+  `chat_open`, default true, imported from `config_player.xml`) and are written when the
+  view closes, only when changed.
+- §8.2 "can report" checks the sub's team (SubAccess) and hides the buttons while the HUD
+  is locked (`turret-hud.md` §2); wrecks are not flagged yet.
+- Auto-hide follows `turret-hud.md` §2.2 (`abyssal-ui` `hud/crew/hiding.rs`): the crew
+  list hides on any primary selection; the chat only at the first focus target of a
+  controller use; both return as described there.
 - Abyssal debug keys C, B, R and X now work only with the free camera (they are crew and
   chat bindings while a character is controlled).

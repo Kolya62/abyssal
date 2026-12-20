@@ -412,7 +412,7 @@ here until the probe prints them.
 | Level generation, ruins | `SH(level seed) + i` (wrapping) for ruin index i | before generating each ruin |
 | `LevelObjectManager.PlaceNestObjects` | `SH(level seed)` | |
 | `OutpostGenerator.SpawnNPCs` | `SH(loaded level seed)` if a level is loaded; then `SH(character name)` before spawning each selected NPC | |
-| `AutoItemPlacer.SpawnItems`, outpost level, start outpost supplies not yet spawned | `SH(start outpost submarine name)` | |
+| `AutoItemPlacer.SpawnItems`, outpost level, start outpost supplies not yet spawned | `SH(start outpost submarine name)` | the name is the start location's display name in the active language (`initial-supplies.md` §4 step 5) |
 | Client quick start with fixed seed (developer) | 1 (and `SetLocalRandom(1)`) | |
 
 Level generation also draws one synced **equality check value** per stage

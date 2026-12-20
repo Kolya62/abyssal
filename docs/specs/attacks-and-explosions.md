@@ -332,7 +332,9 @@ The element is also an attack (`<Attack>` attributes and children on the same el
 
 Code-built explosions (legacy constructor: range, force, damage, structure damage, item
 damage, EMP, ballast flora; used by the `explosion` console command and by structures that
-explode when broken): internal damage affliction of the given strength (only when > 0),
+explode when broken): internal damage affliction (`internaldamage`) of the given strength
+(only when > 0; probability 1, and **not divided by limb count**: an affliction built in
+code keeps the property's plain default, false, unlike the XML default true of §2),
 structure = level wall damage, range = damage range = min(range, 1 000 000), sever
 probability 1, attack duration 0 (not the XML default 0.25; irrelevant at dt 1). Sparks,
 shockwave, flames, smoke, underwater bubbles **and debris** on; **flash, tinnitus and fire

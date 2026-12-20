@@ -71,10 +71,15 @@ pub fn from_locale(locale: &str) -> Option<Language> {
     by_original(original)
 }
 
+/// The operating system's language if it is one of ours (`None`: the
+/// first-launch language picker asks, `loading-screen.md` §7).
+pub fn detected_system_language() -> Option<Language> {
+    sys_locale::get_locales().find_map(|l| from_locale(&l))
+}
+
 /// The language of the operating system, or English if it is not supported.
 pub fn system_language() -> Language {
-    sys_locale::get_locales()
-        .find_map(|l| from_locale(&l))
+    detected_system_language()
         .or_else(|| by_original("English"))
         .unwrap_or(Language {
             code: SOURCE_CODE,

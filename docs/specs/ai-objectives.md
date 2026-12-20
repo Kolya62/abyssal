@@ -78,7 +78,7 @@ Reference source (paths relative to the reference repo root):
   `S/Map/FireSource.cs` (`IsInDamageRange`, position), `S/Map/Gap.cs` (`Size`),
   `S/Characters/Animation/AnimController.cs` (`ArmLength`), `S/Tags.cs` (tag values),
   `S/Characters/Jobs/JobPrefab.cs` (`ItemRepairPriorities`),
-  `S/GameSession/AutoItemPlacer.cs` (where vanilla tools spawn — hook)
+  `S/GameSession/AutoItemPlacer.cs` (where vanilla tools spawn: `initial-supplies.md`)
 
 Install data (read only, quoted values only): `Content/Jobs.xml` (autonomous objectives,
 `ItemRepairPriorities`, job items and skills), `Content/Orders.xml`, `Content/Items/Tools/tools.xml`
@@ -1648,7 +1648,7 @@ Every created objective gets the order's identifier and its outpost-ignore flags
 
 All positions are in the Humpback's own frame (sub position at the origin); hull and item
 numbers are the `.sub` ids. Values are rounded; "≈" marks values that depend on the
-animation pose or on random draws. The item placer (`AutoItemPlacer`, hook) runs at round
+animation pose or on random draws. The item placer (`initial-supplies.md`) runs at round
 start in single player, including the sub-editor test mode; outside the campaign it uses the
 `notcampaign` placement entries.
 
@@ -2102,3 +2102,25 @@ None.
   operation; direct use path. (spec: docs/specs/ai-objectives.md §1.3, §5.8)"
 - `.../Items/Components/ItemComponent.cs` (append): "Degree of success formula, AI contain
   helper, AI update interval. (spec: docs/specs/ai-objectives.md §1.3, §13)"
+
+## Implementation status (2026-12-21)
+
+Code: `sim/ai/objectives/` — fix leaks / fix leak (§2.1–§2.2; weld §5.8 without the
+facing test, door-stuck checks and the friendly ray), extinguish fires (§3, with the
+Y-for-X quirk and two uses per tick), repair items (§4; required items fetched with
+get-item, repair started through `repair::ai_start_repair`), operate (§5.1, reactor
+§5.3 power and automatic control without refuelling/repair-first, steering §5.4
+autopilot and maintain position, pump §5.7), pump water (§6), fight intruders (§9)
+and a reduced combat (§10: best held weapon, follow, aim and fire/swing; no weapon →
+retreat in the room), get item and the contain form for welding fuel (§11.1–§11.3,
+§13; searched in one tick without path-checked candidates or spawning). Orders
+without the needed systems (rescue, charge batteries, operate weapons, return,
+cleanup, load/refuel, prepare, deconstruct, gardening, inspect noises, escape
+handcuffs, find thieves, explore outside) create an objective that answers
+`DialogNegative` and dismisses itself. Install tests: `tests/ai_install.rs`
+(mechanic welds a bilge breach when ordered, engineer powers up the reactor, idle
+crew).
+
+Not yet: find diving gear (§12), rescue and treatment (§8), charge batteries (§7),
+turrets (§5.5), batteries (§5.6), prepare (§14), inspect noises (§15), escape
+handcuffs (§16), cleanup/load (§17), arresting and weapon/ammo seeking.

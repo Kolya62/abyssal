@@ -351,6 +351,12 @@ pub struct InventoryView {
     container_tags: Vec<abyssal_content::container_tags::ContainerTag>,
     /// A health window is open (`character-hud.md` §7.1: Right layout).
     health_window_open: bool,
+    /// H and L of `turret-hud.md` §2.1: the own inventory is hidden /
+    /// gets no input.
+    hud_hidden: bool,
+    hud_locked: bool,
+    /// The operated turret's HUD (`turret-hud.md`).
+    turret: Option<abyssal_ui::hud::inventory::turret::TurretHud>,
 }
 
 impl InventoryView {
@@ -428,6 +434,9 @@ impl InventoryView {
             machine_frames: Vec::new(),
             container_tags: content.container_tags.clone(),
             health_window_open: false,
+            hud_hidden: false,
+            hud_locked: false,
+            turret: None,
         })
     }
 
@@ -479,6 +488,14 @@ impl InventoryView {
             }
             _ => {}
         }
+    }
+
+    /// HUD hiding by a selected controller (`turret-hud.md` §2.2): `hidden`
+    /// (H) does not draw the own inventory, `locked` (L) turns its input
+    /// off (no hotkeys, clicks or drags; the update does not run).
+    pub fn set_hud_hiding(&mut self, hidden: bool, locked: bool) {
+        self.hud_hidden = hidden;
+        self.hud_locked = locked;
     }
 
     /// Tells the interface whether a health window is open (the own
@@ -547,6 +564,10 @@ impl InventoryView {
         self.input.secondary_clicked = false;
         self.input.hits.clear();
         self.model = self.build_model(sim, controlled, prefabs);
+        self.model.own_hidden = self.hud_hidden;
+        if self.hud_locked {
+            return HudOutput::default();
+        }
         let Some(controlled) = controlled.filter(|_| self.model.own.is_some()) else {
             return HudOutput::default();
         };
@@ -602,6 +623,53 @@ impl InventoryView {
     /// The inventory interface state (slot highlights).
     pub fn hud_mut(&mut self) -> &mut InventoryHud {
         &mut self.hud
+    }
+
+    /// Sets the operated turret's HUD for the next frames
+    /// (`turret-hud.md` §4): its ammunition entries become HUD items.
+    pub fn set_turret(
+        &mut self,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        data: Option<&super::turrets::TurretHudData>,
+    ) {
+        let Some(d) = data else {
+            self.turret = None;
+            return;
+        };
+        let mut items = HashMap::new();
+        if let Some(store) = sim.inventories() {
+            for id in d.entries.iter().flatten() {
+                if let Some(x) = self.hud_item(sim, store, prefabs, *id) {
+                    items.insert(id.0, x);
+                }
+            }
+        }
+        self.turret = Some(abyssal_ui::hud::inventory::turret::TurretHud {
+            tint: d.tint,
+            show_charge: d.show_charge,
+            show_projectile: d.show_projectile,
+            battery: d.battery,
+            entries: d.entries.iter().map(|e| e.map(|i| i.0)).collect(),
+            items,
+            flags: d.flashes.flags,
+            flash_time: d.flashes.timer,
+            bar_scale: d.bar_scale,
+        });
+    }
+
+    /// Draws the operated turret's HUD (item HUD pass, before the
+    /// crosshair, `turret-hud.md` §3).
+    pub fn draw_turret(&mut self, list: &mut UiDrawList) {
+        if let Some(t) = &self.turret {
+            self.hud.draw_turret(
+                &mut self.ui,
+                list,
+                t,
+                self.atlas.inventory.as_ref(),
+                &self.texts,
+            );
+        }
     }
 
     /// The item HUD area (clamp area of interface frames).
@@ -962,6 +1030,8 @@ pub fn give_test_kit(sim: &mut Simulation, id: EntityId) {
         ("orangejumpsuit1", true, 1),
         ("toolbelt", true, 1),
         ("wrench", false, 1),
+        // Rewiring (`wiring.md` §4): equipped so panels open.
+        ("screwdriver", true, 1),
         ("revolverround", false, 12),
     ] {
         for _ in 0..count {

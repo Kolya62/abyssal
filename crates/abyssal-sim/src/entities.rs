@@ -179,6 +179,9 @@ pub struct Item {
     pub wire_nodes: Vec<[f32; 2]>,
     /// How many connection panel links refer to this wire.
     pub wire_links: u8,
+    /// Wires hanging on this item's connection panel (`disconnectedwires`,
+    /// remapped; wire items only), `signals.md` §12.1.
+    pub disconnected_wires: Vec<EntityId>,
     /// Connection panel connections aligned with the prefab's `input` /
     /// `output` elements (empty without a connection panel).
     pub connections: Vec<ConnectionRecord>,
@@ -249,9 +252,19 @@ pub struct WayPoint {
     pub id_card_desc: String,
     /// `tags` (identifiers).
     pub tags: Vec<String>,
+    /// `ladders`: the ladder item the waypoint is on (remapped id).
+    pub ladder: Option<EntityId>,
+    /// `gap`: the gap (door or hatch) the waypoint passes (remapped id).
+    pub gap: Option<EntityId>,
 }
 
 impl WayPoint {
+    /// A path node (`spawn` = `Path`, `ai-pathfinding.md` §2.1); every
+    /// other spawn type is a spawn point.
+    pub fn is_path(&self) -> bool {
+        self.spawn.trim().eq_ignore_ascii_case("path")
+    }
+
     /// The spawn type is exactly `Human` (crew spawn points, §7.1): the
     /// flag list (case-sensitive names) names `Human` and nothing else.
     pub fn is_human_spawn(&self) -> bool {

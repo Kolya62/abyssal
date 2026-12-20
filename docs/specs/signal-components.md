@@ -1166,3 +1166,8 @@ Assumptions:
 5. Motion sensor: a character is human when its species is `human`.
 6. The light colour starts from the loaded light state; `set_color` parses with the
    XML colour rules (no `gui.` slots).
+
+§20 (2026-12-20): `IgnoreContinuousToggle` is read from the saved element over the prefab's
+(it was always off); nested light components (turret searchlights) get their signal slot and
+powered device like top-level ones, since the component list includes them
+(`submarine-format.md` §3.3.2).

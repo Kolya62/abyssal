@@ -16,6 +16,7 @@ pub mod model;
 #[cfg(test)]
 mod tests;
 mod tooltip;
+pub mod turret;
 
 use std::collections::HashMap;
 

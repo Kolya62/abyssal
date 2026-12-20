@@ -28,3 +28,6 @@ mods-code-not-supported = 이 모드에는 코드(C# 또는 Lua)가 포함되어
 
 # review
 view-biome-unknown = 알 수 없는 생물 군계 "{ $biome }". 유효한 레벨 생성 식별자: { $valid }
+
+# review
+circuitbox-filter = 필터

@@ -944,6 +944,9 @@ Unit tests (hand-written fixtures, `crates/abyssal-sim`):
 - Attack form: circle hits several sections with full damage; rotated wall transform;
   result is last section's amount.
 - Ranged damage: falloff factor, 3 × range broad check, no-falloff mode.
+- Max health source (§3.4): a fixture wall whose `MaxHealth` attribute differs from its
+  prefab `health` uses the attribute (leak threshold, open curve, holes, network ratio);
+  a `<Structure>` without `MaxHealth` gets 100, not the prefab `health`.
 - Repair neighbours: 2-, 3- and 5-section walls, short neighbour < 28.8. Repair amount per
   use call: a held welder (2.0, degree of success 1) repairs 2.0 per tick, 120 per second
   at 60 ticks/s.

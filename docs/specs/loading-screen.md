@@ -348,7 +348,8 @@ top at 0.06 H (1824, 64.8 at 1080 p), colour white × (1 − d) (all channels), 
 where d is the decoration noise of §5.3. The text is a value kept between frames,
 initially empty; on every drawn frame:
 
-- d < 0.2: one of **five fixed strings** at random (unsynced); see Decision D1;
+- d < 0.2: one of **five fixed strings** at random (unsynced), found by hash in the
+  installed assembly; see Decision D1 for the hashes;
 - 0.2 ≤ d < 0.3: nine random alphanumeric characters (`random.md`, random seed string
   helper: unsynced `Int(62)` over A–Z, a–z, 0–9);
 - 0.3 ≤ d < 0.5: four numbers 0…99 (unsynced `Int(100)` each), each zero-padded to two
@@ -613,6 +614,18 @@ Screenshot parity at 1920×1080 (`crates/abyssal-parity`, install needed, `#[ign
   stores only their SHA-256 hashes (UTF-16LE) and reads matching entries from the
   `#US` heap of the player's installed `Barotrauma.dll` at runtime, read-only, falling
   back to random characters when nothing matches (ADR 0018).
+  The five hashes, in the original's list order (SHA-256 of each string's UTF-16LE code
+  units, exactly the bytes of its `#US` entry without the length prefix and the trailing
+  flag byte; each was checked to occur in the `#US` heap of the 1.15.40.0
+  `Barotrauma.dll`):
+  1. `7c7841fddeb4b784a9179e419c74762b56db8972cbbb28df7438fa003b18f5cb`
+  2. `896756a6673d81eea77ea4adfb2317fb738a66f6d86e1a361c82442d76c50c48`
+  3. `aca3774f4ddf84860c9ab3e131e1c6f6c2d87dbb0e81fae0974dcd20dba611f6`
+  4. `75d97e6f404928175eeb68d8117b1f28454c230c2ecb957d627cb4ecfeec1111`
+  5. `aad5e19c2798c3b197058693385a0e76ad858939102f2b02295940441e273d78`
+  The choice among them is uniform and unsynced, so the order only keeps the list stable.
+  A short string may occur more than once in the heap; duplicates are the same text, so
+  keep one entry per hash.
 - Intro videos: **decided** — none (§10).
 
 ## Ledger notes (to apply)
@@ -639,3 +652,44 @@ Screenshot parity at 1920×1080 (`crates/abyssal-parity`, install needed, `#[ign
   docs/specs/loading-screen.md §8)."
 - `C/Steam/SteamTimelineManager.cs` — add to notes: "Loading-screen timeline mode
   (spec: docs/specs/loading-screen.md §12); later."
+
+## 17. Implementation status
+
+Implemented (2026-12-20, from this spec only):
+
+- **Screen** (`crates/abyssal-ui/src/screens/loading.rs`): progress mapping (§3.1,
+  `StartupProgress`), status text (§3.3), tick pacing (§2.1, `LoadingClock`), close rule
+  (§2.4), in-game background choice (§4.2, `choose_background`; no in-game loads exist yet),
+  background placement and drift (§4.3), vignette, film grain as tiled quads with a random
+  offset per frame (§5.2), MapHUD map and graph decorations with flips and the 128-px quirk
+  (§5.3), the readout bands (§5.4), tip choice/freeze/re-pick and layout (§6), the language
+  picker (§7: order, positions, fonts, hover, click, own cursor), draw order with an additive
+  batch (§11). Additive blending: `DrawCmd::Additive` → sprite mode 3; the GUI pipeline now
+  blends premultiplied in the shader (same result for ordinary sprites).
+- **Startup flow** (`crates/abyssal/src/play/loading.rs`): the window opens first; content
+  loads on a `loader` thread with per-file progress (`load_package_files_with_progress`) and
+  milestones 75/80/85/90/95; fonts and texts arrive after the UI styles are built; menu music
+  starts at the end of loading (§9) and is handed to the menu. `play` waits for a key at
+  100 %; `play --sub` does not (§13). Runs with `--screenshot` or scripted input never wait and
+  never show the picker, and fail after 120 s (watchdog); they stop when the window closes even while
+  holding (`Running::join` sets a closing flag). Their screenshots count only the next
+  screen's frames (`Frame::loading`). `ABYSSAL_LOADING_SCREENSHOT=1` holds the screen at 100 %
+  for a screenshot of it.
+- **Readout strings** (D1, ADR 0018): `abyssal-formats::dotnet_strings` (own PE/CLI/metadata
+  parser, `#US` walk), `abyssal-core::sha256`, `crates/abyssal/src/play/readout.rs`
+  (selection by hash, fallback to random characters with one log line).
+
+Deviations and gaps:
+
+- **Readout hashes**: the five SHA-256 values are now listed in D1 and in ADR 0018
+  (2026-12-21); `readout::HASHES` must carry them, otherwise the band shows random
+  characters.
+- The language picker is shown after content loading (the original shows it before), only
+  when no language is configured and the system language is not one of ours (Abyssal follows
+  the system language otherwise; `ABYSSAL_LANGUAGE_PICKER=1` forces it for testing).
+- A loading error is drawn as red text under the status line (any key or click quits)
+  instead of a message box (§12).
+- Text appears once the whole package set has loaded (≈ 70 %), not after the first UI style
+  file: content files load in parallel.
+- Not yet: screenshot parity tests (§15), tip rich-text colour ranges (rich tips are drawn
+  plain white), Steam timeline mode.

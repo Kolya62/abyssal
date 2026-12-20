@@ -141,6 +141,8 @@ pub(crate) fn use_item(world: &mut World, e: Entity, item: Entity) {
     {
         return;
     }
+    // A held wire places its next node (`wiring.md` §7.5).
+    crate::sim::wiring::use_wire(world, e, item);
     for (k, c) in ii.components.iter().enumerate() {
         if !c.auto_activate_on_use {
             continue;
@@ -153,6 +155,10 @@ pub(crate) fn use_item(world: &mut World, e: Entity, item: Entity) {
         let ok = match c.role {
             ComponentRole::Controller => controller::use_controller(world, e, item, k),
             _ if c.name == "lightcomponent" => true,
+            // `repair-tool.md` §4.3.
+            _ if c.name == "repairtool" => {
+                crate::sim::repair_tool::use_by_character(world, e, item, k)
+            }
             // Weapon components decide themselves (ranged, melee,
             // throwable); others by `characterusable`.
             _ => crate::sim::weapons::item_use::use_component(world, e, item, k, c)
@@ -185,6 +191,7 @@ pub(crate) fn secondary_use(world: &mut World, e: Entity, item: Entity) {
     {
         return;
     }
+    crate::sim::wiring::secondary_use_wire(world, item);
     for (k, c) in ii.components.iter().enumerate() {
         // §10.2: the component's contained requirements first.
         if !crate::sim::weapons::item_use::has_contained(world, item, k) {

@@ -1138,6 +1138,8 @@ hashes; an Abyssal-saved crew loads in the original.
   spec should say "per-run order, not data-defined" and pick a deterministic order for
   Abyssal (e.g. numeric id).
 - `campaign-setup.md` §6.4 can now point to this spec (§5).
+- The character info panel UI (job icon, head icon, name, job, trait, skill list) is in
+  `tab-menu.md` §4.5; the Character tab's stat panel and skill list in `tab-menu.md` §8.2.
 - `conditionals.md` (limits: "skill levels are 0") and `interaction.md` (status: "characters
   have no skills yet") are lifted once this spec is implemented.
 - `inventory.md` §10.1 matches §8 here; the variant interplay (§8.1 step 5) and the "empty

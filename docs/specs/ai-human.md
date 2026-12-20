@@ -2365,9 +2365,10 @@ the report hand-off order and the priority table at 6 s.
 1. Report hand-off timing in §22.2 (one bot per ≈ 1.2 s, list order) — check with the AI
    debug overlay that each bot's extinguish loop lists the fire only after the previous
    bots received it.
-2. Which gear the suit lockers of Humpback actually hold after autofill (suits with tanks,
-   masks?) — affects which item §22.2's bots pick (`item-containers.md` autofill rules;
-   check in game by opening a locker at round start).
+2. *(Answered by `initial-supplies.md` §12.1/§12.2, derived:)* each Humpback suit locker
+   holds one diving suit with one oxygen tank inside, in every mode (campaign: the
+   `campaignonly` element while the level difficulty is ≤ 35; otherwise the `notcampaign`
+   element), no masks. The in-game check stays `initial-supplies.md` §15 item 1.
 
 ## Decisions for the user
 
@@ -2418,7 +2419,7 @@ Both decided by the user on 2026-12-20:
   rejection of hidden orders.
 - Campaign spec (future): item relocation, reputation hooks of §6.7, outpost-NPC-attacked
   notification.
-- `item-containers.md`: autofill of diving-suit lockers determines what §7/§14 bots find.
+- `initial-supplies.md`: the automatic item placer fills the diving-suit lockers that §7/§14 bots search.
 
 ## Ledger notes (to apply)
 
@@ -2494,3 +2495,31 @@ Both decided by the user on 2026-12-20:
 - `Barotrauma/BarotraumaShared/SharedSource/Characters/Jobs/JobPrefab.cs` (append):
   "Autonomous objectives, idle behaviour, appropriate orders. (spec:
   docs/specs/ai-human.md §12.5)"
+
+## Implementation status (2026-12-21)
+
+Code: `sim/ai/controller.rs` (§3 update steps 1, 3–5, 8, 10–11, 13–19), `brain.rs`
+(§2 state, §4.3 cache, §4.4 unsafe/dirty), `hulls.rs` (§4.1 visible hulls with the
+duplicate quirk, §4.2 safety, §4.5 connected hulls with the counter quirk, §6.1
+friendliness for team/species), `objective.rs` (§9 framework), `objectives/loops.rs`
+(§10), `manager.rs` (§11: autonomous objectives from `Jobs.xml`, delayed adds,
+update with the removal-skip quirk, sort with the runtime's sort reproduced up to 16
+elements, current selection, wait timer, controller reset, set order with
+affirmative/negative reply, self-dismissal; §12.4 order → objective), `objectives/
+idle.rs` (§13 without spacing, chairs and cleanup), `safety.rs` (§14: priority,
+accumulation and the in-room escape; the best-hull search is the as-written zero for
+crew bots), `goto.rs` (§15 without gear, scooters, holes). Reports (§5.1–§5.3: fire,
+leaks, broken devices, intruders, the one-bot-per-call hand-off, crew-wide active
+orders with the report line) and player reports (§5.4). Crew integration
+(`sim/crew/mod.rs` AI hooks): orders, control switch reset, report feed,
+quick-assignment priority key, self-dismissal. Lines go out as `AiLine`s and the
+client speaks them (`view/crew.rs`). The crew list shows the objective icon
+(`<identifier>ObjectiveIcon` style or the order symbol, `crewlistobjectivetooltip`)
+and the order highlight.
+
+Not yet: attack responses and combat creation by sensing (§6), diving gear (§7.1–
+§7.2 beyond "wears a suit"), unequipping and relocation (§7.4–§7.6), crouching rays
+(§8.1), return (§16, answers "cannot do"), mental state, chatter, ship command
+(§17), the forced order, saves (§20.2), the steering buffer, outposts and teams of
+NPCs. Deviation: when a go-to has arrived in the target hull but cannot reach its
+item, it steps toward the item instead of stopping (§15.2 step 12).

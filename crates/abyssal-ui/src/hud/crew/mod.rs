@@ -13,8 +13,10 @@
 //! the client's GUI tree.
 
 pub mod bubbles;
+pub mod channel;
 pub mod chat;
 pub mod command;
+pub mod hiding;
 pub mod layout;
 pub mod list;
 pub mod objectives;
@@ -33,7 +35,7 @@ use crate::ui::{TooltipPlacement, Ui, UiEvent, UiSound};
 pub use bubbles::Bubbles;
 pub use chat::{ChatBox, ChatLine};
 pub use command::{CategoryDef, CommandWheel, OptionDef, OrderDef, WheelData, WheelTexts};
-pub use layout::{ChatLayout, CrewListLayout, RowLayout};
+pub use layout::{ChannelLayout, ChatLayout, CrewListLayout, RowLayout};
 pub use list::{CrewList, Row};
 pub use objectives::ObjectiveList;
 
@@ -86,6 +88,8 @@ pub struct MemberModel {
     pub job_color: Color,
     /// Job icon.
     pub job_icon: Option<Icon>,
+    /// Head sprite for portraits (command interface centre).
+    pub head: Option<Icon>,
     /// Alive.
     pub alive: bool,
     /// Unconscious or paralysed.
@@ -99,6 +103,21 @@ pub struct MemberModel {
     /// Current orders (identifier, option), highest first.
     pub orders: Vec<OrderIcon>,
     /// Row tooltip (`crewlistelementtooltip`).
+    pub tooltip: String,
+    /// The bot's current-objective icon (§4.4 step 3); `None` = hidden
+    /// (controlled character, order objectives, no AI).
+    pub objective: Option<ObjectiveIcon>,
+    /// The order the bot's current objective comes from (identifier,
+    /// option): that order icon glows (§4.4 step 3).
+    pub highlight: Option<(String, String)>,
+}
+
+/// The objective icon of a crew row (§4.4, `ai-human.md` §20.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectiveIcon {
+    /// The objective's sprite.
+    pub icon: Option<Icon>,
+    /// `crewlistobjectivetooltip` with the objective's name.
     pub tooltip: String,
 }
 
@@ -120,6 +139,8 @@ pub struct CrewTexts {
     pub objective_tooltip: String,
     /// Report tooltips (order name + `draganddropreports`).
     pub report_tooltips: Vec<String>,
+    /// Radio channel panel texts.
+    pub channel: channel::ChannelTexts,
 }
 
 /// One frame of the model.
@@ -162,6 +183,8 @@ pub struct CrewModel {
     pub texts: CrewTexts,
     /// Total time (report pulse).
     pub time: f32,
+    /// C's radio for the channel panel (jamming ignored).
+    pub radio: Option<channel::RadioModel>,
 }
 
 impl CrewModel {
@@ -293,6 +316,22 @@ pub enum CrewAction {
         /// Wants the radio.
         radio: bool,
     },
+    /// Set a radio's channel (`chat.md` §9).
+    SetChannel {
+        /// The radio item.
+        item: u16,
+        /// Channel.
+        channel: i32,
+    },
+    /// Store a channel in a radio preset.
+    StorePreset {
+        /// The radio item.
+        item: u16,
+        /// Preset index.
+        index: usize,
+        /// Channel.
+        channel: i32,
+    },
     /// Play a UI sound.
     Sound(UiSound),
 }
@@ -345,8 +384,27 @@ pub fn draw_style(
     }
 }
 
+/// The text block of a text box (the first child of its frame).
+pub fn text_box_block(ui: &Ui, id: crate::ui::NodeId) -> Option<crate::ui::NodeId> {
+    let (frame, _) = ui.text_box_parts(id)?;
+    ui.children(frame).first().copied()
+}
+
 /// Draws a child style of a named style (scroll-bar parts).
 pub fn draw_child_style(ui: &mut Ui, list: &mut UiDrawList, style: &str, child: &str, rect: Rect) {
+    draw_child_style_as(ui, list, style, child, rect, false);
+}
+
+/// As [`draw_child_style`], in the child style's disabled colour when
+/// `disabled`.
+pub fn draw_child_style_as(
+    ui: &mut Ui,
+    list: &mut UiDrawList,
+    style: &str,
+    child: &str,
+    rect: Rect,
+    disabled: bool,
+) {
     let Some(st) = ui
         .resources()
         .styles
@@ -357,7 +415,12 @@ pub fn draw_child_style(ui: &mut Ui, list: &mut UiDrawList, style: &str, child: 
         return;
     };
     if let Some(sprite) = st.sprites_for(State::None).next().cloned() {
-        paint::ui_sprite(ui, list, &sprite, rect, st.color);
+        let color = if disabled {
+            st.disabled_color
+        } else {
+            st.color
+        };
+        paint::ui_sprite(ui, list, &sprite, rect, color);
     }
 }
 
@@ -454,11 +517,18 @@ impl CrewHud {
         self.crew_preference = self.list.open;
     }
 
-    /// Auto-hide of the crew list and chat box (C selects an item, §4.5,
-    /// CB §7.2): `hide` closes both without touching the preferences,
-    /// else both return to their preferences.
-    pub fn auto_hide(&mut self, hide: bool) {
+    /// Auto-hide of the crew list (C's selected item set, §4.5,
+    /// `turret-hud.md` §2.2): `hide` closes it without touching the
+    /// preference, else it returns to the preference (one-shot: the
+    /// player can reopen it with its toggle meanwhile).
+    pub fn hide_crew_list(&mut self, hide: bool) {
         self.list.open = if hide { false } else { self.crew_preference };
+    }
+
+    /// Auto-hide of the chat box (the F event of `turret-hud.md` §2.2, or
+    /// switching to a character at a controller, CO §5.3), or its return
+    /// to the preference.
+    pub fn hide_chat(&mut self, hide: bool) {
         self.chat.auto_hide(hide);
     }
 
@@ -582,12 +652,16 @@ impl CrewHud {
             input,
             model.controlled.is_some(),
             model.dead_or_mute,
+            &model.texts.chat_modes,
+            model.radio.as_ref(),
             &mut out.actions,
             &mut mouse_on,
         );
         let ll = self.list_layout();
         let rl = self.row_layout();
-        if !self.command.open {
+        if self.command.open {
+            self.list.clear_hover();
+        } else {
             self.list.update(
                 &ll,
                 &rl,
@@ -699,7 +773,8 @@ impl CrewHud {
                 ui,
                 list,
                 &cl,
-                &model.texts.chat_modes,
+                model.radio.as_ref(),
+                &model.texts.channel,
                 &mut tip,
                 mouse,
                 &model.texts.chat_toggle,
@@ -757,6 +832,9 @@ impl CrewHud {
     pub fn draw_input(&mut self, ui: &mut Ui, list: &mut UiDrawList, model: &CrewModel) {
         if model.hud_shown && model.controlled.is_some() && self.chat.amount > 0.0 {
             ui.draw_layers(list, &mut |_, _, _| {});
+            let cl = self.chat_layout();
+            let mouse = self.mouse;
+            self.chat.draw_send(ui, list, &cl, mouse);
         }
     }
 

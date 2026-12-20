@@ -20,6 +20,7 @@ mod container;
 mod ecs;
 pub mod load;
 mod player;
+mod probes;
 #[cfg(test)]
 mod tests;
 
@@ -33,12 +34,12 @@ use bevy_ecs::prelude::Resource;
 use crate::EntityId;
 
 pub use container::{ActiveEffect, ContainedEntry, ContainerState, EffectKind, SlotRule};
-pub(crate) use ecs::with_world_inventories;
 pub use ecs::{
     CharacterInventorySnapshot, ContainedPose, ContainedPoses, ContainerSnapshot, EcsFacts,
     InventoryDefs, InventoryHooks, InventorySnapshot, Placement, Placements, SlotSnapshot,
     TakeAmount, build, flush_events, refresh_positions, update_container,
 };
+pub(crate) use ecs::{item_loaded_spawns, with_world_inventories};
 pub use player::{QuickAction, QuickContext, QuickFlags, QuickOutcome, SlotDropOutcome};
 
 /// The inventory snapshot of a world (empty without inventories).
@@ -731,6 +732,18 @@ impl Inventories {
                 self.character_can_put(f, item, inv, slot, ignore_condition, allow_replace_limb)
             }
         }
+    }
+
+    /// The item sits in a hand slot of a character inventory (held).
+    pub fn in_hand_slot(&self, item: EntityId) -> bool {
+        let Some(parent) = self.parent(item) else {
+            return false;
+        };
+        let inv = self.inv(parent);
+        inv.owner_character().is_some()
+            && inv.slots.iter().enumerate().any(|(i, s)| {
+                s.contains(&item) && inv.slot_type(i).is_some_and(|t| t & slot::HANDS != 0)
+            })
     }
 
     /// The item is held by the character owning its parent inventory and

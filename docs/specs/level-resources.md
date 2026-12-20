@@ -881,7 +881,9 @@ inventory and attached (or without a holdable).
 
 ## 11. Other hooks
 
-- **Sonar mineral scanner** (client): once per level (after generation), collects every
+- **Sonar mineral scanner** (client): once per sonar instance that has the scanner, on
+  its first HUD update with a loaded, generated level (`sonar-level-content.md` §3.2,
+  §8.6; corrected from "once per level"), collects every
   path point cluster and abyss cluster whose items include at least one live `ore`-tagged
   item, at the mean world position of the cluster's items, plus mission resource groups;
   later drops groups whose items are all gone. Fixed-quantity resources are not shown.

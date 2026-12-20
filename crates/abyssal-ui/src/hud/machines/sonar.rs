@@ -12,7 +12,7 @@
 use std::f32::consts::{PI, TAU};
 
 use super::frame::{item_frame_margin, item_frame_offset, normalize};
-use super::model::{SonarAction, SonarModel, SteeringAction, SteeringView};
+use super::model::{SonarAction, SonarModel, SonarPingView, SteeringAction, SteeringView};
 use super::widgets::{indicator, light, named, sprite, xna};
 use super::{Ctx, MachineAction};
 use crate::color::Color;
@@ -38,6 +38,56 @@ struct Blip {
     scale: f32,
     /// Jitter of the second copy (0…1 along, −1…1 across).
     jitter: [f32; 2],
+    /// Size (default (0.5, 1)), velocity (world px/s), fixed rotation.
+    size: [f32; 2],
+    velocity: [f32; 2],
+    rotation: Option<f32>,
+    kind: BlipKind,
+}
+
+/// Blip colour lists (§7.6 table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlipKind {
+    Default,
+    Disruption,
+    LongRange,
+}
+
+impl BlipKind {
+    fn colors(self) -> Vec<Color> {
+        let t = Color::rgba(0, 0, 0, 0);
+        match self {
+            Self::Default => std::iter::once(t)
+                .chain(
+                    BLIP_DEFAULT
+                        .iter()
+                        .map(|c| Color::rgba(c[0], c[1], c[2], 255)),
+                )
+                .collect(),
+            Self::Disruption => vec![
+                t,
+                Color::rgba(254, 68, 19, 255),
+                Color::rgba(255, 220, 62, 255),
+                Color::WHITE,
+            ],
+            Self::LongRange => vec![t, t, Color::rgba(254, 68, 19, 204), t],
+        }
+    }
+}
+
+impl Blip {
+    fn new(pos: [f32; 2], fade: f32, scale: f32, kind: BlipKind, jitter: [f32; 2]) -> Self {
+        Self {
+            pos,
+            fade: fade.max(0.0),
+            scale,
+            jitter,
+            size: [0.5, 1.0],
+            velocity: [0.0; 2],
+            rotation: None,
+            kind,
+        }
+    }
 }
 
 /// Built sonar interface.
@@ -63,7 +113,7 @@ pub struct SonarUi {
     hover_button: bool,
     rng: u64,
     time: f64,
-    nudge: f32,
+    nudge: Nudge,
     mouse: [f32; 2],
     texts: [String; 4],
 }
@@ -74,6 +124,116 @@ fn rel_aspect(ui: &Ui) -> f32 {
         return 1.0;
     }
     (w as f32 / h as f32) / (16.0 / 9.0)
+}
+
+// Matches original behaviour: §7.6 ping strengths (active 2, passive 0.5).
+const ACTIVE_PING_STRENGTH: f32 = 2.0;
+
+/// A ping's geometry on the display (§7.6 notation).
+struct PingGeometry {
+    /// Transducer centre (world px).
+    center: [f32; 2],
+    /// Display scale (display px per world px).
+    scale: f32,
+    /// Display radius R.
+    radius: f32,
+    /// Previous and current ping radius (display px).
+    prev: f32,
+    current: f32,
+    /// Directional ping direction while one is current.
+    sector: Option<[f32; 2]>,
+}
+
+/// Point blips of one active ping (§7.6): sources in the annulus prev² <
+/// D² < current² (D = distance × display scale from the ping source, here
+/// the transducer centre); characters skip D² > R²; the blip is offset by a
+/// random vector of exactly the source's offset length, fade clamp(fade,
+/// 0.1, p), and kept only inside the display circle (and the directional
+/// sector). Returns (position, fade, scale).
+fn point_blips(
+    sources: &[super::model::SonarContact],
+    g: &PingGeometry,
+    p: f32,
+    rand: &mut dyn FnMut() -> f32,
+) -> Vec<([f32; 2], f32, f32)> {
+    let mut out = Vec::new();
+    let d2 = |pos: [f32; 2]| {
+        let v = [
+            (pos[0] - g.center[0]) * g.scale,
+            (pos[1] - g.center[1]) * g.scale,
+        ];
+        v[0] * v[0] + v[1] * v[1]
+    };
+    for c in sources {
+        let d = d2(c.position);
+        if c.radius_check && d > g.radius * g.radius {
+            continue;
+        }
+        if !(g.prev * g.prev < d && d < g.current * g.current) {
+            continue;
+        }
+        let pos = if c.offset > 0.0 {
+            let a = rand() * TAU;
+            [
+                c.position[0] + a.cos() * c.offset,
+                c.position[1] + a.sin() * c.offset,
+            ]
+        } else {
+            c.position
+        };
+        // Visible: inside the display circle, and the sector.
+        if d2(pos) > g.radius * g.radius {
+            continue;
+        }
+        if let Some(dir) = g.sector {
+            let v = [pos[0] - g.center[0], pos[1] - g.center[1]];
+            let diff = (v[1].atan2(v[0]) - dir[1].atan2(dir[0]) + PI).rem_euclid(TAU) - PI;
+            if diff.abs() > SECTOR {
+                continue;
+            }
+        }
+        out.push((pos, c.fade.clamp(0.1, p).max(0.0), c.scale));
+    }
+    out
+}
+
+/// The keyboard steering state (§6.6): accumulation level c and the carried
+/// nudge k, in steering-input units.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Nudge {
+    c: f32,
+    k: [f32; 2],
+}
+
+impl Nudge {
+    /// One HUD update with the held direction `d` (each axis −1, 0, 1):
+    /// the change to add to S and whether it sets the steering user.
+    pub(crate) fn step(&mut self, d: [f32; 2], run: bool, dt: f32) -> Option<([f32; 2], bool)> {
+        if run {
+            *self = Self::default();
+            return (d != [0.0, 0.0]).then_some(([d[0] * 200.0 * dt, d[1] * 200.0 * dt], false));
+        }
+        let step = 5.0 * dt;
+        let held = d != [0.0, 0.0];
+        self.c = if held {
+            (self.c + step).clamp(0.0, 1.0)
+        } else {
+            (self.c - step).clamp(0.0, 1.0)
+        };
+        if held {
+            let l = d[0].hypot(d[1]);
+            self.k[0] += d[0] / l * 0.2 * self.c;
+            self.k[1] += d[1] / l * 0.2 * self.c;
+        }
+        if self.k[0] * self.k[0] + self.k[1] * self.k[1] > 0.01 {
+            let out = self.k;
+            let f = (1.0 - step).clamp(0.0, 1.0);
+            self.k = [self.k[0] * f, self.k[1] * f];
+            Some((out, true))
+        } else {
+            None
+        }
+    }
 }
 
 /// FG-squircular mapping of a square point onto the disc (§6.6).
@@ -352,7 +512,7 @@ impl SonarUi {
             hover_button: false,
             rng: 0x9E37_79B9_7F4A_7C15,
             time: 0.0,
-            nudge: 0.0,
+            nudge: Nudge::default(),
             mouse: [0.0; 2],
             texts: [
                 t("SonarNoSignal"),
@@ -515,40 +675,78 @@ impl SonarUi {
         let fade_speed = 0.5 + (2.0 - 0.5) * m.distortion.clamp(0.0, 1.0);
         for b in &mut self.blips {
             b.fade -= dt * fade_speed;
+            b.pos[0] += b.velocity[0] * dt;
+            b.pos[1] += b.velocity[1] * dt;
+        }
+        // Explosions near the transducer centre (`sonar-level-content.md`
+        // §7): disruption blips, and an expanding ring with EMP.
+        for &(pos, a, damaging, emp) in &m.explosions {
+            if !(damaging || emp > 0.0) {
+                continue;
+            }
+            let d = (pos[0] - m.center[0]).hypot(pos[1] - m.center[1]);
+            if d > m.range {
+                continue;
+            }
+            let n = ((a / 100.0) as i32).clamp(0, 50);
+            for _ in 0..n {
+                let ang = self.rand() * TAU;
+                let len = self.rand() * a;
+                let scale = 0.5 + self.rand() * 0.5;
+                let jitter = [self.rand(), self.rand() * 2.0 - 1.0];
+                self.blips.push(Blip::new(
+                    [pos[0] + ang.cos() * len, pos[1] + ang.sin() * len],
+                    1.0,
+                    scale,
+                    BlipKind::Disruption,
+                    jitter,
+                ));
+            }
+            if emp > 0.0 {
+                let count = ((n as f32 * emp) as i32).clamp(10, 50);
+                for _ in 0..count {
+                    let ang = self.rand() * TAU;
+                    let v = [ang.cos(), ang.sin()];
+                    let speed = ((4000.0 + self.rand() * 2000.0) / 1000.0).floor() * 1000.0;
+                    let fade = 1.9 + self.rand() * 0.2;
+                    let scale = 1.0 + self.rand() * 0.5;
+                    let jitter = [self.rand(), self.rand() * 2.0 - 1.0];
+                    let mut b = Blip::new(pos, fade, scale, BlipKind::LongRange, jitter);
+                    b.velocity = [v[0] * speed, v[1] * speed];
+                    b.rotation = Some((-v[1]).atan2(v[0]));
+                    b.size = [0.5, 4.0];
+                    self.blips.push(b);
+                }
+            }
         }
         self.blips.retain(|b| b.fade > 0.0);
         if self.last_states.len() < m.pings.len() {
             self.last_states.resize(m.pings.len(), 0.0);
         }
-        for (i, p) in m.pings.iter().enumerate() {
+        // A sonar using transducers with none connected makes no ping
+        // blips (§7.5): its signal reads 0.
+        let pings: &[SonarPingView] = if m.signal > 0.0 { &m.pings } else { &[] };
+        for (i, p) in pings.iter().enumerate() {
             let prev = if p.state < self.last_states[i] {
                 0.0
             } else {
                 self.last_states[i]
             };
             self.last_states[i] = p.state;
-            let (r0, r1) = (m.range * prev / m.zoom, m.range * p.state / m.zoom);
-            for c in &m.contacts {
-                let v = [c.position[0] - m.center[0], c.position[1] - m.center[1]];
-                let dd = v[0].hypot(v[1]);
-                if dd <= r0 || dd > r1 || dd > m.range / m.zoom {
-                    continue;
-                }
-                if p.directional {
-                    let a = v[1].atan2(v[0]);
-                    let pa = p.direction[1].atan2(p.direction[0]);
-                    let diff = (a - pa + PI).rem_euclid(TAU) - PI;
-                    if diff.abs() > SECTOR {
-                        continue;
-                    }
-                }
+            let geo = PingGeometry {
+                center: m.center,
+                scale: radius / m.range.max(1.0) * m.zoom,
+                radius,
+                prev: radius * prev / m.zoom,
+                current: radius * p.state / m.zoom,
+                sector: p.directional.then_some(p.direction),
+            };
+            let mut rand = || self.rand();
+            let made = point_blips(&m.contacts, &geo, ACTIVE_PING_STRENGTH, &mut rand);
+            for (pos, fade, scale) in made {
                 let jitter = [self.rand(), self.rand() * 2.0 - 1.0];
-                self.blips.push(Blip {
-                    pos: c.position,
-                    fade: c.fade * 2.0 * (1.0 - dd / m.range).max(0.0),
-                    scale: c.scale,
-                    jitter,
-                });
+                self.blips
+                    .push(Blip::new(pos, fade, scale, BlipKind::Default, jitter));
             }
         }
         self.last_states.truncate(m.pings.len());
@@ -638,40 +836,27 @@ impl SonarUi {
                     ]),
                 ));
             } else {
-                ctx.actions.push(MachineAction::Steering(
-                    item,
-                    k,
-                    SteeringAction::Input(off),
-                ));
+                ctx.actions
+                    .push(MachineAction::Steering(item, k, SteeringAction::Input(off)));
             }
         }
-        // Keyboard steering (manual, while the mouse keeps the character's
-        // controls off; `engine-steering.md` §14).
+        // Keyboard steering (§6.6): manual mode, character controls off
+        // (the mouse is over the steering area), no text focus.
         if inside && !sv.autopilot && ui.keyboard_focus().is_none() {
             let keys = ctx.input.keys;
-            let dir = [
+            let d = [
                 f32::from(u8::from(keys.right)) - f32::from(u8::from(keys.left)),
                 f32::from(u8::from(keys.up)) - f32::from(u8::from(keys.down)),
             ];
-            let dt = ctx.input.dt;
-            if dir != [0.0, 0.0] {
-                if keys.run {
-                    ctx.actions.push(MachineAction::Steering(
-                        item,
-                        k,
-                        SteeringAction::Keys(dir, true, dt),
-                    ));
-                } else {
-                    self.nudge = (self.nudge + 5.0 * dt).min(0.2);
-                    ctx.actions.push(MachineAction::Steering(
-                        item,
-                        k,
-                        SteeringAction::Keys([dir[0] * self.nudge, dir[1] * self.nudge], false, dt),
-                    ));
-                }
-            } else {
-                self.nudge *= (1.0 - 5.0 * dt).max(0.0);
+            if let Some((delta, user)) = self.nudge.step(d, keys.run, ctx.input.dt) {
+                ctx.actions.push(MachineAction::Steering(
+                    item,
+                    k,
+                    SteeringAction::Keys(delta, user),
+                ));
             }
+        } else {
+            self.nudge = Nudge::default();
         }
     }
 
@@ -702,7 +887,8 @@ impl SonarUi {
             } else {
                 0
             };
-            if let (Some(b), Some(bg)) = (&m.sprites.directional_button[idx], &m.sprites.background) {
+            if let (Some(b), Some(bg)) = (&m.sprites.directional_button[idx], &m.sprites.background)
+            {
                 let k = view_w / bg.source[2].max(1.0);
                 sprite(list, b, centre, [k, k], dir_angle, white);
             }
@@ -733,25 +919,50 @@ impl SonarUi {
         };
         // 5. Blips.
         if let Some(blip) = &m.sprites.blip {
-            let colors: Vec<Color> = std::iter::once(Color::rgba(0, 0, 0, 0))
-                .chain(BLIP_DEFAULT.iter().map(|c| Color::rgba(c[0], c[1], c[2], 255)))
-                .collect();
-            for b in &self.blips {
+            let kinds = [BlipKind::Default, BlipKind::Disruption, BlipKind::LongRange];
+            let palettes: Vec<Vec<Color>> = kinds.iter().map(|k| k.colors()).collect();
+            let d = m.distortion;
+            let mut killed = Vec::new();
+            for (i, b) in self.blips.iter().enumerate() {
                 let strength = (b.fade / 2.0 * s).clamp(0.0, 1.0);
-                let p = to_screen(b.pos);
+                let mut p = to_screen(b.pos);
+                // Distortion mirrors each axis when U(0.5, 2) < d.
+                if d > 0.5 {
+                    let h = (b.jitter[0] * 7919.0 + self.time as f32 * 13.0).fract();
+                    if 0.5 + h * 1.5 < d {
+                        p[0] = 2.0 * centre[0] - p[0];
+                    }
+                    let v = (b.jitter[1].abs() * 104_729.0 + self.time as f32 * 17.0).fract();
+                    if 0.5 + v * 1.5 < d {
+                        p[1] = 2.0 * centre[1] - p[1];
+                    }
+                }
                 let dv = [p[0] - centre[0], p[1] - centre[1]];
                 if dv[0].hypot(dv[1]) > radius {
+                    killed.push(i);
                     continue;
                 }
                 let k = (strength + 3.0) * b.scale * 0.08 * m.zoom.sqrt() * (view_w / 700.0);
-                let col = gradient(strength, &colors);
-                let rot = dv[1].atan2(dv[0]);
-                sprite(list, blip, p, [k * 0.5, k * 0.5], rot, col);
+                let pal = &palettes[kinds.iter().position(|x| *x == b.kind).unwrap_or(0)];
+                let col = gradient(strength, pal);
+                let rot = b.rotation.unwrap_or_else(|| dv[1].atan2(dv[0]));
+                sprite(
+                    list,
+                    blip,
+                    p,
+                    [b.size[0] * k * 0.5, b.size[1] * k * 0.5],
+                    rot,
+                    col,
+                );
                 let jp = [
-                    p[0] + dv[0].signum() * b.jitter[0] * k,
-                    p[1] + b.jitter[1] * k,
+                    p[0] + rot.cos() * b.jitter[0] * k - rot.sin() * b.jitter[1] * k,
+                    p[1] + rot.sin() * b.jitter[0] * k + rot.cos() * b.jitter[1] * k,
                 ];
                 sprite(list, blip, jp, [k * 0.5, k * 0.5], rot, col.mul_alpha(0.5));
+            }
+            // Blips outside the display are killed.
+            for i in killed.into_iter().rev() {
+                self.blips.swap_remove(i);
             }
         }
         // 6. Connected subs' hull outlines (clipped to the display).
@@ -796,20 +1007,28 @@ impl SonarUi {
         radius: f32,
     ) {
         let [indicator, maintain, maintain_origin] = &sv.sprites;
-        let draw_arrow = |list: &mut UiDrawList, v: [f32; 2], len_px: f32, y_scale: f32, c: Color| {
-            let d = to_disc([v[0] / 100.0, v[1] / 100.0]);
-            let p = [origin[0] + d[0] * len_px, origin[1] - d[1] * len_px];
-            let dv = [p[0] - origin[0], p[1] - origin[1]];
-            let len = dv[0].hypot(dv[1]);
-            match indicator {
-                Some(s) if len > 0.0 => {
-                    let rot = dv[1].atan2(dv[0]);
-                    sprite(list, s, origin, [len / s.source[2].max(1.0), y_scale], rot, c);
+        let draw_arrow =
+            |list: &mut UiDrawList, v: [f32; 2], len_px: f32, y_scale: f32, c: Color| {
+                let d = to_disc([v[0] / 100.0, v[1] / 100.0]);
+                let p = [origin[0] + d[0] * len_px, origin[1] - d[1] * len_px];
+                let dv = [p[0] - origin[0], p[1] - origin[1]];
+                let len = dv[0].hypot(dv[1]);
+                match indicator {
+                    Some(s) if len > 0.0 => {
+                        let rot = dv[1].atan2(dv[0]);
+                        sprite(
+                            list,
+                            s,
+                            origin,
+                            [len / s.source[2].max(1.0), y_scale],
+                            rot,
+                            c,
+                        );
+                    }
+                    _ => super::widgets::line(list, None, origin, p, 2.0, c),
                 }
-                _ => super::widgets::line(list, None, origin, p, 2.0, c),
-            }
-            p
-        };
+                p
+            };
         // Target velocity, gray, 90 px.
         draw_arrow(list, sv.target_velocity, 90.0, 0.7, xna("Gray"));
         if !sv.autopilot {
@@ -861,12 +1080,7 @@ fn times(c: Color, f: f32) -> Color {
 }
 
 /// Clips a segment to a circle; `None` when it lies outside.
-fn clip_to_circle(
-    a: [f32; 2],
-    b: [f32; 2],
-    c: [f32; 2],
-    r: f32,
-) -> Option<([f32; 2], [f32; 2])> {
+fn clip_to_circle(a: [f32; 2], b: [f32; 2], c: [f32; 2], r: f32) -> Option<([f32; 2], [f32; 2])> {
     let inside = |p: [f32; 2]| (p[0] - c[0]).hypot(p[1] - c[1]) <= r;
     let (ia, ib) = (inside(a), inside(b));
     if ia && ib {
@@ -897,6 +1111,94 @@ fn clip_to_circle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §7.6 worked examples: a depth charge (sonar size 5) under an
+    /// active ping gives fade 2, scale 0.5, exactly 5 px away; a 70-mass
+    /// simplified creature gives fade 2 and scale 2; a 0.05-mass limb fade
+    /// and scale 0.1.
+    #[test]
+    fn point_blip_worked_examples() {
+        use super::super::model::SonarContact;
+        let g = PingGeometry {
+            center: [0.0, 0.0],
+            scale: 1.0,
+            radius: 1000.0,
+            prev: 0.0,
+            current: 500.0,
+            sector: None,
+        };
+        let mut rand = || 0.25;
+        let charge = SonarContact {
+            position: [100.0, 0.0],
+            offset: 5.0,
+            fade: 5.0,
+            scale: (5.0f32 * 0.1).clamp(0.1, 10.0),
+            radius_check: false,
+        };
+        let b = point_blips(&[charge], &g, ACTIVE_PING_STRENGTH, &mut rand);
+        assert_eq!(b.len(), 1);
+        let (pos, fade, scale) = b[0];
+        assert_eq!((fade, scale), (2.0, 0.5));
+        assert!(((pos[0] - 100.0).hypot(pos[1]) - 5.0).abs() < 1e-4);
+        let creature = SonarContact {
+            position: [200.0, 0.0],
+            offset: 0.0,
+            fade: 70.0,
+            scale: (70.0f32 * 0.03).clamp(0.1, 2.0),
+            radius_check: true,
+        };
+        let limb = SonarContact {
+            position: [0.0, 300.0],
+            offset: 0.005,
+            fade: 0.05,
+            scale: (0.05f32 * 0.1).clamp(0.1, 2.0),
+            radius_check: true,
+        };
+        let b = point_blips(&[creature, limb], &g, ACTIVE_PING_STRENGTH, &mut rand);
+        assert_eq!((b[0].1, b[0].2), (2.0, 2.0));
+        assert_eq!(b[0].0, [200.0, 0.0]);
+        assert_eq!((b[1].1, b[1].2), (0.1, 0.1));
+        // Outside the annulus: nothing.
+        let far = SonarContact {
+            position: [600.0, 0.0],
+            ..creature
+        };
+        assert!(point_blips(&[far], &g, ACTIVE_PING_STRENGTH, &mut rand).is_empty());
+    }
+
+    /// §6.6 worked example (60 Hz, f32, S starts at 0, holding Right).
+    #[test]
+    fn keyboard_nudge_worked_example() {
+        let dt = (1.0f64 / 60.0) as f32;
+        let run = |updates: usize, release_after: Option<usize>| {
+            let mut n = Nudge::default();
+            let mut s = 0.0f32;
+            let mut trace = Vec::new();
+            for u in 1..=updates {
+                let held = release_after.is_none_or(|r| u <= r);
+                let d = if held { [1.0, 0.0] } else { [0.0, 0.0] };
+                if let Some((delta, _)) = n.step(d, false, dt) {
+                    s = (s + delta[0]).clamp(-100.0, 100.0);
+                }
+                trace.push(s);
+            }
+            (trace, n)
+        };
+        let (t, _) = run(59, None);
+        assert_eq!(t[1], 0.0, "updates 1–2 apply nothing");
+        assert!((t[2] - 0.1).abs() < 1e-3, "update 3: {}", t[2]);
+        assert!((t[11] - 4.85).abs() < 0.01, "update 12: {}", t[11]);
+        assert_eq!(t[58], 100.0, "update 59");
+        assert!(t[57] < 100.0, "update 58: {}", t[57]);
+        // Released after 30 updates: S rolls on to 57.7.
+        let (t, _) = run(400, Some(30));
+        assert!((t[29] - 35.7).abs() < 0.1, "update 30: {}", t[29]);
+        assert!((t[399] - 57.7).abs() < 0.1, "coasted to {}", t[399]);
+        // A 2-update tap stores k = 0.05 (never applied).
+        let (t, n) = run(10, Some(2));
+        assert_eq!(t[9], 0.0);
+        assert!((n.k[0] - 0.05).abs() < 1e-4, "{:?}", n.k);
+    }
 
     #[test]
     fn squircular_disc_mapping() {

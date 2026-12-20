@@ -11,6 +11,7 @@
 
 mod color;
 mod color_names;
+pub mod console;
 mod draw;
 mod gpu;
 pub mod hud;

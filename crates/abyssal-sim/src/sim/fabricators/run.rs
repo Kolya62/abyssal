@@ -684,13 +684,21 @@ fn complete(world: &mut World, e: Entity) {
         let spawned = spawn_item(world, entry.prefab, place)
             .or_else(|| spawn_item(world, entry.prefab, Place::World { position, sub }));
         let Some(ne) = spawned else { continue };
+        // §3.11 step 9: condition := max condition × outcondition, the max
+        // including the quality bonus (`repair.md` §1.1: × (1 + q(Condition)),
+        // q = the Condition stat × the quality level).
+        let quality = if target.has_quality {
+            quality.clamp(0, 3)
+        } else {
+            0
+        };
+        let bonus = target.quality_condition * quality as f32;
         if let Some(mut c) = world.get_mut::<ItemCondition>(ne) {
+            c.max *= 1.0 + bonus;
             c.value = c.max * recipe.out_condition;
         }
         if target.has_quality {
-            world
-                .entity_mut(ne)
-                .insert(ItemQuality(quality.clamp(0, 3)));
+            world.entity_mut(ne).insert(ItemQuality(quality));
         }
         if let Some(nid) = gid(world, ne) {
             world
@@ -763,7 +771,7 @@ fn complete(world: &mut World, e: Entity) {
 #[derive(bevy_ecs::prelude::Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemQuality(pub i32);
 
-fn update_fabricator(world: &mut World, e: Entity) {
+pub(crate) fn update_fabricator(world: &mut World, e: Entity) {
     let Some(s) = world.get::<FabricatorState>(e) else {
         return;
     };
@@ -925,7 +933,7 @@ pub(super) fn set_deconstructor_active(
     }
 }
 
-fn update_deconstructor(world: &mut World, e: Entity) {
+pub(crate) fn update_deconstructor(world: &mut World, e: Entity) {
     let Some(s) = world.get::<DeconstructorState>(e).cloned() else {
         return;
     };
@@ -1169,24 +1177,6 @@ fn to_output(world: &mut World, item: EntityId, output: Option<InvId>) {
 
 /// The item-stage system: every fabricator and deconstructor in item-list
 /// order.
-pub fn update_all(world: &mut World) {
-    if !world.contains_resource::<FabricationLibrary>() {
-        return;
-    }
-    let items = world.resource::<EntityOrder>().items.clone();
-    for e in items {
-        if world.get::<crate::sim::Disabled>(e).is_some() {
-            continue;
-        }
-        if world.get::<FabricatorState>(e).is_some() {
-            update_fabricator(world, e);
-        }
-        if world.get::<DeconstructorState>(e).is_some() {
-            update_deconstructor(world, e);
-        }
-    }
-}
-
 /// A fabricator's state for its interface.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FabricatorView {

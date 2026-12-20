@@ -7,8 +7,8 @@
 use abyssal_xml::Element;
 
 use crate::{
-    AudioSettings, ControlSettings, DisplayMode, EnemyHealthBars, GameplaySettings,
-    GraphicsSettings, InteractionLabels, LosMode, VoiceMode,
+    AudioSettings, ControlSettings, DiagnosticsSettings, DisplayMode, EnemyHealthBars,
+    GameplaySettings, GraphicsSettings, InteractionLabels, LosMode, VoiceMode,
 };
 
 /// .NET boolean parsing: `true`/`false` in any case, whitespace allowed.
@@ -147,6 +147,8 @@ pub fn read_gameplay(e: &Element, g: &mut GameplaySettings) {
         parse_bool,
         &mut g.chat_speech_bubbles,
     );
+    set(e, "chatopen", parse_bool, &mut g.chat_open);
+    set(e, "crewmenuopen", parse_bool, &mut g.crew_menu_open);
     set(
         e,
         "interactionlabeldisplaymode",
@@ -199,6 +201,36 @@ pub fn read_controls(root: &Element, c: &mut ControlSettings) {
                 *slot = crate::keys::normalize(value, slot);
             }
         }
+    }
+}
+
+/// Reads the debug console settings: `verboselogging`,
+/// `savedebugconsolelogs`, `enablesplashscreen` and `<debugconsolemapping>`
+/// entries (`debug-console.md` §9; any child element name, entries kept as
+/// written; the console skips unusable ones).
+pub fn read_debug(root: &Element, d: &mut DiagnosticsSettings) {
+    set(root, "verboselogging", parse_bool, &mut d.verbose_logging);
+    set(
+        root,
+        "savedebugconsolelogs",
+        parse_bool,
+        &mut d.save_debug_console_logs,
+    );
+    set(
+        root,
+        "enablesplashscreen",
+        parse_bool,
+        &mut d.enable_splash_screen,
+    );
+    if let Some(m) = root.child("debugconsolemapping") {
+        d.debug_console_mapping = m
+            .children
+            .iter()
+            .map(|k| crate::ConsoleBinding {
+                key: k.attr("key").unwrap_or("").to_owned(),
+                command: k.attr("command").unwrap_or("").to_owned(),
+            })
+            .collect();
     }
 }
 
@@ -310,6 +342,21 @@ mod tests {
             "wrong case keeps the current value"
         );
         assert_eq!(g.los_mode, LosMode::Opaque);
+    }
+
+    #[test]
+    fn reads_debug_console_settings() {
+        let doc = Document::parse(
+            r#"<config verboselogging="True" savedebugconsolelogs="true" enablesplashscreen="false">
+                 <debugconsolemapping><Keybind key="G" command="heal"/><Other key="F4" command="fixwalls"/></debugconsolemapping>
+               </config>"#,
+        )
+        .unwrap();
+        let mut d = DiagnosticsSettings::default();
+        read_debug(&doc.root, &mut d);
+        assert!(d.verbose_logging && d.save_debug_console_logs && !d.enable_splash_screen);
+        assert_eq!(d.debug_console_mapping.len(), 2);
+        assert_eq!(d.debug_console_mapping[1].command, "fixwalls");
     }
 
     #[test]

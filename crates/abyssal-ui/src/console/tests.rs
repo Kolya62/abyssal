@@ -1,0 +1,226 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Dispatch, message and catcher tests (`debug-console.md` §16 items 4–8).
+
+use super::*;
+
+fn core(cheat_context: bool) -> ConsoleCore {
+    ConsoleCore::new(
+        ConsoleConfig {
+            cheat_context,
+            version_text: "Abyssal 0.1.0".into(),
+            ..ConsoleConfig::default()
+        },
+        Box::new(Stamp::default),
+    )
+}
+
+fn texts(c: &ConsoleCore) -> Vec<String> {
+    c.messages().map(|m| m.text.clone()).collect()
+}
+
+#[test]
+fn echo_not_found_and_admin() {
+    let mut c = core(true);
+    assert!(c.execute("nosuch 1").is_empty());
+    assert_eq!(texts(&c), ["nosuch 1", "Command \"nosuch\" not found."]);
+    let m: Vec<&Message> = c.messages().collect();
+    assert!(m[0].command && !m[0].error);
+    assert!(m[1].error);
+    // The error opened the console.
+    assert!(c.is_open());
+    let mut c = core(true);
+    c.execute("admin x");
+    assert_eq!(texts(&c), ["Command \"admin\" not found."]);
+    let mut c = core(true);
+    c.execute(r#""""#);
+    assert_eq!(texts(&c), [r#"Failed to execute command """"!"#]);
+}
+
+#[test]
+fn cheat_gate_and_test_mode_context() {
+    let mut c = core(false);
+    assert!(c.execute("heal").is_empty());
+    let t = texts(&c);
+    assert_eq!(t.len(), 3);
+    assert!(t[1].contains("\"heal\""));
+    assert!(!c.is_open());
+    c.execute("enablecheats");
+    assert!(c.cheats_enabled() && c.achievements_disabled());
+    assert_eq!(
+        c.execute("HEAL /me all"),
+        [Invocation {
+            command: "heal",
+            args: vec!["/me".into(), "all".into()]
+        }]
+    );
+    let mut c = core(true);
+    assert_eq!(c.execute("fixwalls")[0].command, "fixhulls");
+    // Not a cheat: runs without the context.
+    let mut c = core(false);
+    assert_eq!(c.execute("fpscounter")[0].command, "fpscounter");
+}
+
+#[test]
+fn multi_line_input_stops_at_an_empty_line() {
+    let mut c = core(true);
+    let out = c.execute("fixwalls\noxygen\n\npower");
+    assert_eq!(
+        out.iter().map(|i| i.command).collect::<Vec<_>>(),
+        ["fixhulls", "oxygen"]
+    );
+    assert!(c.execute("\\").is_empty() && c.execute("\n").is_empty());
+}
+
+#[test]
+fn questions_take_the_next_line() {
+    let mut c = core(true);
+    assert!(c.execute("savebinds").is_empty());
+    assert!(c.question().is_some());
+    assert_eq!(
+        c.execute("y\nheal"),
+        [Invocation {
+            command: "savebinds",
+            args: vec!["y".into()]
+        }]
+    );
+    assert!(c.question().is_none());
+    // Given as an argument, no question.
+    assert_eq!(c.execute("savebinds y")[0].args, ["y"]);
+    c.execute("savebinds");
+    c.cancel_question();
+    assert_eq!(c.execute("power")[0].command, "power");
+}
+
+#[test]
+fn help_rows_are_not_messages() {
+    let mut c = core(true);
+    c.take_rows();
+    c.execute("help");
+    let rows = c.take_rows();
+    let helps = rows
+        .iter()
+        .filter(|r| matches!(r, Row::Help { .. }))
+        .count();
+    assert!(helps > 50);
+    // `help` itself has no help text and is hidden.
+    assert!(
+        !rows
+            .iter()
+            .any(|r| matches!(r, Row::Help { name, .. } if name == "help"))
+    );
+    assert_eq!(texts(&c), ["help"]);
+    c.execute("help help");
+    assert!(
+        c.take_rows()
+            .iter()
+            .any(|r| matches!(r, Row::Help { name, .. } if name == "help"))
+    );
+    c.execute("help nothing");
+    assert_eq!(texts(&c).last().unwrap(), "Command nothing not found.");
+}
+
+#[test]
+fn message_list_keeps_300_and_kinds() {
+    let mut c = core(true);
+    for i in 0..350 {
+        c.print(&format!("m{i}"), colors::WHITE);
+    }
+    assert_eq!(c.messages().count(), MAX_MESSAGES);
+    assert_eq!(c.messages().next().unwrap().text, "m50");
+    c.print("", colors::WHITE);
+    assert_eq!(c.messages().count(), MAX_MESSAGES);
+    // Verbose messages need verbose logging.
+    let mut c = core(true);
+    c.from_tracing(tracing::Level::DEBUG, "hidden");
+    assert_eq!(c.messages().count(), 0);
+    c.execute("verboselogging");
+    c.from_tracing(tracing::Level::DEBUG, "shown");
+    assert_eq!(c.messages().last().unwrap().color, colors::GRAY);
+    c.from_tracing(tracing::Level::WARN, "careful");
+    assert_eq!(c.messages().last().unwrap().text, "WARNING: careful");
+    assert!(!c.is_open());
+    c.error_once("a", "first");
+    c.set_open(false);
+    c.error_once("a", "first");
+    assert!(!c.is_open());
+}
+
+#[test]
+fn error_catcher_restores_the_open_state() {
+    let mut c = core(true);
+    c.begin_catch();
+    c.from_tracing(tracing::Level::ERROR, "broken sprite");
+    c.add(Kind::SafeError, "safe");
+    c.warn("warning");
+    assert!(c.is_open());
+    let caught = c.end_catch();
+    assert_eq!(caught.len(), 1);
+    assert_eq!(caught[0].text, "broken sprite");
+    assert!(!c.is_open());
+    assert_eq!(c.messages().count(), 3);
+}
+
+#[test]
+fn history_resets_on_new_rows() {
+    let mut c = core(true);
+    c.submit("heal");
+    c.submit("fixwalls");
+    assert_eq!(c.history.navigate("", true).as_deref(), Some("fixwalls"));
+    assert_eq!(
+        c.history.navigate("fixwalls", true).as_deref(),
+        Some("heal")
+    );
+    c.warn("arrived");
+    assert_eq!(c.history.navigate("", true).as_deref(), Some("fixwalls"));
+}
+
+#[test]
+fn bindings_fire_and_bindkey() {
+    let mut c = core(true);
+    c.action_keys = vec![("Use".into(), "E".into())];
+    c.execute(r#"bindkey e "fixwalls""#);
+    assert!(
+        texts(&c)
+            .iter()
+            .any(|t| t.starts_with("WARNING: E is also bound"))
+    );
+    let hits = vec!["E".to_owned()];
+    assert_eq!(c.fire_bindings(&hits)[0].command, "fixhulls");
+    c.execute("unbindkey e");
+    assert!(c.fire_bindings(&hits).is_empty());
+    c.execute("pause");
+    assert!(c.paused());
+    assert_eq!(texts(&c).last().unwrap(), "Game paused: True");
+}
+
+#[test]
+fn log_file_follows_the_settings() {
+    let dir = std::env::temp_dir().join(format!("abyssal-core-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    {
+        let mut c = ConsoleCore::new(
+            ConsoleConfig {
+                data_dir: Some(dir.clone()),
+                ..ConsoleConfig::default()
+            },
+            Box::new(Stamp::default),
+        );
+        c.print("not saved", colors::WHITE);
+        // `verboselogging` turned on mid-session starts saving.
+        c.execute("verboselogging");
+        c.print("saved", colors::WHITE);
+        c.execute(r#"dumptofile out.txt"#);
+    }
+    let logs: Vec<_> = std::fs::read_dir(dir.join("ConsoleLogs"))
+        .unwrap()
+        .collect();
+    assert_eq!(logs.len(), 1);
+    let path = logs[0].as_ref().unwrap().path();
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains("] saved") && !text.contains("not saved"));
+    let dump = std::fs::read_to_string(dir.join("out.txt")).unwrap();
+    assert!(dump.starts_with("not saved\nverboselogging\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

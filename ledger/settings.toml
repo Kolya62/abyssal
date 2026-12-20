@@ -15,7 +15,8 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Settings/DebugConsoleMapping.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: console key bindings implemented (debug-console.md §9)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Settings/IgnoredHints.cs"

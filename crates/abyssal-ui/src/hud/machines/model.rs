@@ -40,6 +40,9 @@ pub struct MachineModel {
     pub language: String,
     /// Frame machinery texts.
     pub texts: FrameTexts,
+    /// The "item in use" warning text (§2.5) when another character has
+    /// the item selected.
+    pub in_use: Option<String>,
 }
 
 /// One active interface.
@@ -82,9 +85,34 @@ pub enum PanelKind {
     Steering(Box<SteeringModel>),
     /// `Sonar` (§7, §8).
     Sonar(Box<SonarModel>),
+    /// `ConnectionPanel` (`wiring.md` §5).
+    ConnectionPanel(Box<super::connection_panel::ConnectionPanelModel>),
+    /// `CircuitBox` (`circuit-box.md` §8).
+    CircuitBox(Box<super::circuit_box::CircuitBoxModel>),
 }
 
 impl PanelKind {
+    /// The component element name the interface belongs to (for
+    /// `LinkUIToComponent`).
+    pub fn element_name(&self) -> &'static str {
+        match self {
+            Self::Reactor(_) => "Reactor",
+            Self::Fabricator(_) => "Fabricator",
+            Self::Deconstructor(_) => "Deconstructor",
+            Self::Pump(_) => "Pump",
+            Self::Engine(_) => "Engine",
+            Self::Transfer(_) => "PowerTransfer",
+            Self::Battery(_) => "PowerContainer",
+            Self::Terminal(_) => "Terminal",
+            Self::Custom(_) => "CustomInterface",
+            Self::Monitor(_) => "MiniMap",
+            Self::Steering(_) => "Steering",
+            Self::Sonar(_) => "Sonar",
+            Self::ConnectionPanel(_) => "ConnectionPanel",
+            Self::CircuitBox(_) => "CircuitBox",
+        }
+    }
+
     /// A small tag identifying the variant (rebuild key).
     pub fn tag(&self) -> u8 {
         match self {
@@ -100,6 +128,8 @@ impl PanelKind {
             Self::Monitor(_) => 10,
             Self::Steering(_) => 11,
             Self::Sonar(_) => 12,
+            Self::ConnectionPanel(_) => 13,
+            Self::CircuitBox(_) => 14,
         }
     }
 }
@@ -687,16 +717,21 @@ pub struct SonarPingView {
     pub direction: [f32; 2],
 }
 
-/// Something outside hulls the sonar can see (§7.6): a character or an
-/// item.
+/// A point blip source outside hulls (§7.6): a character body, a limb or
+/// a sonar-visible item.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SonarContact {
     /// World position (px, y up).
     pub position: [f32; 2],
-    /// Blip scale factor from its size or mass.
-    pub scale: f32,
-    /// Fade (alpha) of its blip.
+    /// Exact length of the random offset of its blips.
+    pub offset: f32,
+    /// Fade before the clamp to [0.1, ping strength].
     pub fade: f32,
+    /// Blip scale.
+    pub scale: f32,
+    /// Skip when farther than the display radius from the ping source
+    /// (characters and limbs; items test only the annulus).
+    pub radius_check: bool,
 }
 
 /// The sprites of a sonar element (`<ScreenBackground>`, …).
@@ -754,6 +789,9 @@ pub struct SonarModel {
     pub sprites: SonarSprites,
     /// Steering drawn inside the view (nav terminal).
     pub steering: Option<SteeringView>,
+    /// Explosions since the last frame: position, attack range, structure
+    /// or item damage > 0, EMP strength (`sonar-level-content.md` §7).
+    pub explosions: Vec<([f32; 2], f32, bool, f32)>,
 }
 
 /// A change an interface asks for.
@@ -791,6 +829,18 @@ pub enum MachineAction {
     Sonar(ItemId, usize, SonarAction),
     /// A steering control (item, component).
     Steering(ItemId, usize, SteeringAction),
+    /// A dragged wire end was released on the connection panel
+    /// (`wiring.md` §6.2–§6.4).
+    Rewire {
+        /// The panel item.
+        item: ItemId,
+        /// The wire item.
+        wire: ItemId,
+        /// Where it was released.
+        target: super::connection_panel::RewireTarget,
+    },
+    /// A circuit box edit (`circuit-box.md` §5–§7).
+    CircuitBox(ItemId, super::circuit_box::BoxAction),
 }
 
 /// Sonar controls (§7.2).
@@ -819,6 +869,7 @@ pub enum SteeringAction {
     Input([f32; 2]),
     /// Position to maintain := value (world px).
     Position([f32; 2]),
-    /// Keyboard steering: direction, run held, dt.
-    Keys([f32; 2], bool, f32),
+    /// Keyboard steering (§6.6): S += delta; `user` sets the steering
+    /// user (the nudge does, the run key does not).
+    Keys([f32; 2], bool),
 }
