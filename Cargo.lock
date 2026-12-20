@@ -32,6 +32,7 @@ dependencies = [
  "abyssal-launcher",
  "abyssal-platform",
  "abyssal-render",
+ "abyssal-sim",
  "abyssal-ui",
  "abyssal-xml",
  "anyhow",
@@ -160,6 +161,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "abyssal-physics"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "abyssal-platform"
 version = "0.1.0"
 dependencies = [
@@ -176,10 +184,25 @@ dependencies = [
  "image",
  "naga",
  "pollster",
+ "rayon",
  "thiserror 2.0.21",
  "tracing",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "abyssal-sim"
+version = "0.1.0"
+dependencies = [
+ "abyssal-content",
+ "abyssal-core",
+ "abyssal-formats",
+ "abyssal-physics",
+ "abyssal-platform",
+ "abyssal-xml",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -188,6 +211,7 @@ version = "0.1.0"
 dependencies = [
  "abyssal-config",
  "abyssal-content",
+ "abyssal-core",
  "abyssal-font",
  "abyssal-formats",
  "abyssal-render",

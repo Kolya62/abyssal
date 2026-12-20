@@ -7,6 +7,7 @@
 //! [`save`].
 
 pub mod save;
+pub mod sub_file;
 pub mod sub_info;
 
 use std::io::Read;

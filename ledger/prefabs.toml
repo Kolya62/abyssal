@@ -3,11 +3,15 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/IImplementsVariants.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Item variant merge; ModDir rewrite for cross-package parents. (spec: docs/specs/map-entity-prefabs.md §1.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/Prefab.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Empty identifier throws (fails the package). (spec: docs/specs/map-entity-prefabs.md §1.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/PrefabCollection.cs"

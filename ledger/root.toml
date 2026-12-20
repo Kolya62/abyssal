@@ -3,7 +3,9 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Camera.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Transforms, world view, zoom limits, global zoom scale, free camera and follow camera rules. (spec: docs/specs/world-rendering.md §2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/CameraTransition.cs"
@@ -23,7 +25,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameMain.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Client frame loop: accumulator, 0.25 s limit with reset to one step, per-tick order, pause rules, loading-screen reset, alpha, frame limit, physics settings. (spec: docs/specs/game-loop.md §1.2-1.5) Physics side only: world with gravity -9.82, iterations 1/1, continuous physics off, sleep on, unit ratio 100, fixed-step loop. (spec: docs/specs/physics.md §1.2-§1.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/PlayerInput.cs"
@@ -51,7 +55,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameMain.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Server loop: accumulator, per-tick order, half-step sleep, slow-server warning, physics settings. (spec: docs/specs/game-loop.md §1.7) Physics side only: same world settings and fixed-step loop as the client. (spec: docs/specs/physics.md §1.2-§1.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Program.cs"
@@ -71,7 +77,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CoroutineManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Coroutine stage after screen and network updates; delta time; runs while paused. (spec: docs/specs/game-loop.md §1.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DebugConsole.cs"
@@ -117,4 +125,7 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Timing.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "60 Hz step, 0.25 s accumulator limit, interpolation factor and rotation snap. (spec: docs/specs/game-loop.md §1.1, §1.5) Step 1/60 s, accumulator reset to one step above 0.25 s. (spec: docs/specs/physics.md §1.4)"
+

@@ -7,7 +7,9 @@
 //! attribute names are matched case-insensitively, because the original's
 //! content (and mods written for it) does not use consistent case.
 
+pub mod color;
 mod tree;
 pub mod values;
+pub mod variant;
 
 pub use tree::{Document, Element, XmlError};

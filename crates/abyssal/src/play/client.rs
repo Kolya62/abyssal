@@ -908,7 +908,7 @@ pub fn run(
     content: Content,
     setup: ClientSetup,
     input: Receiver<InputEvent>,
-    mut frames: triple_buffer::Input<UiDrawList>,
+    mut frames: triple_buffer::Input<super::render::Frame>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     let result = (|| -> anyhow::Result<()> {
@@ -1112,7 +1112,10 @@ pub fn run(
             let mut list = UiDrawList::new(client.ui.screen());
             client.menu.draw_background(&mut client.ui, &mut list);
             client.ui.draw(&mut list);
-            frames.write(list);
+            frames.write(super::render::Frame {
+                ui: list,
+                world: None,
+            });
 
             next += tick;
             let now = Instant::now();

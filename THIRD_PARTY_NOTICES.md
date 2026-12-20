@@ -21,3 +21,33 @@ Abyssal does not ship any fonts, images or other files of the original game.
 At runtime it reads them from the user's own installation (for example the
 Noto Sans fonts under `Content/Fonts/NotoSans`, which the game ships under the
 SIL Open Font License).
+
+## Box2D
+
+The physics solver in `crates/abyssal-physics` is a Rust port of Box2D 2.3.1
+(https://box2d.org), altered to behave like the Farseer Physics fork the
+original game uses (`docs/specs/physics.md` §4). This is an altered version,
+not the original software. Box2D is used under the zlib License:
+
+```
+Copyright (c) 2006-2013 Erin Catto http://www.gphysics.com
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+claim that you wrote the original software. If you use this software
+in a product, an acknowledgment in the product documentation would be
+appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+```
+
+The Farseer Physics Engine itself (Ms-PL) is not used; it was read only to
+learn how its behaviour differs from Box2D.

@@ -507,7 +507,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Update order within the session, client early-out after intensity, own MTRandom seeded from level seed and event history. (spec: docs/specs/game-loop.md §2.1, §8.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventManagerSettings.cs"

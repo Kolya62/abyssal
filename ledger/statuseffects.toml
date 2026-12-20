@@ -7,7 +7,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/StatusEffects/DelayedEffect.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Delay list processed before the duration list, last to first. (spec: docs/specs/game-loop.md §3.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/StatusEffects/PropertyConditional.cs"
@@ -15,4 +17,6 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/StatusEffects/StatusEffect.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Per-tick types and timing; duration list processed after characters and before map entities; entity-id seeded initial interval. (spec: docs/specs/game-loop.md §3.6)"

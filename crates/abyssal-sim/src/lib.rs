@@ -1,0 +1,20 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The game world: map entities (structures, items, hulls, gaps,
+//! waypoints) and the submarines that hold them.
+//!
+//! Phase 3 covers loading submarines with the original's entity ids
+//! (`docs/specs/submarine-format.md`) and the first physics layer
+//! ([`physics`], `docs/specs/physics.md` §3, §6); the other simulation
+//! systems come later (`docs/ARCHITECTURE.md` §8).
+
+pub mod entities;
+pub mod ids;
+pub mod physics;
+pub mod submarine;
+
+pub use entities::{EntityKind, MapEntity, Rect};
+pub use ids::{EntityId, EntityIds, IdError, IdRemap};
+pub use physics::{ItemTransform, PhysicsScene, SceneOptions};
+pub use submarine::{LoadError, Submarine, World};

@@ -3,7 +3,9 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Extensions/IEnumerableExtensions.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Random helpers only: Randomize (stable sort by one float key per element), Shuffle (Fisher-Yates from the end), GetRandom variants (prefabs sorted by numeric id first). (spec: docs/specs/random.md §3.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Extensions/StringExtensions.cs"

@@ -20,6 +20,13 @@ pub struct ValueError {
     pub value: String,
 }
 
+impl ValueError {
+    /// An error for `value`, which should have been a `kind`.
+    pub fn new(kind: &'static str, value: &str) -> Self {
+        error(kind, value)
+    }
+}
+
 fn error(kind: &'static str, value: &str) -> ValueError {
     ValueError {
         kind,

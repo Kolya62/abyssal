@@ -3,7 +3,8 @@
 
 //! Ken Perlin's improved noise (2002 reference algorithm: reference
 //! permutation, quintic fade, 12 gradient directions), mapped to 0–1.
-//! Used for the main menu background drift (`docs/specs/main-menu.md` §2.2).
+//! Used for the main menu background drift (`docs/specs/main-menu.md` §2.2)
+//! and light flicker (`docs/specs/world-rendering.md` §4.2).
 
 /// The reference permutation of 0–255.
 const P: [u8; 256] = [

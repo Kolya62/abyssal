@@ -1,0 +1,266 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Entity ids: the 16-bit id space, the registry of taken ids and the remap
+//! of file ids. Compatibility-critical: the multiplayer protocol and saves
+//! refer to entities by these ids.
+//!
+//! Rules: `docs/specs/submarine-format.md` §4.
+
+use std::collections::{BTreeSet, HashMap};
+
+/// A 16-bit entity id. 0 means "no entity".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct EntityId(pub u16);
+
+impl EntityId {
+    /// "No entity".
+    pub const NULL: Self = Self(0);
+    /// The entity spawner.
+    pub const SPAWNER: Self = Self(65_535);
+    /// The respawn manager.
+    pub const RESPAWN_MANAGER: Self = Self(65_534);
+    /// The dummy entity.
+    pub const DUMMY: Self = Self(65_533);
+    /// The first submarine's entity; the n-th loaded sub gets this − n.
+    pub const FIRST_SUBMARINE: Self = Self(65_532);
+    /// The largest id of an ordinary entity.
+    pub const MAX_REGULAR: u16 = 65_531;
+
+    /// True for the null id.
+    pub fn is_null(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// Why an id could not be taken.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum IdError {
+    /// The id is already used by another entity.
+    #[error("ID {0} is taken")]
+    Taken(u16),
+    /// No free id is left.
+    #[error("maximum amount of entities ({}) exceeded", EntityId::MAX_REGULAR)]
+    Exhausted,
+    /// Two children of one entity list carry the same `ID`.
+    #[error("duplicate ID: {0}")]
+    Duplicate(i64),
+}
+
+/// Which ids are taken, and which of them belong to submarine entities.
+#[derive(Debug, Clone, Default)]
+pub struct EntityIds {
+    taken: BTreeSet<u16>,
+    submarines: BTreeSet<u16>,
+}
+
+impl EntityIds {
+    /// An empty registry (nothing loaded, as after unloading a round).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of taken ids.
+    pub fn len(&self) -> usize {
+        self.taken.len()
+    }
+
+    /// True if no id is taken.
+    pub fn is_empty(&self) -> bool {
+        self.taken.is_empty()
+    }
+
+    /// True if `id` is taken.
+    pub fn contains(&self, id: EntityId) -> bool {
+        self.taken.contains(&id.0)
+    }
+
+    /// Takes a specific id.
+    pub fn take(&mut self, id: EntityId) -> Result<EntityId, IdError> {
+        if id.is_null() || !self.taken.insert(id.0) {
+            return Err(IdError::Taken(id.0));
+        }
+        Ok(id)
+    }
+
+    /// Takes the first free id searching upward from `from` (stopping below
+    /// the submarine range), as an entity without a mapped id gets at
+    /// creation (§4.4).
+    pub fn take_first_free(&mut self, from: u16) -> Result<EntityId, IdError> {
+        let start = from.max(1);
+        let mut candidate = start;
+        for &used in self.taken.range(start..) {
+            if used != candidate {
+                break;
+            }
+            candidate = candidate.checked_add(1).ok_or(IdError::Exhausted)?;
+        }
+        if candidate > EntityId::MAX_REGULAR {
+            return Err(IdError::Exhausted);
+        }
+        self.taken.insert(candidate);
+        Ok(EntityId(candidate))
+    }
+
+    /// Frees an id (entity removed, or a temporary entity such as a breach
+    /// gap that frees its id at once).
+    pub fn free(&mut self, id: EntityId) {
+        self.taken.remove(&id.0);
+        self.submarines.remove(&id.0);
+    }
+
+    /// Takes the id of a new submarine entity: 65 532 − (subs loaded) (§4.1).
+    pub fn take_submarine(&mut self) -> Result<EntityId, IdError> {
+        let n = u16::try_from(self.submarines.len()).map_err(|_| IdError::Exhausted)?;
+        let id = EntityId(
+            EntityId::FIRST_SUBMARINE
+                .0
+                .checked_sub(n)
+                .ok_or(IdError::Exhausted)?,
+        );
+        self.take(id)?;
+        self.submarines.insert(id.0);
+        Ok(id)
+    }
+
+    /// The offset for the next entity list: 1 + the largest id of an
+    /// existing entity, ignoring submarine entities and the reserved ids
+    /// above them (§4.3).
+    pub fn next_offset(&self) -> u16 {
+        self.taken
+            .iter()
+            .rev()
+            .find(|id| **id <= EntityId::MAX_REGULAR && !self.submarines.contains(id))
+            .map_or(1, |max| max.saturating_add(1))
+    }
+}
+
+/// Maps the `ID`s of one entity list (a sub root, a linked sub, an outpost
+/// module) to runtime ids (§4.2).
+#[derive(Debug, Clone)]
+pub struct IdRemap {
+    map: HashMap<i64, u16>,
+    max: u16,
+    discard: bool,
+}
+
+impl IdRemap {
+    /// Builds the remap from the `ID` values of every direct child (`None`
+    /// for a child without a readable `ID`) and the offset. A duplicate
+    /// positive value is an error that aborts the whole load.
+    pub fn new(ids: impl IntoIterator<Item = Option<i64>>, offset: u16) -> Result<Self, IdError> {
+        let mut values = Vec::new();
+        let mut any_child = false;
+        for id in ids {
+            any_child = true;
+            if let Some(v) = id.filter(|v| *v > 0) {
+                values.push(v);
+            }
+        }
+        values.sort_unstable();
+        if let Some(w) = values.windows(2).find(|w| w[0] == w[1]) {
+            return Err(IdError::Duplicate(w[0]));
+        }
+        let map: HashMap<i64, u16> = values
+            .iter()
+            .enumerate()
+            // Matches original behaviour: the result is truncated to 16 bits.
+            .map(|(k, v)| (*v, (usize::from(offset) + k) as u16))
+            .collect();
+        let max = if !any_child {
+            offset
+        } else if values.is_empty() {
+            // Matches original behaviour: children without positive ids
+            // leave the maximum at 0.
+            0
+        } else {
+            (usize::from(offset) + values.len() - 1) as u16
+        };
+        Ok(Self {
+            map,
+            max,
+            discard: false,
+        })
+    }
+
+    /// A remap that maps everything to "unmapped" (negative offset, used for
+    /// outpost hallways).
+    pub fn discarding() -> Self {
+        Self {
+            map: HashMap::new(),
+            max: 0,
+            discard: true,
+        }
+    }
+
+    /// The runtime id for a file id; [`EntityId::NULL`] if unmapped.
+    pub fn get(&self, file_id: i64) -> EntityId {
+        if self.discard {
+            return EntityId::NULL;
+        }
+        self.map
+            .get(&file_id)
+            .copied()
+            .map_or(EntityId::NULL, EntityId)
+    }
+
+    /// The id after the current maximum, incremented on every call (linked
+    /// sub placeholders, §3.7).
+    pub fn next_after_max(&mut self) -> EntityId {
+        self.max = self.max.wrapping_add(1);
+        EntityId(self.max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remap_compacts_and_keeps_order() {
+        let remap = IdRemap::new([Some(5), Some(9), Some(7)], 1).unwrap();
+        assert_eq!(remap.get(5), EntityId(1));
+        assert_eq!(remap.get(7), EntityId(2));
+        assert_eq!(remap.get(9), EntityId(3));
+        assert_eq!(remap.get(6), EntityId::NULL);
+        assert_eq!(remap.get(0), EntityId::NULL);
+    }
+
+    #[test]
+    fn duplicate_ids_fail() {
+        assert_eq!(
+            IdRemap::new([Some(3), Some(3)], 1).unwrap_err(),
+            IdError::Duplicate(3)
+        );
+    }
+
+    #[test]
+    fn maximum_quirks() {
+        let mut r = IdRemap::new([Some(10), None, Some(20)], 100).unwrap();
+        assert_eq!(r.next_after_max(), EntityId(102));
+        assert_eq!(r.next_after_max(), EntityId(103));
+        let mut empty = IdRemap::new([], 7).unwrap();
+        assert_eq!(empty.next_after_max(), EntityId(8));
+        let mut no_ids = IdRemap::new([None, Some(-3)], 7).unwrap();
+        assert_eq!(no_ids.next_after_max(), EntityId(1));
+        assert_eq!(IdRemap::discarding().get(1), EntityId::NULL);
+    }
+
+    #[test]
+    fn registry_offsets_and_submarines() {
+        let mut ids = EntityIds::new();
+        assert_eq!(ids.next_offset(), 1);
+        assert_eq!(ids.take_submarine().unwrap(), EntityId(65_532));
+        assert_eq!(ids.next_offset(), 1);
+        for i in 1..=10 {
+            ids.take(EntityId(i)).unwrap();
+        }
+        assert_eq!(ids.take_submarine().unwrap(), EntityId(65_531));
+        assert_eq!(ids.next_offset(), 11);
+        assert_eq!(ids.take(EntityId(3)), Err(IdError::Taken(3)));
+        ids.free(EntityId(4));
+        assert_eq!(ids.take_first_free(1).unwrap(), EntityId(4));
+        assert_eq!(ids.take_first_free(1).unwrap(), EntityId(11));
+        assert_eq!(ids.take_first_free(20).unwrap(), EntityId(20));
+    }
+}

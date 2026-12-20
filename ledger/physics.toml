@@ -11,8 +11,138 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Physics/Physics.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-sim/src/physics.rs"
+source = "reference"
+notes = "Collision categories Cat1-Cat10 and XML names, DefaultItemCollidesWith, 100 display units per sim unit, NeutralDensity 10. Raycast/TestPoint helpers named only. (spec: docs/specs/physics.md §1.1, §2.1) Abyssal: categories, XML names, masks, units and NeutralDensity as constants in physics::category and physics.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Physics/PhysicsBody.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-sim/src/physics.rs"
+source = "reference"
+notes = "Shape choice (circle/capsule/horizontal capsule/rectangle), <Body> XML attributes and defaults, collider and limb body setup, MinDensity, force/impulse helpers with velocity caps, generic water forces. Network smoothing named only. (spec: docs/specs/physics.md §3.1, §3.2, §3.7, §6.6) Abyssal: shape choice and <Body> attributes for items, force-helper limits for the sub force implemented (physics.md §3.1, §3.2, §6.6); limbs, colliders, water forces not yet."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Collision/Collision.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/collision/collide_polygon.rs"
+source = "reference"
+notes = "Ms-PL: reference only, port Box2D 2.3.1 (zlib) instead. Narrow phase: 2.2-era polygon reference-face search and 0.98/0.001 tolerance, EP collider as Box2D 2.3, unguarded normalisation. (spec: docs/specs/physics.md §4.3 D14, D15) Port: Box2D 2.3.1 with D14 (local reference-face search through R = MulT(xf2, xf1) including the centroid direction, 0.98/0.001) and D15; other manifolds in collision/collide_circle.rs, collision/collide_edge.rs, collision/mod.rs."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Collision/Distance.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/collision/distance.rs"
+source = "reference"
+notes = "Ms-PL: reference only. GJK as Box2D 2.3 but never warm-started from a cache. (spec: docs/specs/physics.md §4.3 D16) Port: GJK without simplex cache (D16)."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Collision/DynamicTree.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/collision/dynamic_tree.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Insertion stop rule differs from Box2D, owner-body tag never cleared with same-body subtree skip (no effect: allocation order as Box2D 2.3.1, freed leaves only come back as leaves), body-level mask pre-filter, category-filtered raycast. (spec: docs/specs/physics.md §4.2 D6-D8, D10) Port: D1, D6, D7 (tags never cleared; harmless with Box2D's allocation order, see test freed_leaves_come_back_as_leaves); D8 in dynamics/contact_manager.rs (gate and caches as spec, rejected pairs not remembered), D10 in dynamics/world.rs."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Collision/DynamicTreeBroadPhase.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/collision/broad_phase.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Pair buffer not sorted (Barotrauma change): discovery order, first-seen dedup with a 16-bit packed key. (spec: docs/specs/physics.md §4.2 D3, D4, §5) Port: D3 discovery order, D4 packed key."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Collision/Shapes/PolygonShape.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/shapes/polygon.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Hull applied to every polygon with >= 4 vertices (rectangles re-ordered), triangles only made CCW, no welding; mass as Box2D 2.3 (vertex-average reference). (spec: docs/specs/physics.md §3.1, §4.3 D11) Port: D11 implemented as specified (hull rules, whole-list triangle reversal when the signed area is not > 0, no welding)."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Collision/TimeOfImpact.cs"
+status = "studying"
+source = "reference"
+notes = "Ms-PL: reference only. Same as Box2D 2.3; unused because the game disables continuous physics. (spec: docs/specs/physics.md §1.3, §4.3 D16) Port: Not ported (continuous physics off, ADR 0012)."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/ConvertUnits.cs"
+status = "studying"
+source = "reference"
+notes = "Ms-PL: reference only. Conversion multiplies by 100 or by the float 1/100. (spec: docs/specs/physics.md §1.1)"
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/Body.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/world.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Fixture order, static mass kept, ignore-gravity/gravity-scale flags, set-transform runs a pair search, force without point at body origin, enable/disable, type change. (spec: docs/specs/physics.md §4.3 D12, D13, §4.6 D27-D29) Port: Body state in dynamics/body.rs; D12, D13, D27-D29 in dynamics/world.rs."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/ContactManager.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/contact_manager.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Collide order and checks, filter rule, contact insertion at list head, destroy with separation events; multithreaded path not compiled. (spec: docs/specs/physics.md §1.5, §2.2, §4.4 D21, §4.5 D24)"
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/Contacts/Contact.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/contact_manager.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Per-fixture/per-body begin events with veto (contact disabled and not touching), separation events, pre-solve on every non-sensor update, fixture swap rule. (spec: docs/specs/physics.md §4.5 D23-D26) Port: Update with D23-D25 in dynamics/contact_manager.rs; fixture order D26 in dynamics/contact.rs. Listener trait instead of event lists (dynamics/listener.rs)."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/Contacts/ContactSolver.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/contact_solver.rs"
+source = "reference"
+notes = "Ms-PL: reference only. As Box2D 2.3 (block solver, Baumgarte); circle normal guard and TOI Baumgarte 0.2 differ. (spec: docs/specs/physics.md §4.4 D18-D20) Port: D18, D19; TOI solver (D20) not ported."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/Island.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/island.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Clamped linear damping (2.2 style), ignore-gravity, disabled joints skipped, breakable joint check per velocity iteration, sleep rule. (spec: docs/specs/physics.md §1.5, §4.4 D17, §4.7 D30, D31) Port: D17, D30, D31; broke events reported after the island is solved."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/Joints/FixedMouseJoint.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/joints/mouse.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Single-body mouse joint, otherwise Box2D 2.3 mouse joint (used as limb pull joints). (spec: docs/specs/physics.md §3.7, §4.7 D33)"
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/Joints/Joint.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/joints/mod.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Enabled flag (still links islands and blocks collision), break point and broke event, fixed (single-body) joint types. (spec: docs/specs/physics.md §4.7 D30, D31)"
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/Joints/RevoluteJoint.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/joints/revolute.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Box2D 2.3 revolute (motor, limits, 3x3 block); setters always wake. (spec: docs/specs/physics.md §3.7, §4.7) Port: Setter wake rules in dynamics/world.rs."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/Joints/WeldJoint.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/joints/weld.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Box2D 2.3 weld plus 'body B infinite mass' option (Barotrauma). (spec: docs/specs/physics.md §4.7 D32)"
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Dynamics/World.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/dynamics/world.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Step order, deferred add/remove, island seeding newest first, proxy sync oldest first, TOI (unused). (spec: docs/specs/physics.md §1.5, §4.2 D5, §4.8 D34, D35) Port: Step order, D5 (dynamics/island.rs), D34, D35; TOI not ported (unused, ADR 0012)."
+
+[[entry]]
+original = "Libraries/Farseer Physics Engine 3.5/Settings.cs"
+status = "implemented"
+rust = "crates/abyssal-physics/src/settings.rs"
+source = "reference"
+notes = "Ms-PL: reference only. Constants; fat-AABB extension 0.2 differs from Box2D 0.1; game overrides iterations to 1/1 and disables continuous physics. (spec: docs/specs/physics.md §1.3, §4.1 D1) Port: Exact float bits of the derived constants still UNVERIFIED (spec §1.3)."

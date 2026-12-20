@@ -20,6 +20,7 @@ pub mod mod_list;
 mod order;
 mod package;
 mod path;
+pub mod prefabs;
 pub mod presets;
 pub mod sounds;
 

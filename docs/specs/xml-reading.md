@@ -118,7 +118,9 @@ General rules for the helper-based getters:
 - Vector4: at least 3; a 4th becomes W, else W = 0; fewer than 3 → error and zero.
 - Rectangle `x,y,w,h`: the helper getter needs at least 2 components, the
   `[Serialize]` form at least 3; missing components are 0; otherwise error and an empty
-  rectangle.
+  rectangle. Unlike the other compound values, rectangle components use the **plain
+  integer form** (optional surrounding whitespace and sign): `"8.5"` or `"1e2"`
+  fail and become 0 silently (`submarine-format.md` §2.1).
 - Integer range: `"a"` or `"a-b"` with a < b; anything else → error and `0-99`.
 - Pair `(a,b)`: must start with `(` and end with `)` and have exactly 2 items, else the
   default.

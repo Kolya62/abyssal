@@ -7,7 +7,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Door.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Door convex hulls (closed part, window split, merge distance 35). (spec: docs/specs/world-rendering.md §4.7) Prefab/drawing side: Leaf drawing by openness at own sprite depth, broken and welded overlays. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/ElectricalDischarger.cs"
@@ -47,7 +49,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/ItemContainer.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Contained item drawing and depths (containedspritedepth(s)). (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/ItemLabel.cs"
@@ -55,7 +59,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Ladder.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Background sprite tiling (double scale quirk), depth plus 0.05. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/LevelResource.cs"
@@ -63,7 +69,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/LightComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Light colour x brightness, light sprite on the item, light transform from body/turret. (spec: docs/specs/world-rendering.md §4.1, §4.4) Prefab/drawing side: Light sprite drawn on the item (alphablend), depth item minus 0.0001. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Controller.cs"
@@ -195,7 +203,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Signal/Wire.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Draw inputs: depth from item id mod 100, hanging ends. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Default wire sprite constants, section quads, depth, hanging ends. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/StatusHUD.cs"
@@ -211,7 +221,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Turret.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Rail and barrel drawing at rest. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Wearable.cs"
@@ -227,7 +239,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Item.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Active sprite choice, broken sprite quirks, drawing (static, resizable tiled, body), decorative sprites, component draw order. (spec: docs/specs/map-entity-prefabs.md §4.5-4.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/ItemEventData.cs"
@@ -239,7 +253,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/ItemPrefab.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Broken (insertion quirk), contained, decorative, icon and upgrade-override sprites. (spec: docs/specs/map-entity-prefabs.md §4.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Items/CharacterInventory.cs"
@@ -403,11 +419,16 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/DockingPort.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Docking hull/gap ids freed; port wires locked and hidden. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Door.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-sim/src/physics.rs"
+source = "reference"
+notes = "IsOpen at load, linked gap lookup/creation, broken doors. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Door, welded and broken sprites, horizontal, IsOpen, Stuck. (spec: docs/specs/map-entity-prefabs.md §4.8) Physics side: static door body (Wall, mask Character/Item/ItemBlocking/Projectile), outside fixture on the sub body. (spec: docs/specs/physics.md §3.3, §3.5) Abyssal: interior door body and outside fixture implemented from physics.md §3.3, §3.5, §3.11 (door size UNVERIFIED)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ElectricalDischarger.cs"
@@ -427,7 +448,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/Holdable.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Attached state and attached-by-default at map load. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Attached items lose their body; spritedepthwhendropped offset. (spec: docs/specs/map-entity-prefabs.md §4.4, §5.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/IdCard.cs"
@@ -467,11 +490,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Component element matching (exact prefab element name, in order), attribute loading, version upgrades. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawable component interface, texture folder for component sprites. (spec: docs/specs/map-entity-prefabs.md §2.5, §4.8) Game loop: Default update applies OnActive; broken update when condition is 0. (spec: docs/specs/game-loop.md §3.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemContainer.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "contained attribute (slots , and stacks ;), post-load insertion, SpawnWithId spawns and their ids. (spec: docs/specs/submarine-format.md) Prefab/drawing side: hideitems, itempos, iteminterval, itemsperrow, itemrotation, contained positions. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemLabel.cs"
@@ -495,7 +522,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Engine.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Legacy rule: subs older than 1.15 keep rotation cosmetic. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Fabricator.cs"
@@ -567,11 +596,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/Powered.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Power solve every tick before items: grid maintenance from changed connections, load/source pass, priority groups, voltage cap, grid resolved; grid ids unsynced. (spec: docs/specs/game-loop.md §6.1, §6.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Projectile.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Physics side only: launch impulse, bullet flag as game state (CCD off), filters, prismatic stick joint. Flight/hit logic later. (spec: docs/specs/physics.md §3.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Quality.cs"
@@ -639,11 +672,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/Connection.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "link w/i elements, max wires, wire connection after load. (spec: docs/specs/submarine-format.md) Game loop: Signals delivered synchronously to all receiver components; connection OnUse effects; flags power connections as changed. (spec: docs/specs/game-loop.md §6.2, §6.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ConnectionPanel.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Connections matched by index, disconnectedwires. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/ConnectionSelectorComponent.cs"
@@ -683,7 +720,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/LightComponent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Saved light properties (Range, IsOn, LightColor always instance values). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Light attributes and resting brightness. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/MemoryComponent.cs"
@@ -763,7 +802,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/Wire.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "nodes attribute (sub-local floats), sections. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Width, UseSpriteDepth, nodes. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/StatusEffectEnumerable.cs"
@@ -783,7 +824,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Turret.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Barrel/rail sprites, barrelpos, rotation limits midpoint. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/TurretAmmo.cs"
@@ -803,7 +846,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Item.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-sim/src/physics.rs"
+source = "reference"
+notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); water forces, sub transitions, impacts not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemEventData.cs"
@@ -819,7 +865,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemPrefab.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-content/src/prefabs/item.rs"
+source = "reference"
+notes = "Find: legacyitem_ identifier, alias fallbacks. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Identifiers (legacyitem_), variants (own texture paths, parent folder), sprite children, size, canflipx/canflipy defaults, tags. (spec: docs/specs/map-entity-prefabs.md §1.3, §1.5, §4.1-4.3) Item <Body>/<StaticBody> data and damagedby* flags parsed (physics.md §3.2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemStatManager.cs"
@@ -827,7 +876,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/RelatedItem.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Containable hide, itempos, rotation. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/StartItemSet.cs"

@@ -8,7 +8,6 @@
 use crate::color::Color;
 use crate::draw::UiDrawList;
 use crate::paint;
-use crate::perlin::noise01;
 use crate::rect::Anchor;
 use crate::screens::support::SupportBlock;
 use crate::screens::tutorials::TutorialInfo;
@@ -16,6 +15,7 @@ use crate::screens::xml_layout::{XmlContext, load_children};
 use crate::style::{State, UiSprite};
 use crate::text::Alignment;
 use crate::ui::{Layout, NodeId, ScaleMode, StyleRef, Ui, UiEvent};
+use abyssal_core::perlin::noise01;
 
 /// Content the panels show.
 pub struct MenuData<'a> {

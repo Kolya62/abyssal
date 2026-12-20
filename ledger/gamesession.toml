@@ -35,7 +35,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/TestGameMode.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Random non-endzone biome for the level-less background and ambient light. (spec: docs/specs/world-rendering.md §3.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/Tutorials/Tutorial.cs"
@@ -173,7 +175,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/GameMode.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Per-tick update: crew manager, mode-specific, plugin hooks. (spec: docs/specs/game-loop.md §2.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/GameModePreset.cs"
@@ -204,7 +208,9 @@ notes = "Menu list: identifiers, order, banners, overrides; running tutorials to
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameSession.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Round-start order of sub loading only. (spec: docs/specs/submarine-format.md) Game loop: Per-tick session update order: round time, events, game mode, missions last to first. (spec: docs/specs/game-loop.md §2.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/HireManager.cs"

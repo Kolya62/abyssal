@@ -9,6 +9,7 @@ mod gpu;
 mod sprite;
 mod surface;
 mod texture;
+pub mod world;
 
 pub use capture::{CaptureError, read_rgba};
 pub use gpu::{GpuContext, GpuInfo, GpuOptions, RenderError, list_gpus};

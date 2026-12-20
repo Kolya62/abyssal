@@ -9,7 +9,7 @@
 
 mod client;
 mod mods;
-mod render;
+pub(crate) mod render;
 mod sound;
 
 use std::collections::HashMap;
@@ -27,7 +27,7 @@ use abyssal_ui::screens::host_server::{
 };
 use abyssal_ui::screens::load_game::PackageInfo;
 use abyssal_ui::screens::new_game::{NewGameData, SubEntry, SubOrigin};
-use abyssal_ui::{InputEvent, Modifiers, MouseButton, StyleRegistry, StyleSource, UiDrawList};
+use abyssal_ui::{InputEvent, Modifiers, MouseButton, StyleRegistry, StyleSource};
 use abyssal_xml::Document;
 use crossbeam_channel::Sender;
 use winit::application::ApplicationHandler;
@@ -68,6 +68,8 @@ pub struct Content {
     pub mods: ModsState,
     /// UI sounds and music of the enabled packages (`audio.md` §2).
     pub sounds: sound::SoundContent,
+    /// Structure and item prefabs (`map-entity-prefabs.md`).
+    pub prefabs: abyssal_content::prefabs::MapPrefabs,
 }
 
 /// Every installed package, the applied enabled set and what is known about
@@ -213,6 +215,10 @@ pub struct TestInput {
     /// Further steps (`click:X,Y`, `rclick:X,Y`, `move:X,Y`, `down:X,Y`,
     /// `up`, `type:TEXT`, `key:NAME`, `wait:N`).
     pub steps: Vec<String>,
+    /// Open this submarine in the submarine view instead of the menu.
+    pub sub: Option<PathBuf>,
+    /// Submarine view: initial camera (x, y, zoom).
+    pub camera: Option<[f32; 3]>,
 }
 
 /// Sends one scripted click: move, press, release in separate updates.
@@ -297,18 +303,21 @@ fn scripted_step(tx: &Sender<InputEvent>, step: &str) {
         if ctrl {
             let _ = tx.send(mods(true));
         }
+        // Single letters carry their key-table name, like real key presses.
+        let code = (name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()))
+            .then(|| name.to_ascii_uppercase());
         let _ = tx.send(InputEvent::Key {
             key: key.clone(),
             pressed: true,
             repeat: false,
-            code: None,
+            code: code.clone(),
         });
         let _ = tx.send(InputEvent::Barrier);
         let _ = tx.send(InputEvent::Key {
             key,
             pressed: false,
             repeat: false,
-            code: None,
+            code,
         });
         if ctrl {
             let _ = tx.send(mods(false));
@@ -636,6 +645,22 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         save_folder: PathBuf::new(),
     };
 
+    let prefabs = abyssal_content::prefabs::build_from_reports(
+        &selected,
+        &loaded,
+        packages,
+        &install.root,
+        &resolver,
+    );
+    for (package, error) in &prefabs.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!(
+        "{} structure and {} item prefabs",
+        prefabs.structures.len(),
+        prefabs.items.len()
+    );
+
     Ok(Content {
         install_root: install.root.clone(),
         fonts,
@@ -651,6 +676,7 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         install: install.clone(),
         mods,
         sounds,
+        prefabs,
     })
 }
 
@@ -756,7 +782,7 @@ impl App {
             .content
             .take()
             .ok_or_else(|| anyhow::anyhow!("window created twice"))?;
-        let (frames_in, frames_out) = triple_buffer::triple_buffer(&UiDrawList::default());
+        let (frames_in, frames_out) = triple_buffer::triple_buffer(&render::Frame::default());
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (render_tx, render_rx) = crossbeam_channel::unbounded();
         let setup = render::RenderSetup {
@@ -783,9 +809,25 @@ impl App {
             size,
             rate_hz: rate,
         };
-        let client = std::thread::Builder::new()
-            .name("client".into())
-            .spawn(move || client::run(content, setup, input_rx, frames_in, proxy))?;
+        let client = match self.script.sub.clone() {
+            Some(sub) => {
+                let view = crate::view::viewer::ViewSetup {
+                    settings: setup.settings,
+                    size,
+                    rate_hz: rate,
+                    sub,
+                    camera: self.script.camera,
+                };
+                std::thread::Builder::new()
+                    .name("client".into())
+                    .spawn(move || {
+                        crate::view::viewer::run(content, view, input_rx, frames_in, proxy)
+                    })?
+            }
+            None => std::thread::Builder::new()
+                .name("client".into())
+                .spawn(move || client::run(content, setup, input_rx, frames_in, proxy))?,
+        };
         // Scripted input: each click is a press and a release in separate
         // GUI updates (the client applies one input batch per update).
         for point in &self.script.click {
@@ -856,7 +898,7 @@ impl App {
             WindowEvent::CursorMoved { .. }
             | WindowEvent::CursorLeft { .. }
             | WindowEvent::MouseInput { .. }
-                if scripted =>
+                if scripted && self.script.sub.is_none() =>
             {
                 return;
             }

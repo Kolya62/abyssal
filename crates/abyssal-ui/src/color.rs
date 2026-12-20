@@ -5,7 +5,7 @@
 //! Rules: `docs/specs/xml-reading.md` §4.5, `docs/specs/gui-layout.md` §1,
 //! `docs/specs/ui-style.md` §5.
 
-use crate::color_names::{GUI_COLORS, XNA_COLORS};
+use crate::color_names::GUI_COLORS;
 
 /// An 8-bit RGBA colour, straight alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -89,14 +89,7 @@ impl Color {
 
 /// An XNA named colour, matched ignoring case.
 pub fn xna_color(name: &str) -> Option<Color> {
-    let lower = name.to_ascii_lowercase();
-    XNA_COLORS
-        .binary_search_by(|(n, _)| n.to_ascii_lowercase().cmp(&lower))
-        .ok()
-        .map(|i| {
-            let [r, g, b, a] = XNA_COLORS[i].1;
-            Color::rgba(r, g, b, a)
-        })
+    abyssal_xml::color::xna_color(name).map(|[r, g, b, a]| Color::rgba(r, g, b, a))
 }
 
 /// The names of the built-in UI colour slots and their fallback values.
@@ -110,72 +103,9 @@ pub fn gui_color_slots() -> impl Iterator<Item = (&'static str, Color)> {
 /// `None` for unknown names); faction colours are not loaded yet and give
 /// white. Malformed values give white and an error message.
 pub fn parse_color(value: &str, gui: &dyn Fn(&str) -> Option<Color>) -> Result<Color, String> {
-    let v = value.trim();
-    let lower = v.to_ascii_lowercase();
-    if let Some(name) = lower.strip_prefix("gui.") {
-        return Ok(gui(name).unwrap_or(Color::WHITE));
-    }
-    if lower.starts_with("faction.") {
-        return Ok(Color::WHITE);
-    }
-    if let Some(c) = xna_color(v) {
-        return Ok(c);
-    }
-    if !v.contains(',') {
-        if let Some(hex) = v.strip_prefix('#') {
-            return parse_hex(hex).ok_or_else(|| format!("invalid colour {value:?}"));
-        }
-        if v.starts_with('{') {
-            return parse_braces(v).ok_or_else(|| format!("invalid colour {value:?}"));
-        }
-        return Err(format!("invalid colour {value:?}"));
-    }
-    let mut parts = [1.0_f32; 4];
-    let mut count = 0;
-    for (i, item) in v.split(',').take(4).enumerate() {
-        parts[i] = abyssal_xml::values::parse_f32(item.trim()).unwrap_or(0.0);
-        count = i + 1;
-    }
-    if parts[..count].iter().any(|p| *p > 1.0) {
-        for p in &mut parts[..count] {
-            *p /= 255.0;
-        }
-        if count < 4 {
-            parts[3] = 1.0;
-        }
-    }
-    Ok(Color::from_unit(parts[0], parts[1], parts[2], parts[3]))
-}
-
-fn parse_hex(hex: &str) -> Option<Color> {
-    let value = u32::from_str_radix(hex, 16).ok()?;
-    Some(match hex.len() {
-        6 => Color::rgba((value >> 16) as u8, (value >> 8) as u8, value as u8, 255),
-        // Other lengths are read as RRGGBBAA bits, like the original.
-        _ => Color::rgba(
-            (value >> 24) as u8,
-            (value >> 16) as u8,
-            (value >> 8) as u8,
-            value as u8,
-        ),
-    })
-}
-
-fn parse_braces(v: &str) -> Option<Color> {
-    let inner = v.strip_prefix('{')?.strip_suffix('}')?;
-    let mut c = Color::BLACK;
-    for part in inner.split_whitespace() {
-        let (key, value) = part.split_once(':')?;
-        let value: u8 = value.trim().parse().ok()?;
-        match key.to_ascii_lowercase().as_str() {
-            "r" => c.r = value,
-            "g" => c.g = value,
-            "b" => c.b = value,
-            "a" => c.a = value,
-            _ => return None,
-        }
-    }
-    Some(c)
+    abyssal_xml::color::parse_color(value, &|name| gui(name).map(|c| [c.r, c.g, c.b, c.a]))
+        .map(|[r, g, b, a]| Color::rgba(r, g, b, a))
+        .map_err(|_| format!("invalid colour {value:?}"))
 }
 
 #[cfg(test)]
@@ -217,7 +147,6 @@ mod tests {
 
     #[test]
     fn name_table_is_complete_and_sorted() {
-        assert_eq!(XNA_COLORS.len(), 143);
         assert!(xna_color("MonoGameOrange").is_some());
         assert_eq!(gui_color_slots().count(), 39);
     }

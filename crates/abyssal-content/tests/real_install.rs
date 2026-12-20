@@ -113,3 +113,60 @@ fn mods_hash_to_their_expected_hash() {
         );
     }
 }
+
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn map_prefabs_load_without_errors() {
+    let install = install();
+    let discovery = abyssal_content::discover(&install, None, &[]);
+    let mut shipped: Vec<_> = discovery
+        .packages
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.origin,
+                abyssal_content::PackageOrigin::Vanilla | abyssal_content::PackageOrigin::Dlc
+            )
+        })
+        .cloned()
+        .collect();
+    // Core first (priority 0).
+    shipped.sort_by_key(|p| !p.is_core);
+    let resolver = CaseInsensitiveResolver::new();
+    let reports = abyssal_content::load_package_files(
+        &shipped,
+        &discovery.packages,
+        &install.root,
+        &resolver,
+    );
+    let prefabs = abyssal_content::prefabs::build_from_reports(
+        &shipped,
+        &reports,
+        &discovery.packages,
+        &install.root,
+        &resolver,
+    );
+    assert!(prefabs.errors.is_empty(), "{:#?}", prefabs.errors);
+    // map-entity-prefabs.md §7: 1,649 distinct base items; two of the 23
+    // DLC overrides (`adminterminal`, `descendantmonitor1`) have no base and
+    // add new prefabs. 1,521 structures.
+    assert_eq!(prefabs.items.len(), 1_651);
+    assert_eq!(prefabs.structures.len(), 1_521);
+    let missing: Vec<_> = prefabs
+        .structures
+        .iter()
+        .filter_map(|s| {
+            s.sprite
+                .as_ref()
+                .filter(|sp| sp.texture.is_none())
+                .map(|sp| (&s.identifier, &sp.texture_raw))
+        })
+        .chain(prefabs.items.iter().filter_map(|i| {
+            i.sprite
+                .as_ref()
+                .filter(|sp| sp.texture.is_none())
+                .map(|sp| (&i.identifier, &sp.texture_raw))
+        }))
+        .collect();
+    assert!(missing.is_empty(), "{missing:#?}");
+}

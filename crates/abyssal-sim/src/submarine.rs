@@ -1,0 +1,1136 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Loading a submarine: element dispatch, id remapping, entity creation,
+//! recentring and the post-load steps needed to draw it.
+//!
+//! Rules: `docs/specs/submarine-format.md` §1–§8.
+
+use std::collections::HashMap;
+
+use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, StructurePrefab};
+use abyssal_xml::{Element, color, values};
+
+use crate::entities::{
+    EntityKind, Gap, Hull, Item, LightState, LinkedSubPlaceholder, MapEntity, Rect, Structure,
+    WayPoint,
+};
+use crate::{EntityId, EntityIds, IdError, IdRemap};
+
+/// A game version `a.b.c.d`.
+pub type Version = [u32; 4];
+
+/// Parses `a.b[.c[.d]]`; `None` if it is not a version.
+pub fn parse_version(value: &str) -> Option<Version> {
+    let mut out = [0; 4];
+    let parts: Vec<&str> = value.trim().split('.').collect();
+    if !(2..=4).contains(&parts.len()) {
+        return None;
+    }
+    for (slot, part) in out.iter_mut().zip(&parts) {
+        *slot = part.trim().parse().ok()?;
+    }
+    Some(out)
+}
+
+/// Why a submarine could not be loaded at all.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum LoadError {
+    /// Duplicate ids or no free ids.
+    #[error("{0}")]
+    Ids(#[from] IdError),
+    /// `gameversion` is not a version.
+    #[error("invalid game version {0:?}")]
+    Version(String),
+    /// A structure element without a `name` attribute.
+    #[error("a structure has no name attribute")]
+    StructureName,
+}
+
+/// A loaded submarine.
+#[derive(Debug, Clone)]
+pub struct Submarine {
+    /// The submarine entity's id.
+    pub id: EntityId,
+    /// Name.
+    pub name: String,
+    /// `type` as written (`Player` if absent).
+    pub sub_type: String,
+    /// `gameversion`.
+    pub game_version: Version,
+    /// Entities in creation order.
+    pub entities: Vec<MapEntity>,
+    /// World position of the sub origin.
+    pub position: [f32; 2],
+    /// Errors and warnings reported while loading.
+    pub issues: Vec<String>,
+    /// The parent sub, for linked subs.
+    pub parent: Option<usize>,
+}
+
+impl Submarine {
+    /// The entity with `id`.
+    pub fn entity(&self, id: EntityId) -> Option<&MapEntity> {
+        self.entities.iter().find(|e| e.id == id)
+    }
+}
+
+/// Every loaded submarine and the id registry.
+#[derive(Debug, Default, Clone)]
+pub struct World {
+    /// Taken ids.
+    pub ids: EntityIds,
+    /// Loaded submarines, in load order.
+    pub submarines: Vec<Submarine>,
+}
+
+fn attr_f32(el: &Element, name: &str, default: f32) -> f32 {
+    el.attr(name)
+        .and_then(|v| values::parse_f32(v.trim()).ok())
+        .unwrap_or(default)
+}
+
+fn attr_bool(el: &Element, name: &str, default: bool) -> bool {
+    el.attr(name)
+        .and_then(|v| values::parse_bool(v).ok())
+        .unwrap_or(default)
+}
+
+fn attr_vec2(el: &Element, name: &str, default: [f32; 2]) -> [f32; 2] {
+    el.attr(name)
+        .map(|v| values::parse_vec2(v).unwrap_or([0.0; 2]))
+        .unwrap_or(default)
+}
+
+fn attr_color(el: &Element, name: &str, default: [u8; 4]) -> [u8; 4] {
+    el.attr(name)
+        .map(color::parse_color_or_white)
+        .unwrap_or(default)
+}
+
+fn file_id(el: &Element) -> Option<i64> {
+    el.attr("ID")
+        .and_then(|v| values::parse_i32(v).ok())
+        .map(i64::from)
+}
+
+/// Rotation wrapped to (−180, 180] degrees.
+fn wrap_degrees(mut deg: f32) -> f32 {
+    deg %= 360.0;
+    if deg > 180.0 {
+        deg -= 360.0;
+    } else if deg <= -180.0 {
+        deg += 360.0;
+    }
+    deg
+}
+
+/// Integer list for `linked` (strict items; a bad item aborts the entity).
+fn strict_ids(value: &str) -> Result<Vec<i64>, String> {
+    value
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            s.trim()
+                .parse::<i64>()
+                .map_err(|_| format!("invalid link id {s:?}"))
+        })
+        .collect()
+}
+
+/// Applies a prefab's `<Upgrade gameversion=X>` values for `name` when the
+/// sub is older than X (§8.3): `*v` multiplies, `+v` adds, else replaces.
+fn upgraded(upgrades: &[Element], version: Version, name: &str, value: f32) -> f32 {
+    let mut v = value;
+    for up in upgrades {
+        let Some(target) = up.attr("gameversion").and_then(parse_version) else {
+            continue;
+        };
+        if version >= target {
+            continue;
+        }
+        if let Some(raw) = up.attr(name) {
+            let raw = raw.trim();
+            if let Some(m) = raw.strip_prefix('*') {
+                v *= values::parse_f32(m.trim()).unwrap_or(1.0);
+            } else if let Some(a) = raw.strip_prefix('+') {
+                v += values::parse_f32(a.trim()).unwrap_or(0.0);
+            } else if let Ok(n) = values::parse_f32(raw) {
+                v = n;
+            }
+        }
+    }
+    v
+}
+
+fn positive_mod(a: f32, m: f32) -> f32 {
+    if m == 0.0 {
+        return 0.0;
+    }
+    ((a % m) + m) % m
+}
+
+/// Converts the texture offset of subs saved by 1.2.7.0 or older (§3.7 of
+/// `map-entity-prefabs.md`).
+fn legacy_texture_offset(
+    offset: [f32; 2],
+    rect: Rect,
+    source: [f32; 2],
+    k: [f32; 2],
+    flipped: [bool; 2],
+) -> [f32; 2] {
+    let mut out = [0.0; 2];
+    for axis in 0..2 {
+        let s = source[axis];
+        if s <= 0.0 || k[axis] <= 0.0 {
+            continue;
+        }
+        let f = if flipped[axis] { -1.0 } else { 1.0 };
+        let o = offset[axis] * f;
+        let mut q = positive_mod((-o).trunc(), s);
+        q = (q / k[axis]) % s;
+        let t = if axis == 0 { rect.w } else { rect.h } as f32;
+        let g = if flipped[axis] {
+            let m = t % (s * k[axis]);
+            let g = (s * k[axis] - m) / k[axis];
+            if (g - g.round()).abs() < 1e-4 {
+                g.round()
+            } else {
+                g
+            }
+        } else {
+            0.0
+        };
+        if q + g > s {
+            q = (q + (q + g - s) * (k[axis] - 1.0)) % s;
+        }
+        out[axis] = -(q * k[axis] * f);
+    }
+    out
+}
+
+struct Loader<'a> {
+    prefabs: &'a MapPrefabs,
+    version: Version,
+    remap: IdRemap,
+    offset: u16,
+    issues: Vec<String>,
+    entities: Vec<MapEntity>,
+    /// Raw link ids per created entity index.
+    links: Vec<Vec<i64>>,
+    /// Raw contained ids per entity index.
+    contained: Vec<Vec<Vec<i64>>>,
+    /// Raw wire ids referenced by connection panels.
+    wire_refs: Vec<i64>,
+    /// Inline element of each linked sub placeholder, by entity index.
+    linked_elements: Vec<(usize, &'a Element)>,
+}
+
+impl<'a> Loader<'a> {
+    fn take_id(&mut self, ids: &mut EntityIds, el: &Element) -> Result<EntityId, IdError> {
+        let mapped = file_id(el).map_or(EntityId::NULL, |id| self.remap.get(id));
+        if mapped.is_null() {
+            ids.take_first_free(self.offset)
+        } else {
+            ids.take(mapped)
+        }
+    }
+
+    fn common(el: &Element) -> (String, bool, bool, Option<f32>) {
+        (
+            el.attr("layer").unwrap_or("").to_owned(),
+            attr_bool(el, "hiddeningame", false),
+            attr_bool(el, "isdisabled", false),
+            el.attr("spritedepth")
+                .and_then(|v| values::parse_f32(v.trim()).ok()),
+        )
+    }
+
+    /// Size on non-resizable axes: file size × (scale ÷ prefab scale),
+    /// truncated (§2.3).
+    fn scaled_rect(mut rect: Rect, resize: [bool; 2], scale: f32, prefab_scale: f32) -> Rect {
+        if prefab_scale > 0.0 {
+            let ratio = scale / prefab_scale;
+            if !resize[0] {
+                rect.w = (rect.w as f32 * ratio) as i32;
+            }
+            if !resize[1] {
+                rect.h = (rect.h as f32 * ratio) as i32;
+            }
+        }
+        rect
+    }
+
+    fn structure(&mut self, ids: &mut EntityIds, el: &'a Element) -> Result<Option<()>, LoadError> {
+        let Some(name) = el.attr("name") else {
+            return Err(LoadError::StructureName);
+        };
+        let identifier = el.attr("identifier").unwrap_or("").trim();
+        let Some(index) = self.prefabs.find_structure_for_sub(identifier, name) else {
+            if self.prefabs.find_item_for_sub(identifier, name).is_some() {
+                self.issues.push(format!(
+                    "could not find a structure with the identifier \"{identifier}\"; converting to an item"
+                ));
+                return self.item(ids, el);
+            }
+            self.issues.push(format!(
+                "error loading structure - structure prefab \"{name}\" (identifier \"{identifier}\") not found"
+            ));
+            return Ok(None);
+        };
+        let prefab: &StructurePrefab = &self.prefabs.structures[index];
+        let Some(rect) = el.attr("rect").and_then(Rect::parse) else {
+            self.issues
+                .push(format!("structure \"{identifier}\": invalid rect"));
+            return Ok(None);
+        };
+        let id = self.take_id(ids, el)?;
+        let scale = attr_f32(el, "scale", 1.0).clamp(0.1, 10.0);
+        let rect = Self::scaled_rect(rect, prefab.resize, scale, prefab.scale);
+        let (layer, hidden, disabled, depth) = Self::common(el);
+        let mut flipped = [
+            attr_bool(el, "flippedx", false),
+            attr_bool(el, "flippedy", false),
+        ];
+        // Only the sprite flip depends on the prefab; the instance flip
+        // is kept for rotation rules.
+        flipped = [flipped[0], flipped[1]];
+        let ts = attr_vec2(el, "texturescale", [1.0, 1.0]);
+        let texture_scale = [ts[0].clamp(0.01, 10.0), ts[1].clamp(0.01, 10.0)];
+        let mut texture_offset = attr_vec2(el, "textureoffset", [0.0; 2]);
+        if self.version <= [1, 2, 7, 0]
+            && let Some(sprite) = &prefab.sprite
+        {
+            let k = [scale * texture_scale[0], scale * texture_scale[1]];
+            texture_offset =
+                legacy_texture_offset(texture_offset, rect, sprite.source_size(), k, flipped);
+        }
+        let sections = el
+            .children
+            .iter()
+            .filter(|c| c.is("section"))
+            .filter_map(|c| {
+                let i = c.attr("i").and_then(|v| v.trim().parse::<i32>().ok())?;
+                (i >= 0).then(|| (i, attr_f32(c, "damage", 0.0)))
+            })
+            .collect();
+        let link_ids = match el.attr("linked").map(strict_ids).transpose() {
+            Ok(l) => l.unwrap_or_default(),
+            Err(e) => {
+                self.issues.push(format!(
+                    "error while loading entity of the type Structure: {e}"
+                ));
+                return Ok(None);
+            }
+        };
+        let structure = Structure {
+            prefab: index,
+            flipped,
+            rotation: wrap_degrees(attr_f32(el, "rotation", 0.0)),
+            sprite_color: attr_color(el, "spritecolor", [255; 4]),
+            texture_scale,
+            texture_offset,
+            cast_shadow: attr_bool(el, "castshadow", prefab.cast_shadow),
+            use_drop_shadow: attr_bool(el, "usedropshadow", prefab.body),
+            drop_shadow_offset: attr_vec2(el, "dropshadowoffset", [0.0; 2]),
+            sections,
+        };
+        self.push(
+            MapEntity {
+                id,
+                rect,
+                layer,
+                hidden_in_game: hidden,
+                disabled,
+                sprite_depth: depth.map(|d| d.clamp(0.001, 0.999_999)),
+                scale,
+                links: Vec::new(),
+                kind: EntityKind::Structure(structure),
+            },
+            link_ids,
+            Vec::new(),
+        );
+        Ok(Some(()))
+    }
+
+    fn push(&mut self, entity: MapEntity, links: Vec<i64>, contained: Vec<Vec<i64>>) {
+        self.entities.push(entity);
+        self.links.push(links);
+        self.contained.push(contained);
+    }
+
+    fn item(&mut self, ids: &mut EntityIds, el: &'a Element) -> Result<Option<()>, LoadError> {
+        let Some(name) = el.attr("name") else {
+            self.issues
+                .push("error while loading entity of the type Item: no name attribute".to_owned());
+            return Ok(None);
+        };
+        let identifier = el.attr("identifier").unwrap_or("").trim();
+        if name.is_empty() && identifier.is_empty() {
+            self.issues
+                .push("failed to load an item (both name and identifier were null)".to_owned());
+            return Ok(None);
+        }
+        let Some(index) = self.prefabs.find_item_for_sub(identifier, name) else {
+            self.issues.push(format!(
+                "error loading item - item prefab \"{name}\" (identifier \"{identifier}\") not found"
+            ));
+            return Ok(None);
+        };
+        let prefab: &ItemPrefab = &self.prefabs.items[index];
+        let mut rect = el.attr("rect").and_then(Rect::parse).unwrap_or_default();
+        let base_scale = upgraded(&prefab.upgrades, self.version, "scale", prefab.scale);
+        let scale = attr_f32(el, "scale", base_scale).clamp(0.01, 10.0);
+        if rect.w == 0 && rect.h == 0 {
+            rect.w = (prefab.size[0] * prefab.scale) as i32;
+            rect.h = (prefab.size[1] * prefab.scale) as i32;
+        } else {
+            rect = Self::scaled_rect(rect, prefab.resize, scale, prefab.scale);
+        }
+        let link_ids = match el.attr("linked").map(strict_ids).transpose() {
+            Ok(l) => l.unwrap_or_default(),
+            Err(e) => {
+                self.issues
+                    .push(format!("error while loading entity of the type Item: {e}"));
+                return Ok(None);
+            }
+        };
+        let id = self.take_id(ids, el)?;
+        let (layer, hidden, disabled, depth) = Self::common(el);
+        let rotation = if prefab.allow_rotating {
+            wrap_degrees(attr_f32(el, "rotation", 0.0))
+        } else {
+            0.0
+        };
+        let condition = match el.attr("conditionpercentage") {
+            Some(v) => values::parse_f32(v.trim()).unwrap_or(100.0),
+            None => el
+                .attr("condition")
+                .and_then(|v| values::parse_f32(v.trim()).ok())
+                .map_or(100.0, |c| if c > 0.0 { 100.0 } else { 0.0 }),
+        }
+        .clamp(0.0, 100.0);
+        // Component elements matched to the prefab's components by exact
+        // name, in order (§3.3.2).
+        let mut components: Vec<Option<Element>> = vec![None; prefab.components.len()];
+        let special = ["upgrade", "itemstats", "previousswapstate"];
+        for child in &el.children {
+            if special.iter().any(|s| child.is(s)) {
+                continue;
+            }
+            if let Some(slot) = prefab
+                .components
+                .iter()
+                .enumerate()
+                .find(|(i, c)| c.name == child.name && components[*i].is_none())
+                .map(|(i, _)| i)
+            {
+                components[slot] = Some(child.clone());
+            }
+        }
+        let component = |i: usize| components.get(i).and_then(Option::as_ref);
+        let lights = prefab
+            .lights
+            .iter()
+            .enumerate()
+            .map(|(li, def)| {
+                let el = component(def.component);
+                let base_color = {
+                    let mut c = def.color;
+                    // Prefab upgrades may change the colour of old subs.
+                    for up in &prefab.upgrades {
+                        if let (Some(target), Some(v)) = (
+                            up.attr("gameversion").and_then(parse_version),
+                            up.attr("lightcolor"),
+                        ) && self.version < target
+                        {
+                            c = color::parse_color_or_white(v);
+                        }
+                    }
+                    c
+                };
+                LightState {
+                    light: li,
+                    range: el.map_or(def.range, |e| {
+                        attr_f32(e, "range", def.range).clamp(0.0, 4096.0)
+                    }),
+                    color: el.map_or(base_color, |e| attr_color(e, "lightcolor", base_color)),
+                    is_on: el.map_or(def.is_on, |e| attr_bool(e, "ison", def.is_on)),
+                    cast_shadows: el.map_or(def.cast_shadows, |e| {
+                        attr_bool(e, "castshadows", def.cast_shadows)
+                    }),
+                    draw_behind_subs: el.map_or(def.draw_behind_subs, |e| {
+                        attr_bool(e, "drawbehindsubs", def.draw_behind_subs)
+                    }),
+                }
+            })
+            .collect();
+        let door_open = prefab
+            .door
+            .as_ref()
+            .and_then(|d| component(d.component))
+            .is_some_and(|e| attr_bool(e, "isopen", false));
+        let holdable = prefab
+            .components
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case("holdable"));
+        let attached = prefab.attachable
+            && holdable
+                .and_then(component)
+                .map_or(prefab.attached_by_default, |e| {
+                    attr_bool(e, "attached", false)
+                });
+        let mut contained = Vec::new();
+        if let Some(e) = prefab
+            .container
+            .as_ref()
+            .and_then(|c| component(c.component))
+            && let Some(list) = e.attr("contained")
+        {
+            contained = list
+                .split(',')
+                .map(|slot| {
+                    slot.split(';')
+                        .filter_map(|s| s.trim().parse::<i64>().ok())
+                        .collect()
+                })
+                .collect();
+        }
+        let wire_nodes = prefab
+            .components
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case("wire"))
+            .and_then(component)
+            .and_then(|e| e.attr("nodes"))
+            .map(parse_nodes)
+            .unwrap_or_default();
+        for (i, c) in prefab.components.iter().enumerate() {
+            if c.name.eq_ignore_ascii_case("connectionpanel")
+                && let Some(e) = component(i)
+            {
+                for conn in &e.children {
+                    for link in conn.children_named("link") {
+                        if let Some(w) = link.attr("w").and_then(|v| v.trim().parse::<i64>().ok()) {
+                            self.wire_refs.push(w);
+                        }
+                    }
+                }
+            }
+        }
+        let rotation_limits = prefab.turret.as_ref().map(|t| {
+            prefab
+                .components
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case("turret"))
+                .and_then(component)
+                .map_or(t.rotation_limits, |e| {
+                    attr_vec2(e, "rotationlimits", t.rotation_limits)
+                })
+        });
+        let item = Item {
+            prefab: index,
+            flipped: [
+                attr_bool(el, "flippedx", false) && prefab.can_flip[0],
+                attr_bool(el, "flippedy", false) && prefab.can_flip[1],
+            ],
+            rotation,
+            sprite_color: attr_color(el, "spritecolor", prefab.sprite_color),
+            condition,
+            components,
+            contained: Vec::new(),
+            container: None,
+            wire_nodes,
+            wire_links: 0,
+            lights,
+            door_open,
+            attached,
+            rotation_limits,
+        };
+        self.push(
+            MapEntity {
+                id,
+                rect,
+                layer,
+                hidden_in_game: hidden,
+                disabled,
+                sprite_depth: depth.map(|d| d.clamp(0.001, 0.9)),
+                scale,
+                links: Vec::new(),
+                kind: EntityKind::Item(Box::new(item)),
+            },
+            link_ids,
+            contained,
+        );
+        Ok(Some(()))
+    }
+
+    fn legacy_rect(el: &Element) -> Option<Rect> {
+        if let Some(r) = el.attr("rect") {
+            return Rect::parse(r);
+        }
+        let get = |n: &str| el.attr(n).and_then(|v| v.trim().parse::<i32>().ok());
+        Some(Rect {
+            x: get("x")?,
+            y: get("y")?,
+            w: get("width")?,
+            h: get("height")?,
+        })
+    }
+
+    fn hull(&mut self, ids: &mut EntityIds, el: &Element) -> Result<Option<()>, LoadError> {
+        let Some(rect) = Self::legacy_rect(el) else {
+            self.issues
+                .push("error while loading entity of the type Hull".to_owned());
+            return Ok(None);
+        };
+        let link_ids = el
+            .attr("linked")
+            .and_then(|v| strict_ids(v).ok())
+            .unwrap_or_default();
+        let id = self.take_id(ids, el)?;
+        let volume = (rect.w as f32 * rect.h as f32).max(0.0);
+        let water = attr_f32(el, "water", 0.0);
+        let water = if water.is_finite() {
+            water.clamp(0.0, volume * 1.05)
+        } else {
+            0.0
+        };
+        let (layer, hidden, disabled, depth) = Self::common(el);
+        self.push(
+            MapEntity {
+                id,
+                rect,
+                layer,
+                hidden_in_game: hidden,
+                disabled,
+                sprite_depth: depth,
+                scale: 1.0,
+                links: Vec::new(),
+                kind: EntityKind::Hull(Hull {
+                    water,
+                    room_name: el.attr("roomname").unwrap_or("").to_owned(),
+                    ambient_light: attr_color(el, "ambientlight", [0; 4]),
+                }),
+            },
+            link_ids,
+            Vec::new(),
+        );
+        Ok(Some(()))
+    }
+
+    fn gap(&mut self, ids: &mut EntityIds, el: &Element) -> Result<Option<()>, LoadError> {
+        let Some(rect) = Self::legacy_rect(el) else {
+            self.issues
+                .push("error while loading entity of the type Gap".to_owned());
+            return Ok(None);
+        };
+        let id = self.take_id(ids, el)?;
+        // Matches original behaviour: only the exact value `true` counts.
+        let horizontal = match el.attr("horizontal") {
+            Some(v) => v == "true",
+            None => rect.h > rect.w,
+        };
+        let (layer, hidden, disabled, _) = Self::common(el);
+        self.push(
+            MapEntity {
+                id,
+                rect,
+                layer,
+                hidden_in_game: hidden,
+                disabled,
+                sprite_depth: None,
+                scale: 1.0,
+                links: Vec::new(),
+                kind: EntityKind::Gap(Gap {
+                    horizontal,
+                    open: 1.0,
+                }),
+            },
+            Vec::new(),
+            Vec::new(),
+        );
+        Ok(Some(()))
+    }
+
+    fn waypoint(&mut self, ids: &mut EntityIds, el: &Element) -> Result<Option<()>, LoadError> {
+        let get = |n: &str| el.attr(n).and_then(|v| v.trim().parse::<i32>().ok());
+        let (Some(x), Some(y)) = (get("x"), get("y")) else {
+            self.issues
+                .push("error while loading entity of the type WayPoint".to_owned());
+            return Ok(None);
+        };
+        let id = self.take_id(ids, el)?;
+        let (layer, _, disabled, _) = Self::common(el);
+        self.push(
+            MapEntity {
+                id,
+                rect: Rect { x, y, w: 16, h: 16 },
+                layer,
+                hidden_in_game: true,
+                disabled,
+                sprite_depth: None,
+                scale: 1.0,
+                links: Vec::new(),
+                kind: EntityKind::WayPoint(WayPoint {
+                    spawn: el.attr("spawn").unwrap_or("Path").to_owned(),
+                }),
+            },
+            Vec::new(),
+            Vec::new(),
+        );
+        Ok(Some(()))
+    }
+
+    fn linked_sub(&mut self, ids: &mut EntityIds, el: &'a Element) -> Result<(), LoadError> {
+        let id = self.remap.next_after_max();
+        let id = ids.take(id)?;
+        let pos = attr_vec2(el, "pos", [0.0; 2]);
+        let pos = [pos[0].trunc(), pos[1].trunc()];
+        self.linked_elements.push((self.entities.len(), el));
+        self.push(
+            MapEntity {
+                id,
+                rect: Rect {
+                    x: pos[0] as i32,
+                    y: pos[1] as i32,
+                    w: 0,
+                    h: 0,
+                },
+                layer: String::new(),
+                hidden_in_game: true,
+                disabled: false,
+                sprite_depth: None,
+                scale: 1.0,
+                links: Vec::new(),
+                kind: EntityKind::LinkedSub(LinkedSubPlaceholder { pos, child: None }),
+            },
+            Vec::new(),
+            Vec::new(),
+        );
+        Ok(())
+    }
+}
+
+/// Wire nodes: `x;y;x;y;…`, bad numbers 0, an odd trailing value ignored.
+fn parse_nodes(value: &str) -> Vec<[f32; 2]> {
+    let numbers: Vec<f32> = value
+        .split(';')
+        .map(|s| s.trim().parse::<f32>().unwrap_or(0.0))
+        .collect();
+    numbers.as_chunks::<2>().0.to_vec()
+}
+
+impl World {
+    /// An empty world (nothing loaded).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Loads a submarine from its root element and places its origin at
+    /// `position`. Returns the index of the loaded sub; linked subs are
+    /// loaded after it (§5).
+    pub fn load_submarine(
+        &mut self,
+        root: &Element,
+        prefabs: &MapPrefabs,
+        position: [f32; 2],
+    ) -> Result<usize, LoadError> {
+        self.load(root, prefabs, position, None)
+    }
+
+    fn load(
+        &mut self,
+        root: &Element,
+        prefabs: &MapPrefabs,
+        position: [f32; 2],
+        parent: Option<usize>,
+    ) -> Result<usize, LoadError> {
+        let version = match root.attr("gameversion") {
+            Some(v) => parse_version(v).ok_or_else(|| LoadError::Version(v.to_owned()))?,
+            None => [0; 4],
+        };
+        let sub_id = self.ids.take_submarine()?;
+        let offset = self.ids.next_offset();
+        let remap = match IdRemap::new(root.children.iter().map(file_id), offset) {
+            Ok(r) => r,
+            Err(e) => {
+                self.ids.free(sub_id);
+                return Err(e.into());
+            }
+        };
+        let mut loader = Loader {
+            prefabs,
+            version,
+            remap,
+            offset,
+            issues: Vec::new(),
+            entities: Vec::new(),
+            links: Vec::new(),
+            contained: Vec::new(),
+            wire_refs: Vec::new(),
+            linked_elements: Vec::new(),
+        };
+        let name = root.attr("name").unwrap_or("").to_owned();
+        let sub_type = root.attr("type").unwrap_or("Player").to_owned();
+        // Vent conversion (§3.3.1): not needed for drawing; reported only.
+        for child in &root.children {
+            let result = match child.name.to_ascii_lowercase().as_str() {
+                "structure" => loader.structure(&mut self.ids, child),
+                "item" => loader.item(&mut self.ids, child),
+                "hull" => loader.hull(&mut self.ids, child),
+                "gap" => loader.gap(&mut self.ids, child),
+                "waypoint" => loader.waypoint(&mut self.ids, child),
+                "linkedsubmarine" => loader.linked_sub(&mut self.ids, child).map(|()| Some(())),
+                other => {
+                    loader
+                        .issues
+                        .push(format!("could not find a entity of the type \"{other}\""));
+                    Ok(None)
+                }
+            };
+            match result {
+                Ok(_) => {}
+                Err(LoadError::Ids(IdError::Taken(id))) => {
+                    loader
+                        .issues
+                        .push(format!("ID {id} is taken; element skipped"));
+                }
+                Err(e) => {
+                    for entity in &loader.entities {
+                        self.ids.free(entity.id);
+                    }
+                    self.ids.free(sub_id);
+                    return Err(e);
+                }
+            }
+        }
+        recenter(&mut loader.entities);
+        resolve_references(&mut loader);
+        hide_layers(root, &mut loader.entities);
+        let index = self.submarines.len();
+        let linked: Vec<(usize, Element)> = loader
+            .linked_elements
+            .iter()
+            .map(|(i, e)| (*i, (*e).clone()))
+            .collect();
+        self.submarines.push(Submarine {
+            id: sub_id,
+            name,
+            sub_type,
+            game_version: version,
+            entities: loader.entities,
+            position,
+            issues: loader.issues,
+            parent,
+        });
+        // Linked subs load after the parent's post-load steps (§4.5).
+        for (entity_index, element) in linked {
+            let pos = match &self.submarines[index].entities[entity_index].kind {
+                EntityKind::LinkedSub(p) => p.pos,
+                _ => [0.0; 2],
+            };
+            let has_hull = element.children.iter().any(|c| c.is("hull"));
+            if element.children.is_empty() || !has_hull {
+                self.submarines[index]
+                    .issues
+                    .push("failed to load a linked submarine (empty or without hulls)".to_owned());
+                continue;
+            }
+            let world_pos = [position[0] + pos[0], position[1] + pos[1]];
+            match self.load(&element, prefabs, world_pos, Some(index)) {
+                Ok(child) => {
+                    if let EntityKind::LinkedSub(p) =
+                        &mut self.submarines[index].entities[entity_index].kind
+                    {
+                        p.child = Some(child);
+                    }
+                }
+                Err(e) => self.submarines[index]
+                    .issues
+                    .push(format!("linked submarine failed to load: {e}")),
+            }
+        }
+        Ok(index)
+    }
+}
+
+/// Moves every entity so the snapped centre of the hulls' bounding box is
+/// the origin (§5 step 7).
+fn recenter(entities: &mut [MapEntity]) {
+    let hulls: Vec<Rect> = entities
+        .iter()
+        .filter(|e| matches!(e.kind, EntityKind::Hull(_)))
+        .map(|e| e.rect)
+        .collect();
+    if hulls.is_empty() {
+        return;
+    }
+    let left = hulls.iter().map(|r| r.x).min().unwrap_or(0);
+    let right = hulls.iter().map(|r| r.x + r.w).max().unwrap_or(0);
+    let top = hulls.iter().map(|r| r.y).max().unwrap_or(0);
+    let bottom = hulls.iter().map(|r| r.bottom()).min().unwrap_or(0);
+    let snap = |v: f32| ((v / 16.0).trunc() * 16.0) as i32;
+    let cx = snap((left + right) as f32 / 2.0);
+    let cy = snap((top + bottom) as f32 / 2.0);
+    if cx == 0 && cy == 0 {
+        return;
+    }
+    for e in entities {
+        e.rect.x -= cx;
+        e.rect.y -= cy;
+        if let EntityKind::Item(item) = &mut e.kind {
+            for n in &mut item.wire_nodes {
+                n[0] -= cx as f32;
+                n[1] -= cy as f32;
+            }
+        }
+        if let EntityKind::LinkedSub(p) = &mut e.kind {
+            p.pos[0] -= cx as f32;
+            p.pos[1] -= cy as f32;
+        }
+    }
+}
+
+/// Resolves links and container contents, counts wire links and opens
+/// gaps linked to doors (§6.1–§6.3).
+fn resolve_references(loader: &mut Loader<'_>) {
+    let by_id: HashMap<EntityId, usize> = loader
+        .entities
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id, i))
+        .collect();
+    let remap = &loader.remap;
+    for (i, raw) in loader.links.iter().enumerate() {
+        let links: Vec<EntityId> = raw
+            .iter()
+            .map(|id| remap.get(*id))
+            .filter(|id| by_id.contains_key(id))
+            .collect();
+        loader.entities[i].links = links;
+    }
+    let mut container_of: Vec<(usize, EntityId)> = Vec::new();
+    for (i, slots) in loader.contained.iter().enumerate() {
+        if slots.is_empty() {
+            continue;
+        }
+        let container_id = loader.entities[i].id;
+        let resolved: Vec<Vec<EntityId>> = slots
+            .iter()
+            .map(|stack| {
+                stack
+                    .iter()
+                    .map(|id| remap.get(*id))
+                    .filter(|id| by_id.contains_key(id))
+                    .collect()
+            })
+            .collect();
+        for stack in &resolved {
+            for id in stack {
+                if let Some(&j) = by_id.get(id) {
+                    container_of.push((j, container_id));
+                }
+            }
+        }
+        if let EntityKind::Item(item) = &mut loader.entities[i].kind {
+            item.contained = resolved;
+        }
+    }
+    for (j, container) in container_of {
+        if let EntityKind::Item(item) = &mut loader.entities[j].kind
+            && item.container.is_none()
+        {
+            item.container = Some(container);
+        }
+    }
+    for raw in &loader.wire_refs {
+        if let Some(&j) = by_id.get(&remap.get(*raw))
+            && let EntityKind::Item(item) = &mut loader.entities[j].kind
+        {
+            item.wire_links = item.wire_links.saturating_add(1);
+        }
+    }
+    // Doors set the open state of their first linked gap.
+    let mut gap_state: Vec<(usize, f32)> = Vec::new();
+    for e in &loader.entities {
+        if let EntityKind::Item(item) = &e.kind
+            && loader.prefabs.items[item.prefab].door.is_some()
+            && let Some(&g) = e
+                .links
+                .iter()
+                .filter_map(|id| by_id.get(id))
+                .find(|&&g| matches!(loader.entities[g].kind, EntityKind::Gap(_)))
+        {
+            let open = if item.door_open || item.condition <= 0.0 {
+                1.0
+            } else {
+                0.0
+            };
+            gap_state.push((g, open));
+        }
+    }
+    for (g, open) in gap_state {
+        if let EntityKind::Gap(gap) = &mut loader.entities[g].kind {
+            gap.open = open;
+        }
+    }
+}
+
+/// Disables entities on layers hidden by default (§6.5).
+fn hide_layers(root: &Element, entities: &mut [MapEntity]) {
+    let Some(list) = root.attr("layerhiddenbydefault") else {
+        return;
+    };
+    let hidden: Vec<String> = values::identifier_list(list)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    for e in entities {
+        if !e.layer.is_empty() && hidden.contains(&e.layer.to_ascii_lowercase()) {
+            e.disabled = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abyssal_content::prefabs::{PrefabFile, PrefabKind};
+    use abyssal_xml::Document;
+    use std::path::PathBuf;
+
+    fn none(_: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn prefabs() -> MapPrefabs {
+        let items = Document::parse(
+            r#"<Items>
+              <Item identifier="lamp"><Sprite texture="l.png" sourcerect="0,0,16,16" depth="0.8"/><LightComponent range="200" ison="true"/></Item>
+              <Item identifier="crate"><Sprite texture="c.png" sourcerect="0,0,32,32"/><ItemContainer hideitems="false"/></Item>
+              <Item identifier="door"><Sprite texture="d.png" sourcerect="0,0,10,100"/><Door/></Item>
+            </Items>"#,
+        )
+        .unwrap();
+        let structures = Document::parse(
+            r#"<prefabs><wall identifier="wall" body="true"><Sprite texture="w.png" sourcerect="0,0,64,64" depth="0.1"/></wall></prefabs>"#,
+        )
+        .unwrap();
+        // Leak the documents for the test's lifetime.
+        let items: &'static Document = Box::leak(Box::new(items));
+        let structures: &'static Document = Box::leak(Box::new(structures));
+        MapPrefabs::build(&[
+            PrefabFile {
+                root: &items.root,
+                priority: 0,
+                package: "Vanilla",
+                folder: String::new(),
+                resolve: &none,
+                kind: PrefabKind::Item,
+            },
+            PrefabFile {
+                root: &structures.root,
+                priority: 0,
+                package: "Vanilla",
+                folder: String::new(),
+                resolve: &none,
+                kind: PrefabKind::Structure,
+            },
+        ])
+    }
+
+    const SUB: &str = r#"<Submarine name="T" gameversion="1.15.40.0">
+        <Hull ID="5" rect="-96,64,192,128" water="100000"/>
+        <Structure ID="9" name="w" identifier="wall" rect="-96,64,192,16" SpriteDepth="0.1"/>
+        <Item ID="7" name="" identifier="crate" rect="0,0,32,32"><ItemContainer contained="8,,"/></Item>
+        <Item ID="8" name="" identifier="lamp" rect="0,0,16,16"/>
+        <Item ID="12" name="" identifier="door" rect="40,0,10,100" linked="14"><Door IsOpen="False"/></Item>
+        <Gap ID="14" rect="40,0,10,100" horizontal="True"/>
+        <Item ID="15" name="" identifier="missing" rect="0,0,1,1"/>
+        <Spawnpoint ID="20"/>
+        <WayPoint ID="21" x="0" y="0" spawn="Human"/>
+    </Submarine>"#;
+
+    #[test]
+    fn loads_with_remapped_ids_and_references() {
+        let prefabs = prefabs();
+        let doc = Document::parse(SUB).unwrap();
+        let mut world = World::new();
+        let index = world.load_submarine(&doc.root, &prefabs, [0.0; 2]).unwrap();
+        let sub = &world.submarines[index];
+        assert_eq!(sub.id, EntityId(65_532));
+        let ids: Vec<u16> = sub.entities.iter().map(|e| e.id.0).collect();
+        // File ids 5,7,8,9,12,14,15,20,21 → 1..9 in order; 15 (missing
+        // prefab) and 20 (unknown element) leave holes.
+        assert_eq!(ids, vec![1, 4, 2, 3, 5, 6, 9]);
+        assert_eq!(sub.issues.len(), 2, "{:?}", sub.issues);
+        let EntityKind::Item(crate_item) = &sub.entities[2].kind else {
+            panic!()
+        };
+        assert_eq!(crate_item.contained[0], vec![EntityId(3)]);
+        let EntityKind::Item(lamp) = &sub.entities[3].kind else {
+            panic!()
+        };
+        assert_eq!(lamp.container, Some(EntityId(2)));
+        assert!(lamp.lights[0].is_on && lamp.lights[0].range == 200.0);
+        let EntityKind::Gap(gap) = &sub.entities[5].kind else {
+            panic!()
+        };
+        // `True` is not `true`; the door is closed.
+        assert!(!gap.horizontal);
+        assert_eq!(gap.open, 0.0);
+        let EntityKind::Hull(hull) = &sub.entities[0].kind else {
+            panic!()
+        };
+        // Water is clamped to 1.05 × the volume.
+        assert_eq!(hull.water, 192.0 * 128.0 * 1.05);
+        // A second sub starts after the first one's largest id.
+        let second = world.load_submarine(&doc.root, &prefabs, [0.0; 2]).unwrap();
+        assert_eq!(world.submarines[second].id, EntityId(65_531));
+        assert_eq!(world.submarines[second].entities[0].id, EntityId(10));
+    }
+
+    #[test]
+    fn duplicate_ids_abort_and_recentring() {
+        let prefabs = prefabs();
+        let dup = Document::parse(
+            r#"<Submarine><Hull ID="1" rect="0,0,1,1"/><Gap ID="1" rect="0,0,1,1"/></Submarine>"#,
+        )
+        .unwrap();
+        let mut world = World::new();
+        assert!(world.load_submarine(&dup.root, &prefabs, [0.0; 2]).is_err());
+        assert!(world.ids.is_empty());
+        // Hull box centred at (40, 25) moves by (−32, −16).
+        let off =
+            Document::parse(r#"<Submarine><Hull ID="1" rect="0,50,80,50"/></Submarine>"#).unwrap();
+        let i = world.load_submarine(&off.root, &prefabs, [0.0; 2]).unwrap();
+        assert_eq!(
+            world.submarines[i].entities[0].rect,
+            Rect {
+                x: -32,
+                y: 34,
+                w: 80,
+                h: 50
+            }
+        );
+    }
+
+    #[test]
+    fn versions_and_rects() {
+        assert_eq!(parse_version("1.15.40.0"), Some([1, 15, 40, 0]));
+        assert_eq!(parse_version("1.2"), Some([1, 2, 0, 0]));
+        assert_eq!(parse_version("abc"), None);
+        assert_eq!(
+            Rect::parse("8.5,2,3,4"),
+            Some(Rect {
+                x: 0,
+                y: 2,
+                w: 3,
+                h: 4
+            })
+        );
+        assert_eq!(Rect::parse("1"), None);
+        assert_eq!(wrap_degrees(270.0), -90.0);
+        assert_eq!(wrap_degrees(-180.0), 180.0);
+        assert_eq!(parse_nodes("1;2;3;x;5"), vec![[1.0, 2.0], [3.0, 0.0]]);
+    }
+}

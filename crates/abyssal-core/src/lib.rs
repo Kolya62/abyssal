@@ -5,6 +5,8 @@
 //! and small utilities that have no better home.
 
 pub mod logging;
+pub mod perlin;
+pub mod random;
 pub mod version;
 
 pub use version::{GameVersion, SUPPORTED_GAME_VERSIONS};

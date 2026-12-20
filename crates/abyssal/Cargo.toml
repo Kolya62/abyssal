@@ -18,6 +18,7 @@ abyssal-l10n = { version = "0.1.0", path = "../abyssal-l10n" }
 abyssal-launcher = { version = "0.1.0", path = "../abyssal-launcher" }
 abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
 abyssal-render = { version = "0.1.0", path = "../abyssal-render" }
+abyssal-sim = { version = "0.1.0", path = "../abyssal-sim" }
 abyssal-ui = { version = "0.1.0", path = "../abyssal-ui" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
 anyhow = "1.0.105"

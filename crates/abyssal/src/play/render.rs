@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use abyssal_render::world::{WorldFrame, WorldRenderer};
 use abyssal_render::{GpuContext, GpuOptions, WindowSurface, wgpu};
 use abyssal_ui::{UiDrawList, UiRenderer};
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -15,6 +16,15 @@ use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 
 use super::UserEvent;
+
+/// One frame for the render thread: the world (if any) and the GUI on top.
+#[derive(Debug, Clone, Default)]
+pub struct Frame {
+    /// The GUI draw list.
+    pub ui: UiDrawList,
+    /// The world view, drawn first.
+    pub world: Option<WorldFrame>,
+}
 
 /// Messages from the main thread.
 #[derive(Debug)]
@@ -47,17 +57,22 @@ pub struct RenderSetup {
 /// screenshot exit through `proxy`.
 pub fn run(
     setup: RenderSetup,
-    frames: triple_buffer::Output<UiDrawList>,
+    frames: triple_buffer::Output<Frame>,
     messages: Receiver<RenderMsg>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
-    let result = render_loop(setup, frames, messages, &proxy);
+    // A panic (e.g. a GPU validation error) must close the window too,
+    // or the main thread would wait forever.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        render_loop(setup, frames, messages, &proxy)
+    }))
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("the render thread panicked")));
     let _ = proxy.send_event(UserEvent::Exit(result.err().map(|e| format!("{e:#}"))));
 }
 
 fn render_loop(
     mut setup: RenderSetup,
-    mut frames: triple_buffer::Output<UiDrawList>,
+    mut frames: triple_buffer::Output<Frame>,
     messages: Receiver<RenderMsg>,
     proxy: &EventLoopProxy<UserEvent>,
 ) -> anyhow::Result<()> {
@@ -70,8 +85,10 @@ fn render_loop(
         setup.screenshot.is_some(),
     );
     let mut ui = UiRenderer::new(&gpu, surface.format())?;
+    let mut world: Option<WorldRenderer> = None;
     let mut drawn = 0_u32;
     let mut last_frame = Instant::now();
+    let mut counted = (0_u32, Instant::now());
     loop {
         loop {
             match messages.try_recv() {
@@ -88,7 +105,8 @@ fn render_loop(
             }
         }
         frames.update();
-        let list = frames.output_buffer();
+        let frame_data = frames.output_buffer();
+        let list = &frame_data.ui;
         let (width, height) = surface.size();
         if list.screen != (width, height) {
             // The GUI has not caught up with a resize yet; keep the old frame.
@@ -109,6 +127,20 @@ fn render_loop(
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        if let Some(w) = &frame_data.world {
+            let renderer = world.get_or_insert_with(|| WorldRenderer::new(&gpu, surface.format()));
+            renderer.render(&gpu, &mut encoder, w, &view, (width, height));
+        }
+        let load = if frame_data.world.is_some() {
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(wgpu::Color {
+                r: f64::from(clear[0]),
+                g: f64::from(clear[1]),
+                b: f64::from(clear[2]),
+                a: f64::from(clear[3]),
+            })
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gui"),
@@ -117,12 +149,7 @@ fn render_loop(
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: f64::from(clear[0]),
-                            g: f64::from(clear[1]),
-                            b: f64::from(clear[2]),
-                            a: f64::from(clear[3]),
-                        }),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -134,7 +161,7 @@ fn render_loop(
             ui.draw(&gpu, &mut pass, (width, height));
         }
         gpu.queue.submit([encoder.finish()]);
-        if !list.cmds.is_empty() {
+        if !list.cmds.is_empty() || frame_data.world.is_some() {
             drawn += 1;
         }
         // Some frames first, so textures are uploaded and scripted input ran.
@@ -157,5 +184,11 @@ fn render_loop(
             }
         }
         last_frame = Instant::now();
+        counted.0 += 1;
+        let elapsed = counted.1.elapsed().as_secs_f64();
+        if elapsed >= 5.0 {
+            tracing::debug!("render: {:.0} frames/s", f64::from(counted.0) / elapsed);
+            counted = (0, Instant::now());
+        }
     }
 }

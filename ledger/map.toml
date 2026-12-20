@@ -19,7 +19,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Hull.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Draw surface easing, water/air geometry per 32-unit column, surface band, zoom 0.6 threshold, buffer limits; hull draws only decals and painted colours in game. (spec: docs/specs/world-rendering.md §6.1, §6.4, §8.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/ItemAssemblyPrefab.cs"
@@ -51,7 +53,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelGenerationParameters.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Background sprite parallax (0.05) and four water particle layers for the level-less test view. (spec: docs/specs/world-rendering.md §3.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelObjects/LevelObject.cs"
@@ -71,7 +75,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelRenderer.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Only WavePos scrolling, flash colour and chromatic aberration decay studied; level drawing itself pending. (spec: docs/specs/world-rendering.md §3.4, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelWall.cs"
@@ -83,19 +89,27 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/WaterRenderer.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Full-view water quad, indoor water, air pass, distortion constants, water colour, bump UV placement. (spec: docs/specs/world-rendering.md §6.3-6.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/ConvexHull.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Shadow-casting rectangles, LOS centre-line segments and their merging, LOS shadow quads and penumbra wedges. (spec: docs/specs/world-rendering.md §4.7, §5.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/LightManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Light map composition (ambient clear, background lights, hull darkening, wall blackout, sprites, volumes, halo), light priority and limit, LOS texture, multiplicative 2x blend. (spec: docs/specs/world-rendering.md §4.5, §5.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/LightSource.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Light parameters, blink/pulse/flicker, light volume visibility polygon with 25-unit rim, UVs, non-shadow sprites, recalculation triggers and budget. (spec: docs/specs/world-rendering.md §4.1-4.4, §10) Prefab/drawing side: Light sprite, LightTexture and DeformableSprite children of light elements. (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/LinkedSubmarine.cs"
@@ -111,7 +125,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/MapEntity.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Draw depth tie-breaker: texture sorting key mod 100 and entity id mod 100. (spec: docs/specs/map-entity-prefabs.md §5.2) Game loop: Sprite state updates for visible entities after items. (spec: docs/specs/game-loop.md §3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/MapEntityPrefab.cs"
@@ -123,15 +139,21 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Structure.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Back/front sprite split, damage shader parameters per section, background sprite and drop shadow, convex hull creation (1024-unit split). (spec: docs/specs/world-rendering.md §4.7, §8.1, §8.2) Legacy texture-offset upgrade for subs <= 1.2.7.0 (named only). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawing: background, drop shadow, tiled main sprite with texture offset, rotation sign, decorative sprites; old-sub texture offset upgrade. (spec: docs/specs/map-entity-prefabs.md §3.6-3.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/StructurePrefab.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Background sprite colour, decorative sprite groups. (spec: docs/specs/map-entity-prefabs.md §3.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Submarine.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Back/front/damageable draw lists and depth sort; culling summarised only. (spec: docs/specs/world-rendering.md §3.2, §9) Prefab/drawing side: DrawBack, DrawFront, DrawDamageable predicates; editor draws without culling. (spec: docs/specs/map-entity-prefabs.md §5.3-5.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/SubmarineBody.cs"
@@ -155,7 +177,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Hull.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Hull status/decal network event thresholds and intervals, 20000 px client distance. (spec: docs/specs/game-loop.md §3.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Structure.cs"
@@ -207,7 +231,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Entity.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Id space, reserved ids, first-free-id search, max entity count, duplicate id exception. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/EntityGrid.cs"
@@ -219,15 +245,21 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/FireSource.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Updated inside the hull update, merged after; spreading uses the unsynced generator. (spec: docs/specs/game-loop.md §3.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Gap.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Gap loading: horizontal attribute (exact \"true\"), hull search points, open state from doors. (spec: docs/specs/submarine-format.md) Game loop: Update interval 1/4/8 ticks with dt scaled by skipped ticks; oxygen before water; immediate hull changes. (spec: docs/specs/game-loop.md §3.2, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Hull.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Water volume clamp, surface easing, wave constants (summary only; simulation spec pending), AmbientLight attribute. (spec: docs/specs/world-rendering.md §4.6, §6.1, §6.2) Hull loading: rect/legacy x,y,width,height, water clamp, backgroundsections cells, decals, oxygen default, wet-room forcing, room name generation. (spec: docs/specs/submarine-format.md) Game loop: Per-tick hull update order: oxygen decay, fires, decals, tick-based wave step with neighbour coupling, pressure drop, water-update flag. (spec: docs/specs/game-loop.md §3.1, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/HullEventData.cs"
@@ -259,7 +291,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/CaveGenerator.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Physics side only: one static body of triangle fixtures (density 5, Level/All, small triangles skipped). Generation not covered. (spec: docs/specs/physics.md §3.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/DestructibleLevelWall.cs"
@@ -275,7 +309,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelGenerationParams.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Visual colours and water particle parameters used by the level-less view (AmbientLightColor, BackgroundColor, BackgroundTextureColor, WaterParticle*). (spec: docs/specs/world-rendering.md §3.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/LevelObject.cs"
@@ -307,7 +343,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/LinkedSubmarine.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Inline linked subs: placeholder id from remap max, load conditions, child load and docking placement. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Map/Location.cs"
@@ -347,11 +385,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/MapEntity.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "LoadAll element dispatch in file order, vent conversion, MapLoaded order, link init/resolution, rect/position conventions. (spec: docs/specs/submarine-format.md) Prefab/drawing side: SpriteDepth override clamps (items max 0.9), back/front classification, flips, list insertion. (spec: docs/specs/map-entity-prefabs.md §5.2-5.3) Game loop: UpdateAll order: hulls, structures, gaps (reset, unsynced Fisher-Yates shuffle), power, condition flush, items, spawner. (spec: docs/specs/game-loop.md §3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/MapEntityPrefab.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "FindByName/FindByIdentifier used for legacy structure lookup. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Shared prefab attributes, categories, aliases, name lookups. (spec: docs/specs/map-entity-prefabs.md §1.6-1.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/OrderTarget.cs"
@@ -371,11 +413,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Outposts/OutpostGenerator.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Only module id offsets (next module = max created id + 1) and discarded hallway ids; generation itself not studied. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Outposts/OutpostModuleInfo.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Root attribute names only. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/PriceInfo.cs"
@@ -383,30 +429,45 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Structure.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-sim/src/physics.rs"
+source = "reference"
+notes = "DrawBelowWater/DrawOverWater, DrawDamageEffect, drop shadow default, physics-body rectangles that become convex hulls. (spec: docs/specs/world-rendering.md §3.2, §4.7, §8.2) Structure loading: prefab lookup and structure-to-item fallback, absent-attribute defaults, sections, scale/rotation, version upgrades. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Orientation, 96-pixel sections, TextureOffset wrap, property reset to defaults, flips without rotation negation. (spec: docs/specs/map-entity-prefabs.md §3.4-3.5) Physics side: static wall/platform section bodies (density 1.5, friction 0.5), stair bodies, repairable-wall sensor, wall collision handler. (spec: docs/specs/physics.md §3.4, §6.2) Abyssal: interior wall/platform/stair bodies implemented from physics.md §3.4, §3.11 (geometry details UNVERIFIED); section damage and repairable-wall sensor not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/StructurePrefab.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/prefabs/structure.rs"
+source = "reference"
+notes = "castshadow attribute, background sprite colour. (spec: docs/specs/world-rendering.md §4.7, §8.2) Aliases (own name not added: quirk). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Identifiers (legacystructure_), attributes, sprite/backgroundsprite/decorativesprite children, default size, aliases quirk. (spec: docs/specs/map-entity-prefabs.md §1.3, §3.1-3.3) Body data (bodyoffset, bodyrotation, stairdirection, stairangle) parsed for physics.md §3.11."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Submarine.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-sim/src/physics.rs"
+source = "reference"
+notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineBody.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-sim/src/physics.rs"
+source = "reference"
+notes = "Impacts from the previous step handled first, then forces (authority only). (spec: docs/specs/game-loop.md §5.1, §5.2) Physics side: sub body fixtures (walls 50, hulls 100, doors/static items 5), fixed rotation, no sleep, ignores gravity; buoyancy, drag, out-of-bounds forces; impact handling and character entry summarised. (spec: docs/specs/physics.md §3.3, §6.2-§6.4) Abyssal: sub body fixtures, flags and placement, buoyancy and drag (optional) implemented from physics.md §3.3, §6.4; impacts, level bounds, docking not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineInfo.cs"
 status = "studying"
 rust = "crates/abyssal-formats/src/sub_info.rs"
 source = "reference"
-notes = "Header attributes and preview image only. (spec: docs/specs/campaign-setup.md §2.1)"
+notes = "Header attributes and preview image only. (spec: docs/specs/campaign-setup.md §2.1) File opening (.sub gzip / .xml by extension, 512 MiB cap, retries) and root attributes that affect entity loading. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/WayPoint.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-sim/src/submarine.rs"
+source = "reference"
+notes = "Waypoint loading: x/y 16x16 rect, spawn flag parsing, linkedtoN sequence, ladder/gap link quirk. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/WreckConverter.cs"

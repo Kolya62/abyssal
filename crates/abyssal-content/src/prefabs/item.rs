@@ -1,0 +1,736 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Item prefab visuals, the components that draw at rest and the physics
+//! body data.
+//! Rules: `docs/specs/map-entity-prefabs.md` §4, `docs/specs/physics.md` §3.2.
+
+use abyssal_xml::Element;
+
+use super::attrs::{bool_or, color_or, f32_or, i32_or, str_or, vec2_or};
+use super::decorative::{Condition, DecorativeSprite, parse_conditions, parse_decorative};
+use super::sprite::{SpriteDef, TextureContext, parse_sprite};
+
+/// A broken sprite (§4.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrokenSprite {
+    /// The sprite.
+    pub sprite: SpriteDef,
+    /// Shown at or below this condition percentage (0–100).
+    pub max_condition: f32,
+    /// Fades in instead of replacing the sprite.
+    pub fade_in: bool,
+    /// Draw offset.
+    pub offset: [f32; 2],
+}
+
+/// A sprite used while contained or attached (§4.2, §4.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContainedSprite {
+    /// The sprite.
+    pub sprite: SpriteDef,
+    /// Used when the item is attached to a wall.
+    pub use_when_attached: bool,
+    /// Container identifiers it applies to.
+    pub allowed_containers: Vec<String>,
+    /// Container tags it applies to.
+    pub allowed_tags: Vec<String>,
+    /// `decorativespritebehavior`.
+    pub decorative_behavior: String,
+}
+
+/// A light component (§4.8, `world-rendering.md` §4.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightDef {
+    /// Index among the item's components.
+    pub component: usize,
+    /// Range in world units.
+    pub range: f32,
+    /// Colour; alpha scales intensity.
+    pub color: [u8; 4],
+    /// Casts shadows.
+    pub cast_shadows: bool,
+    /// Background light.
+    pub draw_behind_subs: bool,
+    /// On by default.
+    pub is_on: bool,
+    /// Flicker amount.
+    pub flicker: f32,
+    /// Flicker speed.
+    pub flicker_speed: f32,
+    /// Pulse frequency (Hz).
+    pub pulse_frequency: f32,
+    /// Pulse amount.
+    pub pulse_amount: f32,
+    /// Blink frequency (Hz).
+    pub blink_frequency: f32,
+    /// Offset in pixels × scale.
+    pub offset: [f32; 2],
+    /// Light sprite scale.
+    pub sprite_scale: f32,
+    /// Light sprite drawn in the sprite pass with alpha blending.
+    pub alpha_blend: bool,
+    /// Power consumption (a powered light stays dark at rest).
+    pub power_consumption: f32,
+    /// Has conditionals (stays dark at rest).
+    pub has_conditionals: bool,
+    /// Light sprite.
+    pub sprite: Option<SpriteDef>,
+    /// Light sprite alpha override.
+    pub sprite_alpha: Option<f32>,
+    /// Light texture override (default `Content/Lights/pointlight_bright.png`).
+    pub texture: Option<SpriteDef>,
+}
+
+/// A door (§4.8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DoorDef {
+    /// Index among the item's components.
+    pub component: usize,
+    /// Door leaf.
+    pub sprite: Option<SpriteDef>,
+    /// Welded overlay.
+    pub welded: Option<SpriteDef>,
+    /// Opens horizontally.
+    pub horizontal: bool,
+    /// Window rectangle (x, y, w, h relative to the item), if any.
+    pub window: Option<[f32; 4]>,
+}
+
+/// One `<Containable>` rule of a container.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Containable {
+    /// Identifiers or tags it matches.
+    pub items: Vec<String>,
+    /// Hide matching items.
+    pub hide: bool,
+    /// Position override.
+    pub item_pos: Option<[f32; 2]>,
+}
+
+/// An item container (§4.8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContainerDef {
+    /// Index among the item's components.
+    pub component: usize,
+    /// Contained items are not drawn.
+    pub hide_items: bool,
+    /// Position of the first item from the sprite's top-left (Y up).
+    pub item_pos: [f32; 2],
+    /// Spacing between items.
+    pub item_interval: [f32; 2],
+    /// Items per row.
+    pub items_per_row: i32,
+    /// Slot = inventory index.
+    pub use_inventory_placement: bool,
+    /// Depth for contained sprites (−1 = their own).
+    pub contained_sprite_depth: f32,
+    /// Per-slot depths.
+    pub contained_sprite_depths: Vec<f32>,
+    /// Rotation of contained items with bodies (degrees).
+    pub item_rotation: f32,
+    /// Number of slots.
+    pub capacity: i32,
+    /// Per-item rules.
+    pub containables: Vec<Containable>,
+}
+
+/// A turret (§4.8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurretDef {
+    /// Barrel sprite.
+    pub barrel: Option<SpriteDef>,
+    /// Rail sprite.
+    pub rail: Option<SpriteDef>,
+    /// Barrel position from the item's top-left, × scale.
+    pub barrel_pos: [f32; 2],
+    /// Rotation limits in degrees.
+    pub rotation_limits: [f32; 2],
+}
+
+/// A wire (§4.8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WireDef {
+    /// Custom wire sprite.
+    pub sprite: Option<SpriteDef>,
+    /// Width factor.
+    pub width: f32,
+    /// Use the item's sprite depth instead of the wire sprite depth.
+    pub use_sprite_depth: bool,
+}
+
+/// Body type of an item `<Body>` (`physics.md` §3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ItemBodyType {
+    /// Never moves.
+    Static,
+    /// Moved by velocity only.
+    Kinematic,
+    /// Moved by forces and contacts (the default).
+    #[default]
+    Dynamic,
+}
+
+impl ItemBodyType {
+    /// Parses the enum name case-insensitively; anything else is `Dynamic`
+    /// (`physics.md` §3.2).
+    pub fn parse(value: &str) -> Self {
+        let v = value.trim();
+        if v.eq_ignore_ascii_case("static") {
+            Self::Static
+        } else if v.eq_ignore_ascii_case("kinematic") {
+            Self::Kinematic
+        } else {
+            Self::Dynamic
+        }
+    }
+}
+
+/// The `<Body>` element of an item (`physics.md` §3.2). Sizes are display
+/// units before the instance scale; values are kept as written (defaults
+/// applied, no clamping), the simulation applies the rules.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyDef {
+    /// `width` (0 = absent).
+    pub width: f32,
+    /// `height` (0 = absent).
+    pub height: f32,
+    /// `radius` (0 = absent).
+    pub radius: f32,
+    /// `density` (default the neutral density 10).
+    pub density: f32,
+    /// `mindensity`, if given.
+    pub min_density: Option<f32>,
+    /// `maxdensity`, if given.
+    pub max_density: Option<f32>,
+    /// `bodytype`.
+    pub body_type: ItemBodyType,
+    /// `friction` (default 0.5).
+    pub friction: f32,
+    /// `restitution` (default 0.05).
+    pub restitution: f32,
+    /// `gravityscale` (default 1).
+    pub gravity_scale: f32,
+    /// `angulardamping` (default 0.2).
+    pub angular_damping: f32,
+    /// `lineardamping` (default 0.1).
+    pub linear_damping: f32,
+    /// `ignorecollision`: no categories, no mask.
+    pub ignore_collision: bool,
+    /// `collisioncategory` as written.
+    pub collision_category: Option<String>,
+    /// `collideswith` as a list of names.
+    pub collides_with: Option<Vec<String>>,
+}
+
+/// Parses an item `<Body>` element.
+pub fn parse_body(el: &Element) -> BodyDef {
+    let opt = |name: &str| {
+        el.attr(name)
+            .and_then(|v| abyssal_xml::values::parse_f32(v.trim()).ok())
+    };
+    BodyDef {
+        width: f32_or(el, "width", 0.0),
+        height: f32_or(el, "height", 0.0),
+        radius: f32_or(el, "radius", 0.0),
+        density: f32_or(el, "density", 10.0),
+        min_density: opt("mindensity"),
+        max_density: opt("maxdensity"),
+        body_type: el
+            .attr("bodytype")
+            .map_or(ItemBodyType::Dynamic, ItemBodyType::parse),
+        friction: f32_or(el, "friction", 0.5),
+        restitution: f32_or(el, "restitution", 0.05),
+        gravity_scale: f32_or(el, "gravityscale", 1.0),
+        angular_damping: f32_or(el, "angulardamping", 0.2),
+        linear_damping: f32_or(el, "lineardamping", 0.1),
+        ignore_collision: bool_or(el, "ignorecollision", false),
+        collision_category: el.attr("collisioncategory").map(|v| v.trim().to_owned()),
+        collides_with: el.attr("collideswith").map(|v| {
+            abyssal_xml::values::string_list(v)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }),
+    }
+}
+
+/// The `<StaticBody>` element of an item: fixtures added to the submarine
+/// body (`physics.md` §3.2, §3.3). Display units before the instance scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticBodyDef {
+    /// `width` (0 = absent).
+    pub width: f32,
+    /// `height` (0 = absent).
+    pub height: f32,
+    /// `radius` (0 = absent).
+    pub radius: f32,
+}
+
+/// A component element of the prefab (matched to `.sub` component
+/// elements by exact name and order, `submarine-format.md` §3.3.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComponentDef {
+    /// Element name as spelled in the prefab.
+    pub name: String,
+    /// The element.
+    pub element: Element,
+}
+
+/// An item prefab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemPrefab {
+    /// Identifier (original spelling).
+    pub identifier: String,
+    /// The `name` attribute.
+    pub name: String,
+    /// Lowercased aliases including the lowercased name.
+    pub aliases: Vec<String>,
+    /// Tags.
+    pub tags: Vec<String>,
+    /// Main sprite.
+    pub sprite: Option<SpriteDef>,
+    /// Broken sprites, in the original's list order.
+    pub broken: Vec<BrokenSprite>,
+    /// Decorative sprites.
+    pub decoratives: Vec<DecorativeSprite>,
+    /// Contained/attached sprites.
+    pub contained_sprites: Vec<ContainedSprite>,
+    /// Default scale.
+    pub scale: f32,
+    /// Default sprite colour.
+    pub sprite_color: [u8; 4],
+    /// Default size.
+    pub size: [f32; 2],
+    /// May the item be flipped at all.
+    pub can_flip: [bool; 2],
+    /// Rotation allowed.
+    pub allow_rotating: bool,
+    /// May be resized per axis (tiled drawing).
+    pub resize: [bool; 2],
+    /// The sprite colour comes from the first contained item.
+    pub use_contained_sprite_color: bool,
+    /// Has a `<Body>` (a dynamic physics body).
+    pub has_body: bool,
+    /// The `<Body>` element (the first one).
+    pub body: Option<BodyDef>,
+    /// The `<StaticBody>` element (the first one).
+    pub static_body: Option<StaticBodyDef>,
+    /// `damagedbyprojectiles`.
+    pub damaged_by_projectiles: bool,
+    /// `damagedbymeleeweapons`.
+    pub damaged_by_melee_weapons: bool,
+    /// `damagedbyrepairtools`.
+    pub damaged_by_repair_tools: bool,
+    /// Has a `<Holdable>` that can attach to walls.
+    pub attachable: bool,
+    /// `attachedbydefault` of the holdable.
+    pub attached_by_default: bool,
+    /// Every component element in order.
+    pub components: Vec<ComponentDef>,
+    /// Lights.
+    pub lights: Vec<LightDef>,
+    /// Door.
+    pub door: Option<DoorDef>,
+    /// Container (the first one).
+    pub container: Option<ContainerDef>,
+    /// Ladder background sprite.
+    pub ladder: Option<SpriteDef>,
+    /// Turret.
+    pub turret: Option<TurretDef>,
+    /// Wire.
+    pub wire: Option<WireDef>,
+    /// `<Upgrade gameversion=…>` children, for legacy subs.
+    pub upgrades: Vec<Element>,
+    /// Item-level conditions are not needed; kept for completeness.
+    pub conditions: Vec<Condition>,
+}
+
+/// Child elements of an item that are not components.
+const NOT_COMPONENTS: &[&str] = &[
+    "sprite",
+    "brokensprite",
+    "decorativesprite",
+    "containedsprite",
+    "inventoryicon",
+    "minimapicon",
+    "upgradepreviewsprite",
+    "infectedsprite",
+    "damagedinfectedsprite",
+    "upgradeoverride",
+    "body",
+    "price",
+    "deconstruct",
+    "fabricate",
+    "preferredcontainer",
+    "trigger",
+    "levelresource",
+    "suitabletreatment",
+    "skillrequirementhint",
+    "swappableitem",
+    "upgrade",
+    "staticbody",
+    "aitarget",
+    "hidelinkedentity",
+    "treatmentsuitability",
+];
+
+fn sprite_child(
+    el: &Element,
+    names: &[&str],
+    ctx: TextureContext<'_>,
+    with_folder: bool,
+) -> Option<SpriteDef> {
+    el.children
+        .iter()
+        .find(|c| names.iter().any(|n| c.is(n)))
+        .and_then(|c| parse_sprite(c, ctx, with_folder).ok())
+}
+
+fn parse_light(el: &Element, component: usize, ctx: TextureContext<'_>) -> LightDef {
+    let sprite_el = el
+        .children
+        .iter()
+        .find(|c| c.is("sprite") || c.is("lightsprite"));
+    let texture = el
+        .children
+        .iter()
+        .find(|c| c.is("lighttexture"))
+        .and_then(|c| {
+            if str_or(c, "texture").trim().is_empty() {
+                None
+            } else {
+                parse_sprite(c, ctx, false).ok()
+            }
+        });
+    LightDef {
+        component,
+        range: f32_or(el, "range", 100.0).clamp(0.0, 4096.0),
+        color: color_or(el, "lightcolor", color_or(el, "color", [255; 4])),
+        cast_shadows: bool_or(el, "castshadows", true),
+        draw_behind_subs: bool_or(el, "drawbehindsubs", false),
+        is_on: bool_or(el, "ison", false),
+        flicker: f32_or(el, "flicker", 0.0).clamp(0.0, 1.0),
+        flicker_speed: f32_or(el, "flickerspeed", 1.0),
+        pulse_frequency: f32_or(el, "pulsefrequency", 0.0).clamp(0.0, 60.0),
+        pulse_amount: f32_or(el, "pulseamount", 0.0).clamp(0.0, 1.0),
+        blink_frequency: f32_or(el, "blinkfrequency", 0.0).clamp(0.0, 60.0),
+        offset: vec2_or(el, "lightoffset", [0.0; 2]),
+        sprite_scale: f32_or(el, "lightspritescale", 1.0),
+        alpha_blend: bool_or(el, "alphablend", true),
+        power_consumption: f32_or(el, "powerconsumption", 0.0),
+        has_conditionals: el
+            .children
+            .iter()
+            .any(|c| c.is("isactiveconditional") || c.is("conditional")),
+        sprite_alpha: sprite_el
+            .and_then(|s| s.attr("alpha"))
+            .and_then(|v| abyssal_xml::values::parse_f32(v.trim()).ok()),
+        sprite: sprite_el.and_then(|s| parse_sprite(s, ctx, false).ok()),
+        texture,
+    }
+}
+
+fn parse_container(el: &Element, component: usize) -> ContainerDef {
+    ContainerDef {
+        component,
+        hide_items: bool_or(el, "hideitems", true),
+        item_pos: vec2_or(el, "itempos", [0.0; 2]),
+        item_interval: vec2_or(el, "iteminterval", [0.0; 2]),
+        items_per_row: i32_or(el, "itemsperrow", 100).max(1),
+        use_inventory_placement: bool_or(el, "itemsuseinventoryplacement", false),
+        contained_sprite_depth: f32_or(el, "containedspritedepth", -1.0),
+        contained_sprite_depths: el
+            .attr("containedspritedepths")
+            .map(|v| {
+                v.split(',')
+                    .filter_map(|d| abyssal_xml::values::parse_f32(d.trim()).ok())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        item_rotation: f32_or(el, "itemrotation", 0.0),
+        capacity: i32_or(el, "capacity", 5),
+        containables: el
+            .children_named("containable")
+            .map(|c| Containable {
+                items: abyssal_xml::values::identifier_list(str_or(c, "items"))
+                    .map(str::to_ascii_lowercase)
+                    .collect(),
+                hide: bool_or(c, "hide", false),
+                item_pos: c.attr("itempos").map(|_| vec2_or(c, "itempos", [0.0; 2])),
+            })
+            .collect(),
+    }
+}
+
+/// Inserts a broken sprite with the original's quirk: at the last index
+/// whose `maxcondition` is lower than the new one's, else at 0 (§4.2).
+fn insert_broken(list: &mut Vec<BrokenSprite>, sprite: BrokenSprite) {
+    let index = list
+        .iter()
+        .rposition(|b| b.max_condition < sprite.max_condition)
+        .unwrap_or(0);
+    list.insert(index, sprite);
+}
+
+/// Parses an item prefab element (identifier already decided, variants
+/// already merged).
+pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> ItemPrefab {
+    let mut prefab = ItemPrefab {
+        name: str_or(el, "name").to_owned(),
+        aliases: Vec::new(),
+        tags: abyssal_xml::values::identifier_list(str_or(el, "tags"))
+            .map(str::to_owned)
+            .collect(),
+        identifier,
+        sprite: None,
+        broken: Vec::new(),
+        decoratives: Vec::new(),
+        contained_sprites: Vec::new(),
+        scale: f32_or(el, "scale", 1.0),
+        sprite_color: color_or(el, "spritecolor", [255; 4]),
+        size: [0.0; 2],
+        can_flip: [
+            bool_or(el, "canflipx", true),
+            bool_or(el, "canflipy", el.child("holdable").is_none()),
+        ],
+        allow_rotating: bool_or(el, "allowrotatingineditor", true),
+        resize: [
+            bool_or(el, "resizehorizontal", false),
+            bool_or(el, "resizevertical", false),
+        ],
+        use_contained_sprite_color: bool_or(el, "usecontainedspritecolor", false),
+        has_body: el.child("body").is_some(),
+        body: el.child("body").map(parse_body),
+        static_body: el.child("staticbody").map(|b| StaticBodyDef {
+            width: f32_or(b, "width", 0.0),
+            height: f32_or(b, "height", 0.0),
+            radius: f32_or(b, "radius", 0.0),
+        }),
+        damaged_by_projectiles: bool_or(el, "damagedbyprojectiles", false),
+        damaged_by_melee_weapons: bool_or(el, "damagedbymeleeweapons", false),
+        damaged_by_repair_tools: bool_or(el, "damagedbyrepairtools", false),
+        attachable: false,
+        attached_by_default: false,
+        components: Vec::new(),
+        lights: Vec::new(),
+        door: None,
+        container: None,
+        ladder: None,
+        turret: None,
+        wire: None,
+        upgrades: Vec::new(),
+        conditions: Vec::new(),
+    };
+    prefab.aliases = abyssal_xml::values::string_list(str_or(el, "aliases"))
+        .filter(|a| !a.is_empty())
+        .map(str::to_ascii_lowercase)
+        .chain(std::iter::once(prefab.name.to_ascii_lowercase()))
+        .collect();
+    if has_descendant(el, "lightcomponent") && !prefab.tags.iter().any(|t| t == "light") {
+        prefab.tags.push("light".to_owned());
+    }
+    for child in &el.children {
+        let lower = child.name.to_ascii_lowercase();
+        match lower.as_str() {
+            "sprite" => prefab.sprite = parse_sprite(child, ctx, true).ok(),
+            "brokensprite" => {
+                if let Ok(sprite) = parse_sprite(child, ctx, true) {
+                    insert_broken(
+                        &mut prefab.broken,
+                        BrokenSprite {
+                            sprite,
+                            max_condition: f32_or(child, "maxcondition", 0.0).clamp(0.0, 100.0),
+                            fade_in: bool_or(child, "fadein", false),
+                            offset: vec2_or(child, "offset", [0.0; 2]),
+                        },
+                    );
+                }
+            }
+            "decorativesprite" => prefab.decoratives.push(parse_decorative(child, ctx)),
+            "containedsprite" => {
+                if let Ok(sprite) = parse_sprite(child, ctx, true) {
+                    prefab.contained_sprites.push(ContainedSprite {
+                        sprite,
+                        use_when_attached: bool_or(child, "usewhenattached", false),
+                        allowed_containers: abyssal_xml::values::identifier_list(str_or(
+                            child,
+                            "allowedcontaineridentifiers",
+                        ))
+                        .map(str::to_ascii_lowercase)
+                        .collect(),
+                        allowed_tags: abyssal_xml::values::identifier_list(str_or(
+                            child,
+                            "allowedcontainertags",
+                        ))
+                        .map(str::to_ascii_lowercase)
+                        .collect(),
+                        decorative_behavior: str_or(child, "decorativespritebehavior")
+                            .to_ascii_lowercase(),
+                    });
+                }
+            }
+            "upgrade" => prefab.upgrades.push(child.clone()),
+            _ if NOT_COMPONENTS.contains(&lower.as_str()) => {}
+            _ => {
+                let index = prefab.components.len();
+                prefab.components.push(ComponentDef {
+                    name: child.name.clone(),
+                    element: child.clone(),
+                });
+                match lower.as_str() {
+                    "lightcomponent" => prefab.lights.push(parse_light(child, index, ctx)),
+                    "door" => {
+                        prefab.door = Some(DoorDef {
+                            component: index,
+                            sprite: sprite_child(child, &["sprite"], ctx, true),
+                            welded: sprite_child(child, &["weldedsprite"], ctx, true),
+                            horizontal: bool_or(child, "horizontal", false),
+                            window: child.attr("window").map(super::attrs::vec4),
+                        });
+                    }
+                    "itemcontainer" if prefab.container.is_none() => {
+                        prefab.container = Some(parse_container(child, index));
+                    }
+                    "ladder" => {
+                        prefab.ladder = sprite_child(child, &["backgroundsprite"], ctx, false);
+                    }
+                    "turret" => {
+                        prefab.turret = Some(TurretDef {
+                            barrel: sprite_child(child, &["barrelsprite"], ctx, false),
+                            rail: sprite_child(child, &["railsprite"], ctx, false),
+                            barrel_pos: vec2_or(child, "barrelpos", [0.0; 2]),
+                            rotation_limits: vec2_or(child, "rotationlimits", [0.0, 0.0]),
+                        });
+                    }
+                    "wire" => {
+                        prefab.wire = Some(WireDef {
+                            sprite: sprite_child(child, &["wiresprite"], ctx, false),
+                            width: f32_or(child, "width", 0.3),
+                            use_sprite_depth: bool_or(child, "usespritedepth", false),
+                        });
+                    }
+                    "holdable" => {
+                        prefab.attachable = bool_or(child, "attachable", false);
+                        prefab.attached_by_default = bool_or(child, "attachedbydefault", false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    prefab.size = if el.attr("size").is_some() {
+        vec2_or(el, "size", [0.0; 2])
+    } else {
+        prefab.sprite.as_ref().map_or([0.0; 2], |s| {
+            [s.source[2] * s.size[0], s.source[3] * s.size[1]]
+        })
+    };
+    prefab.conditions = el
+        .children
+        .iter()
+        .filter(|c| c.is("isactiveconditional"))
+        .flat_map(parse_conditions)
+        .collect();
+    prefab
+}
+
+fn has_descendant(el: &Element, name: &str) -> bool {
+    el.children
+        .iter()
+        .any(|c| c.is(name) || has_descendant(c, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sprite(m: f32) -> BrokenSprite {
+        BrokenSprite {
+            sprite: SpriteDef {
+                texture_raw: String::new(),
+                texture: None,
+                source: [0.0; 4],
+                origin: [0.5; 2],
+                size: [1.0; 2],
+                depth: 0.5,
+                can_flip: [true; 2],
+                flip: [false; 2],
+                color: [255; 4],
+            },
+            max_condition: m,
+            fade_in: false,
+            offset: [0.0; 2],
+        }
+    }
+
+    #[test]
+    fn body_elements() {
+        let doc = abyssal_xml::Document::parse(
+            r#"<Item identifier="x" damagedbyprojectiles="true">
+                <Body radius="14" width="60" mindensity="9" maxdensity="11" bodytype="kinematic"
+                      friction="0.8" collisioncategory="Item" collideswith="wall, level,,character"/>
+                <StaticBody width="80" radius="80"/>
+            </Item>"#,
+        )
+        .unwrap();
+        let none = |_: &str| -> Option<std::path::PathBuf> { None };
+        let ctx = TextureContext {
+            folder: "",
+            resolve: &none,
+        };
+        let p = parse_item(&doc.root, "x".into(), ctx);
+        let b = p.body.unwrap();
+        assert!(p.has_body && p.damaged_by_projectiles && !p.damaged_by_melee_weapons);
+        assert_eq!((b.width, b.height, b.radius), (60.0, 0.0, 14.0));
+        assert_eq!((b.min_density, b.max_density), (Some(9.0), Some(11.0)));
+        assert_eq!(b.density, 10.0);
+        assert_eq!(b.body_type, ItemBodyType::Kinematic);
+        assert_eq!((b.friction, b.restitution), (0.8, 0.05));
+        assert_eq!(
+            (b.gravity_scale, b.angular_damping, b.linear_damping),
+            (1.0, 0.2, 0.1)
+        );
+        assert!(!b.ignore_collision);
+        assert_eq!(b.collision_category.as_deref(), Some("Item"));
+        assert_eq!(
+            b.collides_with.unwrap(),
+            vec![
+                "wall".to_owned(),
+                "level".to_owned(),
+                "character".to_owned()
+            ]
+        );
+        assert_eq!(
+            p.static_body,
+            Some(StaticBodyDef {
+                width: 80.0,
+                height: 0.0,
+                radius: 80.0
+            })
+        );
+        // Defaults and a bad number.
+        let doc = abyssal_xml::Document::parse(
+            r#"<Item identifier="y"><Body width="10" height="x" ignorecollision="true"/></Item>"#,
+        )
+        .unwrap();
+        let b = parse_item(&doc.root, "y".into(), ctx).body.unwrap();
+        assert_eq!((b.width, b.height, b.density), (10.0, 0.0, 10.0));
+        assert_eq!(b.body_type, ItemBodyType::Dynamic);
+        assert!(b.ignore_collision && b.collides_with.is_none());
+        assert_eq!(ItemBodyType::parse("Static"), ItemBodyType::Static);
+        assert_eq!(ItemBodyType::parse("bogus"), ItemBodyType::Dynamic);
+    }
+
+    #[test]
+    fn broken_sprite_insertion_quirk() {
+        let mut list = Vec::new();
+        for m in [10.0, 50.0, 30.0] {
+            insert_broken(&mut list, sprite(m));
+        }
+        let order: Vec<f32> = list.iter().map(|b| b.max_condition).collect();
+        // 10 → [10]; 50: last lower is index 0 → [50, 10];
+        // 30: last lower is index 1 (10) → [50, 30, 10].
+        assert_eq!(order, vec![50.0, 30.0, 10.0]);
+    }
+}

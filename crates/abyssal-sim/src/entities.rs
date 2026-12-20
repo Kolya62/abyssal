@@ -1,0 +1,235 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Map entity records as loaded from a submarine file.
+//! Rules: `docs/specs/submarine-format.md` §3.
+
+use abyssal_xml::Element;
+
+use crate::EntityId;
+
+/// A map entity rectangle in sub-local display units: `(x, y)` is the
+/// top-left corner with Y up, so the entity covers `x … x+w`, `y−h … y`
+/// (§2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    /// Left edge.
+    pub x: i32,
+    /// Top edge (Y up).
+    pub y: i32,
+    /// Width.
+    pub w: i32,
+    /// Height.
+    pub h: i32,
+}
+
+impl Rect {
+    /// Parses `x,y,w,h` with plain integer components (a bad component is
+    /// 0); fewer than 2 components give `None` (§2.1).
+    pub fn parse(value: &str) -> Option<Self> {
+        let parts: Vec<i32> = value
+            .split(',')
+            .map(|c| c.trim().parse::<i32>().unwrap_or(0))
+            .collect();
+        if parts.len() < 2 {
+            return None;
+        }
+        let get = |i: usize| parts.get(i).copied().unwrap_or(0);
+        Some(Self {
+            x: get(0),
+            y: get(1),
+            w: get(2),
+            h: get(3),
+        })
+    }
+
+    /// The centre (real division).
+    pub fn center(&self) -> [f32; 2] {
+        [
+            self.x as f32 + self.w as f32 / 2.0,
+            self.y as f32 - self.h as f32 / 2.0,
+        ]
+    }
+
+    /// Bottom edge.
+    pub fn bottom(&self) -> i32 {
+        self.y - self.h
+    }
+
+    /// True if the point lies inside (edges included).
+    pub fn contains(&self, p: [f32; 2]) -> bool {
+        p[0] >= self.x as f32
+            && p[0] <= (self.x + self.w) as f32
+            && p[1] <= self.y as f32
+            && p[1] >= self.bottom() as f32
+    }
+}
+
+/// A structure instance (§3.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Structure {
+    /// Index into the structure prefabs.
+    pub prefab: usize,
+    /// Instance flips.
+    pub flipped: [bool; 2],
+    /// Rotation in degrees, (−180, 180].
+    pub rotation: f32,
+    /// Sprite colour.
+    pub sprite_color: [u8; 4],
+    /// Texture scale.
+    pub texture_scale: [f32; 2],
+    /// Texture offset.
+    pub texture_offset: [f32; 2],
+    /// Casts shadows.
+    pub cast_shadow: bool,
+    /// Draws a drop shadow.
+    pub use_drop_shadow: bool,
+    /// Drop shadow offset (`0,0` = automatic).
+    pub drop_shadow_offset: [f32; 2],
+    /// Damage per wall section index.
+    pub sections: Vec<(i32, f32)>,
+}
+
+/// State of a light component (§3.3.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightState {
+    /// Index among the prefab's lights.
+    pub light: usize,
+    /// Range.
+    pub range: f32,
+    /// Colour.
+    pub color: [u8; 4],
+    /// On.
+    pub is_on: bool,
+    /// Casts shadows.
+    pub cast_shadows: bool,
+    /// Background light.
+    pub draw_behind_subs: bool,
+}
+
+/// An item instance (§3.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// Index into the item prefabs.
+    pub prefab: usize,
+    /// Instance flips.
+    pub flipped: [bool; 2],
+    /// Rotation in degrees.
+    pub rotation: f32,
+    /// Sprite colour.
+    pub sprite_color: [u8; 4],
+    /// Condition in percent of the max condition.
+    pub condition: f32,
+    /// Component elements from the file, aligned with the prefab's
+    /// components (`None` = prefab values).
+    pub components: Vec<Option<Element>>,
+    /// Container slots (each a stack of items).
+    pub contained: Vec<Vec<EntityId>>,
+    /// The container this item is in.
+    pub container: Option<EntityId>,
+    /// Wire nodes (sub-local).
+    pub wire_nodes: Vec<[f32; 2]>,
+    /// How many connection panel links refer to this wire.
+    pub wire_links: u8,
+    /// Light component states.
+    pub lights: Vec<LightState>,
+    /// Door open (0 or 1).
+    pub door_open: bool,
+    /// Attached to a wall (holdables).
+    pub attached: bool,
+    /// Turret rotation limits in degrees.
+    pub rotation_limits: Option<[f32; 2]>,
+}
+
+/// A hull (§3.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hull {
+    /// Water volume (area units).
+    pub water: f32,
+    /// Room name text key.
+    pub room_name: String,
+    /// Ambient light inside (default transparent → black).
+    pub ambient_light: [u8; 4],
+}
+
+impl Hull {
+    /// Water surface height for a hull rect (bottom + volume ÷ width).
+    pub fn surface(&self, rect: &Rect) -> f32 {
+        if rect.w <= 0 {
+            return rect.bottom() as f32;
+        }
+        rect.bottom() as f32 + self.water / rect.w as f32
+    }
+}
+
+/// A gap (§3.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gap {
+    /// An opening in a vertical wall (flow is horizontal).
+    pub horizontal: bool,
+    /// Open amount 0..1.
+    pub open: f32,
+}
+
+/// A waypoint or spawn point (§3.6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WayPoint {
+    /// `spawn` as written (`Path` for plain waypoints).
+    pub spawn: String,
+}
+
+/// A linked submarine placeholder (§3.7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkedSubPlaceholder {
+    /// Position in the parent's local space.
+    pub pos: [f32; 2],
+    /// Index of the loaded child submarine, once loaded.
+    pub child: Option<usize>,
+}
+
+/// What an entity is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityKind {
+    /// A structure.
+    Structure(Structure),
+    /// An item.
+    Item(Box<Item>),
+    /// A hull.
+    Hull(Hull),
+    /// A gap.
+    Gap(Gap),
+    /// A waypoint.
+    WayPoint(WayPoint),
+    /// A linked sub placeholder.
+    LinkedSub(LinkedSubPlaceholder),
+}
+
+/// One map entity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapEntity {
+    /// Runtime id.
+    pub id: EntityId,
+    /// Rectangle (sub-local, after recentring).
+    pub rect: Rect,
+    /// Editor layer.
+    pub layer: String,
+    /// Not drawn in game.
+    pub hidden_in_game: bool,
+    /// Disabled (invisible and inactive).
+    pub disabled: bool,
+    /// Draw depth override.
+    pub sprite_depth: Option<f32>,
+    /// Scale.
+    pub scale: f32,
+    /// Linked entities (resolved).
+    pub links: Vec<EntityId>,
+    /// The kind and its state.
+    pub kind: EntityKind,
+}
+
+impl MapEntity {
+    /// True if drawn in game (not hidden, not disabled).
+    pub fn visible(&self) -> bool {
+        !self.hidden_in_game && !self.disabled
+    }
+}

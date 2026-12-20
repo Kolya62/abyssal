@@ -8,6 +8,7 @@
 
 mod check_install;
 mod play;
+mod view;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -67,6 +68,13 @@ enum Command {
         /// backspace, left, right, ctrl+a, …) or `wait:N` (N GUI updates).
         #[arg(long, value_name = "STEP")]
         step: Vec<String>,
+        /// Open a submarine view instead of the main menu: a `.sub` file or
+        /// a name from the install's `Content/Submarines` (e.g. Humpback).
+        #[arg(long, value_name = "SUB")]
+        sub: Option<PathBuf>,
+        /// Submarine view: initial camera position and zoom.
+        #[arg(long, value_name = "X,Y,ZOOM", value_parser = parse_camera)]
+        camera: Option<[f32; 3]>,
     },
     /// Validate the game install and all content packages, then print a report.
     CheckInstall {
@@ -99,12 +107,16 @@ fn main() -> ExitCode {
             click,
             hover,
             step,
+            sub,
+            camera,
         }) => {
             let script = play::TestInput {
                 click,
                 hover,
                 screenshot_frame,
                 steps: step,
+                sub,
+                camera,
             };
             match play::run(&config, cli.game_dir.as_deref(), screenshot, script) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -125,6 +137,21 @@ fn parse_point(s: &str) -> Result<[f32; 2], String> {
         x.trim().parse().map_err(|_| "bad X")?,
         y.trim().parse().map_err(|_| "bad Y")?,
     ])
+}
+
+fn parse_camera(s: &str) -> Result<[f32; 3], String> {
+    let parts: Vec<f32> = s
+        .split(',')
+        .map(|p| {
+            p.trim()
+                .parse::<f32>()
+                .map_err(|_| format!("bad number {p:?}"))
+        })
+        .collect::<Result<_, _>>()?;
+    match parts.as_slice() {
+        [x, y, z] => Ok([*x, *y, *z]),
+        _ => Err("expected X,Y,ZOOM".to_owned()),
+    }
 }
 
 /// Sizes the shared worker pool (content loading, decoding, data-parallel

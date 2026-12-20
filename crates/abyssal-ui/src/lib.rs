@@ -15,7 +15,6 @@ mod draw;
 mod gpu;
 mod input;
 pub mod paint;
-mod perlin;
 mod rect;
 pub mod screens;
 mod style;

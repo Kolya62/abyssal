@@ -79,7 +79,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/GenericPrefabFile.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Dispatch order: override, clear, singular, plural. (spec: docs/specs/map-entity-prefabs.md §1.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/HashlessFile.cs"
@@ -95,7 +97,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/ItemFile.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Plural name items, any other name is a prefab. (spec: docs/specs/map-entity-prefabs.md §1.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/JobsFile.cs"
@@ -195,7 +199,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/StructureFile.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Plural names prefabs/structures, any other name is a prefab. (spec: docs/specs/map-entity-prefabs.md §1.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/SubmarineFile.cs"

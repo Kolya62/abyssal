@@ -4,3 +4,39 @@
 [[entry]]
 original = "Barotrauma/BarotraumaClient/GlobalSuppressions.cs"
 status = "todo"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/Shaders/blurshader.fx"
+status = "studying"
+source = "reference"
+notes = "Gaussian blur technique; not used by the game screen (post-process blur is in postprocess.fx). Described in words only; no shader code copied. (spec: docs/specs/world-rendering.md Sources)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/Shaders/damageshader.fx"
+status = "studying"
+source = "reference"
+notes = "Wall damage stencil maths (cutoff, alpha ramp x50, edge colour x200) and solid-colour variant. Described in words only; no shader code copied. (spec: docs/specs/world-rendering.md §8.1)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/Shaders/grainshader.fx"
+status = "studying"
+source = "reference"
+notes = "Film grain: hashed noise times colour, alpha by squared distance from centre. Described in words only; no shader code copied. (spec: docs/specs/world-rendering.md §3.2)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/Shaders/losshader.fx"
+status = "studying"
+source = "reference"
+notes = "LOS overlay: four-tap LOS average, background x colour, alpha = obscured x LosAlpha. Described in words only; no shader code copied. (spec: docs/specs/world-rendering.md §5.4)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/Shaders/postprocess.fx"
+status = "studying"
+source = "reference"
+notes = "Blur, distortion, per-channel radial distortion (chromatic aberration), positional distortion. Described in words only; no shader code copied. (spec: docs/specs/world-rendering.md §7)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/Shaders/watershader.fx"
+status = "studying"
+source = "reference"
+notes = "Water: bump-map UV distortion scaled by vertex colour, alpha from vertex, tint lerp by vertex blue. Described in words only; no shader code copied. (spec: docs/specs/world-rendering.md §6.3)"

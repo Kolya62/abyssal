@@ -35,7 +35,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/GameClient.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Client network update after the world tick; write cadence; synced seed from the server. (spec: docs/specs/game-loop.md §9, §8.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/KarmaManager.cs"
@@ -175,7 +177,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/GameServer.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Server update after the world tick; reads client messages after simulation; writes at TickRate on wall clock; round seed. (spec: docs/specs/game-loop.md §9, §8.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/KarmaManager.cs"
@@ -247,7 +251,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/EntitySpawner.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Single FIFO spawn/remove queue drained at the end of the map entity stage, authority only. (spec: docs/specs/game-loop.md §3.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/FileTransfer/FileTransfer.cs"
@@ -267,7 +273,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/NetConfig.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Physics side only: max body velocity 64, max angular velocity 16. (spec: docs/specs/physics.md §3.8, §6.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/NetEntityEvent/NetEntityEvent.cs"

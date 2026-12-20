@@ -375,7 +375,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AICharacter.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Simple-physics distances and AI decision inside the character update. (spec: docs/specs/game-loop.md §4.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AIChatMessage.cs"
@@ -395,7 +397,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/Ragdoll.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Physics summary only: frozen collider damping, limb collision handler, Teleport between hidden and world space. Animation later. (spec: docs/specs/physics.md §3.7, §6.2, §6.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Attack.cs"
@@ -407,7 +411,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Character.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterEventData.cs"
@@ -494,7 +500,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Limb.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Physics summary only: limb joints (weld/revolute with motor and limits), pull mouse joints, latch welds. (spec: docs/specs/physics.md §3.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/NPCPersonalityTrait.cs"

@@ -7,7 +7,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/DecorativeSprite.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Attributes, random groups by entity id, conditionals, resting animation values (random and noise not reproducible). (spec: docs/specs/map-entity-prefabs.md §4.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/DeformAnimations/CustomDeformation.cs"
@@ -39,11 +41,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/Sprite.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Texture cache per path, lazy load fix-up, simple draw, tiled draw (offset wrap, edge truncation, flips, rotation). (spec: docs/specs/map-entity-prefabs.md §2.3, §2.6-2.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/SpriteSheet.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Frame draw (engine propeller only). (spec: docs/specs/map-entity-prefabs.md §4.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Sprite/ConditionalSprite.cs"
@@ -55,8 +61,12 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Sprite/Sprite.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sprite element: texture, sourcerect, sheetindex, origin, size, depth clamp, language override, folder rule for bare names. (spec: docs/specs/map-entity-prefabs.md §2.2-2.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Sprite/SpriteSheet.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Cells from columns/rows (engine propeller only; unused by vanilla). (spec: docs/specs/map-entity-prefabs.md §4.8)"

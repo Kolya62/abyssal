@@ -15,7 +15,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/GraphicsQuad.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Full-screen quad, half-pixel UV offset on Linux/macOS. (spec: docs/specs/world-rendering.md §12 item 7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/HttpEncoder.cs"
@@ -51,7 +53,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/TextureLoader.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "No premultiplication, no mipmaps, optional DXT5 for multiple-of-4 sizes. (spec: docs/specs/map-entity-prefabs.md §2.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/ToolBox.cs"
@@ -107,7 +111,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/IdRemap.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/ids.rs"
+source = "reference"
+notes = "Compaction of file ids to offset + rank, maximum counter, discard remap, offset selection. Compatibility-critical. (spec: docs/specs/submarine-format.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/LinkedPairSet.cs"
@@ -119,7 +126,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/MTRandom.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-core/src/random.rs"
+source = "reference"
+notes = "Standard MT19937 state, refill and tempering; seed = |int| (int.MinValue throws); Next() masks the low 31 bits with one retry; NextDouble = low 31 bits x 2^-31 (one draw); Next(max) truncates, Next(min,max) never throws. NextSingle not overridden (non-reproducible). (spec: docs/specs/random.md §2; usage: docs/specs/game-loop.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/Md5Hash.cs"
@@ -147,7 +157,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/Rand.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Streams: unsynced, server-and-client, client-only; SetSyncedSeed replaces both MT instances; draw counts and double/float formulas of Range/Int/Value/Vector/Color; reseed table. (spec: docs/specs/random.md §3, §6; usage: docs/specs/game-loop.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/ReadOnlyListExtensions.cs"
@@ -197,4 +209,10 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Utils/ToolBox.cs"
 status = "studying"
 rust = "crates/abyssal-platform/src/paths.rs"
 source = "reference"
-notes = "case-insensitive path lookup done; rest of file not ported (spec: docs/specs/content-hash.md)"
+notes = "case-insensitive path lookup done; rest of file not ported (spec: docs/specs/content-hash.md). StringToInt seed hash, IdentifierToInt, SelectWeightedRandom, RandomSeed, GetRandomLine studied (spec: docs/specs/random.md §3.4, §3.5, §4)"
+
+[[entry]]
+original = "Libraries/BarotraumaLibs/BarotraumaCore/Extensions/RngExtensions.cs"
+status = "studying"
+source = "reference"
+notes = "Float and double Range on any generator: NextDouble x (max - min) + min in double, one rounding to float. (spec: docs/specs/random.md §3.3)"

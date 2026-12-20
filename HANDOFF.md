@@ -3,14 +3,16 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0, 1 and 2 done; next: phase 3, submarine view)._
+_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0, 1 and 2 done; phase 3 submarine view working, gaps listed below)._
 
 ---
 
 ## State
 
 **Phases 0, 1 and 2 are done** (main menu with all its panels, settings menu with
-all tabs, Mods tab, cursors, UI sounds and menu music). What works:
+all tabs, Mods tab, cursors, UI sounds and menu music). **Phase 3 (submarine view)
+works**: any `.sub` loads with the original's entity ids and is drawn with lighting,
+shadows, water and line of sight. What works:
 
 ```bash
 cargo test --workspace
@@ -30,7 +32,35 @@ cargo run --release -p abyssal -- play --screenshot out.png --config <file> \
   --click 280,636 --step wait:20 --step click:1414,329 --step click:1414,329  # Mods tab, enable by double click
 ABYSSAL_SAVE_DIR="$HOME/.local/share/Daedalic Entertainment GmbH/Barotrauma" \
   cargo test -p abyssal-formats --test real_save -- --ignored --nocapture
+cargo run --release -p abyssal -- play --sub Humpback            # submarine view
+cargo run --release -p abyssal -- play --sub <path/to/file.sub> --camera=-300,0,1.2 \
+  --step key:l --screenshot out.png --screenshot-frame 30         # lights off, screenshot
+ABYSSAL_GAME_DIR=… cargo test --release -p abyssal-sim --test real_subs -- --ignored
+ABYSSAL_GAME_DIR=… cargo test --release -p abyssal --bin abyssal install_tests -- --ignored
 ```
+
+Submarine view keys: WASD (the Left/Right/Up/Down bindings) move, Shift/Ctrl faster/
+slower, wheel zooms about the cursor, middle mouse pans, L lighting, C chromatic
+aberration, V places/removes a debug LOS eye at the cursor (uses `losmode`), Escape quits.
+
+Phase 3 (specs `submarine-format.md`, `map-entity-prefabs.md`, `world-rendering.md`,
+each with an "Implementation status" section at the end; ADR 0010):
+- `abyssal-formats/src/sub_file.rs`: opening `.sub`/`.xml` by extension.
+- `abyssal-xml`: `variant.rs` (variantof/inherit merge), `color.rs` (colour parsing,
+  shared with `abyssal-ui`).
+- `abyssal-content/src/prefabs/`: structure and item prefab registries (overrides,
+  `<Clear>`, variants, aliases, `.sub` lookups, sprites, decorative sprites, components
+  that draw). `build_from_reports` builds them from loaded packages.
+- New crate `abyssal-sim`: `ids.rs` (16-bit id space, registry, `IdRemap`),
+  `entities.rs`, `submarine.rs` (`World::load_submarine`: dispatch, remap, recentring,
+  links, containers, doors → gaps, hidden layers, linked subs). Plain records; the ECS
+  comes in phase 4 and is filled from them.
+- `abyssal-render/src/world/`: `WorldScene` (static, uploaded once), `WorldFrame`,
+  `WorldRenderer` (targets and passes of `world-rendering.md` §3.2, light map with
+  GPU shadow masks in an atlas, water/air, LOS, chromatic aberration).
+- `crates/abyssal/src/view/`: `scene.rs` builds the scene from the world and prefabs,
+  `tiling.rs` (§2.8), `camera.rs` (free camera), `viewer.rs` (client thread of
+  `play --sub`). The render thread's frame is now `play::render::Frame { ui, world }`.
 
 Phase 1 result:
 - **Renderer** (`abyssal-render`): wgpu 30 on the **Vulkan backend only**,
@@ -255,6 +285,9 @@ Phase 2 so far:
 | Spec first | every ported behaviour gets a spec in `docs/specs/` before code (`AGENTS.md` §8.1) |
 | Sub editor | built into the game, stays in phase 8 as planned (asked 2026-12-20; a basic editor right after phase 3 was offered and declined) |
 | Broken mods | refused as a whole like the original by default; a lenient mode may exist |
+| Night of 2026-12-20 | the user let Claude work alone and decide; decisions below were made then |
+| Phase 4 decisions (night of 2026-12-20) | tick order = the original's (ADR 0011); physics = Box2D 2.3.1 port + Farseer differences (ADR 0012); submarine forces off in the level-less view; items outside hulls move to world space only with levels |
+| Phase 3 decisions (ADR 0010) | level-less view uses the default biome colours (no random biome); light shadows recomputed on the GPU without the original's 5-per-frame budget; match the Windows build where builds differ; sub editor lighting off by default; deterministic draw-order tie-break (texture index by first use); switched-on lights drawn as powered in the view |
 
 ## Environment
 
@@ -298,18 +331,35 @@ Phase 2 so far:
 
 ## Next steps
 
-1. **Phase 3: submarine view** (`docs/ARCHITECTURE.md` §18). Spec first
-   (AGENTS.md §8.1), split between spec and implementation agents:
-   - `.sub` format (full XML, not just the header): structures, items, hulls,
-     gaps, waypoints, linked subs, wiring; element and attribute rules;
-   - prefabs needed to draw them: `Item` and `Structure` content (sprites,
-     decorative sprites, light components, sizes, scale, depth), `variantof`;
-   - entity id assignment order (must match the original);
-   - rendering: sprite batching by depth, lights and line of sight on the GPU,
-     water; free camera; a `play --sub <file>` or `view-sub` command.
-2. Later in phase 2's area (small): read-only Mods variant with the pause menu,
+1. **Finish phase 3** (gaps are listed at the end of each phase 3 spec):
+   parity checks against the original (entity id dump of Dugong/Humpback/Remora in
+   the original, screenshot comparison in test mode under Wine); biome background
+   and water particles; culling; damage shader; docking placement of linked subs.
+2. **Phase 4** (started): specs `physics.md`, `game-loop.md`, `random.md`; ADR 0011
+   (the tick follows the original's order; `ARCHITECTURE.md` §8.2 rewritten) and ADR
+   0012 (physics = close port of Box2D 2.3.1, zlib, with the Farseer fork's
+   differences D1–D35; Box2D source kept in `~/src/box2d-v2.3.1`, notice in
+   `THIRD_PARTY_NOTICES.md`). Done: `abyssal-core/src/random.rs` (game MT, seeded .NET
+   Random, `StringToInt`, `Rand` formulas; spec vectors pass), Perlin noise moved to
+   `abyssal-core`. `abyssal-physics`: the solver (shapes,
+   manifolds, dynamic tree and broad phase with the fork's quirks, contacts with
+   veto callbacks, island solver, sleeping, revolute/weld/prismatic/distance/rope/
+   mouse joints, deferred add/remove; 73 tests incl. stacking, pendulum,
+   determinism); status and open points at the end of `physics.md`. No TOI (the
+   game keeps it off). Game layer: `abyssal-sim/src/physics.rs` (`PhysicsScene`: categories,
+   submarine body from walls/hulls/doors at the hidden position, interior walls,
+   stairs, doors, loose item bodies with seeded densities; buoyancy/drag implemented
+   but off until there is a level and ballast control; `physics.md` §3.11 lists the
+   UNVERIFIED geometry). `play --sub` steps it at 60 Hz and the renderer moves those
+   items' sprites through per-frame body transforms (`WorldSprite::body`). Not yet:
+   collision listener/impacts, level bodies, characters, items outside hulls in
+   world space, docking joints. Next: the ECS world filled from `abyssal-sim` records, the tick
+   schedule of ADR 0011, items and components, power, water (each spec first).
+   A .NET 8 probe would confirm the RNG vectors (`random.md` §9.4); no .NET runtime is
+   installed.
+3. Later in phase 2's area (small): read-only Mods variant with the pause menu,
    icon font, layout conversion of default letter keys (`key-bindings.md` §4).
-3. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
+4. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
    original server under Wine, CoreCLR hosting, Farseer-style physics step.
 
 ## Open questions for the user
@@ -337,6 +387,16 @@ Phase 2 so far:
   menu footer, analytics row hidden (ADR 0006).
 
 ## Gotchas
+
+- Negative numbers in CLI values need `=`: `--camera=-300,0,1` (clap reads `-300` as a flag).
+- `play --sub` still loads the full menu content (styles, texts, sounds) before the
+  view opens, plus the map prefabs (≈1 s).
+- The scene is static: `WorldScene.generation` must change for the render thread to
+  re-upload textures, sprites, lights and shadow masks.
+- Shadow masks live in a 4096² R8 atlas: 8×8 tiles for ≤ 64 shadow lights, 16×16 up
+  to 256, 32×32 above (lights beyond 1,024 get no mask). `ATLAS` in `light.wgsl`
+  must match `renderer.rs`.
+- `target` is a reserved word in WGSL (the camera uniform field is `viewport`).
 
 - Spec follow-ups found by the spec agents, not applied yet: `xml-reading.md`
   §4.2 says a failed int parse gives the default, but the original's getter

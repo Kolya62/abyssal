@@ -440,16 +440,21 @@ map the behaviour onto ECS:
 
 ### 8.2 Tick
 
-- Fixed tick, 60 Hz (verify against the reference), decoupled from rendering.
-- Phases inside a tick (each phase is a set of parallel systems):
-  1. input/network commands → 2. scripting stage (mod hooks, exclusive) →
-  3. AI decisions → 4. item and component updates → 5. power grids and signal
-  propagation → 6. physics step → 7. hull water/gas flow → 8. afflictions and
-  status effects → 9. spawn/despawn → 10. network state write → 11. extract.
-  The exact order must follow the original's update order where it changes
-  results; the ledger records the original order.
-- Parallelism: per-hull water flow, per-grid power, per-character AI and
-  afflictions, and physics islands run independently.
+- Fixed tick, 1/60 s; at most 0.25 s of backlog, the rest is dropped
+  (`docs/specs/game-loop.md` §1). Rendering interpolates between the last two
+  ticks.
+- The order inside a tick is the original's (ADR 0011, `game-loop.md` §11):
+  network apply and scripting pre-hooks → body correction smoothing → session,
+  events, game mode, missions → level → characters in list order (health,
+  control, AI decision) → delayed, then duration status effects → previous
+  transform capture → map entities: hulls → structures → gaps (shuffled,
+  throttled) → power solve → items in list order with synchronous signals →
+  spawn/remove queue → animation, ragdolls, submarine bodies → physics step →
+  post-step animation → network write (wall-clock rate), deferred work,
+  scripting post-hooks, extract.
+- Parallelism only where nothing shared is written: per-hull work touching one
+  hull, independent power grids, physics islands, extraction. Results merge in
+  the original's list order.
 
 ### 8.3 Determinism and identity
 

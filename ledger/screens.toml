@@ -56,7 +56,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/EditorScreen.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Editor background colour (setting subeditorbackground). (spec: docs/specs/world-rendering.md §3.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/EventEditor/EditorNode.cs"
@@ -76,7 +78,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/GameScreen.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Render targets and pass order, LOS overlay colour, grain, post-process technique selection. (spec: docs/specs/world-rendering.md §3, §5.4, §7) Prefab/drawing side: Entity predicates of the map passes. (spec: docs/specs/map-entity-prefabs.md §5.5) Game loop: Client-only tick parts: lights, particles, HUD, camera, fade, speech bubbles. (spec: docs/specs/game-loop.md §2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/LevelEditorScreen.cs"
@@ -127,7 +131,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/SubEditorScreen.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Editor draw path, editor camera (max zoom 10, middle-mouse pan), editor ambient light. (spec: docs/specs/world-rendering.md §2.3, §3.6) Prefab/drawing side: Editor batches A-D and their entity predicates. (spec: docs/specs/map-entity-prefabs.md §5.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/TestScreen.cs"
@@ -143,7 +149,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Screens/GameScreen.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Camera target selection and initial position only. (spec: docs/specs/world-rendering.md §2.4, §2.5) Game loop: World tick order (body smoothing, session, level, characters, status effect lists, previous transforms, map entities, animation, ragdolls, subs, one physics step, post-step animation). (spec: docs/specs/game-loop.md §2) Per-tick update order around the single World.Step. (spec: docs/specs/physics.md §6.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Screens/NetLobbyScreen.cs"
