@@ -22,13 +22,19 @@ Path abbreviations: `C/` = `Barotrauma/BarotraumaClient/ClientSource/`,
   `C/GUI/GUIRadioButtonGroup.cs`, `C/GUI/GUIScrollBar.cs`, `C/GUI/GUIListBox.cs`,
   `C/GUI/GUIDropDown.cs`, `C/GUI/GUITextBox.cs`, `C/GUI/GUIMessageBox.cs`,
   `C/GUI/GUICustomComponent.cs`, `C/GUI/GUIProgressBar.cs`
+- `C/GUI/GUIListBox.cs` also for selection modes, item dragging and recalculation
+  (§10.7.1–§10.7.3); `C/GUI/GUIContextMenu.cs` (right-click menus, §10.12)
+- `C/Steam/WorkshopMenu/Mutable/InstalledTab.cs`, `C/Steam/WorkshopMenu/Mutable/ItemList.cs`
+  (only to see which list box and context menu features the Mods tab uses; the tab
+  itself is specified in `workshop-menu.md`)
 - `C/GUI/UISprite.cs`, `C/GUI/ComponentStyle.cs`, `C/GUI/GUIStyle.cs` (style application)
-- `C/GUI/GUI.cs` (update list, draw order, mouse-on rule, cursor, tooltip call, sampler,
-  sound type enum, rectangle drawing)
+- `C/GUI/GUI.cs` (update list, draw order, mouse-on rule, cursor incl. list drag
+  cursors, tooltip call, sampler, sound type enum, rectangle drawing, persistent
+  elements incl. the context menu, keyboard focus release)
 - `C/Fonts/ScalableFont.cs` (per-line alignment, strikethrough)
 - `S/Sprite/Sprite.cs`, `C/Sprite/Sprite.cs` (sprite element attributes, tiling)
 - `C/Utils/TextureLoader.cs` (no premultiplication)
-- `C/PlayerInput.cs` (button down / held / clicked semantics, wheel)
+- `C/PlayerInput.cs` (button down / held / clicked semantics, double click, wheel)
 - `C/GameMain.cs` (per-frame order), `C/Screens/Screen.cs`,
   `C/Screens/MainMenuScreen/MainMenuScreen.cs` (remote menu content, sprite batch begin),
   `C/Screens/CreditsPlayer.cs` (credits from XML)
@@ -45,7 +51,9 @@ Path abbreviations: `C/` = `Barotrauma/BarotraumaClient/ClientSource/`,
 
 Related specs: `ui-style.md` (style files §1, `Size` children §1.4, fonts §2, scale §3,
 text layout §4, colours §5), `xml-reading.md` (attribute parsing), `texts.md` §4 (rich
-text tags), `settings.md` §6 (slider/dropdown semantics in the settings menu).
+text tags), `settings.md` §6 (slider/dropdown semantics in the settings menu),
+`workshop-menu.md` (Mods tab: how it combines the list dragging and context menu of
+§10.7.2 and §10.12).
 
 ## 1. Conventions
 
@@ -380,8 +388,9 @@ Per frame (simulation tick on the main menu):
 3. Other systems add theirs (network client, debug console, …), then the screen's own
    logic update runs.
 4. GUI update: persistent elements are added (the oldest message box of each type,
-   §10.10; the settings or pause menu; open accordion popups with order key 1; context
-   menus), then the queued additions are merged into the list: elements with a negative
+   §10.10; the settings or pause menu; open accordion popups with order key 1; the
+   current context menu and its sub-menus with order key 2, §10.12), then the queued
+   additions are merged into the list: elements with a negative
    order key go first, then order 0 in queue order, then positive ones; within the
    merge each keyed element is inserted after all elements whose key is ≤ its own
    (stable). Duplicates keep their first position. Removals are applied last.
@@ -415,7 +424,20 @@ themselves so their list entry does not draw them again.
 - A scroll bar being dragged forces itself to be mouse-on every frame (§10.6).
 - Button input semantics: *down* = pressed this frame; *held* = currently pressed;
   *clicked* = released this frame after being pressed the previous frame. Clicks fire on
-  release.
+  release. The same semantics exist for the secondary (right) button.
+- **Double click** (primary and secondary separately): each button keeps the position of
+  its last press and a timer counting seconds since the last counted click. On a click
+  (release), d = distance from the remembered press position to the current mouse
+  position, limit = max(15 × screen height / 1080, 10) px (the code compares two
+  height ratios and the larger one is always height / 1080):
+  - timer < 0.4 s and d < limit → *double-clicked* this frame, and the timer is set to
+    0.4 s (a third click does not count again);
+  - else, if timer < 0.4 s (the click moved too far): the remembered position becomes
+    the current position;
+  - if not double-clicked and d < limit, the timer restarts at 0 (this click can start a
+    double click). A click that moved too far does not restart the timer.
+  Double clicks are a global input flag; components that use them check it themselves
+  (none of the components in this spec does).
 - **Cursor** (sprites from the style `Cursor`, `ui-style.md` §1.2; drawn last at the
   mouse position, scale GUI scale / 1.5, around the sprite origin). Each component has a
   hover cursor: `Hand` for buttons, tick boxes, list boxes and dropdowns, `IBeam` for
@@ -430,8 +452,14 @@ themselves so their list entry does not draw them again.
      button nor a list box, or c is itself a button or tick box → c's hover cursor
      (tick boxes only while in a hover state; nothing for a component covering the whole
      screen).
-  4. If p is a list box and c is one of its items: `Hand` when c or an ancestor below
-     the list is in `Hover` state.
+  4. If p is a list box and c is one of its items (a direct child of its content): if
+     the list has a dragged item (§10.7.2) → `Dragging`; else if the list's drag mode
+     is not `NoDragging` → `Move`; else, unless the list's hover cursor is `Default`,
+     `Hand` when c or an ancestor below the list is in `Hover` state. While an item is
+     dragged it stays mouse-on (capture), but p is found only while the mouse is inside
+     the list's content area, so outside it the cursor falls through to the dragged
+     item's own hover cursor (`Default` for a frame; derived, **UNVERIFIED**: drag a mod
+     in the Mods tab out of both lists and watch the cursor).
   5. If p exists and is focusable (and not full-screen) → p's hover cursor.
   6. Otherwise `Default`.
   Because layout groups and custom components count as disabled, they fall through to
@@ -737,10 +765,30 @@ Background as §4.5, then text, then an outline.
 - Bar size: unclamped = min(content length / total, 1); bar size = max(unclamped,
   20 / content length). The scroll bar is enabled only when bar size < 1 and is hidden
   when disabled (auto-hide, default on); hiding it widens the content area.
-- **Mouse wheel** (when the mouse is on the list or inside it, or on its bar; the
-  innermost scrollable list wins): scroll −= wheel delta / 500 × unclamped bar size
-  (wheel delta is 120 per notch with standard mice). Smooth-scroll lists can instead
-  step one item.
+- **Mouse wheel** (only with "allow mouse wheel scroll", default on): the list scrolls
+  when, walking up from the mouse-on component (itself included), the first
+  *scrollable* list box met is this list — scrollable = "scroll bar enabled" flag on
+  and bar size < 1, so a list whose content fits passes the wheel on to an enclosing
+  list — or when the mouse is on its scroll bar. Scroll −= wheel delta / 500 ×
+  unclamped bar size (wheel delta is 120 per notch with standard mice). Smooth-scroll
+  lists can instead step one item.
+- **Scroll bar flags**:
+  - "scroll bar enabled" (default on): when off the bar is never enabled, so it is
+    hidden under auto-hide and the list is not scrollable by wheel or bar; the scroll
+    value can still be set from code (clamped to [0, 1], §10.6) and items follow it.
+    Used for pagers whose scroll is animated by their owner (the Workshop menu's outer
+    container, `workshop-menu.md`).
+  - Each update the bar's enabled state = flag ∧ bar size < 1; with auto-hide (default
+    on) its visibility is then set to the enabled state. With auto-hide off the
+    visibility stays as set from code (an invisible but enabled bar still lets the wheel
+    scroll; used by the context menu, §10.12).
+  - Any visibility change of the bar marks the list's dimensions dirty; they are
+    recomputed at the end of the same update (content area, bar size and position,
+    scroll extent), so the content area widens or narrows by the bar thickness at the
+    end of the update in which the content stops or starts fitting; item positions
+    follow in the next update.
+  - Owners may replace the list's hover cursor (e.g. `Default` for a pager list); it is
+    used in §6 steps 4–5.
 - **Item state** each update: an item that is focusable, inside its rectangle and the
   mouse is on it → `Hover` (also when selected); else selected items → `Selected`;
   else `None` (`Hover` with external highlight). Clicking (release; some lists use press)
@@ -751,7 +799,7 @@ Background as §4.5, then text, then an outline.
   keyboard focus (arrow keys then move the selection: up/down for vertical lists,
   left/right for horizontal; any other key releases focus). A `Select` sound plays on
   click when the list has "play sound on select" (off by default) and the item does not
-  play its own.
+  play its own. Details in §10.7.1.
 - **Update list and drawing**: the list adds itself, then only the items that intersect
   the content area (stopping at the first item outside after one inside), then its
   scroll bar if enabled. It draws the content background, then the items (and their
@@ -760,8 +808,217 @@ Background as §4.5, then text, then an outline.
   axis, edges inclusive.
 - Item hit areas (and all their descendants', except nested lists) are clamped to the
   content area.
-- Dragging items to reorder exists (several modes); not used by the main or settings
-  menu beyond the content package list.
+- Items can be dragged to reorder them (§10.7.2); vanilla menus use it only in the
+  Mods tab (`workshop-menu.md`), in game for the crew list, orders and submarine lists.
+
+#### 10.7.1 Selection details
+
+- **Modes**: `SelectSingle` (default); `SelectMultiple` (every click toggles the clicked
+  item); `RequireShiftToSelectMultiple` (plain click replaces the selection, Ctrl+click
+  toggles, Shift+click selects a range; Ctrl wins when both are held); `None` (every
+  selection request is ignored). Ctrl and Shift are read when the selection happens,
+  also for single-item selections requested by code (e.g. a right-click handler).
+  Below, a **multi-select list** is one in any mode other than `SelectSingle` (so
+  `None` counts, but has no effect).
+- The selection is an **ordered list**. The "selected item" (and the selected index and
+  user data derived from it) is its **first** entry. Entries are kept in the order they
+  were added, except that a multi-item drag re-sorts them by child order (§10.7.2).
+- **Selecting one item** (click, arrow key, or code with an index): nothing happens if
+  the index is out of range, the mode is `None`, or the item is disabled. Otherwise the
+  selection callback is asked first (skipped when forced); a refusal stops everything
+  (no change, no scroll, no focus, no sound). Then by mode: toggle; Shift range; or
+  replace. Then: scroll the item into view (code and arrow keys only; a click does not
+  scroll); take keyboard focus (click only; arrow keys need it already); play `Select`
+  (click and arrow keys; rules in §10.7); call
+  the after-selection callback with the item and the first selected item's user data.
+- **Shift range**: anchor = the current first selection entry (the clicked item if
+  nothing is selected). New selection = the anchor, then every **visible** item strictly
+  between anchor and clicked item, walking from the anchor towards the clicked item,
+  then the clicked item (unless it is the anchor). Hidden items (e.g. filtered out) are
+  skipped. The anchor stays the first entry, so repeated Shift+clicks extend from it.
+- **Keyboard focus** is taken only when the list may take it (default yes) and no
+  component inside the list currently holds it (so a text box inside an item keeps
+  it). Taking it sets the list's own selected flag. A component that holds focus but
+  is no longer on the update list loses it one frame later (§5 bookkeeping), so a list
+  that disappears (e.g. a closed context menu) does not keep receiving keys.
+- **Bulk selection** (code, with a set of items): ignored in mode `None`. Sets the
+  list's selected flag; the selection becomes the given items that are currently items
+  of this list, in the given order; the selection callback is called for each of them
+  with its **result ignored**; the after-selection callback once with the first given
+  item. No scrolling, sound or focus change.
+- **Deselect all**: clears the selection and the list's selected flag and releases
+  keyboard focus if the list holds it. No callbacks. **Deselect one item**: removes it
+  from the selection silently.
+
+#### 10.7.2 Dragging items
+
+Each list has a drag mode (default `NoDragging`):
+
+| Mode | Dragged item moves | Reorders while dragging | Drawn by the list while dragged | Release |
+|---|---|---|---|---|
+| `NoDragging` | – | – | – | – |
+| `DragWithinBox` | along the list axis only | yes | in child order, clipped | reorder callback, stop sound, snap into slot |
+| `DragOutsideBox` | freely | yes | unclipped after the items, or a placeholder (hide flag) | as above |
+| `DragOutsideBoxWithoutRepositioning` | freely | no | as above | drag simply ends |
+
+**Start.** During the item-state pass (§10.7 "Item state"), for the item in the hover
+branch (list enabled and focusable, item focusable, visible and containing the mouse,
+mouse on it), a drag starts when all hold: the mode is not `NoDragging`; in
+`RequireShiftToSelectMultiple` mode neither Shift nor Ctrl is held; the primary button
+was **pressed this frame**; and the mouse-on component is **the item itself** (pressing
+a focusable child such as a button in the row does not start a drag; non-focusable
+children are never mouse-on, so pressing them counts as pressing the item).
+
+- There is **no distance or time threshold**: the drag begins on the press frame, so
+  every plain click on a draggable item is a zero-length drag.
+- Starting a drag: dragged item := the item; grab offset := mouse position (truncated)
+  − the item's top-left; the "index changed" flag is cleared. In a multi-select list,
+  if the item is not selected, the selection is replaced by this item alone through a
+  bulk selection (§10.7.1: callbacks run, refusal ignored, no sound); if it is already
+  selected the whole selection stays and is dragged as a group.
+- Start sound: the list's drag-start sound type (none by default) plays only if more
+  than 0.2 s of game time have passed since this list last played it.
+- Setting the dragged item **from code** does the same as starting (grab offset,
+  flag, multi-select rule) but plays no sound, needs no hover and works for any item;
+  setting it to none ends a drag silently (no callback, no sound). Switching the mode
+  to `NoDragging` and removing the dragged item through the list's remove operation
+  (§10.7.3) also end it silently.
+
+**While the primary button is held** (each update of the list, before the item-state
+pass, which is **skipped entirely** while a drag is active):
+
+1. The dragged item's absolute offset := mouse − content area top-left − grab offset,
+   so it keeps its grab point under the mouse whatever the scroll. `DragWithinBox`
+   forces the cross-axis component to 0. The offset is not clamped to the list.
+2. `DragOutsideBoxWithoutRepositioning` stops here.
+3. **Insertion index** (axis coordinate only; for a horizontal list read x for y). Let
+   i = the dragged item's current child index, s = the top of its slot (the position
+   the normal item layout gives child i, §10.7 "Items", as a screen coordinate), L = the
+   dragged item's own height, m = the mouse y (integer), N = the number of items
+   (hidden ones included). Start with n = i, p = s:
+   - while m > p + L and n < N − 1: n += 1, p += L;
+   - then while m < p and n > 0: n −= 1, p −= L.
+   The step is always the dragged item's own length: spacing, other items' sizes and
+   hidden items (zero length in the layout) are ignored. With uniform rows and no
+   spacing and no hidden items this is "the slot under the mouse"; otherwise the index
+   can drift from the visual slot (derived). Because i and s are taken anew every frame
+   after a move, the mouse must leave the new slot before the next move. The walk does
+   not care whether the mouse is inside the list (`DragOutsideBox`): above or below
+   the list it continues over the scrolled-out slots, down to 0 or up to N − 1 (in one
+   frame, however far the mouse is).
+4. **Group clamp** (only when more than one item is selected and n ≠ i): the selection
+   is sorted by child index (this changes its order permanently, §10.7.1); d = the
+   dragged item's position in it, k = its size; n is raised to at least d, then lowered
+   to at most N − k + d, so the whole group fits.
+5. **Move** (only when n ≠ i): single item → it is moved to index n (removed, then
+   inserted, §2.5). Group → each selected item e is moved to index n + (position of e
+   in the sorted selection − d), processing the sorted selection front to back when
+   moving up (n < i) and back to front when moving down (n > i). The selected items
+   thus end up as one block in selection order with the dragged item at n (also when
+   they were not adjacent before; derived, **UNVERIFIED** for non-adjacent selections:
+   Ctrl-select mods 1 and 4 of the enabled list and drag mod 4 up by one row). The
+   "index changed" flag is set.
+
+After the dragging step the list repositions all other visible items as usual (the
+dragged item is skipped), so neighbours jump to their new slots at once; there is no
+animation and **no auto-scroll near the list's edges**. The mouse wheel still works:
+mouse-on is the dragged item (capture, §6), so the list that owns it scrolls wherever
+the mouse is (derived). Scrolling moves the slots, not the dragged item.
+
+Side effects of the skipped item-state pass: item states freeze as they were on the
+press frame (the dragged item stays `Hover`; items moved in from another list keep
+their old states); no hover callbacks and no click selection happen. Because mouse-on
+stays on the dragged item, no other component is hovered, and the dragged item's
+tooltip, if it has one, stays visible and is placed against its moving rectangle (§7).
+
+**Release** (the first update of the owning list in which the primary button is not
+held, wherever the mouse is; the list does not look at the drop position):
+
+- `DragOutsideBoxWithoutRepositioning`: dragged item := none; the item-state pass is
+  skipped this frame. No callback, no sound (owners must detect the drop themselves
+  before the list's update clears the drag).
+- Other modes, in order: the **reorder callback** (list, dragged item's user data) is
+  called — on every release, also when nothing moved; the "index changed" flag is
+  valid only during this callback (clearing the dragged item clears it). Then dragged
+  item := none; if "play sound on drag stop" is on (default off) the drag-stop sound
+  type (default none) plays; all items are repositioned, so the dragged item snaps into
+  its slot at the last computed index.
+- If the dragged item is in the selection, the item-state pass is skipped for this
+  frame as well, so the release is **not a click** (no click selection, no `Select`
+  sound). Otherwise the pass runs and the release counts as a normal click on the
+  hovered item (single-select lists: the dragged item itself, still under the mouse and
+  mouse-on, becomes selected). Consequence for multi-select lists: a plain click on one
+  item of a multi-selection keeps the whole selection (derived, **UNVERIFIED**:
+  Ctrl-select three mods, plain-click one of them, check that all three stay selected).
+- A release outside the list does nothing special: the item stays at the last computed
+  index of the same list. Moving items to another list is the owner's job (below).
+- There is no cancel: Escape and the right button are ignored during a drag. If the
+  list is not updated for a while (hidden), the drag stays pending and ends at its next
+  update.
+
+**Drawing while dragging**:
+
+- `DragWithinBox`: the dragged item is drawn by the normal item loop in its (changing)
+  child position inside the clip, so items later in child order are drawn over it and
+  parts beyond the content area are clipped.
+- `DragOutsideBox` and `…WithoutRepositioning`: the item loop skips the dragged item.
+  Still inside the clip, with the **hide flag** ("hide dragged element", default off)
+  on, a placeholder outline is drawn: 2 px thick (inside the rectangle, §1), colour
+  white × 0.5 (alpha 127, RGB 255, §1), on the rectangle of the dragged item's slot
+  (its current index's layout position, its own size). After the clip is restored and
+  with the hide flag off, the dragged item and its descendants are drawn unclipped;
+  then the scroll bar, which therefore covers it. Components later in the frame's
+  update list are drawn over it; that is why the hide flag exists: with it on the list
+  never draws the dragged item, and its owner draws it from a component placed late in
+  the draw order (Mods tab: `workshop-menu.md`).
+- The update list follows the usual rule (§10.7 "Update list"): the dragged item is
+  added only while its current rectangle overlaps the content area, and when it is off
+  the area after an on-area item the remaining items are not added for that frame
+  (derived; no visible effect expected, they are still drawn by the list).
+
+**Moving a drag to another list** (owner protocol; the framework only offers the
+primitives used here). Each frame, after both lists have updated, the owner checks for
+each ordered pair (A, B): A has a dragged item and the mouse is inside B's rectangle.
+If so it: takes A's selection sorted by A's child order; computes the dragged item's
+offset relative to B's content from its current screen position; detaches each
+selected item and appends it to B's content in that order (§10.7.3); sets A's dragged
+item to none; deselects A; repositions both lists and forces their dimension
+recalculation; bulk-selects the moved items in B; restores the dragged item's offset
+(so it does not jump); sets B's dragged item to it (the grab offset is recomputed from
+the unchanged screen position, so it is preserved); adjusts B's scroll. From then on B
+runs the drag: the moved items start at the end of B and the insertion index search
+moves them towards the mouse. B fires its reorder callback on release. Sounds and the
+exact Mods tab steps: `workshop-menu.md`.
+
+#### 10.7.3 Item list changes and recalculation
+
+- **Triggers**: adding, inserting or reordering items of the content frame marks the
+  list for repositioning (and mouse-rect clamping) and for a scroll-extent
+  recalculation. An item's visibility change is detected when the list is next added
+  to the update list (it compares with the visibility it remembered) and marks the
+  same. Repositioning and clamping run when the list is added to the update list;
+  the scroll extent (total, bar size, §10.7) is recomputed in the list's update.
+  Resizing or rescaling the list marks its dimensions (content area, bar, scroll
+  extent), recomputed at the end of its update.
+- **Detaching an item directly** (setting its parent to another component or to none)
+  does **not** notify the list it leaves: its item positions and scroll extent stay
+  stale until another trigger. Owners that move items between lists therefore
+  reposition both lists explicitly and rescale them (which marks the dimensions dirty
+  and so recomputes the extent).
+- **The list's own remove operation**: detaches the item, removes it from the
+  selection, ends the drag silently if it was the dragged item, and recomputes the
+  scroll extent at once.
+- **Clear**: detaches all items and clears the selection. It does not touch an active
+  drag (derived).
+- **Re-parenting** an item into a list's content appends it as the last item (§2.4: its
+  size is **not** re-derived, so it keeps its pixel size even if the new list is wider
+  or narrower, until that list is resized) and triggers the new list's recalculation.
+  Mouse-rect clamping is a flag on the item and its descendants and always clamps to
+  the current parent's hit area, so a moved item clamps to its new list.
+- **Explicit reposition** ("recalculate children"): clamps the items' hit areas and
+  repositions them immediately.
+- Children added to the list itself instead of its content frame are a programming
+  error in the original (exception); Abyssal rejects them the same way.
 
 ### 10.8 Dropdown
 
@@ -860,6 +1117,118 @@ Visual and layout rules only; editing behaviour is summarised.
   sampler** (clamped linear) instead of the GUI sampler (**UNVERIFIED** visual effect:
   tiled sprites drawn after a progress bar in the same batch would clamp instead of
   wrap; check the settings menu audio tab).
+
+### 10.12 Context menu
+
+A small popup list of options, used for right-click menus (Mods tab, server list, lobby
+player list, editors). Only one menu tree exists at a time.
+
+- **Options**: each has a label (localised text; given as a text key, or as a plain
+  string that is looked up as a key and used literally when no text exists), an enabled
+  flag, an action, an optional tooltip and optional sub-options. An option without an
+  action is a *label entry*. An option with sub-options has an empty action.
+- **Opening**: the framework never opens a menu by itself. Code creates one, usually on
+  a secondary-button click (release) while a particular component is mouse-on (Mods
+  tab: `workshop-menu.md`). Creation takes a position (default: the mouse position), a
+  header text (may be empty), an optional header colour and the options; the menu gets
+  the background style `GUIToolTip` and becomes the **current context menu**,
+  replacing any previous one. Code can query whether a current menu exists. A menu
+  created during the update pass is first updated and drawn in the next frame.
+- **Structure**: the menu component (style `GUIToolTip`, focusable, a child of the
+  canvas anchored `TopLeft`) contains a vertical **stretching** layout group filling it,
+  which holds:
+  - if the header is not empty/whitespace, a header text block: `SubHeadingFont`,
+    style `GUITextBlock` with its padding replaced by 8 on all sides, alignment `Left`
+    (vertically centred, §10.3), text colour from the style unless a header colour is
+    given;
+  - an option list box: unstyled (no background), scroll bar invisible with auto-hide
+    off (§10.7), padding (4, 0, 4, 4) with a header or 4 on all sides without, "play
+    sound on select" on, single selection on release. Its items are one text block per
+    option: `SmallFont`, style `GUITextBlock`, alignment `Left`, enabled = the option's
+    flag.
+  - Vanilla `GUITextBlock`: text 228,217,167, disabled text 125,125,125,125, padding
+    10,0,10,0, no normal colour (transparent), hover colour white with a sliced hover
+    sprite. So options show no background until hovered (§10.7 item states). Vanilla
+    `GUIToolTip`: sliced `UIAtlasFrames.png` frame, colour white.
+- **Option kinds**:
+  - enabled: its tooltip, if any, is shown on hover (§7);
+  - disabled: no tooltip; drawn in the disabled text colour (the code also halves the
+    alpha of the normal text colour, which is invisible while disabled); its background
+    target is the style's disabled colour (vanilla: transparent, so no hover
+    highlight); clicks are ignored by the list (§10.7.1) and the menu stays open;
+  - label entry: alignment `BottomLeft`, text colour and disabled text colour
+    `gui.Green` (`ui-style.md` §5.1). Choosing an enabled label entry closes the menu;
+    the original then fails on the missing action, Abyssal only closes it. Not used by
+    the Mods tab.
+- **Geometry** (pixels; truncation toward zero unless stated):
+  1. Measure each label with `SmallFont` and the header with `SubHeadingFont`
+     (`ui-style.md` §4).
+  2. Provisional menu size, used only for proportions: width = max(8, ceil(widest
+     measured width)), height = 8 + Σ ceil(measured heights) (header included); both
+     × 1.2. Provisional list = (provisional width, provisional height − ceil(header
+     height)). The header block starts at (ceil(w), ceil(h)) of its text; each option
+     block at its truncated measured size, with its **max height** fixed to that
+     truncated height.
+  3. Each option block is resized to width trunc(text width + pad L + pad R) and height
+     trunc(max(text height × 1.2, 18 × GUI scale)), which the max height clamps back to
+     the truncated text height (derived; **UNVERIFIED** that the intended taller rows
+     never show: measure the row pitch of a context menu in a screenshot).
+  4. W = max over options of (option width + 8). With a header, its min size becomes
+     (trunc(header text width + 16), ceil(header height)) and W = max(W, that width).
+  5. Every option's min size becomes (W, its height), so all options are W wide.
+  6. List size := (W, Σ option heights + 8). Menu size := (W, trunc(list height / r)),
+     r = the list's relative height inside the menu from step 2 (1 without a header).
+  7. Position: the menu's top-left is the creation point (truncated). If its bottom >
+     screen height, it moves up by its own height (bottom edge at the point); then if
+     its right > screen width, it moves left by its own width. No clamping at the top or
+     left edge. Screen = the whole screen (canvas, §2.1).
+  8. The layout group is laid out (§3, stretch): the header keeps its min height; the
+     list gets the rest.
+  Consequences (derived, **UNVERIFIED**; verify with screenshots of the Mods tab menu
+  with 2 to 5 options and of a header-less menu, e.g. the server list):
+  - without a header the list fills the menu exactly and options stack from y + 4;
+  - with a header the menu height is below header + Σ option heights + 8, so the list
+    ends a few pixels shorter than its options: the last option is clipped at the
+    bottom and the invisible scroll bar becomes enabled, so the wheel scrolls the
+    options by those pixels;
+  - options are W wide but the list's content area is W − 8 wide (from x + 4), so each
+    option extends 8 px past the content area and is clipped there (the hover sprite
+    loses its right border); hit areas are clamped to the content area (§4.6).
+- **Close check** (every frame, in the persistent-elements step of §5, before the mouse-on
+  scan): the current menu survives only if the mouse is inside its rectangle grown by
+  20 px on every side (containment per §1), or, recursively, inside an open sub-menu's
+  grown rectangle or on that sub-menu's parent option. Otherwise it is discarded at once
+  (not updated or drawn this frame). Then it is added to the update list with order key
+  2, and its open sub-menu right after it with order key 2 (on top of it).
+- **Update** of a menu: base update; a sub-menu forces its parent option's state to
+  `Hover` (keeps it highlighted); if it has an open sub-menu and the mouse is not over
+  it (same test), the sub-menu is discarded and the rest of this update is skipped;
+  otherwise, if the mouse-on component is an **enabled** option with sub-options, a
+  sub-menu is built for it: no header, style `GUIToolTip`, same geometry, created at
+  (option hit-area right + 4, option hit-area top) and flipped per step 7. It is rebuilt
+  every frame while that option stays mouse-on (Abyssal may keep one instance while
+  the result is identical).
+- **Choosing** (click = release over an enabled option, §10.7): the option list's
+  selection callback clears the current menu (the whole tree, also for an option in a
+  sub-menu), runs the option's action and accepts the selection; the list then plays
+  `Select` and takes keyboard focus (lost one frame later, §10.7.1). Clicking an enabled
+  option that has sub-options also closes the menu (its action is empty).
+- **Closing**, complete list: the mouse leaves the 20 px margin (so a click outside the
+  margin always comes after the menu is gone); an enabled option is chosen; another menu
+  is created; the selected screen changes (and some in-game events). There is **no**
+  Escape handling and no close on clicks inside the margin, and closing the UI under
+  the menu (e.g. the settings menu) does not close it (**UNVERIFIED**: open a mod's
+  context menu and press Escape without moving the mouse).
+- **Mouse**: the menu component is focusable and covers its rectangle, so components
+  below it never become mouse-on there; the 20 px margin does not block. Owners that
+  react to clicks outside their own components should check for an open menu (the Mods
+  tab does).
+- **Drawing**: as a normal component: the style sprite over the whole menu rectangle,
+  then the header and the option list (options clipped to its content area, §8). With
+  order key 2 it is drawn after every other listed component (above message boxes and
+  accordion popups), under the tooltip and the cursor (§5).
+- **Sounds**: opening plays nothing (the `PopupMenu` type is not used here); choosing an
+  option plays `Select`.
 
 ## 11. XML layouts
 
@@ -1042,7 +1411,9 @@ Triggered by the components in this spec:
 | Scroll bar / slider drag starts | `Select` |
 | List item clicked or chosen by arrow keys, only for lists that play sounds (dropdown lists do) | `Select` |
 | Text box gains focus by click | `Select` |
-| List drag start/stop (when configured) | configured |
+| List item drag starts (§10.7.2), at most once per 0.2 s per list; per-list type, none by default (Mods tab lists: `Select`) | configured |
+| List item drag ends on release, only while the list's "play sound on drag stop" flag is on (default off); per-list type, none by default (Mods tab: `Increase` / `Decrease`, see `workshop-menu.md`) | configured |
+| Context menu option chosen (enabled options only, §10.12) | `Select` |
 | HUD message added | `UIMessage` (or given) |
 
 Menu screens may assign other types to particular buttons (see `main-menu.md`,
@@ -1082,7 +1453,39 @@ Unit tests (hand-written fixtures, no install files):
   floor); height from text; overflow clip activation.
 - Tooltip size (double left/top padding) and the three placements near screen edges.
 - List box: scroll bar thickness, content area with/without bar, item offsets, total
-  with spacing counted n times, bar size floor 20 px, wheel delta 120.
+  with spacing counted n times, bar size floor 20 px, wheel delta 120; wheel routing
+  to the nearest *scrollable* list (inner list that fits passes it on; "scroll bar
+  enabled" off); auto-hide on/off with an invisible but enabled bar.
+- List selection: each mode over scripted clicks; Ctrl toggle, Shift range from the
+  first entry skipping hidden items, Ctrl winning over Shift; refusal by the selection
+  callback (no change, no sound, no focus); bulk selection ignoring the callback result;
+  deselect all releasing keyboard focus; first entry = selected item after re-sorting.
+- List dragging (scripted mouse, fixture list of 6 rows of 20 px, content top at y 100):
+  drag starts on the press frame only on the item itself (not on a focusable child, not
+  with Shift/Ctrl in `RequireShiftToSelectMultiple`); grab offset kept; `DragWithinBox`
+  pins the cross axis; insertion index for mouse y at slot edges (strict comparisons),
+  above/below the list, with spacing 5 and with a hidden row (documented drift); group
+  clamp and block move for adjacent and non-adjacent selections moving up and down;
+  item states frozen while dragging; release: reorder callback once with the "index
+  changed" flag, stop sound only with the flag, snap into slot, release not counted as
+  a click when the dragged item is selected but counted in a single-select list;
+  `…WithoutRepositioning` ends without callback; setting the dragged item from code
+  (no sound, multi-select rule); start-sound debounce 0.2 s; placeholder outline
+  rectangle with the hide flag; cursor `Move` / `Dragging` / fallback outside the list.
+- Hand-over between two fixture lists: items appended to the target in source order,
+  source deselected, target selection = moved items, dragged item does not jump, the
+  target fires the reorder callback on release; detaching without notification leaves
+  the source extent stale until rescaled.
+- Double click: within 0.4 s and under the distance limit (15 px at 1080 p, 10 px
+  floor); a third click; a moved click not restarting the timer.
+- Context menu geometry from fixture font metrics: width from the widest option
+  (+ 20 text padding + 8) or the header (+ 16); heights with and without header
+  (including the clipped last option with a header); flips near the right and bottom
+  edges, none at top/left; sub-menu position (+4 px) and flip; close when the mouse
+  leaves the 20 px margin (edge pixels per §1 containment), stays inside it, sub-menu
+  margin keeps the parent open; choosing an enabled option closes the whole tree and
+  runs the action once; disabled option click ignored, no tooltip; new menu replaces
+  the old one; order key 2 above a message box.
 - Message box default layout heights for 1–3 buttons at 1920×1080 and 1280×720.
 - XML loader on a hand-written menu: element names in mixed case, `style="null"`,
   `Spacing`, inner text vs `text`, `\n`, `color` as text colour, wrap/alignment
@@ -1107,4 +1510,10 @@ Parity against the original (install + screenshots):
   multiplication and non-premultiplied blending.
 - Accordion: click outside, inside the popup, and on its button while open.
 - Sounds: record which sound type each interaction triggers (button, tick box, slider
-  drag, dropdown open/select, text box focus).
+  drag, dropdown open/select, text box focus, mod drag start/stop, context menu option).
+- Mods tab (with own test mods): screenshots while dragging one mod and a Ctrl-selected
+  group inside the enabled list and across to the disabled list (placeholder outline,
+  dragged row drawn on top, cursor); plain click on one item of a multi-selection;
+  non-adjacent group drag; the context menu of a mod with and without a long name
+  (header width, row pitch, clipped last row, right-edge clipping of the hover sprite),
+  opened near the right and bottom screen edges; Escape with the menu open.

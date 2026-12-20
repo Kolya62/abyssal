@@ -1,30 +1,39 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! Content packages: discovery, manifests, loading of the files they list and
-//! package hashes.
+//! Content packages: discovery, manifests, loading of the files they list,
+//! package hashes, the enabled set and the mod list logic of the mod menu
+//! (applying, markers, presets).
 //!
-//! The behaviour follows `docs/specs/content-packages.md` and
-//! `docs/specs/content-hash.md`.
+//! The behaviour follows `docs/specs/content-packages.md`,
+//! `docs/specs/content-hash.md` and `docs/specs/workshop-menu.md`.
 
+mod apply;
 mod assess;
 pub mod crew;
 mod discovery;
 mod enabled;
 pub mod hash;
 mod load;
+mod markers;
+pub mod mod_list;
 mod order;
 mod package;
 mod path;
+pub mod presets;
 
-pub use assess::{Assessment, KNOWN_CONTENT_TYPES, assess, is_known_type};
+pub use apply::{
+    AppliedList, EnablingAttempt, RefusedPackage, apply_mod_list, dependency_display_name,
+};
+pub use assess::{Assessment, KNOWN_CONTENT_TYPES, assess, fatal_load_errors, is_known_type};
 pub use discovery::{Discovery, DiscoveryProblem, discover};
-pub use enabled::{EnabledSet, PLAYER_CONFIG};
+pub use enabled::{EnabledSet, PLAYER_CONFIG, PackageRef, StoredList};
 pub use hash::Md5Hash;
 pub use load::{FileLoadResult, LoadedFile, PackageLoadReport, load_package_files};
+pub use markers::{Marker, MarkerColor, MarkerLine, has_code, markers};
 pub use order::{OrderCycle, auto_order};
 pub use package::{
     ContentFileEntry, ContentPackage, DEFAULT_MOD_VERSION, Dependency, DependencyOrder, FileGroup,
     ManifestError, PackageOrigin, parse_workshop_id,
 };
-pub use path::{ContentPath, PathError};
+pub use path::{ContentPath, PathError, satisfies};

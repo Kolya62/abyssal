@@ -11,6 +11,7 @@ mod ui;
 mod window;
 
 pub use app::Tab;
+pub use scan::{stored_list, to_settings};
 pub use window::{LaunchOptions, run};
 
 /// Error that stops the launcher.

@@ -13,3 +13,15 @@ menu-not-implemented = 未実装
 settings-remote-content = ゲームのウェブサイトからニュースを読み込む
 # review
 settings-remote-content-tooltip = メインメニューにニュース欄を表示し、ゲームのウェブサイトのスパムサーバーリストを使用します。既定ではオフです。許可なしに Abyssal がサーバーへ接続することはありません。
+
+# review
+support-title = 作者を支援する（USDT）
+# review
+support-copy = クリックしてアドレスをコピー
+# review
+support-warning = USDT のみを、アドレスの横に表示されたネットワークでのみ送金してください。他の通貨やネットワークで送ると失われます。
+
+# review
+mods-folder-readonly = Abyssal はゲームフォルダーを変更しません。オリジナルのゲームかファイルマネージャーで行ってください。
+# review
+mods-code-not-supported = この MOD にはコード（C# または Lua）が含まれています。Abyssal はまだ MOD のコードを実行しません。コンテンツファイルのみ読み込まれます。

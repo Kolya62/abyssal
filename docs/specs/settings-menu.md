@@ -35,7 +35,8 @@ Path abbreviations: `C/` = `Barotrauma/BarotraumaClient/ClientSource/`,
   restrictions, flash), `C/GUI/GUIButton.cs`, `C/GUI/GUITickBox.cs`,
   `C/GUI/GUIDropDown.cs`, `C/GUI/GUITextBlock.cs`, `C/GUI/GUILayoutGroup.cs`
 - `C/Steam/WorkshopMenu/Immutable/ImmutableWorkshopMenu.cs`,
-  `C/Steam/WorkshopMenu/Mutable/MutableWorkshopMenu.cs` (Mods tab, summary only)
+  `C/Steam/WorkshopMenu/Mutable/MutableWorkshopMenu.cs` (Mods tab, summary only; full
+  spec in `workshop-menu.md`)
 - `C/Sounds/SoundManager.cs` (volume re-application, device loss),
   `C/Networking/Voip/VoipCapture.cs` (capture loss)
 - `C/Settings/IgnoredHints.cs`, `C/Networking/SpamServerFilter.cs` (Gameplay buttons)
@@ -503,18 +504,17 @@ Right column:
 ## 8. Mods tab (summary)
 
 Content is the mod-list ("workshop") menu, filling the content frame. Full layout and
-behaviour belong to a future `workshop-menu.md`; only the menu-level rules are here.
+behaviour: `workshop-menu.md`. Menu-level rules only:
 
-- Opened from the main menu: the **editable** variant (installed mods with enable /
-  disable / order, and, when Steam is available, sub-tabs for popular mods and
-  publishing plus a "find mods" button). Its mod-list changes are pending changes of the
-  settings menu (§11.1) and are applied by Apply only while its installed-mods sub-tab
-  is shown without an item detail view.
-- Opened in game: the **read-only** variant: a centred column (0.5 wide) with label
-  `enabledcore`, a non-interactive box (style `GUITextBoxNoIcon`) showing the core
-  package name, label `enabledregular`, a list of enabled regular packages (packages
-  with fatal load errors get an error marker and are hoverable), a search box, and the
-  text `CannotChangeMods`.
+- Opened from the main menu: the **editable** variant (enabled/disabled lists with
+  drag and drop, core package selector, search and filters, auto order, presets; with
+  Steam also sub-tabs for popular mods and publishing and a "find mods" button). Its
+  mod-list changes are pending changes of the settings menu (§11.1) and are applied by
+  Apply only while its installed-mods sub-tab is shown without an item detail page
+  (`workshop-menu.md` §7).
+- Opened outside the main menu: the **read-only** variant (core package name, enabled
+  list, search box, text `CannotChangeMods`; `workshop-menu.md` §2). Apply is disabled
+  while this tab is selected.
 
 ## 9. Mod Settings tab (summary)
 
@@ -719,7 +719,8 @@ usage, not the files.
 - Current Abyssal gaps (2026-12-20): rebinding binds the key of the press event rather
   than the lowest code of all keys down, and a left click on a button outside the list
   also binds the left mouse button; audio device lists and the level meter wait for the
-  audio engine; Mods, Mod Settings and Extra Content pages, the two confirmation
+  audio engine; Mod Settings and Extra Content pages (the Mods page is done,
+  `workshop-menu.md` §12.8), the two confirmation
   boxes and the green apply flash are not ported yet.
 
 ## 14. Test plan

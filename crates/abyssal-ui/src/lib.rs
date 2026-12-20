@@ -32,6 +32,6 @@ pub use style::{
 };
 pub use text::Alignment;
 pub use ui::{
-    Clipboard, Layout, MemoryClipboard, NodeId, ScaleMode, StyleRef, Ui, UiEvent, UiResources,
-    UiSound,
+    Clipboard, DragMode, Layout, MemoryClipboard, MenuOption, NodeId, ScaleMode, SelectMode,
+    StyleRef, Ui, UiEvent, UiResources, UiSound,
 };

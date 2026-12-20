@@ -1,8 +1,10 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! The enabled package set and its order, from the original's
-//! `config_player.xml`. Rules: `docs/specs/content-packages.md` §3.3.
+//! The enabled package set and its order, from Abyssal's stored list or the
+//! original's `config_player.xml`.
+//! Rules: `docs/specs/content-packages.md` §3.3, `docs/specs/workshop-menu.md`
+//! §11, §12 (where the enabled list lives).
 
 use std::path::{Path, PathBuf};
 
@@ -13,8 +15,7 @@ use crate::{ContentPackage, PackageOrigin};
 /// File name of the original's player config, in the install root.
 pub const PLAYER_CONFIG: &str = "config_player.xml";
 
-/// The packages the user enabled in the original, as indices into the
-/// discovered package list.
+/// The enabled packages, as indices into the discovered package list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnabledSet {
     /// The enabled core package.
@@ -31,14 +32,93 @@ pub struct EnabledSet {
     pub notes: Vec<String>,
 }
 
-/// One `<corepackage>` or `<package>` reference.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PackageRef {
-    path: Option<String>,
-    name: Option<String>,
+/// One stored package reference: a `<corepackage>` / `<package>` element of
+/// the original's config, or an entry of Abyssal's stored list.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PackageRef {
+    /// Manifest path: relative to the install root, or absolute. Matched
+    /// ignoring case, with `\` and `/` treated alike.
+    pub path: Option<String>,
+    /// Package name, matched against names and alt names when the path
+    /// matches nothing.
+    pub name: Option<String>,
+}
+
+impl PackageRef {
+    /// The reference to store for `package`, written like the original:
+    /// the manifest path relative to the install root for packages inside the
+    /// install (Vanilla, local mods, DLC), absolute otherwise (Workshop),
+    /// always with `/` separators; plus the package name.
+    pub fn for_package(package: &ContentPackage, install_root: &Path) -> Self {
+        let path = match package.manifest.strip_prefix(install_root) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative,
+            _ => package.manifest.as_path(),
+        };
+        Self {
+            path: Some(path.to_string_lossy().replace('\\', "/")),
+            name: Some(package.name.clone()).filter(|n| !n.is_empty()),
+        }
+    }
+}
+
+/// An enabled list as Abyssal stores it (the `[content_packages]` settings
+/// section, converted by the caller): core, regular packages from the top of
+/// the mod list, and the auto-order setting.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StoredList {
+    /// The core package.
+    pub core: PackageRef,
+    /// Regular packages, top of the mod list first.
+    pub regular: Vec<PackageRef>,
+    /// `autoordermodlist`.
+    pub auto_order: bool,
+}
+
+impl StoredList {
+    /// The list to store for `core` and `regular` (indices into `packages`,
+    /// top of the mod list first). Invalid indices are skipped.
+    pub fn from_indices(
+        core: usize,
+        regular: &[usize],
+        auto_order: bool,
+        install_root: &Path,
+        packages: &[ContentPackage],
+    ) -> Self {
+        let reference = |i: usize| {
+            packages
+                .get(i)
+                .map(|p| PackageRef::for_package(p, install_root))
+        };
+        Self {
+            core: reference(core).unwrap_or_default(),
+            regular: regular.iter().filter_map(|&i| reference(i)).collect(),
+            auto_order,
+        }
+    }
 }
 
 impl EnabledSet {
+    /// The enabled set the game should use: Abyssal's stored list when there
+    /// is one, otherwise the original's `config_player.xml` in the install
+    /// (read-only). Returns `None` if `packages` contains no Vanilla package.
+    /// Rules: `docs/specs/workshop-menu.md` §12, `content-packages.md` §3.3.
+    pub fn resolve(
+        stored: Option<&StoredList>,
+        install_root: &Path,
+        packages: &[ContentPackage],
+    ) -> Option<Self> {
+        match stored {
+            Some(list) => Self::from_refs(
+                Some(&list.core),
+                &list.regular,
+                list.auto_order,
+                install_root,
+                packages,
+            ),
+            None => Self::read(install_root, packages),
+        }
+    }
+
     /// Reads `config_player.xml` from the install root. Without a config (a
     /// fresh install) only Vanilla is enabled. Returns `None` if `packages`
     /// contains no Vanilla package.
@@ -57,50 +137,82 @@ impl EnabledSet {
         install_root: &Path,
         packages: &[ContentPackage],
     ) -> Option<Self> {
+        let auto_order = config
+            .and_then(|c| c.attr("autoordermodlist"))
+            .and_then(|v| abyssal_xml::values::parse_bool(v).ok())
+            .unwrap_or(true);
+        let language = config
+            .and_then(|c| c.attr("language"))
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_owned);
+        let list = config.and_then(|c| c.child("contentpackages"));
+        let core = list.and_then(|l| l.child("corepackage")).map(package_ref);
+        let regular: Vec<PackageRef> = list
+            .and_then(|l| l.child("regularpackages"))
+            .map(|r| r.children_named("package").map(package_ref).collect())
+            .unwrap_or_default();
+        let mut set = Self::build(core.as_ref(), &regular, auto_order, install_root, packages)?;
+        set.language = language;
+        // No `<contentpackages>` at all is a fresh install, not a problem.
+        if list.is_none() {
+            set.notes.clear();
+        }
+        Some(set)
+    }
+
+    /// Builds the set from stored references with the same lookup rules as
+    /// the original's config (`content-packages.md` §3.3): path first, then
+    /// name or alt name; a missing or unknown core falls back to Vanilla;
+    /// unknown regular entries and repeated entries are dropped (with a
+    /// note); the list is auto-ordered if `auto_order` is on. `language` is
+    /// `None`. Returns `None` if `packages` contains no Vanilla package.
+    pub fn from_refs(
+        core: Option<&PackageRef>,
+        regular: &[PackageRef],
+        auto_order: bool,
+        install_root: &Path,
+        packages: &[ContentPackage],
+    ) -> Option<Self> {
+        Self::build(core, regular, auto_order, install_root, packages)
+    }
+
+    fn build(
+        core: Option<&PackageRef>,
+        regular: &[PackageRef],
+        auto_order: bool,
+        install_root: &Path,
+        packages: &[ContentPackage],
+    ) -> Option<Self> {
         let vanilla = packages
             .iter()
             .position(|p| p.origin == PackageOrigin::Vanilla)?;
         let mut set = Self {
             core: vanilla,
             regular: Vec::new(),
-            language: config
-                .and_then(|c| c.attr("language"))
-                .filter(|l| !l.trim().is_empty())
-                .map(str::to_owned),
-            auto_order: config
-                .and_then(|c| c.attr("autoordermodlist"))
-                .and_then(|v| abyssal_xml::values::parse_bool(v).ok())
-                .unwrap_or(true),
+            language: None,
+            auto_order,
             notes: Vec::new(),
         };
-        let Some(list) = config.and_then(|c| c.child("contentpackages")) else {
-            return Some(set);
-        };
-
-        match list.child("corepackage").map(package_ref) {
+        match core {
             None => set
                 .notes
                 .push("no core package configured; using Vanilla".to_owned()),
-            Some(core) => match find(&core, install_root, packages, true) {
+            Some(core) => match find(core, install_root, packages, true) {
                 Some(index) => set.core = index,
                 None => set.notes.push(format!(
                     "core package {} not found; using Vanilla",
-                    describe(&core)
+                    describe(core)
                 )),
             },
         }
-
-        if let Some(regular) = list.child("regularpackages") {
-            for reference in regular.children_named("package").map(package_ref) {
-                match find(&reference, install_root, packages, false) {
-                    Some(index) if !set.regular.contains(&index) => set.regular.push(index),
-                    Some(_) => {}
-                    // The original drops missing entries silently; we keep a note.
-                    None => set.notes.push(format!(
-                        "enabled package {} not found",
-                        describe(&reference)
-                    )),
-                }
+        for reference in regular {
+            match find(reference, install_root, packages, false) {
+                Some(index) if !set.regular.contains(&index) => set.regular.push(index),
+                Some(_) => {}
+                // The original drops missing entries silently; we keep a note.
+                None => set
+                    .notes
+                    .push(format!("enabled package {} not found", describe(reference))),
             }
         }
         if set.auto_order {
@@ -110,6 +222,17 @@ impl EnabledSet {
             }
         }
         Some(set)
+    }
+
+    /// The list to store for this set (see [`StoredList::from_indices`]).
+    pub fn stored_list(&self, install_root: &Path, packages: &[ContentPackage]) -> StoredList {
+        StoredList::from_indices(
+            self.core,
+            &self.regular,
+            self.auto_order,
+            install_root,
+            packages,
+        )
     }
 
     /// Core first, then regular packages from the top of the list: the
@@ -272,5 +395,129 @@ mod tests {
             1,
             "core without path or name falls back to Vanilla"
         );
+    }
+
+    #[test]
+    fn refs_are_written_like_the_original() {
+        let pkgs = packages();
+        let root = Path::new("/game");
+        assert_eq!(
+            PackageRef::for_package(&pkgs[0], root),
+            PackageRef {
+                path: Some("Content/ContentPackages/Vanilla.xml".into()),
+                name: Some("Vanilla".into()),
+            }
+        );
+        assert_eq!(
+            PackageRef::for_package(&pkgs[1], root).path.as_deref(),
+            Some("LocalMods/A/filelist.xml")
+        );
+        assert_eq!(
+            PackageRef::for_package(&pkgs[2], root).path.as_deref(),
+            Some("/data/WorkshopMods/Installed/1/filelist.xml"),
+            "outside the install: absolute"
+        );
+    }
+
+    #[test]
+    fn stored_list_round_trips() {
+        let pkgs = packages();
+        let root = Path::new("/game");
+        let stored = StoredList::from_indices(0, &[2, 1], false, root, &pkgs);
+        assert_eq!(stored.regular.len(), 2);
+        let set = EnabledSet::resolve(Some(&stored), root, &pkgs).unwrap();
+        assert_eq!((set.core, set.regular.clone()), (0, vec![2, 1]));
+        assert!(set.notes.is_empty(), "{:?}", set.notes);
+        assert!(!set.auto_order);
+        assert_eq!(set.language, None);
+        assert_eq!(set.stored_list(root, &pkgs), stored);
+    }
+
+    #[test]
+    fn stored_list_falls_back_to_names_and_notes_missing_packages() {
+        let pkgs = packages();
+        let root = Path::new("/elsewhere");
+        let stored = StoredList {
+            core: PackageRef {
+                path: Some("Content/ContentPackages/Vanilla.xml".into()),
+                name: Some("Vanilla".into()),
+            },
+            regular: vec![
+                PackageRef {
+                    path: Some("LocalMods/A/filelist.xml".into()),
+                    name: Some("Mod A".into()),
+                },
+                PackageRef {
+                    path: Some("LocalMods/Gone/filelist.xml".into()),
+                    name: Some("Gone".into()),
+                },
+                PackageRef {
+                    path: None,
+                    name: Some("old b".into()),
+                },
+                PackageRef {
+                    path: None,
+                    name: Some("Mod A".into()),
+                },
+            ],
+            auto_order: false,
+        };
+        // The install moved: paths no longer match, names still do.
+        let set = EnabledSet::resolve(Some(&stored), root, &pkgs).unwrap();
+        assert_eq!(set.core, 0);
+        assert_eq!(set.regular, [1, 2], "repeated entries are dropped");
+        assert_eq!(set.notes.len(), 1, "{:?}", set.notes);
+        assert!(set.notes[0].contains("Gone"));
+
+        let unknown_core = StoredList {
+            core: PackageRef {
+                path: None,
+                name: Some("Mod A".into()),
+            },
+            ..StoredList::default()
+        };
+        let set = EnabledSet::resolve(Some(&unknown_core), root, &pkgs).unwrap();
+        assert_eq!(set.core, 0, "a regular package is never the core");
+        assert_eq!(set.notes.len(), 1);
+    }
+
+    #[test]
+    fn stored_list_is_auto_ordered() {
+        let mut pkgs = packages();
+        let doc = Document::parse(r#"<contentpackage name="Mod A"><Dependency names="Mod B" order="Above"/></contentpackage>"#).unwrap();
+        pkgs[1] = ContentPackage::from_element(
+            &doc.root,
+            Path::new("/game/LocalMods/A/filelist.xml"),
+            PackageOrigin::Local,
+        );
+        let root = Path::new("/game");
+        let mut stored = StoredList::from_indices(0, &[2, 1], true, root, &pkgs);
+        assert_eq!(
+            EnabledSet::resolve(Some(&stored), root, &pkgs)
+                .unwrap()
+                .regular,
+            [1, 2]
+        );
+        stored.auto_order = false;
+        assert_eq!(
+            EnabledSet::resolve(Some(&stored), root, &pkgs)
+                .unwrap()
+                .regular,
+            [2, 1]
+        );
+    }
+
+    #[test]
+    fn without_a_stored_list_the_original_config_is_read() {
+        let dir = std::env::temp_dir().join(format!("abyssal-enabled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(PLAYER_CONFIG),
+            r#"<config><contentpackages><corepackage/><regularpackages><package name="Mod B"/></regularpackages></contentpackages></config>"#,
+        )
+        .unwrap();
+        let set = EnabledSet::resolve(None, &dir, &packages()).unwrap();
+        assert_eq!(set.regular, [2]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -10,6 +10,7 @@ use crate::draw::UiDrawList;
 use crate::paint;
 use crate::perlin::noise01;
 use crate::rect::Anchor;
+use crate::screens::support::SupportBlock;
 use crate::screens::tutorials::TutorialInfo;
 use crate::screens::xml_layout::{XmlContext, load_children};
 use crate::style::{State, UiSprite};
@@ -130,6 +131,8 @@ pub struct MainMenu {
     vignette: Option<UiSprite>,
     credits: Option<Credits>,
     tutorials: Option<TutorialsPanel>,
+    /// "Support the author" block (ADR 0008).
+    support: SupportBlock,
     /// Game time in seconds (drives the background drift).
     time: f64,
     /// `tutorialskipwarning`: warn before the first game is started.
@@ -214,6 +217,10 @@ impl MainMenu {
             &[texts.own("menu-disclaimer", &[])],
             Alignment::BOTTOM_RIGHT,
         );
+
+        // Abyssal: "Support the author" block in the top-right corner
+        // (`main-menu.md` §11 item 8, ADR 0008).
+        let support = SupportBlock::build(ui, root, texts);
 
         // §3.3 Title and its shadow.
         let title_layout = Layout::rel(0.4, 0.25)
@@ -461,6 +468,7 @@ impl MainMenu {
             vignette,
             credits,
             tutorials,
+            support,
             time: 0.0,
             tutorial_warning: false,
         }
@@ -672,6 +680,7 @@ impl MainMenu {
         for (p, frame) in &self.panels {
             ui.set_visible(*frame, *p == panel);
         }
+        self.support.set_visible(ui, panel == Panel::None);
         match panel {
             Panel::HostServer => actions.push(MenuAction::HostServerOpened),
             Panel::LoadGame => actions.push(MenuAction::LoadGameOpened),
@@ -717,6 +726,7 @@ impl MainMenu {
                 }
             }
         }
+        self.support.update(ui, events);
         for event in events {
             let UiEvent::Clicked(id) = event else {
                 continue;

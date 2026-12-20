@@ -20,6 +20,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 rayon = "1.12"
 thiserror = "2.0.21"
 tracing = "0.1.45"
+qrcodegen = "1.8.0"
 
 [lints]
 workspace = true

@@ -277,7 +277,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentPa
 status = "implemented"
 rust = "crates/abyssal-content/src/enabled.rs"
 source = "reference"
-notes = "discovery, enabled set, automatic ordering (order.rs; spec examples E1-E17 are tests), merged hash; file load order and the enabling/refusal flow not yet (spec: docs/specs/content-packages.md)"
+notes = "discovery, enabled set (original config or Abyssal's stored list, refs written like the original), automatic ordering (order.rs; spec examples E1-E17 are tests), merged hash, applying a mod list (apply.rs: core fallback, refusing fatal errors / missing dependencies), stable per-source order and filters (mod_list.rs); file load order and content (un)loading not yet (spec: docs/specs/content-packages.md, docs/specs/workshop-menu.md §7.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentPath.cs"

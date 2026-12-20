@@ -123,7 +123,7 @@ fn find_package_dir<'a>(
 }
 
 /// Whether `pkg` satisfies `dep`.
-pub(crate) fn satisfies(dep: &Dependency, pkg: &ContentPackage) -> bool {
+pub fn satisfies(dep: &Dependency, pkg: &ContentPackage) -> bool {
     pkg.steam_app_id
         .is_some_and(|id| dep.steam_app_ids.contains(&id))
         || pkg

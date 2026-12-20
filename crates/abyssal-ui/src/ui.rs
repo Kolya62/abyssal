@@ -5,8 +5,13 @@
 //! states, the update list, the mouse-on rule and drawing.
 //! Rules: `docs/specs/gui-layout.md` §2–§7, §10.
 
+mod bitmap;
+mod context_menu;
+mod list_box;
 mod text_box;
 
+pub use context_menu::MenuOption;
+pub use list_box::{DragMode, SelectMode};
 pub use text_box::{Clipboard, MemoryClipboard};
 
 use std::collections::HashMap;
@@ -206,6 +211,10 @@ enum Kind {
     TextBox(Box<text_box::TextBox>),
     /// The caret and selection layer of a text box (its owner).
     Caret(NodeId),
+    /// A one-bit bitmap (QR code).
+    Bitmap(Box<bitmap::Bitmap>),
+    /// The outline a list draws at a hidden dragged item's slot (its list).
+    DragSlot(NodeId),
 }
 
 /// A scroll bar or slider (`gui-layout.md` §10.6).
@@ -240,8 +249,12 @@ struct ListBox {
     content: NodeId,
     scrollbar: NodeId,
     spacing: i32,
-    selected: Option<NodeId>,
+    /// Selected items in selection order; the first is "the" selected
+    /// item (`gui-layout.md` §10.7.1).
+    selection: Vec<NodeId>,
     selectable: bool,
+    /// Drag state and settings (`gui-layout.md` §10.7.2).
+    drag: list_box::ListDrag,
     /// Length of the visible content area along the axis.
     content_len: i32,
     /// Unclamped bar size (content / total).
@@ -317,6 +330,22 @@ pub enum UiEvent {
     FocusLost(NodeId),
     /// Enter was pressed in a focused text box.
     Submitted(NodeId),
+    /// A list box's selection changed by user input.
+    SelectionChanged(NodeId),
+    /// A drag in a list box ended (released), whether or not items moved.
+    Reordered(NodeId),
+    /// The primary button was released; the mouse-on component, and
+    /// whether it was a double click (`gui-layout.md` §6).
+    MouseClicked {
+        /// The mouse-on component.
+        on: Option<NodeId>,
+        /// Second click within 0.4 s close to the first.
+        double: bool,
+    },
+    /// The secondary button was released over this mouse-on component.
+    SecondaryClicked(Option<NodeId>),
+    /// An option of a context menu was chosen (menu, option index).
+    MenuChosen(NodeId, usize),
 }
 
 /// UI sound types triggered by components (`gui-layout.md` §12).
@@ -345,6 +374,12 @@ struct Mouse {
     wheel: f32,
     /// Pointer position at the previous update.
     last_pos: [f32; 2],
+    /// Secondary button released since the last update.
+    right_clicked: bool,
+    /// Position of the last primary press (double clicks).
+    press_pos: [f32; 2],
+    /// GUI time of the last click that can start a double click.
+    last_click: Option<f64>,
 }
 
 /// Shared inputs of the GUI: styles, fonts and the language.
@@ -393,6 +428,8 @@ pub struct Ui {
     clipboard: Box<dyn Clipboard>,
     /// Seconds since the GUI was created (double-click timing).
     time: f64,
+    /// The open context menu (`gui-layout.md` §10.12).
+    context_menu: Option<context_menu::Menu>,
 }
 
 impl std::fmt::Debug for Ui {
@@ -428,6 +465,7 @@ impl Ui {
             mods: Modifiers::default(),
             clipboard: Box::new(MemoryClipboard::default()),
             time: 0.0,
+            context_menu: None,
         })
     }
 
@@ -439,6 +477,7 @@ impl Ui {
         self.update_list.clear();
         self.mouse_on = None;
         self.focus = None;
+        self.context_menu = None;
     }
 
     /// Changes the screen size; callers rebuild their components.
@@ -902,7 +941,7 @@ impl Ui {
             ..
         }) = self.node_mut(id)
         {
-            l.selected = item;
+            l.selection = item.into_iter().collect();
         }
     }
 
@@ -1546,6 +1585,21 @@ impl Ui {
         }
     }
 
+    /// The parent of a component.
+    pub fn node_parent(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).and_then(|n| n.t.parent)
+    }
+
+    /// The component's selected flag.
+    pub fn is_selected(&self, id: NodeId) -> bool {
+        self.node(id).is_some_and(|n| n.selected)
+    }
+
+    /// The mouse position in window pixels.
+    pub fn mouse_pos(&self) -> [f32; 2] {
+        self.mouse.pos
+    }
+
     /// True while the component is visible.
     pub fn is_visible(&self, id: NodeId) -> bool {
         self.node(id).is_some_and(|n| n.visible)
@@ -1564,6 +1618,7 @@ impl Ui {
                 if *pressed {
                     self.mouse.down = true;
                     self.mouse.held = true;
+                    self.mouse.press_pos = self.mouse.pos;
                 } else {
                     self.mouse.held = false;
                     self.mouse.clicked = true;
@@ -1572,7 +1627,12 @@ impl Ui {
             InputEvent::Button {
                 button: MouseButton::Right,
                 pressed,
-            } => self.mouse.right_held = *pressed,
+            } => {
+                if !*pressed && self.mouse.right_held {
+                    self.mouse.right_clicked = true;
+                }
+                self.mouse.right_held = *pressed;
+            }
             InputEvent::Focused(false) => self.mouse.held = false,
             InputEvent::Wheel(lines) => self.mouse.wheel += *lines,
             InputEvent::Key {
@@ -1613,9 +1673,13 @@ impl Ui {
             return;
         }
         let children = node.t.children.clone();
-        let content = match &node.kind {
-            Kind::List(l) => Some(l.content),
-            _ => None,
+        let (content, dragged) = match &node.kind {
+            Kind::List(l) => (Some(l.content), l.drag.floating()),
+            _ => (None, None),
+        };
+        let hide_dragged = match &node.kind {
+            Kind::List(l) => l.drag.hide,
+            _ => false,
         };
         let child_clip = if node.clip_children {
             let r = node.t.rect;
@@ -1627,12 +1691,14 @@ impl Ui {
             n.clip = clip;
         }
         self.update_list.push(id);
+        let mut inner_clip = clip;
         for child in children {
             if Some(child) == content {
                 // Items are clipped to the content area and skipped when
                 // outside it (`gui-layout.md` §8, §10.7).
                 let area = self.rect(child);
                 let inner = clip.map_or(area, |c| c.intersect(area));
+                inner_clip = Some(inner);
                 if let Some(n) = self.node_mut(child) {
                     n.clip = Some(inner);
                 }
@@ -1642,6 +1708,11 @@ impl Ui {
                     .map(|n| n.t.children.clone())
                     .unwrap_or_default();
                 for item in items {
+                    // A dragged item that may leave the box is drawn
+                    // unclipped after the items (§10.7.2).
+                    if Some(item) == dragged {
+                        continue;
+                    }
                     let r = self.rect(item);
                     if r.bottom() >= area.y
                         && r.y <= area.bottom()
@@ -1651,8 +1722,24 @@ impl Ui {
                         self.push_visible(item, Some(inner), overlays, false);
                     }
                 }
+            } else if matches!(self.node(child).map(|n| &n.kind), Some(Kind::DragSlot(_))) {
+                if dragged.is_some() && hide_dragged {
+                    if let Some(n) = self.node_mut(child) {
+                        n.clip = inner_clip;
+                    }
+                    self.update_list.push(child);
+                }
             } else {
                 self.push_visible(child, child_clip, overlays, false);
+            }
+        }
+        if let Some(item) = dragged {
+            if hide_dragged {
+                // The owner's job in the original: drawn above everything
+                // in the page (`workshop-menu.md` §5.5).
+                overlays.push(item);
+            } else {
+                self.push_visible(item, None, overlays, false);
             }
         }
     }
@@ -1721,8 +1808,19 @@ impl Ui {
     pub fn update(&mut self, dt: f32) -> Vec<UiEvent> {
         self.time += f64::from(dt);
         self.recompute();
+        self.check_context_menu();
         self.build_update_list();
         self.find_mouse_on();
+        if self.mouse.clicked {
+            let double = self.double_click();
+            self.events.push(UiEvent::MouseClicked {
+                on: self.mouse_on,
+                double,
+            });
+        }
+        if self.mouse.right_clicked {
+            self.events.push(UiEvent::SecondaryClicked(self.mouse_on));
+        }
         let list = self.update_list.clone();
         for id in &list {
             self.update_node(*id, dt);
@@ -1732,8 +1830,10 @@ impl Ui {
                 self.update_drop_down(id);
             }
         }
+        self.context_menu_events();
         self.mouse.down = false;
         self.mouse.clicked = false;
+        self.mouse.right_clicked = false;
         self.mouse.wheel = 0.0;
         self.mouse.last_pos = self.mouse.pos;
         self.keys.clear();
@@ -1981,6 +2081,8 @@ impl Ui {
                 );
             }
             Kind::Caret(owner) => self.draw_caret(owner, list),
+            Kind::DragSlot(owner) => self.draw_drag_slot(owner, list),
+            Kind::Bitmap(bitmap) => Self::draw_bitmap(&bitmap, rect, list),
         }
         if let Some((timer, duration, color)) = flash {
             self.draw_flash(list, rect, timer, duration, color);
@@ -2739,8 +2841,9 @@ impl Ui {
                 content: placeholder,
                 scrollbar: placeholder,
                 spacing: 0,
-                selected: None,
+                selection: Vec::new(),
                 selectable: true,
+                drag: list_box::ListDrag::default(),
                 content_len: 0,
                 unclamped: 1.0,
                 bar_hidden: false,
@@ -2761,7 +2864,9 @@ impl Ui {
             1.0,
             0.0,
         );
-        for part in [background, content] {
+        // Outline at a hidden dragged item's slot (§10.7.2).
+        let slot = self.add(Some(id), Layout::rel(1.0, 1.0), Kind::DragSlot(id));
+        for part in [background, content, slot] {
             if let Some(n) = self.node_mut(part) {
                 n.focusable = false;
             }
@@ -2814,6 +2919,7 @@ impl Ui {
             l.spacing,
             l.bar_hidden,
         );
+        let drag = l.drag.clone();
         let [w, h] = t.non_scaled;
         let [pl, pt, pr, pb] = style
             .as_ref()
@@ -2872,12 +2978,36 @@ impl Ui {
         } else {
             0
         };
+        let content_rect = self.rect(content);
+        let mut slot = None;
         for item in items {
             let size = item_size(self, item, area);
+            let offset = if drag.item == Some(item) && drag.mode != DragMode::NoDragging {
+                // The dragged item keeps its grab point under the mouse;
+                // its slot is remembered for the outline (§10.7.2).
+                slot = Some(Rect {
+                    x: content_rect.x + drag.home_x,
+                    y: content_rect.y + pos,
+                    w: size[0],
+                    h: size[1],
+                });
+                let mx = self.mouse.pos[0] as i32 - content_rect.x - drag.grab[0];
+                let my = self.mouse.pos[1] as i32 - content_rect.y - drag.grab[1];
+                if drag.mode == DragMode::WithinBox {
+                    [drag.home_x, my]
+                } else {
+                    [mx, my]
+                }
+            } else {
+                [i32::MIN, pos]
+            };
             // Only the offset along the list's axis is managed; anchors
             // and the other axis stay as the item set them (§10.7).
             if let Some(n) = self.node_mut(item) {
-                n.t.offsets.absolute[1] = pos;
+                if offset[0] != i32::MIN {
+                    n.t.offsets.absolute[0] = offset[0];
+                }
+                n.t.offsets.absolute[1] = offset[1];
                 n.t.offsets.relative[1] = 0.0;
             }
             pos += size[1] + spacing;
@@ -2889,62 +3019,9 @@ impl Ui {
         {
             l.content_len = area[1];
             l.unclamped = unclamped;
+            l.drag.slot = slot;
         }
         self.layout_scroll(scrollbar);
-    }
-
-    fn update_list_box(&mut self, id: NodeId) {
-        let Some(Node {
-            kind: Kind::List(l),
-            ..
-        }) = self.node(id)
-        else {
-            return;
-        };
-        let (content, scrollbar, selectable, mut selected, unclamped) = (
-            l.content,
-            l.scrollbar,
-            l.selectable,
-            l.selected,
-            l.unclamped,
-        );
-        // Mouse wheel: 120 per notch, scaled by the visible fraction.
-        if self.mouse.wheel != 0.0 && self.mouse_is_on(id) && unclamped < 1.0 {
-            let value = self.scroll_value(scrollbar) - self.mouse.wheel * 120.0 / 500.0 * unclamped;
-            self.set_scroll_value(scrollbar, value);
-            self.layout_list(id);
-        }
-        let items = self
-            .node(content)
-            .map(|n| n.t.children.clone())
-            .unwrap_or_default();
-        for (index, item) in items.into_iter().enumerate() {
-            let Some(n) = self.node(item) else { continue };
-            let hovered = n.focusable && n.visible && self.mouse_is_on(item);
-            if hovered && self.mouse.clicked && selectable {
-                selected = Some(item);
-                self.events.push(UiEvent::Chosen(id, index));
-            }
-            let state = if hovered {
-                if self.mouse.held {
-                    State::Pressed
-                } else {
-                    State::Hover
-                }
-            } else if selected == Some(item) {
-                State::Selected
-            } else {
-                State::None
-            };
-            self.set_state(item, state);
-        }
-        if let Some(Node {
-            kind: Kind::List(l),
-            ..
-        }) = self.node_mut(id)
-        {
-            l.selected = selected;
-        }
     }
 
     /// A dropdown (`gui-layout.md` §10.8).

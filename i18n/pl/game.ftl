@@ -13,3 +13,15 @@ menu-not-implemented = Jeszcze niezaimplementowane
 settings-remote-content = Wczytuj wiadomości ze strony gry
 # review
 settings-remote-content-tooltip = Pokazuje kolumnę wiadomości w menu głównym i używa listy serwerów spamu ze strony gry. Domyślnie wyłączone: Abyssal nie łączy się z serwerami bez Twojej zgody.
+
+# review
+support-title = Wesprzyj autora (USDT)
+# review
+support-copy = Kliknij, aby skopiować adres
+# review
+support-warning = Wysyłaj tylko USDT i tylko w sieci podanej obok adresu. Inne monety lub sieci zostaną utracone.
+
+# review
+mods-folder-readonly = Abyssal nie zmienia folderu gry. Zrób to w oryginalnej grze lub w menedżerze plików.
+# review
+mods-code-not-supported = Ten mod zawiera kod (C# lub Lua). Abyssal nie uruchamia jeszcze kodu modów: wczytywane są tylko jego pliki zawartości.

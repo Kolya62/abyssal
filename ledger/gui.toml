@@ -54,7 +54,10 @@ notes = "States, colour/sprite fades, draw order, mouse-on, tooltips done; XML l
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIContextMenu.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui/context_menu.rs"
+source = "reference"
+notes = "Header, options, geometry, flip at screen edges, 20 px close margin, choosing. Sub-menus and label entries todo (unused). Abyssal: disabled options may have tooltips; options kept inside the list. (spec: docs/specs/gui-layout.md §10.12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUICustomComponent.cs"
@@ -99,9 +102,9 @@ notes = "Stretch min-size adjustment for non-Normal scale bases not ported yet. 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIListBox.cs"
 status = "studying"
-rust = "crates/abyssal-ui/src/ui.rs"
+rust = "crates/abyssal-ui/src/ui.rs, crates/abyssal-ui/src/ui/list_box.rs"
 source = "reference"
-notes = "Vertical lists, clipping, wheel, item states done; grid, drag reorder, keyboard focus, smooth scroll todo. (spec: docs/specs/gui-layout.md)"
+notes = "Vertical lists, clipping, wheel, item states, selection modes (single/multiple/shift), drag modes with insertion index and group moves, hide-dragged outline, drag hand-over between lists, double click done; grid, keyboard focus and arrow keys, smooth scroll, drag cursor todo. (spec: docs/specs/gui-layout.md §10.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIMessage.cs"

@@ -13,3 +13,15 @@ menu-not-implemented = 尚未實作
 settings-remote-content = 從遊戲網站載入新聞
 # review
 settings-remote-content-tooltip = 在主選單顯示新聞欄，並使用遊戲網站上的垃圾伺服器清單。預設關閉：未經您允許，Abyssal 不會連線任何伺服器。
+
+# review
+support-title = 支持作者（USDT）
+# review
+support-copy = 點擊複製地址
+# review
+support-warning = 請只傳送 USDT，並且只使用地址旁標示的網路。其他幣種或網路的轉帳將會遺失。
+
+# review
+mods-folder-readonly = Abyssal 不會修改遊戲資料夾。請在原版遊戲或檔案管理員中進行此操作。
+# review
+mods-code-not-supported = 此模組包含程式碼（C# 或 Lua）。Abyssal 目前不執行模組程式碼：只載入其內容檔案。

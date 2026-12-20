@@ -6,7 +6,8 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
-use abyssal_content::{ContentPackage, EnabledSet, PackageOrigin};
+use abyssal_config::{ContentPackageList, StoredPackage};
+use abyssal_content::{ContentPackage, EnabledSet, PackageOrigin, PackageRef, StoredList};
 use abyssal_platform::{CaseInsensitiveResolver, GameInstall, OriginalUserData};
 
 /// One package row.
@@ -16,7 +17,8 @@ pub struct PackageRow {
     pub name: String,
     /// Vanilla, DLC, local or Workshop.
     pub origin: PackageOrigin,
-    /// Enabled in the original's config.
+    /// Enabled (in Abyssal's stored list, or the original's config while
+    /// there is none).
     pub enabled: bool,
     /// Position in the load order (0 = core, then the mod list from the top,
     /// after automatic ordering), if enabled.
@@ -68,16 +70,48 @@ impl ScanResult {
     }
 }
 
-/// Starts a scan on a background thread.
-pub fn start(install: GameInstall, extra_dirs: Vec<PathBuf>) -> Receiver<ScanResult> {
+/// Converts the settings' stored mod list into the form `abyssal-content`
+/// resolves (`abyssal-content` does not depend on `abyssal-config`).
+pub fn stored_list(list: &ContentPackageList) -> StoredList {
+    let reference = |p: &StoredPackage| PackageRef {
+        path: p.path.clone(),
+        name: p.name.clone(),
+    };
+    StoredList {
+        core: reference(&list.core),
+        regular: list.regular.iter().map(reference).collect(),
+        auto_order: list.auto_order,
+    }
+}
+
+/// The settings form of a mod list to store (inverse of [`stored_list`]).
+pub fn to_settings(list: &StoredList) -> ContentPackageList {
+    let stored = |r: &PackageRef| StoredPackage {
+        path: r.path.clone(),
+        name: r.name.clone(),
+    };
+    ContentPackageList {
+        core: stored(&list.core),
+        regular: list.regular.iter().map(stored).collect(),
+        auto_order: list.auto_order,
+    }
+}
+
+/// Starts a scan on a background thread. `stored` is the settings' mod list
+/// (`None` = follow the original's `config_player.xml`).
+pub fn start(
+    install: GameInstall,
+    extra_dirs: Vec<PathBuf>,
+    stored: Option<StoredList>,
+) -> Receiver<ScanResult> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || {
-        let _ = sender.send(scan(&install, &extra_dirs));
+        let _ = sender.send(scan(&install, &extra_dirs, stored.as_ref()));
     });
     receiver
 }
 
-fn scan(install: &GameInstall, extra_dirs: &[PathBuf]) -> ScanResult {
+fn scan(install: &GameInstall, extra_dirs: &[PathBuf], stored: Option<&StoredList>) -> ScanResult {
     let user = OriginalUserData::locate().filter(OriginalUserData::exists);
     let discovery = abyssal_content::discover(install, user.as_ref(), extra_dirs);
     let packages = &discovery.packages;
@@ -87,7 +121,7 @@ fn scan(install: &GameInstall, extra_dirs: &[PathBuf]) -> ScanResult {
         &install.root,
         &CaseInsensitiveResolver::new(),
     );
-    let enabled_set = EnabledSet::read(&install.root, packages);
+    let enabled_set = EnabledSet::resolve(stored, &install.root, packages);
     let enabled: Vec<usize> = enabled_set
         .as_ref()
         .map(|e| e.in_priority_order().collect())
@@ -142,5 +176,29 @@ fn scan(install: &GameInstall, extra_dirs: &[PathBuf]) -> ScanResult {
             .iter()
             .map(|p| format!("{}: {}", p.path.display(), p.error))
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_conversion_round_trips() {
+        let list = ContentPackageList {
+            core: StoredPackage {
+                path: Some("Content/ContentPackages/Vanilla.xml".into()),
+                name: Some("Vanilla".into()),
+            },
+            regular: vec![StoredPackage {
+                path: None,
+                name: Some("Mod".into()),
+            }],
+            auto_order: false,
+        };
+        let refs = stored_list(&list);
+        assert_eq!(refs.regular[0].name.as_deref(), Some("Mod"));
+        assert!(!refs.auto_order);
+        assert_eq!(to_settings(&refs), list);
     }
 }

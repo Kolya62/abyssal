@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use abyssal_content::{ContentPackage, EnabledSet, LoadedFile, Md5Hash, PackageOrigin, hash};
+use abyssal_content::{
+    ContentPackage, EnabledSet, LoadedFile, Md5Hash, PackageOrigin, StoredList, hash,
+};
 use abyssal_l10n::TextFile;
 use abyssal_platform::{CaseInsensitiveResolver, GameInstall, OriginalUserData};
 use serde::Serialize;
@@ -85,7 +87,9 @@ struct LanguageReport {
 
 /// Runs the command. Exit code: 0 if every package would be accepted, 1 if
 /// any would be refused or could not be read, 2 if no install was found.
-pub fn run(game_dir: Option<&Path>, mods_dirs: &[PathBuf], json: bool) -> ExitCode {
+/// The enabled set comes from the mod list stored in the settings at
+/// `config`, or the original's `config_player.xml` while there is none.
+pub fn run(config: &Path, game_dir: Option<&Path>, mods_dirs: &[PathBuf], json: bool) -> ExitCode {
     let install = match GameInstall::discover(game_dir) {
         Ok(install) => install,
         Err(e) => {
@@ -93,7 +97,12 @@ pub fn run(game_dir: Option<&Path>, mods_dirs: &[PathBuf], json: bool) -> ExitCo
             return ExitCode::from(2);
         }
     };
-    let report = build_report(&install, mods_dirs);
+    let stored = abyssal_config::Settings::load(config)
+        .settings
+        .content_packages
+        .as_ref()
+        .map(abyssal_launcher::stored_list);
+    let report = build_report(&install, mods_dirs, stored.as_ref());
     if json {
         match serde_json::to_string_pretty(&report) {
             Ok(text) => print_line(&text),
@@ -109,7 +118,11 @@ pub fn run(game_dir: Option<&Path>, mods_dirs: &[PathBuf], json: bool) -> ExitCo
     }
 }
 
-fn build_report(install: &GameInstall, mods_dirs: &[PathBuf]) -> Report {
+fn build_report(
+    install: &GameInstall,
+    mods_dirs: &[PathBuf],
+    stored: Option<&StoredList>,
+) -> Report {
     let user_data = OriginalUserData::locate().filter(OriginalUserData::exists);
     let started = Instant::now();
     let discovery = abyssal_content::discover(install, user_data.as_ref(), mods_dirs);
@@ -118,7 +131,7 @@ fn build_report(install: &GameInstall, mods_dirs: &[PathBuf]) -> Report {
     let loaded = abyssal_content::load_package_files(packages, packages, &install.root, &resolver);
     let load_time_ms = started.elapsed().as_millis();
 
-    let enabled = EnabledSet::read(&install.root, packages);
+    let enabled = EnabledSet::resolve(stored, &install.root, packages);
     let enabled_indices: Vec<usize> = enabled
         .as_ref()
         .map(|e| e.in_priority_order().collect())
@@ -172,7 +185,8 @@ fn build_report(install: &GameInstall, mods_dirs: &[PathBuf]) -> Report {
             .map(|&i| packages[i].name.clone())
             .collect(),
         merged_hash: hash::merged_hash(&enabled_hashes).to_hex(),
-        language: enabled.as_ref().and_then(|e| e.language.clone()),
+        // The original's language, also when Abyssal keeps its own list.
+        language: EnabledSet::read(&install.root, packages).and_then(|e| e.language),
         notes: enabled.map(|e| e.notes).unwrap_or_default(),
     };
 

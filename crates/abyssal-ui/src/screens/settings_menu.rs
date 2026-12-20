@@ -314,6 +314,8 @@ pub struct SettingsMenu {
     /// Labels of the close button: `Close` and `Cancel`.
     close_texts: [String; 2],
     shows_cancel: bool,
+    /// The Mods page has unsaved mod-list changes (`workshop-menu.md` §7.1).
+    mods_changed: bool,
 }
 
 fn percent(texts: &dyn MenuTexts, v: f32) -> String {
@@ -398,6 +400,7 @@ impl SettingsMenu {
             reset: None,
             close_texts,
             shows_cancel: false,
+            mods_changed: false,
         };
         let mut all = vec![
             Tab::Graphics,
@@ -437,7 +440,9 @@ impl SettingsMenu {
                 Tab::AudioAndVC => menu.audio(ui, page, texts),
                 Tab::Controls => menu.controls_page(ui, page, texts),
                 Tab::Gameplay => menu.gameplay(ui, page, texts),
-                Tab::Mods | Tab::ModSettings | Tab::Dlc => {
+                // Built by the client (`workshop-menu.md`).
+                Tab::Mods => {}
+                Tab::ModSettings | Tab::Dlc => {
                     // Abyssal: not ported yet.
                     let note = ui.text(
                         Some(page),
@@ -461,6 +466,20 @@ impl SettingsMenu {
             ui.set_visible(*page, *t == tab);
             ui.set_selected(*button, *t == tab);
         }
+    }
+
+    /// A tab's page frame.
+    pub fn page(&self, tab: Tab) -> Option<NodeId> {
+        self.tabs
+            .iter()
+            .find(|(t, _, _)| *t == tab)
+            .map(|(_, _, p)| *p)
+    }
+
+    /// Tells the menu whether the Mods page has unsaved changes (they
+    /// count as pending changes, `settings-menu.md` §11.1).
+    pub fn set_mods_changed(&mut self, changed: bool) {
+        self.mods_changed = changed;
     }
 
     /// The main frame (removed by the caller when the menu closes).
@@ -1255,11 +1274,11 @@ impl SettingsMenu {
                         self.choose(field, index);
                     }
                 }
-                UiEvent::TextChanged(_) | UiEvent::FocusLost(_) | UiEvent::Submitted(_) => {}
+                _ => {}
             }
         }
         // Re-evaluated every frame (`settings-menu.md` §11.1).
-        let changed = self.pending != self.current || self.bindings_touched;
+        let changed = self.pending != self.current || self.bindings_touched || self.mods_changed;
         if changed != self.shows_cancel {
             self.shows_cancel = changed;
             ui.set_text(self.close, &self.close_texts[usize::from(changed)]);

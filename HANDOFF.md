@@ -10,7 +10,7 @@ _Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done; 
 ## State
 
 **Phases 0 and 1 are done; phase 2 is in progress** (main menu, settings menu,
-message boxes, credits, tutorials, Host Server, Load Game and New Game panels done). What works:
+message boxes, credits, tutorials, Host Server, Load Game, New Game panels and the Mods tab done). What works:
 
 ```bash
 cargo test --workspace
@@ -26,6 +26,8 @@ cargo run --release -p abyssal -- play --screenshot out.png --click 245,468 \
   --step click:1560,612 --step "type:My server" --step key:enter   # Host Server, typing
 ABYSSAL_GAME_DIR=… cargo test -p abyssal-ui --test main_menu_install -- --ignored
 cargo run --release -p abyssal -- check-install --mods-dir ~/src/abyssal-test-mods
+cargo run --release -p abyssal -- play --screenshot out.png --config <file> \
+  --click 280,636 --step wait:20 --step click:1414,329 --step click:1414,329  # Mods tab, enable by double click
 ABYSSAL_SAVE_DIR="$HOME/.local/share/Daedalic Entertainment GmbH/Barotrauma" \
   cargo test -p abyssal-formats --test real_save -- --ignored --nocapture
 ```
@@ -166,6 +168,27 @@ Phase 2 so far:
   `is_pressed`, `Color::scale`, `MessageBox::build_custom`; button labels fall
   back to the `GUITextBlock` style (UNVERIFIED, `gui-layout.md` §10.4).
 - `play --step wait:N` waits N GUI updates (page animations).
+- **Mods tab** (`screens/mods_menu.rs`, spec `workshop-menu.md`, status §12.8):
+  editable no-Steam variant — core dropdown, enabled/disabled lists with drag and
+  drop (also between lists), swap button, double click, Ctrl/Shift selection,
+  search, file filters, markers (order, fatal errors, missing dependencies, code
+  mods), context menu (local-file operations disabled), presets (save/load/delete;
+  Abyssal's `~/.local/share/abyssal/ModLists`, the original's read-only),
+  dependency info box, auto order. **Apply** stores the list in `config.toml`
+  `[content_packages]` (absent = follow the original's `config_player.xml`
+  read-only), reloads the content and rebuilds the screens on the Mods tab.
+  Data layer: `abyssal-content` `apply.rs`, `markers.rs`, `mod_list.rs`,
+  `presets.rs`, `EnabledSet::resolve`; launcher and check-install use the stored
+  list too. Client glue `crates/abyssal/src/play/mods.rs`.
+- GUI: list selection modes, item dragging (`ui/list_box.rs`, hand-over between
+  lists), double clicks, secondary clicks, context menus (`ui/context_menu.rs`),
+  `Ui::bitmap`. Test `abyssal-ui/tests/list_drag.rs` runs without the install.
+- `play --step` also takes `rclick:X,Y`, `move:X,Y`, `down:X,Y`, `up` (drags).
+- **"Support the author" block** (ADR 0008, `screens/support.rs`): top-right of
+  the main menu, USDT addresses (ERC20, TRC20) with QR codes generated at runtime
+  (`qrcodegen`, MIT; `Ui::bitmap`, whole pixels per module), click copies the
+  address; hidden while a panel is open. Unit test checks the TRON base58check
+  checksum; screenshots decode with `zbarimg` at 1080p and 720p.
 - **ADR 0007**: Rust mods as WebAssembly components (wasmtime), sandboxed,
   outside `filelist.xml`; built with the simulation's hook registry
   (`ARCHITECTURE.md` §7.5).
@@ -207,6 +230,7 @@ Phase 2 so far:
 | Steamworks | the licence grants an additional permission to combine with the Steamworks SDK (`LICENSE-EXCEPTIONS.md`) |
 | `unsafe` | avoid; only where no safe alternative exists, isolated (`AGENTS.md` §3) |
 | Spec first | every ported behaviour gets a spec in `docs/specs/` before code (`AGENTS.md` §8.1) |
+| Sub editor | built into the game, stays in phase 8 as planned (asked 2026-12-20; a basic editor right after phase 3 was offered and declined) |
 | Broken mods | refused as a whole like the original by default; a lenient mode may exist |
 
 ## Environment
@@ -252,8 +276,9 @@ Phase 2 so far:
 ## Next steps
 
 1. Rest of phase 2:
-   - Mods tab (`workshop-menu.md` spec); cursor sprites; icon font; UI sounds
-     once audio exists.
+   - Mod Settings and Extra Content tabs; read-only Mods variant with the pause
+     menu; cursor sprites (incl. drag cursors); icon font; UI sounds once audio
+     exists.
 2. Settings menu gaps (`settings-menu.md` §13) and layout conversion of default
    letter keys (`key-bindings.md` §4).
 3. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
@@ -267,6 +292,9 @@ Phase 2 so far:
 - `campaign-setup.md` §10–11: which original quirks to fix (marked "fix?");
   sub sorting uses the proposed collation (§10.2); quirk §11.3 is currently
   not reproduced.
+- Decided 2026-12-20 (`workshop-menu.md` §12): mod list in `config.toml`,
+  presets in Abyssal's folder + the original's read-only, local-mod file
+  operations disabled, code mods load only their XML content.
 - `save-list.md` §5: de-duplicate save paths by canonical path? Accept both
   `/` and `\` in legacy `selectedcontentpackages`?
 
@@ -287,6 +315,11 @@ Phase 2 so far:
   of the Load Game panel read it; **never click Delete → Ok in a scripted test**
   (it deletes the real save and its backup). Use a copy in a temp folder for
   delete tests.
+- `--screenshot` captures after the script; an Apply that reloads content blocks
+  the client thread, so add `--screenshot-frame 600` to see the result.
+- Context-menu and list items sized with `set_abs_size` keep a size relative to
+  the parent *at that moment*; a list's content size changes only on its next
+  layout, so rows use `set_fixed_size` (see `ui/context_menu.rs`).
 - Ui keyboard input: `Ui::input` collects key presses and typed text; only the
   focused text box consumes them, and they are cleared after each update.
   Text with Ctrl held (and no Alt) is ignored as a command.

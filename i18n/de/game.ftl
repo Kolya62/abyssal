@@ -13,3 +13,15 @@ menu-not-implemented = Noch nicht umgesetzt
 settings-remote-content = Neuigkeiten von der Spiel-Website laden
 # review
 settings-remote-content-tooltip = Zeigt die Neuigkeiten im Hauptmenü und nutzt die Spam-Serverliste der Spiel-Website. Standardmäßig aus: Abyssal kontaktiert ohne deine Erlaubnis keinen Server.
+
+# review
+support-title = Den Autor unterstützen (USDT)
+# review
+support-copy = Klicken, um die Adresse zu kopieren
+# review
+support-warning = Sende nur USDT und nur über das neben der Adresse angegebene Netzwerk. Andere Coins oder Netzwerke gehen verloren.
+
+# review
+mods-folder-readonly = Abyssal verändert den Spielordner nicht. Mach das im Originalspiel oder in deinem Dateimanager.
+# review
+mods-code-not-supported = Diese Mod enthält Code (C# oder Lua). Abyssal führt Mod-Code noch nicht aus: Nur ihre Inhaltsdateien werden geladen.

@@ -8,6 +8,7 @@
 //! (`docs/adr/0005-client-threads-and-ui-draw-lists.md`).
 
 mod client;
+mod mods;
 mod render;
 
 use std::collections::HashMap;
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_config::{DisplayMode, Settings};
-use abyssal_content::{ContentPackage, ContentPath, EnabledSet};
+use abyssal_content::{ContentPackage, ContentPath, EnabledSet, StoredList};
 use abyssal_font::{FontDef, StyleFile};
 use abyssal_l10n::TextFile;
 use abyssal_platform::{CaseInsensitiveResolver, GameInstall, OriginalUserData};
@@ -60,6 +61,55 @@ pub struct Content {
     pub save_folders: Vec<PathBuf>,
     /// New Game panel data without the settings (`campaign-setup.md` §2).
     pub new_game: NewGameData,
+    /// The install, for reloading after a mod-list change.
+    pub install: GameInstall,
+    /// Installed packages and the enabled set (`workshop-menu.md` §5.1).
+    pub mods: ModsState,
+}
+
+/// Every installed package, the applied enabled set and what is known about
+/// each package (`workshop-menu.md` §5.1, §5.2).
+#[derive(Debug, Clone)]
+pub struct ModsState {
+    /// Installed packages (discovery order).
+    pub packages: Vec<ContentPackage>,
+    /// The applied enabled set.
+    pub enabled: EnabledSet,
+    /// Fatal errors per package: manifest errors, plus load errors for
+    /// the enabled packages.
+    pub fatal: Vec<Vec<String>>,
+    /// The package contains code mods (`workshop-menu.md` §12).
+    pub has_code: Vec<bool>,
+}
+
+/// The stored enabled list from the settings, if Abyssal has one.
+pub fn stored_list(settings: &Settings) -> Option<StoredList> {
+    settings
+        .content_packages
+        .as_ref()
+        .map(abyssal_launcher::stored_list)
+}
+
+/// Discovers the installed packages and resolves the enabled set
+/// (`workshop-menu.md` §5.1 step 2, §12 decision).
+pub fn scan_mods(install: &GameInstall, settings: &Settings) -> anyhow::Result<ModsState> {
+    let user = OriginalUserData::locate().filter(OriginalUserData::exists);
+    let discovery =
+        abyssal_content::discover(install, user.as_ref(), &settings.game.extra_mod_dirs);
+    let packages = discovery.packages;
+    let enabled = EnabledSet::resolve(stored_list(settings).as_ref(), &install.root, &packages)
+        .ok_or_else(|| anyhow::anyhow!("no Vanilla package"))?;
+    for note in &enabled.notes {
+        tracing::warn!("enabled packages: {note}");
+    }
+    let fatal = packages.iter().map(|p| p.fatal_errors.clone()).collect();
+    let has_code = packages.iter().map(abyssal_content::has_code).collect();
+    Ok(ModsState {
+        packages,
+        enabled,
+        fatal,
+        has_code,
+    })
 }
 
 /// Content types whose files are submarines (`campaign-setup.md` §2.1).
@@ -96,36 +146,60 @@ pub struct TestInput {
     pub hover: Option<[f32; 2]>,
     /// Frames drawn before the screenshot.
     pub screenshot_frame: u32,
-    /// Further steps (`click:X,Y`, `type:TEXT`, `key:NAME`, `wait:N`).
+    /// Further steps (`click:X,Y`, `rclick:X,Y`, `move:X,Y`, `down:X,Y`,
+    /// `up`, `type:TEXT`, `key:NAME`, `wait:N`).
     pub steps: Vec<String>,
 }
 
 /// Sends one scripted click: move, press, release in separate updates.
 fn scripted_click(tx: &Sender<InputEvent>, point: [f32; 2]) {
+    scripted_button(tx, point, MouseButton::Left);
+}
+
+fn scripted_button(tx: &Sender<InputEvent>, point: [f32; 2], button: MouseButton) {
     let _ = tx.send(InputEvent::PointerMoved(point));
     let _ = tx.send(InputEvent::Barrier);
     let _ = tx.send(InputEvent::Button {
-        button: MouseButton::Left,
+        button,
         pressed: true,
     });
     let _ = tx.send(InputEvent::Barrier);
     let _ = tx.send(InputEvent::Button {
-        button: MouseButton::Left,
+        button,
         pressed: false,
     });
     let _ = tx.send(InputEvent::Barrier);
 }
 
+fn parse_point(text: &str) -> Option<[f32; 2]> {
+    let mut it = text.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+    Some([it.next()?, it.next()?])
+}
+
 /// Sends one scripted step (see [`TestInput::steps`]).
 fn scripted_step(tx: &Sender<InputEvent>, step: &str) {
     use abyssal_ui::Key as K;
-    if let Some(point) = step.strip_prefix("click:") {
-        let mut it = point
-            .split(',')
-            .filter_map(|v| v.trim().parse::<f32>().ok());
-        if let (Some(x), Some(y)) = (it.next(), it.next()) {
-            scripted_click(tx, [x, y]);
-        }
+    if let Some(point) = step.strip_prefix("click:").and_then(parse_point) {
+        scripted_click(tx, point);
+    } else if let Some(point) = step.strip_prefix("rclick:").and_then(parse_point) {
+        scripted_button(tx, point, MouseButton::Right);
+    } else if let Some(point) = step.strip_prefix("move:").and_then(parse_point) {
+        let _ = tx.send(InputEvent::PointerMoved(point));
+        let _ = tx.send(InputEvent::Barrier);
+    } else if let Some(point) = step.strip_prefix("down:").and_then(parse_point) {
+        let _ = tx.send(InputEvent::PointerMoved(point));
+        let _ = tx.send(InputEvent::Barrier);
+        let _ = tx.send(InputEvent::Button {
+            button: MouseButton::Left,
+            pressed: true,
+        });
+        let _ = tx.send(InputEvent::Barrier);
+    } else if step == "up" {
+        let _ = tx.send(InputEvent::Button {
+            button: MouseButton::Left,
+            pressed: false,
+        });
+        let _ = tx.send(InputEvent::Barrier);
     } else if let Some(n) = step.strip_prefix("wait:") {
         // N empty GUI updates (animations, page switches).
         for _ in 0..n.trim().parse::<u32>().unwrap_or(0) {
@@ -215,17 +289,19 @@ pub fn run(
     }
 }
 
-fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Content> {
-    let user = OriginalUserData::locate().filter(OriginalUserData::exists);
-    let discovery =
-        abyssal_content::discover(install, user.as_ref(), &settings.game.extra_mod_dirs);
-    let packages = &discovery.packages;
-    let enabled = EnabledSet::read(&install.root, packages)
-        .ok_or_else(|| anyhow::anyhow!("no Vanilla package"))?;
+pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Content> {
+    let mut mods = scan_mods(install, settings)?;
+    let packages = &mods.packages.clone();
+    let enabled = mods.enabled.clone();
     let order: Vec<usize> = enabled.in_priority_order().collect();
     let selected: Vec<ContentPackage> = order.iter().map(|&i| packages[i].clone()).collect();
     let resolver = CaseInsensitiveResolver::new();
     let loaded = abyssal_content::load_package_files(&selected, packages, &install.root, &resolver);
+    for report in &loaded {
+        if let Some(&index) = order.get(report.package) {
+            mods.fatal[index] = abyssal_content::fatal_load_errors(&packages[index], report);
+        }
+    }
 
     let mut style_docs: Vec<(usize, &ContentPackage, &Document)> = Vec::new();
     let mut text_files = Vec::new();
@@ -497,6 +573,8 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
         packages: package_info,
         save_folders,
         new_game,
+        install: install.clone(),
+        mods,
     })
 }
 

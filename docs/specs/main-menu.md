@@ -820,6 +820,11 @@ Decisions were made with the user; see `docs/adr/0006-remote-content-opt-in.md`.
    (`host-server-menu.md`); Start runs the checks of §6.1 steps 1–3, logs the
    dedicated server's arguments and shows a "not implemented yet" notice until the
    networking work (phase 6) can launch the server.
+8. **"Support the author" block** (`docs/adr/0008-support-the-author-block.md`): a
+   framed block at the top-right corner (where the notification column starts) with
+   the USDT donation addresses (TRON TRC20, Ethereum ERC20), their QR codes and a
+   warning to send only USDT on the shown network; clicking an address copies it.
+   Hidden while a panel is open.
 
 ## 12. Data references
 

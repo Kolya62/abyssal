@@ -62,8 +62,9 @@ enum Command {
         #[arg(long, value_name = "X,Y", value_parser = parse_point)]
         hover: Option<[f32; 2]>,
         /// Testing: more input after the clicks, in order: `click:X,Y`,
-        /// `type:TEXT`, `key:NAME` (enter, escape, backspace, left, right,
-        /// ctrl+a, …) or `wait:N` (N GUI updates).
+        /// `rclick:X,Y` (right button), `move:X,Y`, `down:X,Y` (move and
+        /// press), `up` (release), `type:TEXT`, `key:NAME` (enter, escape,
+        /// backspace, left, right, ctrl+a, …) or `wait:N` (N GUI updates).
         #[arg(long, value_name = "STEP")]
         step: Vec<String>,
     },
@@ -90,7 +91,7 @@ fn main() -> ExitCode {
     start_worker_pool(&config);
     match cli.command {
         Some(Command::CheckInstall { json, mods_dirs }) => {
-            check_install::run(cli.game_dir.as_deref(), &mods_dirs, json)
+            check_install::run(&config, cli.game_dir.as_deref(), &mods_dirs, json)
         }
         Some(Command::Play {
             screenshot,

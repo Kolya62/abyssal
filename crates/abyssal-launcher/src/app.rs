@@ -168,11 +168,16 @@ impl LauncherState {
     /// Starts a package scan if an install is known.
     pub fn rescan(&mut self) {
         self.scan = None;
-        self.pending_scan = self
-            .install
-            .as_ref()
-            .ok()
-            .map(|i| scan::start(i.clone(), self.settings.game.extra_mod_dirs.clone()));
+        self.pending_scan = self.install.as_ref().ok().map(|i| {
+            scan::start(
+                i.clone(),
+                self.settings.game.extra_mod_dirs.clone(),
+                self.settings
+                    .content_packages
+                    .as_ref()
+                    .map(scan::stored_list),
+            )
+        });
     }
 
     /// True while background work is running (keep repainting).

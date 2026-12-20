@@ -373,6 +373,11 @@ impl Ui {
         self.clipboard = clipboard;
     }
 
+    /// Puts text on the clipboard (copy buttons).
+    pub fn copy_to_clipboard(&mut self, text: &str) {
+        self.clipboard.set(text);
+    }
+
     /// The text box that has keyboard focus.
     pub fn keyboard_focus(&self) -> Option<NodeId> {
         self.focus

@@ -13,6 +13,7 @@ abyssal-core = { version = "0.1.0", path = "../abyssal-core" }
 abyssal-formats = { version = "0.1.0", path = "../abyssal-formats" }
 abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
+dirs = "7.0.0"
 fastrand = "2.5.0"
 md-5 = "0.11.0"
 rayon = "1.12.0"

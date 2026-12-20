@@ -13,3 +13,15 @@ menu-not-implemented = 아직 구현되지 않음
 settings-remote-content = 게임 웹사이트에서 뉴스 불러오기
 # review
 settings-remote-content-tooltip = 메인 메뉴에 뉴스 열을 표시하고 게임 웹사이트의 스팸 서버 목록을 사용합니다. 기본값은 꺼짐이며, 허락 없이 abyssal은 어떤 서버에도 연결하지 않습니다.
+
+# review
+support-title = 제작자 후원하기 (USDT)
+# review
+support-copy = 클릭하여 주소 복사
+# review
+support-warning = USDT만, 주소 옆에 표시된 네트워크로만 보내세요. 다른 코인이나 네트워크로 보내면 잃게 됩니다.
+
+# review
+mods-folder-readonly = Abyssal은 게임 폴더를 변경하지 않습니다. 원본 게임이나 파일 관리자에서 하세요.
+# review
+mods-code-not-supported = 이 모드에는 코드(C# 또는 Lua)가 포함되어 있습니다. Abyssal은 아직 모드 코드를 실행하지 않으며, 콘텐츠 파일만 불러옵니다.

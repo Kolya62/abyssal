@@ -86,25 +86,18 @@ impl Assessment {
     }
 }
 
-/// Assesses a loaded package. Dependencies are checked against `available`
-/// (the packages being enabled, or all installed ones for a general check).
-pub fn assess(
-    package: &ContentPackage,
-    report: &PackageLoadReport,
-    available: &[&ContentPackage],
-) -> Assessment {
-    let mut result = Assessment {
-        refused: package.fatal_errors.clone(),
-        warnings: package.warnings.clone(),
-    };
+/// The package's fatal load errors (`content-packages.md` §6.1, §6.3):
+/// manifest errors, files that failed to load, broken XML, an expected-hash
+/// mismatch. Dependency problems are not included; they depend on the list
+/// being enabled.
+pub fn fatal_load_errors(package: &ContentPackage, report: &PackageLoadReport) -> Vec<String> {
+    let mut errors = package.fatal_errors.clone();
     for (entry, outcome) in &report.files {
         match outcome {
-            Err(e) => result
-                .refused
-                .push(format!("<{}> {}: {e}", entry.kind, entry.path.raw())),
+            Err(e) => errors.push(format!("<{}> {}: {e}", entry.kind, entry.path.raw())),
             Ok(file) => {
                 if let Some(e) = &file.xml_error {
-                    result.refused.push(format!(
+                    errors.push(format!(
                         "<{}> {}: couldn't load XML: {e}",
                         entry.kind,
                         entry.path.raw()
@@ -114,12 +107,26 @@ pub fn assess(
         }
     }
     if report.expected_hash_ok(package) == Some(false) {
-        result.refused.push(format!(
+        errors.push(format!(
             "hash calculation returned {}, expected {}",
             report.hash,
             package.expected_hash.as_deref().unwrap_or("")
         ));
     }
+    errors
+}
+
+/// Assesses a loaded package. Dependencies are checked against `available`
+/// (the packages being enabled, or all installed ones for a general check).
+pub fn assess(
+    package: &ContentPackage,
+    report: &PackageLoadReport,
+    available: &[&ContentPackage],
+) -> Assessment {
+    let mut result = Assessment {
+        refused: fatal_load_errors(package, report),
+        warnings: package.warnings.clone(),
+    };
     for dep in package.dependencies.iter().filter(|d| !d.optional) {
         let found = available
             .iter()

@@ -21,6 +21,7 @@ use abyssal_ui::screens::host_server::{
 use abyssal_ui::screens::load_game::{LoadAction, LoadData, LoadGamePanel, PackageInfo};
 use abyssal_ui::screens::main_menu::{MainMenu, MenuAction, MenuData, MenuTexts, Panel};
 use abyssal_ui::screens::message_box::MessageBox;
+use abyssal_ui::screens::mods_menu::{ModsAction, ModsPage};
 use abyssal_ui::screens::new_game::{NewGameAction, NewGameData, NewGamePanel, StartConfirm};
 use abyssal_ui::screens::settings_menu::{
     Confirm, SettingsAction, SettingsContext, SettingsMenu, Tab,
@@ -31,7 +32,10 @@ use abyssal_ui::{Clipboard, InputEvent, StyleRegistry, Ui, UiDrawList, UiResourc
 use crossbeam_channel::{Receiver, TryRecvError};
 use winit::event_loop::EventLoopProxy;
 
-use super::{Content, UserEvent};
+use abyssal_content::EnablingAttempt;
+use abyssal_platform::GameInstall;
+
+use super::{Content, ModsState, UserEvent, mods};
 
 /// What the main thread learned about the system.
 #[derive(Debug, Clone, Default)]
@@ -184,6 +188,14 @@ struct Client {
     load: Option<LoadGamePanel>,
     new_game_data: NewGameData,
     new_game: Option<NewGamePanel>,
+    install: GameInstall,
+    /// Installed packages and the applied enabled set.
+    mods: ModsState,
+    /// Last enabling attempt per package manifest (`workshop-menu.md`
+    /// §5.2).
+    attempts: HashMap<PathBuf, EnablingAttempt>,
+    /// The Mods tab while the settings menu is open.
+    mods_page: Option<ModsPage>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -450,6 +462,177 @@ impl Client {
             true,
             tab,
         ));
+        self.build_mods_page();
+    }
+
+    /// Builds the Mods tab into its page (`workshop-menu.md` §3).
+    fn build_mods_page(&mut self) {
+        let Some(page) = self.settings_menu.as_ref().and_then(|m| m.page(Tab::Mods)) else {
+            return;
+        };
+        let data = mods::mods_data(
+            &self.mods,
+            &self.attempts,
+            &self.ui.resources().styles.clone(),
+            &self.texts,
+        );
+        self.mods_page = Some(ModsPage::build(&mut self.ui, page, &self.texts, data));
+    }
+
+    /// Rebuilds the Mods tab's lists from the applied state (refresh).
+    fn repopulate_mods(&mut self, after_apply: bool) {
+        let data = mods::mods_data(
+            &self.mods,
+            &self.attempts,
+            &self.ui.resources().styles.clone(),
+            &self.texts,
+        );
+        if let Some(page) = self.mods_page.as_mut() {
+            page.populate(&mut self.ui, &self.texts, data, after_apply);
+        }
+    }
+
+    fn handle_mods(&mut self, actions: Vec<ModsAction>) {
+        for action in actions {
+            match action {
+                ModsAction::OpenFolder(folder) => {
+                    if let Err(e) = open::that_detached(&folder) {
+                        self.show_box(Purpose::ShowFolderError(
+                            folder.display().to_string(),
+                            e.to_string(),
+                        ));
+                    }
+                }
+                ModsAction::Refresh => {
+                    // §5.1 step 2: rescan; vanished packages leave the
+                    // applied set (not saved).
+                    let stored = self
+                        .mods
+                        .enabled
+                        .stored_list(&self.install.root, &self.mods.packages);
+                    match super::scan_mods(&self.install, &self.settings) {
+                        Ok(mut state) => {
+                            if let Some(e) = abyssal_content::EnabledSet::resolve(
+                                Some(&stored),
+                                &self.install.root,
+                                &state.packages,
+                            ) {
+                                state.enabled = e;
+                            }
+                            // Load errors stay known for unchanged packages.
+                            for (i, p) in state.packages.iter().enumerate() {
+                                if let Some(old) = self
+                                    .mods
+                                    .packages
+                                    .iter()
+                                    .position(|o| o.manifest == p.manifest)
+                                {
+                                    state.fatal[i] = self.mods.fatal[old].clone();
+                                }
+                            }
+                            self.mods = state;
+                            self.repopulate_mods(false);
+                        }
+                        Err(e) => tracing::error!("rescanning packages: {e}"),
+                    }
+                }
+                ModsAction::AutoOrder(on) => {
+                    // §5.9: stored right away with the applied list.
+                    self.mods.enabled.auto_order = on;
+                    let stored = self
+                        .mods
+                        .enabled
+                        .stored_list(&self.install.root, &self.mods.packages);
+                    self.settings.content_packages = Some(abyssal_launcher::to_settings(&stored));
+                    if let Err(e) = self.settings.save(&self.settings_path) {
+                        tracing::error!("{e}");
+                    }
+                }
+                ModsAction::SavePreset {
+                    name,
+                    core,
+                    regular,
+                } => mods::save_preset(&self.mods, &self.install.root, &name, core, &regular),
+                ModsAction::ListPresets => {
+                    let presets = mods::preset_infos(&self.mods, &self.install.root, &self.texts);
+                    if let Some(page) = self.mods_page.as_mut() {
+                        page.open_load_dialog(&mut self.ui, &self.texts, presets);
+                    }
+                }
+                ModsAction::DeletePreset(path) => mods::delete_preset(&path, &self.install.root),
+                ModsAction::DependencyInfo(index) => {
+                    let rows = mods::dependency_rows(&self.mods, index);
+                    if let Some(page) = self.mods_page.as_mut() {
+                        page.open_dependency_info(&mut self.ui, &self.texts, index, rows);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Applies the Mods tab's pending list (`workshop-menu.md` §7.2 step
+    /// 5): sorts, refuses broken packages, stores the list and reloads the
+    /// content. Returns true if the content was reloaded.
+    fn apply_mods(&mut self) -> anyhow::Result<bool> {
+        let Some(page) = self.mods_page.as_ref() else {
+            return Ok(false);
+        };
+        if !page.has_changes(&self.ui) {
+            return Ok(false);
+        }
+        let (core, regular) = page.pending(&self.ui);
+        let auto_order = self.mods.enabled.auto_order;
+        let fatal = self.mods.fatal.clone();
+        let applied =
+            abyssal_content::apply_mod_list(core, &regular, auto_order, &self.mods.packages, |i| {
+                fatal.get(i).cloned().unwrap_or_default()
+            });
+        for (i, attempt) in &applied.attempts {
+            if let Some(p) = self.mods.packages.get(*i) {
+                self.attempts.insert(p.manifest.clone(), attempt.clone());
+            }
+        }
+        for refused in &applied.refused {
+            let name = self
+                .mods
+                .packages
+                .get(refused.package)
+                .map_or("?", |p| p.name.as_str());
+            tracing::warn!(
+                "package {name:?} refused: {:?} {:?}",
+                refused.fatal_errors,
+                refused.missing_dependencies
+            );
+        }
+        for note in &applied.notes {
+            tracing::warn!("{note}");
+        }
+        let stored = applied.stored_list(auto_order, &self.install.root, &self.mods.packages);
+        self.settings.content_packages = Some(abyssal_launcher::to_settings(&stored));
+        if let Err(e) = self.settings.save(&self.settings_path) {
+            tracing::error!("{e}");
+        }
+        self.reload_content()?;
+        Ok(true)
+    }
+
+    /// Loads the content of the new enabled set and rebuilds every screen
+    /// on the Mods tab.
+    fn reload_content(&mut self) -> anyhow::Result<()> {
+        let content = super::load_content(&self.install, &self.settings)?;
+        self.styles = Arc::new(content.styles);
+        self.fonts = Arc::new(content.fonts);
+        self.text_files = content.text_files;
+        self.tutorials = content.tutorials;
+        self.credits = content.credits;
+        self.host_data = content.host;
+        self.server_executables = content.server_executables;
+        self.packages = content.packages;
+        self.save_folders = content.save_folders;
+        self.new_game_data = content.new_game;
+        self.mods = content.mods;
+        let size = self.ui.screen();
+        self.rebuild(size, Some(Tab::Mods))
     }
 
     /// Opens a message box for `purpose` (`gui-layout.md` §10.10).
@@ -615,6 +798,9 @@ impl Client {
     }
 
     fn close_settings(&mut self) {
+        // Pending mod-list changes are dropped (`workshop-menu.md` §7.4).
+        self.mods_page = None;
+        self.ui.close_context_menu();
         if let Some(old) = self.settings_menu.take() {
             self.ui.remove(old.root());
         }
@@ -622,7 +808,9 @@ impl Client {
 
     /// Makes applied settings current: saves them and updates what depends
     /// on them (`settings-menu.md` §11.2).
-    fn apply(&mut self, new: Settings) -> anyhow::Result<()> {
+    fn apply(&mut self, mut new: Settings) -> anyhow::Result<()> {
+        // The mod list belongs to the Mods tab, not to the menu's copy.
+        new.content_packages = self.settings.content_packages.clone();
         let old = std::mem::replace(&mut self.settings, new);
         if let Err(e) = self.settings.save(&self.settings_path) {
             tracing::error!("{e}");
@@ -643,6 +831,10 @@ impl Client {
             || g.hud_scale != o.hud_scale
             || g.inventory_scale != o.inventory_scale
             || g.text_scale != o.text_scale;
+        if self.apply_mods()? {
+            // Reloading rebuilt every screen already.
+            return Ok(());
+        }
         if ui_changed {
             let size = self.ui.screen();
             self.rebuild(size, Some(Tab::Gameplay))?;
@@ -710,8 +902,13 @@ pub fn run(
             load: None,
             new_game_data: content.new_game,
             new_game: None,
+            attempts: HashMap::new(),
+            install: content.install,
+            mods: content.mods,
+            mods_page: None,
             proxy: proxy.clone(),
         };
+        client.attempts = mods::initial_attempts(&client.mods);
         client.build_new_game();
         client.build_host();
         client.build_load();
@@ -787,6 +984,14 @@ pub fn run(
                 None => Vec::new(),
             };
             client.handle_new_game(new_game_actions);
+            let mods_actions = match client.mods_page.as_mut() {
+                Some(p) => p.update(&mut client.ui, &events, &client.texts),
+                None => Vec::new(),
+            };
+            client.handle_mods(mods_actions);
+            if let (Some(menu), Some(page)) = (client.settings_menu.as_mut(), &client.mods_page) {
+                menu.set_mods_changed(page.has_changes(&client.ui));
+            }
             let actions = match client.settings_menu.as_mut() {
                 Some(m) => m.update(&mut client.ui, &events, &client.texts),
                 None => Vec::new(),

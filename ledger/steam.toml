@@ -39,7 +39,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/InstalledTab.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/mods_menu.rs"
+source = "reference"
+notes = "No-Steam installed tab: core dropdown (text entries, no action buttons), lists with drag and drop, swap, double click, search, two file filters, context menu (local file operations disabled, Abyssal decision), dependency info box. Steam parts absent. (spec: docs/specs/workshop-menu.md §4-§6, §9.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/ItemList.cs"
@@ -47,11 +50,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/ModListPreset.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/presets.rs"
+source = "reference"
+notes = "file format, reading (unknown element as Local, Workshop id rules), resolving, building, writing, file-name sanitising, listing (sorted by file name: Abyssal deviation), save/delete with a guard against the install; Abyssal folder <data>/abyssal/ModLists plus the install's ModLists read-only (spec decision). BOM/indentation of written files UNVERIFIED. Save/load dialogs in crates/abyssal-ui/src/screens/mods_menu.rs (spec: docs/specs/workshop-menu.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/MutableWorkshopMenu.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-ui/src/screens/mods_menu.rs"
+source = "reference"
+notes = "No-Steam frame and Apply (stored in config.toml, content reloaded) done; plugin-unload and code-mod warning prompts wait for code mods; sub-tabs need Steam. (spec: docs/specs/workshop-menu.md §3, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/PublishTab.cs"
@@ -59,11 +68,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/UiUtil.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-content/src/markers.rs"
+source = "reference"
+notes = "entry markers as data (order warnings, fatal errors with 5-line truncation, enable error, missing dependencies, dependency display names; Abyssal code-mod line and has_code). Row widgets not yet (spec: docs/specs/workshop-menu.md §4.5, §5.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/WorkshopMenu.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/mod_list.rs"
+source = "reference"
+notes = "search name match (primary name, ordinal ignore case via simple uppercase mapping) (spec: docs/specs/workshop-menu.md §5.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Steam/SteamManager.cs"

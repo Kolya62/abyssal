@@ -48,8 +48,55 @@ pub struct Settings {
     pub campaign: CampaignSettings,
     /// Logging and validation.
     pub diagnostics: DiagnosticsSettings,
+    /// The applied mod list (`[content_packages]`). `None` = follow the
+    /// original's `<install>/config_player.xml` (read-only); once Abyssal
+    /// applies a list it is stored here and used from then on
+    /// (`docs/specs/workshop-menu.md` §12). Never imported by
+    /// [`Settings::import_original_config`].
+    pub content_packages: Option<ContentPackageList>,
     /// True once values were imported from the original's config.
     pub imported_original_config: bool,
+}
+
+/// The enabled content packages as Abyssal stores them: the core package and
+/// the regular packages from the top of the mod list (highest priority
+/// first), each with the same `path` string the original writes plus the
+/// package name, so the original's lookup rules (path first, then name)
+/// apply unchanged (`docs/specs/workshop-menu.md` §12,
+/// `docs/specs/content-packages.md` §3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContentPackageList {
+    /// The enabled core package.
+    pub core: StoredPackage,
+    /// Enabled regular packages, top of the mod list first.
+    pub regular: Vec<StoredPackage>,
+    /// The original's `autoordermodlist`: sort the mod list by the packages'
+    /// order constraints on apply and at startup.
+    pub auto_order: bool,
+}
+
+impl Default for ContentPackageList {
+    fn default() -> Self {
+        Self {
+            core: StoredPackage::default(),
+            regular: Vec::new(),
+            // Matches original behaviour: auto ordering is on by default.
+            auto_order: true,
+        }
+    }
+}
+
+/// One stored package reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct StoredPackage {
+    /// The manifest path as the original writes it: relative to the install
+    /// root for packages inside the install, absolute otherwise, `/`
+    /// separators.
+    pub path: Option<String>,
+    /// The package name (used when the path no longer matches).
+    pub name: Option<String>,
 }
 
 /// Game install settings.
@@ -661,6 +708,50 @@ mod tests {
     }
 
     #[test]
+    fn content_package_list_round_trips_and_defaults_to_none() {
+        let dir = temp("packages");
+        let path = dir.join(FILE_NAME);
+        Settings::default().save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("content_packages"), "absent while None");
+        assert_eq!(Settings::load(&path).settings.content_packages, None);
+
+        let s = Settings {
+            content_packages: Some(ContentPackageList {
+                core: StoredPackage {
+                    path: Some("Content/ContentPackages/Vanilla.xml".into()),
+                    name: Some("Vanilla".into()),
+                },
+                regular: vec![
+                    StoredPackage {
+                        path: Some("LocalMods/A/filelist.xml".into()),
+                        name: Some("Mod A".into()),
+                    },
+                    StoredPackage {
+                        path: None,
+                        name: Some("Mod B".into()),
+                    },
+                ],
+                auto_order: false,
+            }),
+            ..Settings::default()
+        };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).settings, s);
+
+        std::fs::write(
+            &path,
+            "[content_packages]\n[content_packages.core]\nname = \"Vanilla\"\n",
+        )
+        .unwrap();
+        let list = Settings::load(&path).settings.content_packages.unwrap();
+        assert!(list.auto_order, "auto order defaults to true");
+        assert!(list.regular.is_empty());
+        assert_eq!(list.core.path, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn broken_file_is_moved_aside() {
         let dir = temp("broken");
         let path = dir.join(FILE_NAME);
@@ -689,6 +780,7 @@ mod tests {
         assert_eq!(s.campaign.preset_name, "Hard");
         assert_eq!(s.campaign.starting_balance, StartingBalance::Low);
         assert_eq!(s.campaign.start_item_set, "normal", "missing → default");
+        assert_eq!(s.content_packages, None, "the mod list is never imported");
         s.graphics.particle_limit = 100;
         assert!(!s.import_original_config(&dir), "only once");
         assert_eq!(s.graphics.particle_limit, 100);

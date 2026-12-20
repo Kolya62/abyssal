@@ -8,3 +8,10 @@ menu-disclaimer = Abyssal is an unofficial reimplementation of the game engine. 
 menu-not-implemented = Not implemented yet
 settings-remote-content = Load news from the game's website
 settings-remote-content-tooltip = Shows the news column in the main menu and uses the server spam list from the game's website. Off by default: Abyssal contacts no server unless you allow it.
+
+support-title = Support the author (USDT)
+support-copy = Click to copy the address
+support-warning = Send only USDT, and only on the network shown next to the address. Other coins or networks will be lost.
+
+mods-folder-readonly = Abyssal does not change the game folder. Do this in the original game or in your file manager.
+mods-code-not-supported = This mod contains code (C# or Lua). Abyssal does not run mod code yet: only its content files are loaded.
