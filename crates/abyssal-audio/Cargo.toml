@@ -10,7 +10,7 @@ publish.workspace = true
 description = "Audio output, mixing and OGG decoding for Abyssal"
 
 [dependencies]
-cpal = "0.18.2"
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
 crossbeam-channel = "0.5.17"
 lewton = "0.10.2"
 thiserror = "2.0.21"

@@ -93,6 +93,9 @@ pub enum SettingsAction {
     Close,
     /// Ask for confirmation of an immediate action (§7).
     Confirm(Confirm),
+    /// "RefreshAudioDevices": read the device lists again and call
+    /// [`SettingsMenu::rebuild_audio`] (§5.1).
+    RefreshAudioDevices,
 }
 
 /// Immediate actions behind a confirmation box (`settings-menu.md` §7).
@@ -320,6 +323,10 @@ pub struct SettingsMenu {
     dlc_refresh: Option<NodeId>,
     /// Keys held down (names), for "lowest key code" binding (§6.3).
     held: Vec<String>,
+    /// The "RefreshAudioDevices" buttons.
+    refresh_audio: Vec<NodeId>,
+    /// Noise-gate label and slider, and the level meter (§5.3).
+    noise_gate: Option<(NodeId, NodeId, NodeId)>,
 }
 
 fn percent(texts: &dyn MenuTexts, v: f32) -> String {
@@ -407,6 +414,8 @@ impl SettingsMenu {
             mods_changed: false,
             dlc_refresh: None,
             held: Vec::new(),
+            refresh_audio: Vec::new(),
+            noise_gate: None,
         };
         let mut all = vec![
             Tab::Graphics,
@@ -553,6 +562,82 @@ impl SettingsMenu {
         );
         ui.set_text_options(body, None, true, None);
         refresh
+    }
+
+    /// Rebuilds the Audio page from the pending settings with new device
+    /// lists (§5.1).
+    pub fn rebuild_audio(
+        &mut self,
+        ui: &mut Ui,
+        texts: &dyn MenuTexts,
+        outputs: Vec<String>,
+        inputs: Vec<String>,
+    ) {
+        self.context.outputs = outputs;
+        self.context.inputs = inputs;
+        let Some(page) = self.page(Tab::AudioAndVC) else {
+            return;
+        };
+        for child in ui.children(page) {
+            ui.remove(child);
+        }
+        self.refresh_audio.clear();
+        self.noise_gate = None;
+        self.audio(ui, page, texts);
+    }
+
+    /// The output device was replaced after a loss: the current and
+    /// pending settings take the new name and the Audio page is rebuilt
+    /// (§5.1, `audio.md` §6.5).
+    pub fn output_device_replaced(
+        &mut self,
+        ui: &mut Ui,
+        texts: &dyn MenuTexts,
+        name: &str,
+        outputs: Vec<String>,
+        inputs: Vec<String>,
+    ) {
+        self.current.audio.output_device = name.to_owned();
+        self.pending.audio.output_device = name.to_owned();
+        self.rebuild_audio(ui, texts, outputs, inputs);
+    }
+
+    /// The pending capture device (the level meter's capture follows it).
+    pub fn pending_capture_device(&self) -> &str {
+        &self.pending.audio.capture_device
+    }
+
+    /// No capture could be started: the pending voice mode becomes
+    /// `Disabled` (§5.1).
+    pub fn capture_failed(&mut self) {
+        self.pending.audio.voice_setting = VoiceMode::Disabled;
+    }
+
+    /// Updates the level meter and shows the noise-gate controls in
+    /// Activity mode (§5.3, `settings.md` §6.2). `level_db`: the latest
+    /// captured peak, `None` without a capture.
+    pub fn update_voice_meter(&self, ui: &mut Ui, level_db: Option<f32>) {
+        let Some((label, gate, meter)) = self.noise_gate else {
+            return;
+        };
+        let a = &self.pending.audio;
+        let activity = a.voice_setting == VoiceMode::Activity;
+        ui.set_visible(label, activity);
+        ui.set_visible(gate, activity);
+        let db = level_db.unwrap_or(-100.0).clamp(-100.0, 0.0);
+        let fill = ((db + 100.0) / 100.0).powi(2);
+        let named = |ui: &Ui, n: &str| ui.resources().styles.color(n).unwrap_or(Color::WHITE);
+        let color = match a.voice_setting {
+            VoiceMode::Activity if db > a.noise_gate_threshold => named(ui, "Green"),
+            VoiceMode::Activity => named(ui, "Orange"),
+            VoiceMode::PushToTalk => named(ui, "Green"),
+            VoiceMode::Disabled => Color::rgba(211, 211, 211, 255),
+        };
+        ui.set_progress(
+            meter,
+            if level_db.is_some() { fill } else { 0.0 },
+            Some(color),
+        );
     }
 
     /// A tab's page frame.
@@ -870,13 +955,14 @@ impl SettingsMenu {
         Self::label(ui, left, texts, "AudioOutputDevice", None);
         let (entries, selected) = device_list(&self.context.outputs, &a.output_device);
         self.choice(ui, left, &entries, selected, Field::Output);
-        let _ = self.small_button(
+        let refresh = self.small_button(
             ui,
             left,
             texts,
             "RefreshAudioDevices",
             "RefreshAudioDevicesToolTip",
         );
+        self.refresh_audio.push(refresh);
         Self::spacer(ui, left);
         for (key, field) in [
             ("SoundVolume", Field::SoundVolume),
@@ -933,13 +1019,14 @@ impl SettingsMenu {
         Self::label(ui, right, texts, "AudioInputDevice", None);
         let (entries, selected) = device_list(&self.context.inputs, &a.capture_device);
         self.choice(ui, right, &entries, selected, Field::Input);
-        let _ = self.small_button(
+        let refresh = self.small_button(
             ui,
             right,
             texts,
             "RefreshAudioDevices",
             "RefreshAudioDevicesToolTip",
         );
+        self.refresh_audio.push(refresh);
         Self::spacer(ui, right);
         Self::label(ui, right, texts, "VCInputMode", None);
         let modes: Vec<String> = VoiceMode::ALL
@@ -949,14 +1036,46 @@ impl SettingsMenu {
         let selected = VoiceMode::ALL.iter().position(|m| *m == a.voice_setting);
         self.choice(ui, right, &modes, selected, Field::VoiceMode);
         Self::spacer(ui, right);
-        Self::label(ui, right, texts, "NoiseGateThreshold", None);
-        self.slider(
-            ui,
-            right,
-            texts,
-            Self::spec(0.0, 1.0, 101, Label::None, Field::NoiseGate),
-            None,
+        // §5.3: the label, then the level meter with the noise-gate slider
+        // over it; label and slider only in Activity mode.
+        let gate_label = ui.text(
+            Some(right),
+            Layout::rel(1.0, 0.06).anchor(Anchor::CenterLeft),
+            &texts.game("NoiseGateThreshold"),
+            Alignment::CENTER_LEFT,
+            StyleRef::Default,
         );
+        ui.set_text_options(gate_label, Some("SubHeadingFont"), false, None);
+        let row = ui.frame(Some(right), Layout::rel(1.0, 0.06), StyleRef::None);
+        ui.set_focusable(row, false);
+        let meter = ui.progress_bar(Some(row), Layout::rel(1.0, 1.0), StyleRef::Default);
+        let gate = ui.scroll_bar(
+            Some(row),
+            Layout::rel(1.0, 1.0),
+            StyleRef::Named("GUISlider"),
+            true,
+            0.03,
+            0.01,
+        );
+        ui.set_color(gate, Color::WHITE);
+        if let Some(track) = ui.scroll_track(gate) {
+            ui.set_color(track, Color::TRANSPARENT);
+        }
+        let spec = Self::spec(0.0, 1.0, 101, Label::None, Field::NoiseGate);
+        ui.set_scroll_value(gate, spec.field.get(&self.pending));
+        // The slider has no value label; a hidden one keeps the control
+        // shape.
+        let none = ui.text(
+            Some(row),
+            Layout::abs(0, 0),
+            "",
+            Alignment::CENTER,
+            StyleRef::None,
+        );
+        ui.set_visible(none, false);
+        self.controls
+            .push((gate, Control::Slider { spec, label: none }));
+        self.noise_gate = Some((gate_label, gate, meter));
         Self::spacer(ui, right);
         Self::label(ui, right, texts, "MicrophoneVolume", None);
         self.slider(
@@ -1351,6 +1470,9 @@ impl SettingsMenu {
                     self.bindings_touched = false;
                 }
                 UiEvent::Clicked(id) if Some(id) == self.reset => self.reset_bindings(ui, texts),
+                UiEvent::Clicked(id) if self.refresh_audio.contains(&id) => {
+                    actions.push(SettingsAction::RefreshAudioDevices);
+                }
                 UiEvent::Clicked(id) if self.confirms.iter().any(|(b, _)| *b == id) => {
                     if let Some((_, c)) = self.confirms.iter().find(|(b, _)| *b == id) {
                         actions.push(SettingsAction::Confirm(*c));

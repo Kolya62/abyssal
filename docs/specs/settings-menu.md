@@ -749,11 +749,11 @@ usage, not the files.
   row, with an own i18n label and tooltip.
 - Reproduce the quirks marked "derived" only after they are confirmed in the original;
   until then implement the straightforward reading given here.
-- Current Abyssal gaps (2026-12-20): audio device lists and the level meter wait for
-  the audio engine; the Mod Settings tab shows only its empty frame (no plugins yet);
+- Current Abyssal gaps (2026-12-20): the Mod Settings tab shows only its empty frame (no plugins yet);
   the Extra Content tab shows only the no-Steam text. Rebinding (lowest key code,
   no binding over buttons outside the list), the confirmation boxes and the green
-  apply flash are done.
+  apply flash, audio device lists, "RefreshAudioDevices" and the level meter with the
+  noise-gate slider are done.
 
 ## 14. Test plan
 

@@ -64,24 +64,31 @@ struct Slot {
     gain: f32,
 }
 
-/// The music player (§5), main track slot only for now.
+/// Slot 0 plays the main track, slot 2 the type ambience (§5.1); slots 1
+/// and 3–5 belong to the game screen.
+const MAIN: usize = 0;
+const AMBIENCE: usize = 1;
+
+/// The music player (§5).
 #[derive(Debug, Default)]
 struct MusicPlayer {
     clips: Vec<MusicEntry>,
     bytes: HashMap<PathBuf, Arc<[u8]>>,
-    main: Slot,
+    slots: [Slot; 2],
     timer: f32,
     /// Remembered decode positions for `continuefromprevioustime` (§5.7).
     positions: HashMap<String, u64>,
 }
 
 impl MusicPlayer {
-    /// The music type of the menu screens (§5.2 rules 2–4; no game screen
-    /// exists yet, so always `menu`).
+    /// The music type of the menu screens (§5.2 rules 2–4; no game screen,
+    /// editor or lobby exists yet, so always `menu`).
     fn music_type(&self) -> &'static str {
         "menu"
     }
 
+    /// Clips of a type whose intensity range contains the current
+    /// intensity (0 in menus, §5.2).
     fn suitable(&self, kind: &str) -> Vec<usize> {
         self.clips
             .iter()
@@ -93,43 +100,49 @@ impl MusicPlayer {
             .collect()
     }
 
-    /// Picks the main target (§5.4).
-    fn evaluate(&mut self, engine: Option<&AudioEngine>) {
-        let kind = self.music_type();
+    /// Picks a slot's target (§5.4): keep a playing suitable clip, else a
+    /// random other one (any one if there is no other).
+    fn choose(&mut self, slot: usize, kind: &str) {
         let suitable = self.suitable(kind);
+        let s = &self.slots[slot];
         if suitable.is_empty() {
-            self.main.target = None;
-        } else {
-            let playing = self.main.voice.is_some();
-            let keep = self.main.target.is_some()
-                && playing
-                && self.main.current.is_some_and(|c| suitable.contains(&c));
-            if !keep {
-                let others: Vec<usize> = suitable
-                    .iter()
-                    .copied()
-                    .filter(|i| Some(*i) != self.main.current)
-                    .collect();
-                let pool = if others.is_empty() {
-                    &suitable
-                } else {
-                    &others
-                };
-                self.main.target = Some(pool[fastrand::usize(..pool.len())]);
-            }
+            self.slots[slot].target = None;
+            return;
         }
-        let extra = self
-            .main
+        let keep = s.target.is_some()
+            && s.voice.is_some()
+            && s.current.is_some_and(|c| suitable.contains(&c));
+        if keep {
+            return;
+        }
+        let others: Vec<usize> = suitable
+            .iter()
+            .copied()
+            .filter(|i| Some(*i) != s.current)
+            .collect();
+        let pool = if others.is_empty() {
+            &suitable
+        } else {
+            &others
+        };
+        self.slots[slot].target = Some(pool[fastrand::usize(..pool.len())]);
+    }
+
+    /// Re-evaluates the targets and restarts the timer (§5.3, §5.4).
+    fn evaluate(&mut self) {
+        let kind = self.music_type();
+        self.choose(MAIN, kind);
+        self.choose(AMBIENCE, &format!("{kind}ambience"));
+        let extra = self.slots[MAIN]
             .target
             .and_then(|t| self.clips.get(t))
             .map_or(0.0, |c| c.clip.minimum_play.max(0.0));
         self.timer = MUSIC_INTERVAL + extra;
-        let _ = engine;
     }
 
-    fn release(&mut self, engine: &AudioEngine) {
-        if let Some(voice) = self.main.voice.take() {
-            if let Some(clip) = self.main.current.and_then(|c| self.clips.get(c))
+    fn release(&mut self, engine: &AudioEngine, slot: usize) {
+        if let Some(voice) = self.slots[slot].voice.take() {
+            if let Some(clip) = self.slots[slot].current.and_then(|c| self.clips.get(c))
                 && let Some(pos) = engine.stream_position(voice)
             {
                 self.positions
@@ -139,35 +152,45 @@ impl MusicPlayer {
         }
     }
 
-    fn start(&mut self, engine: &AudioEngine, index: usize) {
+    fn bytes_of(&mut self, path: &PathBuf) -> Option<Arc<[u8]>> {
+        if let Some(b) = self.bytes.get(path) {
+            return Some(Arc::clone(b));
+        }
+        match std::fs::read(path) {
+            Ok(b) => {
+                let b: Arc<[u8]> = Arc::from(b);
+                self.bytes.insert(path.clone(), Arc::clone(&b));
+                Some(b)
+            }
+            Err(e) => {
+                tracing::error!("{}: {e}", path.display());
+                None
+            }
+        }
+    }
+
+    fn start(&mut self, engine: &AudioEngine, slot: usize, index: usize) {
         let Some(entry) = self.clips.get(index).cloned() else {
             return;
         };
-        let bytes = match self.bytes.get(&entry.path) {
-            Some(b) => Arc::clone(b),
-            None => match std::fs::read(&entry.path) {
-                Ok(b) => {
-                    let b: Arc<[u8]> = Arc::from(b);
-                    self.bytes.insert(entry.path.clone(), Arc::clone(&b));
-                    b
-                }
-                Err(e) => {
-                    tracing::error!("{}: {e}", entry.path.display());
-                    return;
-                }
-            },
+        let Some(bytes) = self.bytes_of(&entry.path) else {
+            return;
         };
+        // Slots other than the main one always loop; the main one loops for
+        // `default` or a type with a single clip (§5.6).
         let kind = &entry.clip.kind;
         let same_type = self.clips.iter().filter(|c| &c.clip.kind == kind).count();
-        let looping = kind == "default" || same_type <= 1;
+        let looping = slot != MAIN || kind == "default" || same_type <= 1;
         let start = if entry.clip.continue_previous {
             self.positions
                 .get(&entry.clip.identifier.to_lowercase())
                 .copied()
                 .unwrap_or(0)
+        } else if entry.clip.random_start {
+            abyssal_audio::ogg_length_frames(&bytes)
+                .filter(|n| *n > 0)
+                .map_or(0, |n| fastrand::u64(..n))
         } else {
-            // `startfromrandomtime` needs the clip length; menus do not
-            // use it (UNVERIFIED gap, audio.md §5.7).
             0
         };
         tracing::info!(
@@ -175,43 +198,75 @@ impl MusicPlayer {
             entry.clip.identifier,
             entry.path.display()
         );
-        self.main.voice = engine.play_stream(bytes, Category::Music, 0.0, looping, start);
-        self.main.current = Some(index);
-        self.main.gain = 0.0;
+        let s = &mut self.slots[slot];
+        s.voice = engine.play_stream(bytes, Category::Music, 0.0, looping, start);
+        s.current = Some(index);
+        s.gain = 0.0;
+    }
+
+    /// Target gain of a slot (§5.8): the clip's `volume`, ducked by
+    /// sqrt(1 / slots with a target) with `duckvolume`.
+    fn target_gain(&self, index: usize) -> f32 {
+        let Some(c) = self.clips.get(index) else {
+            return 0.0;
+        };
+        let active = self
+            .slots
+            .iter()
+            .filter(|s| s.target.is_some())
+            .count()
+            .max(1);
+        if c.clip.duck {
+            c.clip.volume * (1.0 / active as f32).sqrt()
+        } else {
+            c.clip.volume
+        }
     }
 
     /// One fixed 60 Hz step (§5.3, §5.5).
     fn step(&mut self, engine: Option<&AudioEngine>) {
         self.timer -= STEP;
         if self.timer <= 0.0 {
-            self.evaluate(engine);
+            self.evaluate();
         }
         let Some(engine) = engine else { return };
+        for slot in [MAIN, AMBIENCE] {
+            self.step_slot(engine, slot);
+        }
+    }
+
+    fn step_slot(&mut self, engine: &AudioEngine, slot: usize) {
         // A stream that ended without looping forces an evaluation (§5.6).
-        if let Some(voice) = self.main.voice
+        if let Some(voice) = self.slots[slot].voice
             && engine.stream_finished(voice)
         {
-            self.release(engine);
+            self.release(engine, slot);
             self.timer = 0.0;
             return;
         }
-        match self.main.target {
-            Some(t) if self.main.current == Some(t) && self.main.voice.is_some() => {
-                let target = self.clips.get(t).map_or(1.0, |c| c.clip.volume);
-                self.main.gain += (target - self.main.gain) * FADE_PER_STEP;
-                if let Some(v) = self.main.voice {
-                    engine.set_voice_gain(v, self.main.gain);
+        let (target, current, voice) = {
+            let s = &self.slots[slot];
+            (s.target, s.current, s.voice)
+        };
+        match target {
+            Some(t) if current == Some(t) && voice.is_some() => {
+                let goal = self.target_gain(t);
+                let s = &mut self.slots[slot];
+                s.gain += (goal - s.gain) * FADE_PER_STEP;
+                if let Some(v) = s.voice {
+                    engine.set_voice_gain(v, s.gain);
                 }
             }
-            Some(t) if self.main.voice.is_none() => self.start(engine, t),
+            Some(t) if voice.is_none() => self.start(engine, slot, t),
             _ => {
                 // No target, or a different one: fade the old track out
                 // first (a sequential switch, not a crossfade).
-                if let Some(v) = self.main.voice {
-                    self.main.gain += (0.0 - self.main.gain) * FADE_PER_STEP;
-                    engine.set_voice_gain(v, self.main.gain);
-                    if self.main.gain < STOP_GAIN {
-                        self.release(engine);
+                let s = &mut self.slots[slot];
+                if let Some(v) = s.voice {
+                    s.gain += (0.0 - s.gain) * FADE_PER_STEP;
+                    engine.set_voice_gain(v, s.gain);
+                    if s.gain < STOP_GAIN {
+                        self.release(engine, slot);
                     }
                 }
             }
@@ -221,50 +276,39 @@ impl MusicPlayer {
     /// The device was reopened: every channel is gone (§6.4); looping
     /// tracks start again from the beginning (§5.6).
     fn device_changed(&mut self) {
-        self.main.voice = None;
-        self.main.current = None;
+        for s in &mut self.slots {
+            s.voice = None;
+            s.current = None;
+        }
     }
 
     /// New content: a playing clip that no longer exists stops at once
-    /// (§5.11).
+    /// (§5.11); indices are remapped by identifier.
     fn set_clips(&mut self, clips: Vec<MusicEntry>, engine: Option<&AudioEngine>) {
-        let current = self
-            .main
-            .current
-            .and_then(|c| self.clips.get(c))
-            .map(|c| c.clip.identifier.to_lowercase());
-        let target = self
-            .main
-            .target
-            .and_then(|t| self.clips.get(t))
-            .map(|c| c.clip.identifier.to_lowercase());
-        let find = |id: &Option<String>| {
-            id.as_ref().and_then(|id| {
+        let id_of = |list: &[MusicEntry], i: Option<usize>| {
+            i.and_then(|i| list.get(i))
+                .map(|c| (c.clip.identifier.to_lowercase(), c.path.clone()))
+        };
+        let find = |key: &Option<(String, PathBuf)>| {
+            key.as_ref().and_then(|(id, path)| {
                 clips
                     .iter()
-                    .position(|c| c.clip.identifier.to_lowercase() == *id)
+                    .position(|c| c.clip.identifier.to_lowercase() == *id && &c.path == path)
             })
         };
-        let new_current = find(&current);
-        let new_target = find(&target);
-        if current.is_some()
-            && (new_current.is_none()
-                || new_current.and_then(|i| clips.get(i)).map(|c| &c.path)
-                    != self
-                        .main
-                        .current
-                        .and_then(|i| self.clips.get(i))
-                        .map(|c| &c.path))
-        {
-            if let (Some(engine), Some(v)) = (engine, self.main.voice.take()) {
-                engine.stop(v);
+        for slot in 0..self.slots.len() {
+            let current = id_of(&self.clips, self.slots[slot].current);
+            let target = id_of(&self.clips, self.slots[slot].target);
+            let new_current = find(&current);
+            if current.is_some() && new_current.is_none() {
+                if let (Some(engine), Some(v)) = (engine, self.slots[slot].voice.take()) {
+                    engine.stop(v);
+                }
+                self.slots[slot].voice = None;
             }
-            self.main.voice = None;
-            self.main.current = None;
-        } else {
-            self.main.current = new_current;
+            self.slots[slot].current = new_current;
+            self.slots[slot].target = find(&target);
         }
-        self.main.target = new_target;
         self.clips = clips;
         self.timer = 0.0;
     }
@@ -360,6 +404,22 @@ impl SoundSystem {
             self.open(new);
         }
         self.apply(new);
+    }
+
+    /// After a device loss the engine moved to the default device; its
+    /// name replaces the setting in memory (`audio.md` §6.5). True if it
+    /// changed.
+    pub fn check_device(&mut self, settings: &mut AudioSettings) -> bool {
+        let Some(engine) = &self.engine else {
+            return false;
+        };
+        let current = engine.current_device();
+        if current.is_empty() || abyssal_audio::device_matches(&settings.output_device, &current) {
+            return false;
+        }
+        tracing::warn!("audio device lost; now using {current:?}");
+        settings.output_device = current;
+        true
     }
 
     /// The window gained or lost focus.

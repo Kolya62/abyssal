@@ -26,6 +26,13 @@ mixer.
   which also reports the decode position for `continuefromprevioustime`.
 - Resampling: linear interpolation to the device rate. OpenAL Soft's resampler,
   pan law and limiter cannot be matched (spec §8.2).
+- Host: on Linux the `cpal` PulseAudio host (feature `pulseaudio`: a pure-Rust
+  protocol client, MIT, no `libpulse` linking; PipeWire serves it through
+  pipewire-pulse), else the platform default. The ALSA host lists plugins
+  ("Discard all samples", rate converters) instead of real devices and its
+  `default` capture device returned garbage on PipeWire.
+- Microphone capture (`Capture`) runs on its own thread and only measures the peak
+  level for the settings menu; voice chat comes later.
 - Device names are `cpal`'s; an empty or unknown name opens the system default
   device, whose name then replaces the setting in memory (spec §6.2; the
   default comes first in Abyssal's list).
@@ -34,8 +41,7 @@ mixer.
 
 - UI sounds and menu music work now; the voice pool, muffling, spatialization,
   water ambience and in-game music types come with the game screen.
-- Device names imported from the original's config (`OpenAL Soft on …`) do not
-  match `cpal` names, so the default device is used (open question for the user,
-  spec §8.3).
+- Device names imported from the original's config are matched without the
+  `OpenAL Soft on ` prefix, ignoring case; no match → the default device.
 - A mixer thread with ring buffers (ARCHITECTURE §11) can replace the callback
   mixing later without changing the API if the callback gets too heavy.

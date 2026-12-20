@@ -9,6 +9,7 @@ mod bitmap;
 mod context_menu;
 mod cursor;
 mod list_box;
+mod progress;
 mod text_box;
 
 pub use context_menu::MenuOption;
@@ -308,7 +309,7 @@ struct Node {
     /// Non-sliced style sprites are drawn mirrored horizontally.
     flip_h: bool,
     /// Sound of a button click.
-    click_sound: UiSound,
+    click_sound: Option<UiSound>,
     /// Children are clipped to this component's rectangle (and only hit
     /// inside it).
     clip_children: bool,
@@ -809,7 +810,7 @@ impl Ui {
             flash_duration: 0.0,
             flash_color: Color::TRANSPARENT,
             flip_h: false,
-            click_sound: UiSound::Select,
+            click_sound: Some(UiSound::Select),
             clip_children: false,
         }));
         match parent {
@@ -1950,7 +1951,7 @@ impl Ui {
                     State::Pressed
                 } else if self.mouse.clicked {
                     self.events.push(UiEvent::Clicked(id));
-                    self.sounds.push(click_sound);
+                    self.sounds.extend(click_sound);
                     State::Selected
                 } else if selected {
                     State::HoverSelected
@@ -2222,7 +2223,15 @@ impl Ui {
     /// The sound a button plays when clicked (default `Select`).
     pub fn set_click_sound(&mut self, id: NodeId, sound: UiSound) {
         if let Some(n) = self.node_mut(id) {
-            n.click_sound = sound;
+            n.click_sound = Some(sound);
+        }
+    }
+
+    /// Makes a button play no sound when clicked ("play sound on select"
+    /// off, `audio.md` §4.4).
+    pub fn set_click_silent(&mut self, id: NodeId) {
+        if let Some(n) = self.node_mut(id) {
+            n.click_sound = None;
         }
     }
 

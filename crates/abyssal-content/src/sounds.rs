@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! `Sounds` content files: UI sounds and music clips with identifiers and
-//! overrides. Other kinds (damage sounds, ambience, …) come with the game
-//! screen. `<Clear>` is not handled yet.
+//! overrides and `<Clear>`. Other kinds (damage sounds, ambience, …) come
+//! with the game screen.
 //! Rules: `docs/specs/audio.md` §2, `docs/specs/content-packages.md` §5.2.
 
 use std::collections::HashMap;
@@ -191,26 +191,33 @@ fn entry(element: &Element, errors: &mut Vec<SoundError>) -> Option<SoundEntry> 
     }
 }
 
-/// Reads the sound entries of one file: `(entry, is_override)`.
-pub fn parse_sounds(root: &Element, errors: &mut Vec<SoundError>) -> Vec<(SoundEntry, bool)> {
-    let mut out = Vec::new();
+/// The sound entries of one file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SoundFile {
+    /// `(entry, is_override)` in document order.
+    pub entries: Vec<(SoundEntry, bool)>,
+    /// The file contains a `<Clear>` element (`content-packages.md` §5.2).
+    pub clear: bool,
+}
+
+/// Reads the sound entries of one file.
+pub fn parse_sounds(root: &Element, errors: &mut Vec<SoundError>) -> SoundFile {
+    let mut out = SoundFile::default();
     visit(root, false, &mut out, errors);
     out
 }
 
-fn visit(
-    element: &Element,
-    is_override: bool,
-    out: &mut Vec<(SoundEntry, bool)>,
-    errors: &mut Vec<SoundError>,
-) {
+fn visit(element: &Element, is_override: bool, out: &mut SoundFile, errors: &mut Vec<SoundError>) {
+    if element.is("clear") {
+        out.clear = true;
+    }
     if element.is("sounds") || element.is("override") || element.is("clear") {
         let flag = is_override || element.is("override");
         for child in &element.children {
             visit(child, flag, out, errors);
         }
     } else if let Some(e) = entry(element, errors) {
-        out.push((e, is_override));
+        out.entries.push((e, is_override));
     }
 }
 
@@ -228,12 +235,23 @@ impl SoundSet {
     /// package index (core 0, then the regular list from the top): per
     /// identifier the override from the lowest index wins, else the base
     /// (`content-packages.md` §5.2). Repeated base definitions are reported.
-    pub fn build(files: &[(usize, Vec<(SoundEntry, bool)>)], errors: &mut Vec<SoundError>) -> Self {
+    /// A `<Clear>` hides everything from packages with a lower index than the
+    /// highest-index clearing package.
+    pub fn build(files: &[(usize, SoundFile)], errors: &mut Vec<SoundError>) -> Self {
         let mut bases: HashMap<String, (usize, SoundEntry)> = HashMap::new();
         let mut overrides: HashMap<String, (usize, SoundEntry)> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
-        for (package, entries) in files {
-            for (entry, is_override) in entries {
+        let cleared_below = files
+            .iter()
+            .filter(|(_, f)| f.clear)
+            .map(|(p, _)| *p)
+            .max()
+            .unwrap_or(0);
+        for (package, file) in files {
+            if *package < cleared_below {
+                continue;
+            }
+            for (entry, is_override) in &file.entries {
                 let key = entry.identifier().to_lowercase();
                 if !order.contains(&key) {
                     order.push(key.clone());
@@ -288,12 +306,16 @@ mod tests {
     use super::*;
     use abyssal_xml::Document;
 
-    fn entries(xml: &str) -> Vec<(SoundEntry, bool)> {
+    fn file(xml: &str) -> SoundFile {
         let doc = Document::parse(xml).unwrap();
         let mut errors = Vec::new();
         let out = parse_sounds(&doc.root, &mut errors);
         assert!(errors.is_empty(), "{errors:?}");
         out
+    }
+
+    fn entries(xml: &str) -> Vec<(SoundEntry, bool)> {
+        file(xml).entries
     }
 
     #[test]
@@ -334,13 +356,13 @@ mod tests {
 
     #[test]
     fn override_from_the_lowest_index_wins_and_new_ids_add_variants() {
-        let vanilla = entries(
+        let vanilla = file(
             r#"<sounds>
                  <guisound file="UI/select.ogg" guisoundtype="Select"/>
                  <music identifier="mainmenumusic" file="vanilla.ogg" type="menu"/>
                </sounds>"#,
         );
-        let dlc = entries(
+        let dlc = file(
             r#"<sounds><override>
                  <music identifier="mainmenumusic" file="dlc.ogg" type="menu"/>
                </override>
@@ -360,11 +382,24 @@ mod tests {
             Document::parse(r#"<sounds><guisound file="a.ogg" guisoundtype="Nope"/></sounds>"#)
                 .unwrap();
         let mut errors = Vec::new();
-        assert!(parse_sounds(&doc.root, &mut errors).is_empty());
+        assert!(parse_sounds(&doc.root, &mut errors).entries.is_empty());
         assert_eq!(errors.len(), 1);
-        let a = entries(r#"<sounds><guisound file="a.ogg" guisoundtype="Select"/></sounds>"#);
+        let a = file(r#"<sounds><guisound file="a.ogg" guisoundtype="Select"/></sounds>"#);
         let mut errors = Vec::new();
         SoundSet::build(&[(0, a.clone()), (1, a)], &mut errors);
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn clear_hides_packages_with_a_lower_index() {
+        let vanilla = file(r#"<sounds><guisound file="v.ogg" guisoundtype="Select"/></sounds>"#);
+        let top = file(r#"<sounds><guisound file="top.ogg" guisoundtype="Select"/></sounds>"#);
+        let clearing =
+            file(r#"<sounds><clear/><guisound file="mine.ogg" guisoundtype="Select"/></sounds>"#);
+        let mut errors = Vec::new();
+        // Core 0, the top mod 1, the clearing mod 2 (below it).
+        let set = SoundSet::build(&[(0, vanilla), (1, top), (2, clearing)], &mut errors);
+        let files: Vec<&str> = set.gui.iter().map(|(g, _)| g.file.as_str()).collect();
+        assert_eq!(files, ["mine.ogg"]);
     }
 }

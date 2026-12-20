@@ -164,3 +164,38 @@ pub fn spawn_stream(
         finished,
     ))
 }
+
+/// Length of an Ogg Vorbis stream in frames: the granule position of the
+/// last Ogg page (`startfromrandomtime` needs it, `audio.md` §5.7).
+pub fn ogg_length_frames(bytes: &[u8]) -> Option<u64> {
+    let mut end = bytes.len();
+    while end >= 14 {
+        let start = bytes[..end].windows(4).rposition(|w| w == b"OggS")?;
+        if let Some(granule) = bytes.get(start + 6..start + 14) {
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(granule);
+            let value = i64::from_le_bytes(raw);
+            if value >= 0 {
+                return u64::try_from(value).ok();
+            }
+        }
+        end = start;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn length_from_the_last_page() {
+        let mut bytes = b"junkOggS\0\0".to_vec();
+        bytes.extend_from_slice(&100i64.to_le_bytes());
+        bytes.extend_from_slice(b"..OggS\0\x04");
+        bytes.extend_from_slice(&4410i64.to_le_bytes());
+        bytes.extend_from_slice(b"tail");
+        assert_eq!(ogg_length_frames(&bytes), Some(4410));
+        assert_eq!(ogg_length_frames(b"nothing"), None);
+    }
+}

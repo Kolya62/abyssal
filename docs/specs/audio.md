@@ -819,16 +819,27 @@ Parity (manual recording of the original's output via loopback, compared with Ab
 ## 11. Implementation status (2026-12-20)
 
 Implemented (`crates/abyssal-audio`, `crates/abyssal-content/src/sounds.rs`,
-`crates/abyssal/src/play/sound.rs`, ADR 0009): `guisound` and `music` loading with
-identifiers and overrides (§2), categories and the gain chain (§3.2), apply / live
-preview / close timing (§3.3; the voice preview is capped at 1), focus mute and
-compression (§3.4, block-peak estimate), all 15 UI sound types with random variants
-and the per-file and pool limits (§4, §7.1), the main music slot with type `menu`, the
-5 s timer, 1/60 fades, sequential switching, looping and `continuefromprevioustime`
-(§5), device opening with fallbacks and loss handling inside the engine (§6.3, §6.5:
-the setting is not rewritten on loss).
+`crates/abyssal/src/play/sound.rs`, ADR 0009):
 
-Not yet: slots 1–5 and other music types (no game screen, editors or lobby),
-`startfromrandomtime`, `<clear>`, damage and ambience kinds, capture and voice chat,
-muffling and spatialization, the `OpenAL Soft on ` name matching of §8.3 (open
-question).
+- `guisound` and `music` loading with identifiers, overrides and `<clear>` (§2);
+- categories and the gain chain (§3.2); apply / live preview / close timing (§3.3; the
+  voice preview is capped at 1); focus mute and compression (§3.4, block-peak
+  estimate);
+- all 15 UI sound types with random variants, per-file and pool limits, silent buttons
+  (§4, §7.1);
+- music slots 0 (main) and 2 (type ambience) with type `menu`, the 5 s timer, 1/60
+  fades, sequential switching, the looping rule, `continuefromprevioustime`,
+  `startfromrandomtime` (length from the last Ogg page's granule position) and
+  `duckvolume` (§5);
+- devices: PulseAudio host on Linux (also PipeWire; real device names), ALSA/WASAPI
+  otherwise; opening with fallbacks (§6.3); a lost device is replaced by the default
+  one and its name stored in memory, with the Audio page rebuilt (§6.5); names
+  imported from the original are matched without `OpenAL Soft on ` (§8.3, adopted);
+- capture for the Audio tab's level meter (§6.6 partly): started on the pending capture
+  device when the settings menu opens, restarted when that device changes, stopped on
+  close; no capture → pending `voicesetting` `Disabled`. The meter includes the
+  microphone volume (UNVERIFIED in the original).
+
+Not yet: slots 1 and 3–5 and the other music types (no game screen, editors or
+lobby), damage and ambience kinds, voice chat (Opus, VAD, radio filter), muffling and
+spatialization.

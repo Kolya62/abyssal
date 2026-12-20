@@ -307,6 +307,8 @@ impl ModsPage {
                 StyleRef::Named(style),
             );
             ui.set_visible(b, false);
+            // Its own click sound is off (§5.8); the move plays its own.
+            ui.set_click_silent(b);
             b
         };
         let swap_right = swap(ui, "GUIButtonToggleRight");

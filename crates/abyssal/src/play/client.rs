@@ -199,6 +199,9 @@ struct Client {
     mods_page: Option<ModsPage>,
     /// Output device, volumes, UI sounds and music.
     sound: SoundSystem,
+    /// Microphone capture for the Audio tab's level meter, with the device
+    /// name it was started for (`settings-menu.md` §5.1).
+    capture: Option<(abyssal_audio::Capture, String)>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -466,6 +469,53 @@ impl Client {
             tab,
         ));
         self.build_mods_page();
+        self.restart_capture();
+    }
+
+    /// (Re)starts the level meter's capture on the pending capture device;
+    /// without a capture the pending voice mode becomes `Disabled`
+    /// (`settings-menu.md` §5.1).
+    fn restart_capture(&mut self) {
+        self.capture = None;
+        let Some(menu) = self.settings_menu.as_mut() else {
+            return;
+        };
+        if abyssal_audio::input_devices().is_empty() {
+            menu.capture_failed();
+            return;
+        }
+        let device = menu.pending_capture_device().to_owned();
+        match abyssal_audio::Capture::start(Some(&device)) {
+            Ok(c) => self.capture = Some((c, device)),
+            Err(e) => {
+                tracing::warn!("audio capture: {e}");
+                menu.capture_failed();
+            }
+        }
+    }
+
+    /// The Audio tab's level meter (`settings.md` §6.2).
+    fn update_voice_meter(&mut self) {
+        let Some(menu) = self.settings_menu.as_ref() else {
+            return;
+        };
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|(_, d)| d != menu.pending_capture_device())
+        {
+            self.restart_capture();
+        }
+        let Some(menu) = self.settings_menu.as_ref() else {
+            return;
+        };
+        // UNVERIFIED: the meter is assumed to include the microphone volume.
+        let gain = menu.pending().audio.microphone_volume.max(1e-6);
+        let level = self
+            .capture
+            .as_ref()
+            .map(|(c, _)| c.level_db() + 20.0 * gain.log10());
+        menu.update_voice_meter(&mut self.ui, level);
     }
 
     /// Builds the Mods tab into its page (`workshop-menu.md` §3).
@@ -802,6 +852,7 @@ impl Client {
     }
 
     fn close_settings(&mut self) {
+        self.capture = None;
         // Undo a volume preview (audio.md §3.3).
         self.sound.apply(&self.settings.audio);
         // Pending mod-list changes are dropped (`workshop-menu.md` §7.4).
@@ -918,6 +969,7 @@ pub fn run(
             install: content.install,
             mods: content.mods,
             mods_page: None,
+            capture: None,
             proxy: proxy.clone(),
         };
         client.attempts = mods::initial_attempts(&client.mods);
@@ -1022,8 +1074,32 @@ pub fn run(
                     }
                     SettingsAction::Apply(settings) => client.apply(*settings)?,
                     SettingsAction::Confirm(c) => client.show_box(Purpose::Confirm(c)),
+                    SettingsAction::RefreshAudioDevices => {
+                        if let Some(m) = client.settings_menu.as_mut() {
+                            m.rebuild_audio(
+                                &mut client.ui,
+                                &client.texts,
+                                abyssal_audio::output_devices(),
+                                abyssal_audio::input_devices(),
+                            );
+                        }
+                        client.restart_capture();
+                    }
                 }
             }
+            if client.sound.check_device(&mut client.settings.audio) {
+                let name = client.settings.audio.output_device.clone();
+                if let Some(m) = client.settings_menu.as_mut() {
+                    m.output_device_replaced(
+                        &mut client.ui,
+                        &client.texts,
+                        &name,
+                        abyssal_audio::output_devices(),
+                        abyssal_audio::input_devices(),
+                    );
+                }
+            }
+            client.update_voice_meter();
             // Live volume preview while the settings menu is open.
             if let Some(m) = client.settings_menu.as_ref() {
                 let audio = m.pending().audio.clone();

@@ -1117,6 +1117,9 @@ Visual and layout rules only; editing behaviour is summarised.
   sampler** (clamped linear) instead of the GUI sampler (**UNVERIFIED** visual effect:
   tiled sprites drawn after a progress bar in the same batch would clamp instead of
   wrap; check the settings menu audio tab).
+- Abyssal (`ui/progress.rs`): horizontal bars; the fill sprite's slice borders are not
+  subtracted yet (vanilla's fill sprite has none); the sampler switch is not
+  reproduced.
 
 ### 10.12 Context menu
 

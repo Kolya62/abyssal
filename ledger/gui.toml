@@ -130,7 +130,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIProgressBar.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui/progress.rs"
+source = "reference"
+notes = "Horizontal bars (frame, padded fill, round(length x value), at least 1 px, colour). Vertical bars and slice-border subtraction todo. (spec: docs/specs/gui-layout.md §10.11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIRadioButtonGroup.cs"

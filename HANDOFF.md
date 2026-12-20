@@ -193,6 +193,10 @@ Phase 2 so far:
   (type `menu`, 5 s timer, 1/60 fades, looping, continue position), live volume
   preview in the settings menu, device change on Apply. Device lists in the Audio
   tab come from `cpal` (default first). Checked by ear by the user.
+  Also: PulseAudio host on Linux (real device names; ALSA listed plugins), music
+  ambience slot, `duckvolume`, `startfromrandomtime`, `<clear>`, silent buttons,
+  device-loss handling, `OpenAL Soft on ` name matching, microphone capture with
+  the level meter and noise-gate slider (`ui/progress.rs` progress bar).
 - **Cursors**: `Cursor` style slot (`style.rs` `CursorKind`), choice rules of
   `gui-layout.md` §6 (`ui/cursor.rs`), drawn last at GUI scale / 1.5; the system
   cursor is hidden in the game window.
@@ -304,8 +308,7 @@ Phase 2 so far:
    - rendering: sprite batching by depth, lights and line of sight on the GPU,
      water; free camera; a `play --sub <file>` or `view-sub` command.
 2. Later in phase 2's area (small): read-only Mods variant with the pause menu,
-   icon font, layout conversion of default letter keys (`key-bindings.md` §4),
-   `OpenAL Soft on ` device-name matching (open question below).
+   icon font, layout conversion of default letter keys (`key-bindings.md` §4).
 3. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
    original server under Wine, CoreCLR hosting, Farseer-style physics step.
 
@@ -317,9 +320,9 @@ Phase 2 so far:
 - `campaign-setup.md` §10–11: which original quirks to fix (marked "fix?");
   sub sorting uses the proposed collation (§10.2); quirk §11.3 is currently
   not reproduced.
-- `audio.md` §8.3: match device names imported from `config_player.xml` by
-  stripping `OpenAL Soft on `? Fall back to the system default device (Abyssal
-  does now) instead of the original's first list entry?
+- `audio.md` §8.3: Abyssal falls back to the system default device instead of the
+  original's first list entry (the default comes first in Abyssal's list, so it is
+  the same in practice).
 - Decided 2026-12-20: mods stay where the original keeps them (`LocalMods`,
   Workshop folder) plus launcher-added folders; no own default mods folder. Sub
   editor stays in phase 8.
@@ -348,6 +351,11 @@ Phase 2 so far:
   delete tests.
 - `abyssal play` (also screenshot runs) opens the audio device and plays the
   menu music; `RUST_LOG=info` logs `audio output:` and `music:` lines.
+- The user's laptop microphone clips at system level (`pw-record` shows full
+  scale), so the level meter is full; not an Abyssal bug.
+- Cross-checking the whole workspace for Windows (`--target x86_64-pc-windows-gnu`)
+  fails in `freetype-sys` (no zlib for the cross C build); check single crates
+  without C dependencies instead.
 - `--screenshot` captures after the script; an Apply that reloads content blocks
   the client thread, so add `--screenshot-frame 600` to see the result.
 - Context-menu and list items sized with `set_abs_size` keep a size relative to

@@ -47,7 +47,7 @@ enum Control {
 
 /// Names of the output devices, the default device first.
 pub fn output_devices() -> Vec<String> {
-    let host = cpal::default_host();
+    let host = audio_host();
     let default = host.default_output_device().map(|d| d.to_string());
     let mut names: Vec<String> = host
         .output_devices()
@@ -60,12 +60,25 @@ pub fn output_devices() -> Vec<String> {
     names
 }
 
+/// The audio host: PulseAudio (also served by PipeWire) on Linux when its
+/// server answers, which lists real devices with readable names; otherwise
+/// the platform default (ALSA, WASAPI, CoreAudio).
+pub(crate) fn audio_host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(host) = cpal::host_from_id(cpal::HostId::PulseAudio) {
+            return host;
+        }
+    }
+    cpal::default_host()
+}
+
 /// A stream's decode position and whether decoding has ended.
 type StreamProgress = (Arc<AtomicU64>, Arc<std::sync::atomic::AtomicBool>);
 
 /// Names of the capture devices, the default device first.
 pub fn input_devices() -> Vec<String> {
-    let host = cpal::default_host();
+    let host = audio_host();
     let default = host.default_input_device().map(|d| d.to_string());
     let mut names: Vec<String> = host
         .input_devices()
@@ -85,6 +98,8 @@ pub struct AudioEngine {
     next_id: AtomicU64,
     device: String,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The device in use (changes when a lost device is replaced).
+    current: Arc<Mutex<String>>,
     /// Decode positions of streams (frames).
     positions: Mutex<HashMap<VoiceId, StreamProgress>>,
 }
@@ -97,11 +112,26 @@ impl std::fmt::Debug for AudioEngine {
     }
 }
 
+/// Whether a device called `actual` is the one stored as `stored`: equal
+/// ignoring case, also after removing the original's `OpenAL Soft on `
+/// prefix (names imported from `config_player.xml`, `audio.md` §8.3).
+pub fn device_matches(stored: &str, actual: &str) -> bool {
+    const PREFIX: &str = "openal soft on ";
+    let stored = stored.trim();
+    if stored.eq_ignore_ascii_case(actual) {
+        return true;
+    }
+    stored
+        .get(..PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+        && stored[PREFIX.len()..].eq_ignore_ascii_case(actual)
+}
+
 fn pick_device(host: &cpal::Host, name: Option<&str>) -> Option<cpal::Device> {
     let wanted = name.filter(|n| !n.is_empty()).and_then(|n| {
         host.output_devices()
             .ok()?
-            .find(|d| d.to_string().eq_ignore_ascii_case(n))
+            .find(|d| device_matches(n, &d.to_string()))
     });
     if wanted.is_none() && name.is_some_and(|n| !n.is_empty()) {
         tracing::warn!("audio device {name:?} not found; using the default device");
@@ -195,10 +225,12 @@ impl AudioEngine {
         let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
         let wanted = device.map(str::to_owned);
         let lost_tx = control_tx.clone();
+        let current = Arc::new(Mutex::new(String::new()));
+        let current_thread = Arc::clone(&current);
         let thread = std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
-                let host = cpal::default_host();
+                let host = audio_host();
                 let Some(device) = pick_device(&host, wanted.as_deref()) else {
                     let _ = ready_tx.send(Err(AudioError::NoDevice));
                     return;
@@ -224,7 +256,12 @@ impl AudioEngine {
                                 break;
                             };
                             match build_stream(&device, commands_rx.clone(), lost_tx.clone()) {
-                                Ok(s) => stream = s,
+                                Ok(s) => {
+                                    stream = s;
+                                    if let Ok(mut c) = current_thread.lock() {
+                                        *c = device.to_string();
+                                    }
+                                }
                                 Err(e) => {
                                     tracing::error!("{e}");
                                     break;
@@ -242,15 +279,30 @@ impl AudioEngine {
             commands: commands_tx,
             control: control_tx,
             next_id: AtomicU64::new(1),
+            current: {
+                if let Ok(mut c) = current.lock() {
+                    c.clone_from(&device);
+                }
+                current
+            },
             device,
             thread: Some(thread),
             positions: Mutex::new(HashMap::new()),
         })
     }
 
-    /// The device in use.
+    /// The device opened at start.
     pub fn device(&self) -> &str {
         &self.device
+    }
+
+    /// The device in use now: after a loss, the default device it moved
+    /// to (`audio.md` §6.5).
+    pub fn current_device(&self) -> String {
+        self.current
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_else(|_| self.device.clone())
     }
 
     /// Plays a sound; returns its handle.
@@ -353,5 +405,21 @@ impl Drop for AudioEngine {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imported_openal_names_match() {
+        assert!(device_matches(
+            "OpenAL Soft on Speakers (Realtek)",
+            "speakers (realtek)"
+        ));
+        assert!(device_matches("Speakers", "SPEAKERS"));
+        assert!(!device_matches("OpenAL Soft on Speakers", "Headphones"));
+        assert!(!device_matches("", "Speakers"));
     }
 }
