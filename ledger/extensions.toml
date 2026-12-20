@@ -5,7 +5,7 @@
 original = "Barotrauma/BarotraumaShared/SharedSource/Extensions/IEnumerableExtensions.cs"
 status = "studying"
 source = "reference"
-notes = "Random helpers only: Randomize (stable sort by one float key per element), Shuffle (Fisher-Yates from the end), GetRandom variants (prefabs sorted by numeric id first). (spec: docs/specs/random.md §3.4)"
+notes = "Random helpers only: Randomize (stable sort by one float key per element), Shuffle (Fisher-Yates from the end), GetRandom variants (prefabs sorted by numeric id first). (spec: docs/specs/random.md §3.4) Random helpers as in random.md; overloads used by resource placement. (spec: docs/specs/level-resources.md §1, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Extensions/StringExtensions.cs"

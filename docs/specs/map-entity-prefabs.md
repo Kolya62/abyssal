@@ -439,7 +439,8 @@ real `.sub` files contain all of them.
 - Orientation ("horizontal"): `ishorizontal` if given; else horizontal if only
   `resizehorizontal`, vertical if only `resizevertical`; else horizontal iff body width >
   body height, where the body size is `bodywidth × scale` (or the rect width if
-  `bodywidth` is 0), likewise for height.
+  `bodywidth` is 0), likewise for height. `wall-damage.md` §3.1 takes `scale` as the
+  prefab's scale at construction (UNVERIFIED there, §17).
 - Sections only matter for drawing when a wall is damaged:
   - A structure with `body` is split along its orientation into sections of **96** pixels
     (the last one shorter): horizontal → columns from the rect's left edge, vertical →
@@ -1080,6 +1081,9 @@ sprites with deterministic random factors, §4.8 lights, wires, doors, container
 ladders, turrets, §5 pass assignment incl. the A/B duplication). Ignored test
 `abyssal-content/tests/real_install.rs`: every vanilla and DLC prefab loads without
 errors and every main sprite texture resolves (1,651 items, 1,521 structures).
+
+Contained items with a body are drawn rotated by the container's `itemrotation` (§4.8;
+the container's own rotation is added, UNVERIFIED).
 
 Decisions (ADR 0010): ties are broken with a deterministic texture index (§9 item 7);
 switched-on lights are drawn as powered in the submarine view (§4.8 brightness note).

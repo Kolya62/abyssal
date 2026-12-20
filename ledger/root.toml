@@ -83,7 +83,9 @@ notes = "Coroutine stage after screen and network updates; delta time; runs whil
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DebugConsole.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "fixwalls/fixhulls: −100000 per section of every wall. (spec: docs/specs/wall-damage.md §4.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Enums.cs"

@@ -231,7 +231,9 @@ Loader steps:
    - `section i="<index>" damage="<float>" OrderedToBeIgnored="<bool>"`: damage of wall
      section `i`; `i` missing/−1 → ignored; out of range → console error "Section damage
      index out of bounds", ignored. Damaged sections affect drawing (damage overlay) and,
-     when fully broken, create breach gaps whose ids are freed immediately (§4.4).
+     from damage ≥ 10 % of max health (not only when fully broken), create breach gaps
+     whose ids are freed immediately (§4.4); full damage makes a hole
+     (`wall-damage.md` §5–§7).
    - `upgrade identifier level`: applied; unknown upgrade → console error.
 6. `flippedx`, `flippedy` (§2.3).
 7. `linked` (§3.1).
@@ -382,7 +384,8 @@ present on 3 114.
 4. `linked` is **not** read. The gap finds its hulls itself (§6.2): for a horizontal
    gap, the points 1 unit left and right of the rect at mid-height; for a vertical gap,
    1 unit above and below at mid-width. Up to two hulls; a disabled gap does not
-   register with its hulls.
+   register with its hulls. Lookup rule, link order and when linking reruns:
+   `hull-water.md` §4.3–§4.4.
 5. Open state is not stored: 1 (fully open) unless a door is linked (§3.3.3).
 
 Observed values of `horizontal`: only `true`/`false`; 44 gaps carry the ignored legacy
@@ -874,6 +877,10 @@ Implemented (`crates/abyssal-formats/src/sub_file.rs`, `crates/abyssal-sim/src/i
   layers hidden by default, §8.1 lookups incl. structure → item conversion, §8.2 abort
   cases (duplicate ids, structure without `name`, bad `gameversion`), §8.3 items 1
   (scale and `lightcolor` upgrades only), 3 (texture offsets) and 6.
+- Connection panels (§3.3.3): each item keeps its prefab connections (name, direction,
+  power flag, max wires) with the saved links matched by index, `w` remapped and kept
+  only when it names a wire item, `i` kept (0/1, else "free end"); item `Tags`
+  override the prefab's. Wiring itself is done by the power net (`power.md` §16).
 - All 301 install subs load; the only reports are the 19 expected structure → item
   conversion warnings.
 

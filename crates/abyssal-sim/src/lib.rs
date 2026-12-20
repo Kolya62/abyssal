@@ -12,9 +12,11 @@
 pub mod entities;
 pub mod ids;
 pub mod physics;
+pub mod sim;
 pub mod submarine;
 
 pub use entities::{EntityKind, MapEntity, Rect};
 pub use ids::{EntityId, EntityIds, IdError, IdRemap};
 pub use physics::{ItemTransform, PhysicsScene, SceneOptions};
+pub use sim::{SimOptions, SimSnapshot, Simulation};
 pub use submarine::{LoadError, Submarine, World};

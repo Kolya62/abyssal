@@ -558,21 +558,30 @@ Full-screen pass over `final` (NonPremultiplied, point clamp sampling):
 
 ### 6.1 Hull water surface
 
+Simulation rules: `hull-water.md` §2.2, §2.5, §2.6, §3. What drawing needs:
+
 - Hull volume = width × height. Water volume is clamped 0..volume × 1.05.
-- Target surface height = hull bottom + volume/width. The simulated surface ignores
-  depths below 1 unit; the drawn surface ("draw surface") does not.
-- Both ease toward the target by `dt·10` per update, never below the bottom.
-- A hull whose water is zero and whose surface and waves have settled stops updating;
-  a non-updating hull draws no water at all (§6.4).
+- Target surface height = hull bottom + **water volume** / width. The simulated surface
+  ignores depths below 1 unit; the drawn surface ("draw surface") does not.
+- Both ease toward the target by `dt·10`, never below the bottom and **not clamped at the
+  top** (an overfull hull's surface may sit up to 5 % of its height above the top). The
+  draw surface eases **every tick**; the simulated surface only while the hull updates.
+  Loading or moving a hull sets both directly to the target.
+- Water is drawn from the **draw surface** plus the wave offsets.
+- A hull whose water is zero, whose interior wave offsets are ≤ 0.1 and whose draw surface
+  is within 1 unit of the bottom stops updating; a non-updating hull draws no water at all
+  (§6.4).
 
 ### 6.2 Waves (simulation, summary)
 
-Wave columns every 32 units (`ceil(width/32) + 1` points). Per fixed update: position +=
-velocity; points pushed past the hull top or bottom are clamped and their velocity
-reversed and halved; acceleration `−0.01·y − 0.02·v`; spread to neighbours with factor
-0.02, two passes (velocities, then positions), plus coupling across open horizontal
-room-to-room gaps. These are simulation rules (owned by the hull/water simulation spec);
-rendering only reads the surface offsets.
+Wave columns every 32 units (`ceil(width/32) + 1` points; the last one may lie beyond the
+right edge). Per fixed update (not scaled by dt): position += velocity; points pushed past
+the hull top or bottom are clamped and their velocity reversed and halved; acceleration
+`−0.01·y − 0.02·v`; spread to neighbours with factor 0.02 (two passes into velocities,
+then the same deltas twice into positions), plus coupling across open horizontal
+room-to-room gaps when both surfaces lie within the gap's height. Gaps also set or add
+edge-column velocities when water flows. Full rules: `hull-water.md` §3, §7.2, §8.3;
+rendering only reads the offsets.
 
 ### 6.3 Water shader
 
@@ -808,6 +817,18 @@ Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.w
   multiply, LOS overlay, chromatic aberration.
 - §4: ambient clear, background lights, hull ambient fill, walls blacked out, light
   sprites, light volumes; shadows on the GPU with cached masks (ADR 0010).
+  Each shadow-casting edge is drawn over its light's whole mask tile and the fragment
+  tests the shadow wedge exactly (behind the edge, between the rays through its ends).
+  An extruded quad left holes when a light sat nearly level with a long edge (light
+  leaked through floors and ceilings and drew a straight band in the room next to it).
+  Structure shadows use the physics body rectangle (`bodywidth`/`bodyheight`/
+  `bodyoffset`/`bodyrotation`, the same rectangle as `physics.md` §3.11); structures
+  without a body keep their sprite rectangle (UNVERIFIED). Doors cast shadows from
+  their closed part (top part for doors, left part for hatches, none when fully open;
+  windows not cut out yet); a door that moved more than 5 units or reached 0/1 redraws
+  only the mask tiles of the lights it reaches and re-uploads the LOS segments: every
+  door has a LOS segment (merged at build as if closed) cut to its closed part, none
+  when fully open. Merged ends are not recomputed while doors move (the original does).
 - §4.2 brightness animation (blink, pulse, flicker with Perlin noise at (u, u/2),
   UNVERIFIED noise); light sprites follow their light's brightness.
 - §4.7 LOS segment merging (intersection or nearest point within the stretch limits;
@@ -815,13 +836,27 @@ Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.w
 - §5: LOS texture from wall centre-line segments with penumbra wedges, debug view
   point (key V).
 - §6.3–6.4: full-view water quad, indoor water body and surface band (zoom > 0.6), air.
+- §8.1 damage shader: walls of the damage pass carry a wall tag; the fragment finds its
+  section along the wall's unrotated axis (sections from `wall-damage.md` §3) and applies
+  the stencil cutoff, alpha and edge colour with the section damage of the frame
+  (`WorldFrame::wall_damage`). Batching by cutoff is not needed (one draw per texture run).
+- §6.1–6.2 per frame: hull water comes from the simulation (`hull-water.md`): draw surface
+  and wave heights; water is drawn per 32-unit column with the surface linear between
+  the column's two wave points (`water_columns`, `WorldFrame::hull_water`).
+
+Abyssal deviation (decided by the user 2026-12-20): a water column whose surface is less
+than one screen pixel above the hull bottom is drawn as air. Without it the residual
+waves of a nearly empty hull (hundredths of a unit) flip the row above the floor between
+air and the strongly distorted surface band every tick, a visible flicker while pumping
+out. The original most likely shows the same flicker (same per-pixel rule, UNVERIFIED);
+screenshot parity may differ in that one row.
 
 Decisions (ADR 0010): default biome colours instead of a random biome (Q1); light
 masks always current, no recalculation budget (Q2); Windows behaviour where builds
 differ (Q3); editor lighting off by default when the editor exists (Q4).
 
 Not yet: biome background sprites and water particles (§3.5), merge propagation when
-hulls move (§4.7, static scenes only), halo, wave simulation, damage shader, grain, blur and
+hulls move (§4.7, static scenes only), halo, grain, blur and
 distortion, `lightmapscale` and `visiblelightlimit`, culling (the whole scene is
 drawn every frame), screenshot parity with the original.
 

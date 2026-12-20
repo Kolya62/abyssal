@@ -41,7 +41,9 @@ notes = "Random non-endzone biome for the level-less background and ambient ligh
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/Tutorials/Tutorial.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Tutorial sub in god mode, walls indestructible. (spec: docs/specs/wall-damage.md §2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/Tutorials/TutorialMode.cs"
@@ -149,7 +151,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CampaignMode.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Bought hull repair sets wall damage of the main and docked player subs to 0 without events; repair cost min(damage × 0.1, 600). (spec: docs/specs/wall-damage.md §4.5, §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CampaignModePresets.cs"

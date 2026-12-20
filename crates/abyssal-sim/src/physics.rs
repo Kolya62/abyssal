@@ -8,7 +8,9 @@
 //! step), §2 (categories and masks), §3.1–§3.5 and §3.11 (bodies of a loaded
 //! sub), §6.1 (order), §6.4 (forces on the sub), §6.5 (world and hidden
 //! spaces); docs/specs/submarine-format.md §5 step 3 and §7.1 (hidden
-//! position); docs/specs/random.md §6.3 (item density draw).
+//! position); docs/specs/random.md §6.3 (item density draw);
+//! docs/specs/wall-damage.md §2 and §7.2 (no body with `DisableCollision`,
+//! bodies of damaged walls, built by `sim::walls`).
 //!
 //! Every submarine has one body in **world** space at its world position
 //! (walls, hulls, doors and static item bodies as fixtures). Its interior
@@ -17,19 +19,20 @@
 //! touch. The query API converts back to sub-local display units.
 //!
 //! Not done yet: level bodies, characters, item water forces and sub
-//! transitions, impacts and collision callbacks, docking joints, wall
-//! section damage, the out-of-bounds forces of §6.4.
+//! transitions, impacts and collision callbacks, docking joints, the
+//! out-of-bounds forces of §6.4.
 
 use std::collections::HashMap;
 
 use abyssal_content::prefabs::{
-    BodyDef as ItemBodySpec, ItemBodyType, ItemPrefab, MapPrefabs, StairDirection, StructurePrefab,
+    BodyDef as ItemBodySpec, DoorDef, ItemBodyType, ItemPrefab, MapPrefabs, StairDirection,
+    StructurePrefab,
 };
 use abyssal_core::random::{GameRng, NetRandom};
 use abyssal_physics::settings::GAME_STEP;
 use abyssal_physics::{
-    BodyDef, BodyHandle, BodyType, CircleShape, Filter, FixtureDef, NoListener, PhysicsError,
-    PolygonShape, Shape, Vec2, World as Solver, WorldDef,
+    BodyDef, BodyHandle, BodyType, CircleShape, Filter, FixtureDef, FixtureHandle, NoListener,
+    PhysicsError, PolygonShape, Shape, Vec2, World as Solver, WorldDef,
 };
 
 use crate::entities::{EntityKind, Item, MapEntity, Rect, Structure};
@@ -109,6 +112,8 @@ const STAIR_FRICTION: f32 = 0.8;
 const STAIR_THICKNESS: f32 = 10.0;
 const MAX_STAIR_ANGLE: f32 = 75.0;
 const DOOR_DENSITY: f32 = 1.5;
+/// Matches original behaviour: interior door body friction (doors.md §1.2).
+const DOOR_FRICTION: f32 = 0.5;
 // Matches original behaviour: neutral ballast fraction and drag factors (§6.4).
 const NEUTRAL_BALLAST: f32 = 0.07;
 const DRAG_X: f32 = 0.01;
@@ -197,6 +202,11 @@ pub struct PhysicsScene {
     items: HashMap<EntityId, ItemState>,
     dynamic: Vec<EntityId>,
     bodies: HashMap<EntityId, BodyHandle>,
+    /// Doors' outside fixtures on the sub body and the filter when solid.
+    door_outside: HashMap<EntityId, (FixtureHandle, Filter)>,
+    /// Every interior body of a wall or platform, in creation order
+    /// (several after holes, `wall-damage.md` §7.2).
+    wall_bodies: HashMap<EntityId, Vec<BodyHandle>>,
     options: SceneOptions,
     ticks: u64,
     issues: Vec<String>,
@@ -309,6 +319,19 @@ fn body_shapes(w: f32, h: f32, r: f32, center: Vec2) -> Result<Vec<Shape>, Strin
     Err(invalid())
 }
 
+/// The body rectangle of a wall or platform in sub-local display units:
+/// centre, size and counter-clockwise angle in radians (physics.md §3.11).
+/// Light and sight shadows of structures use the same rectangle
+/// (`world-rendering.md` §4.7).
+pub fn structure_body_rect(
+    e: &MapEntity,
+    s: &Structure,
+    p: &StructurePrefab,
+) -> ([f32; 2], [f32; 2], f32) {
+    let g = structure_box(e, s, p);
+    (g.center, [g.half[0] * 2.0, g.half[1] * 2.0], g.angle)
+}
+
 /// Body rectangle of a wall or platform (physics.md §3.11).
 fn structure_box(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> BoxGeom {
     let size = |i: usize, rect_size: i32| {
@@ -338,6 +361,22 @@ fn structure_box(e: &MapEntity, s: &Structure, p: &StructurePrefab) -> BoxGeom {
     }
 }
 
+/// Filter of a wall or platform body; the full-rect body of a damaged wall
+/// is a RepairableWall (`wall-damage.md` §7.2 step 4).
+fn wall_filter(platform: bool, repairable: bool) -> Filter {
+    Filter {
+        categories: if repairable {
+            category::REPAIRABLE_WALL
+        } else if platform {
+            category::PLATFORM
+        } else {
+            category::WALL
+        },
+        mask: category::ALL,
+        group: 0,
+    }
+}
+
 /// The slope rectangle of a staircase (physics.md §3.11, UNVERIFIED).
 fn stair_box(e: &MapEntity, p: &StructurePrefab) -> BoxGeom {
     let degrees = p.stair_angle.min(MAX_STAIR_ANGLE);
@@ -350,6 +389,24 @@ fn stair_box(e: &MapEntity, p: &StructurePrefab) -> BoxGeom {
         center: e.rect.center(),
         half: [length / 2.0, STAIR_THICKNESS / 2.0],
         angle,
+    }
+}
+
+/// The door body rectangle: the leaf sprite × instance scale, centred on
+/// the item rect with integer truncation (doors.md §3.1). Without a leaf
+/// sprite the item rect is used.
+fn door_geom(rect: &Rect, door: &DoorDef, scale: f32) -> BoxGeom {
+    let Some([sw, sh]) = door.sprite.as_ref().map(|s| s.source_size()) else {
+        return rect_box(rect);
+    };
+    let dw = (sw * scale) as i32;
+    let dh = (sh * scale) as i32;
+    let dx = rect.x + rect.w / 2 - (sw / 2.0 * scale) as i32;
+    let dy = rect.y - rect.h / 2 + (sh / 2.0 * scale) as i32;
+    BoxGeom {
+        center: [(dx + dw / 2) as f32, (dy - dh / 2) as f32],
+        half: [dw.max(1) as f32 / 2.0, dh.max(1) as f32 / 2.0],
+        angle: 0.0,
     }
 }
 
@@ -473,6 +530,8 @@ impl PhysicsScene {
             items: HashMap::new(),
             dynamic: Vec::new(),
             bodies: HashMap::new(),
+            door_outside: HashMap::new(),
+            wall_bodies: HashMap::new(),
             options,
             ticks: 0,
             issues: Vec::new(),
@@ -570,6 +629,20 @@ impl PhysicsScene {
         Ok(body)
     }
 
+    /// Makes every fixture of a body a sensor or not.
+    fn set_body_sensor(&mut self, body: BodyHandle, sensor: bool) {
+        let fixtures: Vec<FixtureHandle> = self
+            .solver
+            .body(body)
+            .map(|b| b.fixtures().to_vec())
+            .unwrap_or_default();
+        for fh in fixtures {
+            if let Err(e) = self.solver.set_sensor(fh, sensor) {
+                tracing::warn!("sensor change failed: {e}");
+            }
+        }
+    }
+
     /// Interior wall, platform or stair body (§3.4).
     fn structure_body(
         &mut self,
@@ -595,23 +668,23 @@ impl PhysicsScene {
                 e.id,
                 true,
             )?;
-        } else if p.body {
-            let filter = Filter {
-                categories: if p.platform {
-                    category::PLATFORM
-                } else {
-                    category::WALL
-                },
-                mask: category::ALL,
-                group: 0,
-            };
+        } else if p.body && !s.disable_collision {
+            // wall-damage.md §2: `DisableCollision` walls own no body.
+            if let Some(bodies) = crate::sim::walls::loaded_bodies(e, s, p) {
+                // §10.1 step 4: loaded damage rebuilds the bodies, so holes
+                // exist from the start.
+                for b in &bodies {
+                    self.wall_body(e.id, b, p.platform, h)?;
+                }
+                return Ok(());
+            }
             let body = self.static_box(
                 structure_box(e, s, p),
                 h,
                 |f| {
                     f.density(STRUCTURE_DENSITY)
                         .friction(WALL_FRICTION)
-                        .filter(filter)
+                        .filter(wall_filter(p.platform, false))
                 },
                 e.id,
                 true,
@@ -619,8 +692,79 @@ impl PhysicsScene {
             self.solver
                 .set_body_events(body, true)
                 .map_err(|e| e.to_string())?;
+            self.wall_bodies.insert(e.id, vec![body]);
         }
         Ok(())
+    }
+
+    /// One body of a wall built from its sections (`wall-damage.md` §7.2
+    /// step 3–4): static, density 1.5, friction 0.5, wall events, no new
+    /// contact search. The first body is the wall's [`Self::body`].
+    fn wall_body(
+        &mut self,
+        id: EntityId,
+        b: &crate::sim::walls::WallBody,
+        platform: bool,
+        h: [f32; 2],
+    ) -> Result<BodyHandle, String> {
+        let geom = BoxGeom {
+            center: b.center,
+            half: [b.size[0] as f32 / 2.0, b.size[1] as f32 / 2.0],
+            angle: b.angle,
+        };
+        let body = self.static_box(
+            geom,
+            h,
+            |f| {
+                f.density(STRUCTURE_DENSITY)
+                    .friction(WALL_FRICTION)
+                    .filter(wall_filter(platform, b.repairable))
+            },
+            id,
+            true,
+        )?;
+        self.solver
+            .set_body_events(body, true)
+            .map_err(|e| e.to_string())?;
+        let list = self.wall_bodies.entry(id).or_default();
+        if let Some(&first) = list.first() {
+            self.bodies.insert(id, first);
+        }
+        list.push(body);
+        Ok(body)
+    }
+
+    /// Replaces every interior body of a wall with the given bodies
+    /// (`wall-damage.md` §7.2 steps 1–4), positioned in submarine `sub`'s
+    /// hidden space. Invalid sizes are reported and skipped.
+    pub fn rebuild_wall_bodies(
+        &mut self,
+        id: EntityId,
+        sub: usize,
+        platform: bool,
+        bodies: &[crate::sim::walls::WallBody],
+    ) {
+        let Some(h) = self.hidden_position(sub) else {
+            return;
+        };
+        for old in self.wall_bodies.remove(&id).unwrap_or_default() {
+            if let Err(e) = self.solver.destroy_body(old, &mut NoListener) {
+                tracing::warn!("wall {}: {e}", id.0);
+            }
+        }
+        self.bodies.remove(&id);
+        for b in bodies {
+            if let Err(message) = self.wall_body(id, b, platform, h) {
+                let text = format!("wall {}: {message}", id.0);
+                tracing::warn!("{text}");
+                self.issues.push(text);
+            }
+        }
+    }
+
+    /// Every interior body of a wall or platform, in creation order.
+    pub fn wall_bodies(&self, id: EntityId) -> &[BodyHandle] {
+        self.wall_bodies.get(&id).map_or(&[], Vec::as_slice)
     }
 
     /// Door body (§3.5) and the `<Body>` of an item (§3.2).
@@ -632,20 +776,30 @@ impl PhysicsScene {
         p: &ItemPrefab,
         h: [f32; 2],
     ) -> Result<(), String> {
-        if p.door.is_some() {
-            let closed = !item.door_open && item.condition > 0.0;
+        if let Some(door) = &p.door {
+            // doors.md §3.4 step 5, §7.2, §4.5: a broken door is closed and a
+            // sensor; otherwise the body is off only while fully open.
+            let broken = item.condition <= 0.0;
+            let enabled = door.impassable || broken || !item.door_open;
             let filter = Filter {
                 categories: category::WALL,
                 mask: category::DOOR_COLLIDES_WITH,
                 group: 0,
             };
-            self.static_box(
-                rect_box(&e.rect),
+            let body = self.static_box(
+                door_geom(&e.rect, door, e.scale),
                 h,
-                |f| f.density(DOOR_DENSITY).filter(filter),
+                |f| {
+                    f.density(DOOR_DENSITY)
+                        .friction(DOOR_FRICTION)
+                        .filter(filter)
+                },
                 e.id,
-                closed,
+                enabled,
             )?;
+            if broken && !door.impassable {
+                self.set_body_sensor(body, true);
+            }
         }
         let Some(spec) = &p.body else {
             return Ok(());
@@ -775,6 +929,8 @@ impl PhysicsScene {
             .map(Shape::from)
         };
         let mut shapes: Vec<(Result<Shape, String>, f32, Filter, EntityId)> = Vec::new();
+        // Doors' outside fixtures and their solid filter (doors.md §3.3).
+        let mut door_filters: Vec<(EntityId, Filter)> = Vec::new();
         if hull_bounds(sub).is_none() {
             let unit = PolygonShape::new_box(0.5 * DISPLAY_TO_SIM, 0.5 * DISPLAY_TO_SIM)
                 .map(Shape::from)
@@ -805,12 +961,25 @@ impl PhysicsScene {
                         .get(item.prefab)
                         .is_some_and(|p| p.door.is_some())
                 {
+                    let Some(door) = prefabs.items.get(item.prefab).and_then(|p| p.door.as_ref())
+                    else {
+                        continue;
+                    };
+                    // doors.md §3.3: the interior body's size at the item centre.
                     let open = item.door_open || item.condition <= 0.0;
+                    let solid = door.impassable && item.condition > 0.0;
                     let door_filter = Filter {
-                        mask: if open { category::NONE } else { filter.mask },
+                        mask: if open && !solid {
+                            category::NONE
+                        } else {
+                            filter.mask
+                        },
                         ..filter
                     };
-                    let shape = rotated(rect_box(&e.rect)).map_err(|e| e.to_string());
+                    let mut geom = door_geom(&e.rect, door, e.scale);
+                    geom.center = e.rect.center();
+                    let shape = rotated(geom).map_err(|e| e.to_string());
+                    door_filters.push((e.id, filter));
                     shapes.push((shape, SUB_DOOR_DENSITY, door_filter, e.id));
                 }
             }
@@ -839,8 +1008,12 @@ impl PhysicsScene {
         for (shape, density, filter, id) in shapes {
             match shape {
                 Ok(shape) => {
-                    self.solver
+                    let fh = self
+                        .solver
                         .create_fixture(body, fixture(shape, density, filter))?;
+                    if let Some((_, solid)) = door_filters.iter().find(|(d, _)| *d == id) {
+                        self.door_outside.insert(id, (fh, *solid));
+                    }
                 }
                 Err(message) => failed.push((id, message)),
             }
@@ -957,6 +1130,46 @@ impl PhysicsScene {
     pub fn submarine_world_position(&self, index: usize) -> Option<[f32; 2]> {
         let body = self.solver.body(self.subs.get(index)?.body?)?;
         Some(to_display(body.position()))
+    }
+
+    /// Applies a door's physics state (doors.md §4.5, §7.2, §7.3): the
+    /// interior body on or off, a sensor while broken, and the outside
+    /// fixture solid or not.
+    pub fn set_door_physics(
+        &mut self,
+        id: EntityId,
+        body_enabled: bool,
+        sensor: bool,
+        outside_solid: bool,
+    ) {
+        if let Some(&body) = self.bodies.get(&id) {
+            if let Err(e) = self.solver.set_enabled(body, body_enabled, &mut NoListener) {
+                tracing::warn!("door {}: {e}", id.0);
+            }
+            self.set_body_sensor(body, sensor);
+        }
+        if let Some(&(fh, solid)) = self.door_outside.get(&id) {
+            let filter = if outside_solid {
+                solid
+            } else {
+                Filter {
+                    mask: category::NONE,
+                    ..solid
+                }
+            };
+            let current = self.solver.fixture(fh).map(|f| *f.filter());
+            if current != Some(filter)
+                && let Err(e) = self.solver.set_filter(fh, filter)
+            {
+                tracing::warn!("door {}: {e}", id.0);
+            }
+        }
+    }
+
+    /// True if the door's interior body is enabled (tests, debugging).
+    pub fn door_body_enabled(&self, id: EntityId) -> Option<bool> {
+        let body = self.bodies.get(&id)?;
+        self.solver.body(*body).map(|b| b.is_enabled())
     }
 
     /// The solver world (read-only).

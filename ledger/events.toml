@@ -79,7 +79,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/MineralMission.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Mineral mission resource hooks only; mission spec todo. (spec: docs/specs/level-resources.md §10, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/Mission.cs"
@@ -175,7 +177,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/MineralMission.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Mineral mission resource hooks only; mission spec todo. (spec: docs/specs/level-resources.md §10, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/Mission.cs"
@@ -319,7 +323,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/DamageBeaconStationAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Calls beacon station wall damage with its probability. (spec: docs/specs/wall-damage.md §4.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/EventAction.cs"
@@ -335,7 +341,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/FireAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Scripted fire at each target, size (S, S), default 10. (spec: docs/specs/fire.md §3.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ForceSayAction.cs"
@@ -569,7 +577,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/MineralMission.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Mineral mission resource hooks only; mission spec todo. (spec: docs/specs/level-resources.md §10, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/Mission.cs"

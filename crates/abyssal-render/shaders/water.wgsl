@@ -30,17 +30,25 @@ struct Water {
 @group(1) @binding(4) var wrap_sampler: sampler;
 @group(1) @binding(5) var point_sampler: sampler;
 
-struct HullInstance {
+// One water column of a hull (§6.4): the drawn area and the wavy surface
+// at both ends of its wave interval.
+struct ColumnInstance {
     // x, top, width, height (world, Y up).
     @location(0) rect: vec4<f32>,
-    @location(1) surface: f32,
+    // x of the wave points at both ends.
+    @location(1) span: vec2<f32>,
+    // Surface height at both ends.
+    @location(2) surface: vec2<f32>,
 };
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec2<f32>,
-    @location(1) @interpolate(flat) surface: f32,
-    @location(2) @interpolate(flat) hull: f32,
+    @location(1) @interpolate(flat) span: vec2<f32>,
+    @location(2) @interpolate(flat) surface: vec2<f32>,
+    @location(3) @interpolate(flat) hull: f32,
+    // Hull bottom (world Y) of the column.
+    @location(4) @interpolate(flat) bottom: f32,
 };
 
 fn world_to_clip(p: vec2<f32>) -> vec4<f32> {
@@ -60,13 +68,15 @@ fn vs_full(@builtin(vertex_index) index: u32) -> VertexOut {
         camera.position.x + (pixel.x - camera.viewport.x * 0.5) / camera.zoom,
         camera.position.y - (pixel.y - camera.viewport.y * 0.5) / camera.zoom,
     );
-    out.surface = 0.0;
+    out.span = vec2<f32>(0.0, 1.0);
+    out.surface = vec2<f32>(0.0, 0.0);
     out.hull = 0.0;
+    out.bottom = 0.0;
     return out;
 }
 
 @vertex
-fn vs_hull(@builtin(vertex_index) index: u32, instance: HullInstance) -> VertexOut {
+fn vs_hull(@builtin(vertex_index) index: u32, instance: ColumnInstance) -> VertexOut {
     let corner = vec2<f32>(f32(index & 1u), f32((index >> 1u) & 1u));
     let world = vec2<f32>(
         instance.rect.x + corner.x * instance.rect.z,
@@ -75,8 +85,10 @@ fn vs_hull(@builtin(vertex_index) index: u32, instance: HullInstance) -> VertexO
     var out: VertexOut;
     out.position = world_to_clip(world);
     out.world = world;
+    out.span = instance.span;
     out.surface = instance.surface;
     out.hull = 1.0;
+    out.bottom = instance.rect.y - instance.rect.w;
     return out;
 }
 
@@ -102,7 +114,15 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     if (in.hull < 0.5) {
         return water_sample(in.position.xy, in.world, full);
     }
-    if (in.world.y > in.surface) {
+    // The surface is linear between the column's two wave points.
+    let t = clamp((in.world.x - in.span.x) / max(in.span.y - in.span.x, 0.001), 0.0, 1.0);
+    let surface = mix(in.surface.x, in.surface.y, t);
+    // Abyssal choice (world-rendering.md §15): water thinner than one screen
+    // pixel is drawn as air. Otherwise the tiny wave noise of a nearly empty
+    // hull flips the row above the floor between air and the distorted
+    // surface band every tick, which flickers.
+    let pixel = 1.0 / (camera.zoom * camera.scale);
+    if (in.world.y > surface || surface - in.bottom < pixel) {
         // Air: the scene exactly as drawn, without distortion or tint.
         return textureSample(scene, point_sampler, in.position.xy / camera.viewport);
     }
@@ -110,11 +130,11 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     let x = in.world.x;
-    let line = in.surface - 10.0 + 2.0 * sin(0.01 * x + water.wave_pos * 0.25)
+    let line = surface - 10.0 + 2.0 * sin(0.01 * x + water.wave_pos * 0.25)
         + 2.0 * sin(0.05 * x - water.wave_pos);
     if (in.world.y > line) {
-        let t = clamp((in.surface - in.world.y) / max(in.surface - line, 0.001), 0.0, 1.0);
-        let params = mix(vec4<f32>(0.5, 0.5, 0.0, 1.0), vec4<f32>(0.2, 0.1, 0.9, 1.0), t);
+        let k = clamp((surface - in.world.y) / max(surface - line, 0.001), 0.0, 1.0);
+        let params = mix(vec4<f32>(0.5, 0.5, 0.0, 1.0), vec4<f32>(0.2, 0.1, 0.9, 1.0), k);
         return water_sample(in.position.xy, in.world, params);
     }
     return water_sample(in.position.xy, in.world, full);

@@ -65,7 +65,7 @@ enum Command {
         /// Testing: more input after the clicks, in order: `click:X,Y`,
         /// `rclick:X,Y` (right button), `move:X,Y`, `down:X,Y` (move and
         /// press), `up` (release), `type:TEXT`, `key:NAME` (enter, escape,
-        /// backspace, left, right, ctrl+a, …) or `wait:N` (N GUI updates).
+        /// backspace, left, right, ctrl+a, …) `wait:N` (N GUI updates), `hold:F` / `release:F` (letter key held).
         #[arg(long, value_name = "STEP")]
         step: Vec<String>,
         /// Open a submarine view instead of the main menu: a `.sub` file or

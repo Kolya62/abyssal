@@ -3,7 +3,7 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0, 1 and 2 done; phase 3 submarine view working, gaps listed below)._
+_Last updated: 2026-12-20 (phases 0–2 done; phase 3 submarine view working; phase 4 started: ECS tick, physics, hull water)._
 
 ---
 
@@ -41,7 +41,41 @@ ABYSSAL_GAME_DIR=… cargo test --release -p abyssal --bin abyssal install_tests
 
 Submarine view keys: WASD (the Left/Right/Up/Down bindings) move, Shift/Ctrl faster/
 slower, wheel zooms about the cursor, middle mouse pans, L lighting, C chromatic
-aberration, V places/removes a debug LOS eye at the cursor (uses `losmode`), Escape quits.
+aberration, V places/removes a debug LOS eye at the cursor (uses `losmode`), F/G hold to
+add/remove water in the hull under the cursor (the original's editwater rate), Escape
+quits, E toggles the nearest door, B damages walls at the cursor (small explosion), N
+repairs all walls (`fixwalls`). Indoor water is drawn only at zoom > 0.6. Scripted: `--step hold:F` / `release:F`.
+
+**Phase 4 so far** (ADR 0011–0013): `abyssal-sim/src/sim/` is the ECS simulation
+(`bevy_ecs` 0.20, single-threaded schedule of `TickSet`s in the original's tick order,
+`FixedClock` 60 Hz with the 0.25 s backlog rule, `EntityOrder` lists in creation order,
+unsynced `MtRandom`). `Simulation::new(&World, &MapPrefabs, SimOptions)` fills it from the
+phase 3 records; `play --sub` runs it (physics step + water). Water/oxygen/pressure in
+hulls and gaps follow `docs/specs/hull-water.md` (status §18): waves, coupling, gap
+throttle, room-to-room and room-to-outside flow, overlaps, propagation; checked on screen
+by the user (flooding works). The renderer draws water per 32-unit column from
+`WorldFrame::hull_water` (waves visible).
+**Doors** (`sim/doors.rs`, `docs/specs/doors.md` §22): open flag and animated amount,
+speeds from prefab and `.sub`, weld rules, the gap's `open` written every tick, door body
+sized from the leaf sprite (§3.1) and switched on/off (§4.5), broken doors as sensors,
+outside fixture mask. Key E in `play --sub` toggles the nearest door within 100 units;
+leaves slide via `BodyTransform::crop`. Not yet: pushing characters, signals, dynamic
+door occluders for light/LOS. **Power** (`sim/power/`, `docs/specs/power.md` §16,
+written by an implementation agent from the spec only): grids, solve, batteries,
+junction boxes, relays, distributors, reactor power side; signals go to an outbox.
+Reactors of vanilla subs are cold until the reactor model exists. **Shadow fix**:
+shadow masks are now an exact per-pixel wedge test (`light.wgsl` `fs_edge`); the old
+extruded quads leaked light through floors/ceilings (straight band in Humpback's
+medbay, present since phase 3).
+**Pumps, vents, oxygen generators** (`sim/machines/`, spec status section) and **wall
+damage with breach gaps** (`sim/walls.rs`, `wall-damage.md` status) were implemented by
+agents from the specs; door shadows and door LOS follow the doors (`world-rendering.md`
+§15); structure shadows use body rectangles. Ledger notes of all new specs are applied.
+Not drawn yet: wall damage (the damage shader, `world-rendering.md` §8.1) — breaches
+leak water but walls look intact.
+Specs written this session by spec sessions (not implemented yet): `fire.md`, `afflictions.md`, `character-health.md`,
+`character-params.md`, `ragdoll.md`, `animation.md`, `turrets.md`, `projectiles.md`,
+`attacks-and-explosions.md`, `handheld-weapons.md`, `level-resources.md`. Their ledger notes and cross-spec fixes are applied.
 
 Phase 3 (specs `submarine-format.md`, `map-entity-prefabs.md`, `world-rendering.md`,
 each with an "Implementation status" section at the end; ADR 0010):
@@ -353,8 +387,14 @@ Phase 2 so far:
    UNVERIFIED geometry). `play --sub` steps it at 60 Hz and the renderer moves those
    items' sprites through per-frame body transforms (`WorldSprite::body`). Not yet:
    collision listener/impacts, level bodies, characters, items outside hulls in
-   world space, docking joints. Next: the ECS world filled from `abyssal-sim` records, the tick
-   schedule of ADR 0011, items and components, power, water (each spec first).
+   world space, docking joints. Done since: the ECS world and tick schedule (ADR 0013), hull
+   water/oxygen/pressure (`hull-water.md`), wave rendering, doors, power, pumps/vents/
+   oxygen generators, wall damage and breaches. Next: the wall damage shader, fire, the
+   signal system (power and
+   doors already produce/consume signals through hooks), then characters (params,
+   ragdoll, animation, health), then weapons. Unify the item loop (`TickSet::Items` has
+   separate door and power systems; the original runs all components per item in list
+   order). Answer power.md §16 Q1–Q10 with a trace of the original.
    A .NET 8 probe would confirm the RNG vectors (`random.md` §9.4); no .NET runtime is
    installed.
 3. Later in phase 2's area (small): read-only Mods variant with the pause menu,
@@ -387,6 +427,11 @@ Phase 2 so far:
   menu footer, analytics row hidden (ADR 0006).
 
 ## Gotchas
+
+- `bevy_ecs` query order is not creation order: walk `EntityOrder` lists for anything
+  the original does in list order. New systems must go into the right `TickSet`.
+- `hull-water.md` §7.5's wave velocities assume flat edges; coupling across the gap
+  makes them differ (the spec now says so; the test computes them from the state).
 
 - Negative numbers in CLI values need `=`: `--camera=-300,0,1` (clap reads `-300` as a flag).
 - `play --sub` still loads the full menu content (styles, texts, sounds) before the

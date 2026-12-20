@@ -21,7 +21,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Physics/PhysicsBody.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Shape choice (circle/capsule/horizontal capsule/rectangle), <Body> XML attributes and defaults, collider and limb body setup, MinDensity, force/impulse helpers with velocity caps, generic water forces. Network smoothing named only. (spec: docs/specs/physics.md §3.1, §3.2, §3.7, §6.6) Abyssal: shape choice and <Body> attributes for items, force-helper limits for the sub force implemented (physics.md §3.1, §3.2, §6.6); limbs, colliders, water forces not yet."
+notes = "Shape choice (circle/capsule/horizontal capsule/rectangle), <Body> XML attributes and defaults, collider and limb body setup, MinDensity, force/impulse helpers with velocity caps, generic water forces. Network smoothing named only. (spec: docs/specs/physics.md §3.1, §3.2, §3.7, §6.6) Abyssal: shape choice and <Body> attributes for items, force-helper limits for the sub force implemented (physics.md §3.1, §3.2, §6.6); limbs, colliders, water forces not yet. Water forces, move-to-target and draw smoothing for characters (spec: docs/specs/ragdoll.md §7.2, §11) GetMaxExtent. (spec: docs/specs/level-resources.md §6.2)"
 
 [[entry]]
 original = "Libraries/Farseer Physics Engine 3.5/Collision/Collision.cs"

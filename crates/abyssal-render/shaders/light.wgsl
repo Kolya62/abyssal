@@ -36,48 +36,63 @@ struct EdgeOut {
     @location(3) @interpolate(flat) tile: vec4<f32>,
 };
 
+// Each edge covers its light's whole tile; the fragment decides exactly
+// whether the point lies in the shadow wedge (behind the edge, between the
+// rays from the light through its ends). Extruding the edge into a quad
+// instead leaves holes when the light is nearly level with a long edge: the
+// far side of the quad then passes close to the light.
 @vertex
 fn vs_edge(@builtin(vertex_index) index: u32, e: EdgeInstance) -> EdgeOut {
-    let a = e.edge.xy;
-    let b = e.edge.zw;
-    let far = e.light.z * 4.0;
-    // Corners: a, b, a extruded, b extruded.
-    var p = a;
-    if (index == 1u) { p = b; }
-    if (index == 2u) { p = a + normalize(a - e.light.xy) * far; }
-    if (index == 3u) { p = b + normalize(b - e.light.xy) * far; }
-    // Light square → tile.
-    let rel = (p - e.light.xy) / e.light.z * 0.5 + vec2<f32>(0.5, 0.5);
+    let corner = vec2<f32>(f32(index & 1u), f32((index >> 1u) & 1u));
     var out: EdgeOut;
-    let xy = mix(e.tile.xy, e.tile.zw, vec2<f32>(rel.x, 1.0 - rel.y));
-    out.position = vec4<f32>(xy, 0.0, 1.0);
-    out.world = p;
+    out.position = vec4<f32>(mix(e.tile.xy, e.tile.zw, corner), 0.0, 1.0);
+    out.world = e.light.xy + vec2<f32>(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0) * e.light.z;
     out.edge = e.edge;
     out.light = e.light.xy;
     out.tile = e.tile;
     return out;
 }
 
+fn cross2(u: vec2<f32>, v: vec2<f32>) -> f32 {
+    return u.x * v.y - u.y * v.x;
+}
+
 @fragment
 fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
-    // Keep writes inside the light's tile.
-    let ndc = vec2<f32>(
-        in.position.x / f32(ATLAS) * 2.0 - 1.0,
-        1.0 - in.position.y / f32(ATLAS) * 2.0,
-    );
-    if (ndc.x < in.tile.x || ndc.x > in.tile.z || ndc.y > in.tile.y || ndc.y < in.tile.w) {
-        discard;
-    }
     let a = in.edge.xy;
     let b = in.edge.zw;
+    let la = a - in.light;
+    let lb = b - in.light;
+    let lp = in.world - in.light;
+    let wedge = cross2(la, lb);
+    // Between the rays through the edge's ends (the wedge is < 180°).
+    if (cross2(la, lp) * wedge < 0.0 || cross2(lp, lb) * wedge < 0.0) {
+        discard;
+    }
     let dir = normalize(b - a);
     var n = vec2<f32>(-dir.y, dir.x);
     // Make the normal point away from the light.
-    if (dot(n, a - in.light) < 0.0) { n = -n; }
+    if (dot(n, la) < 0.0) { n = -n; }
     let behind = dot(in.world - a, n);
+    if (behind <= 0.0) {
+        discard;
+    }
+    // The original's 25-unit soft rim behind the edge.
     let t = clamp(behind / 25.0, 0.0, 1.0);
     let lit = (1.0 - t) * (1.0 - t);
     return vec4<f32>(1.0 - lit, 0.0, 0.0, 1.0);
+}
+
+// Clears a tile before its shadows are redrawn (with a scissor rect).
+@vertex
+fn vs_clear(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(uv * 2.0 - vec2<f32>(1.0, 1.0), 0.0, 1.0);
+}
+
+@fragment
+fn fs_clear() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }
 
 // Atlas size in pixels (replaced when the pipeline is built).

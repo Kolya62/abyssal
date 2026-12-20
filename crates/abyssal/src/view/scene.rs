@@ -13,10 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_content::prefabs::{
-    AnimKind, Condition, DecorativeSprite, ItemPrefab, MapPrefabs, SpriteDef, candidates,
+    AnimKind, Condition, DecorativeSprite, ItemPrefab, MapPrefabs, SpriteDef, StructurePrefab,
+    candidates,
 };
 use abyssal_render::world::{
-    HullView, LightAnim, Occluder, SceneLists, SceneSprite, WorldLight, WorldScene, WorldSprite,
+    DoorShadow, HullView, LightAnim, Occluder, SceneLists, SceneSprite, WallView, WorldLight,
+    WorldScene, WorldSprite,
 };
 use abyssal_sim::entities::{Item, Structure};
 use abyssal_sim::{EntityId, EntityKind, MapEntity, Submarine, World};
@@ -29,6 +31,8 @@ pub const DEFAULT_LIGHT_TEXTURE: &str = "Content/Lights/pointlight_bright.png";
 pub const WATER_BUMP: &str = "Content/Effects/waterbump.png";
 /// LOS penumbra texture (§5.2).
 pub const PENUMBRA: &str = "Content/Lights/penumbra.png";
+/// The wall damage stencil (`world-rendering.md` §8.1).
+pub const WALL_STENCIL: &str = "Content/Map/walldamage.png";
 
 /// Which pass list a part goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,11 +199,27 @@ pub struct SceneBuilder<'a> {
     occluders: Vec<Occluder>,
     los_hulls: Vec<LosHull>,
     hulls: Vec<HullView>,
+    /// Game ids of [`Self::hulls`], in the same order.
+    hull_ids: Vec<EntityId>,
     default_light: Option<u32>,
     /// Items with moving bodies: their body index + 1 (`WorldSprite::body`).
     dynamic: HashMap<EntityId, f32>,
     /// Body tag of the item being built.
     current_body: f32,
+    /// Door leaves' body tags (after the moving items' tags).
+    door_tags: HashMap<EntityId, f32>,
+    /// Doors as light shadow casters and their game ids (same order).
+    door_shadows: Vec<DoorShadow>,
+    door_ids: Vec<EntityId>,
+    /// False while adding an occluder that is only a LOS hull (doors cast
+    /// light shadows through `door_shadows`).
+    light_occluders: bool,
+    /// Damageable walls, their game ids and their sections (§8.1).
+    walls: Vec<WallView>,
+    wall_ids: Vec<EntityId>,
+    wall_sections: Vec<[f32; 2]>,
+    /// Wall tag (index + 1) of the sprites being pushed.
+    current_wall: f32,
 }
 
 impl<'a> SceneBuilder<'a> {
@@ -220,10 +240,40 @@ impl<'a> SceneBuilder<'a> {
             occluders: Vec::new(),
             los_hulls: Vec::new(),
             hulls: Vec::new(),
+            hull_ids: Vec::new(),
             default_light: None,
             dynamic: HashMap::new(),
             current_body: 0.0,
+            door_tags: HashMap::new(),
+            door_shadows: Vec::new(),
+            door_ids: Vec::new(),
+            light_occluders: true,
+            walls: Vec::new(),
+            wall_ids: Vec::new(),
+            wall_sections: Vec::new(),
+            current_wall: 0.0,
         }
+    }
+
+    /// Game ids of the damageable walls, in [`WorldScene::walls`] order.
+    pub fn wall_ids(&self) -> &[EntityId] {
+        &self.wall_ids
+    }
+
+    /// Game ids of the scene's doors, in [`WorldScene::door_shadows`] order.
+    pub fn door_ids(&self) -> &[EntityId] {
+        &self.door_ids
+    }
+
+    /// Doors whose leaves follow the simulation, in `WorldFrame::bodies`
+    /// order after the moving items set with [`Self::set_dynamic`].
+    pub fn set_doors(&mut self, doors: &[EntityId]) {
+        let first = self.dynamic.len();
+        self.door_tags = doors
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, (first + i + 1) as f32))
+            .collect();
     }
 
     /// Marks items whose sprites follow a moving body: `bodies[i]` is the
@@ -283,6 +333,7 @@ impl<'a> SceneBuilder<'a> {
 
     fn push(&mut self, list: List, depth: f32, texture: u32, mut sprite: WorldSprite) {
         sprite.body = self.current_body;
+        sprite.pad[0] = self.current_wall;
         self.lists[slot(list)].push(Part {
             depth,
             sprite: SceneSprite { texture, sprite },
@@ -419,6 +470,7 @@ impl<'a> SceneBuilder<'a> {
                     } else {
                         surface
                     };
+                    self.hull_ids.push(e.id);
                     self.hulls.push(HullView {
                         rect,
                         surface,
@@ -551,6 +603,9 @@ impl<'a> SceneBuilder<'a> {
         }
         if !is_back {
             let list = if is_wall { List::Walls } else { List::Front };
+            if is_wall {
+                self.current_wall = self.add_wall(sub, e, s, prefab, c, rotation);
+            }
             self.structure_main(
                 list,
                 d,
@@ -565,9 +620,22 @@ impl<'a> SceneBuilder<'a> {
                 color,
             );
             self.structure_decoratives(list, sub, e, s, d, sprite.depth, inst_flip, effects, color);
+            self.current_wall = 0.0;
         }
         if s.cast_shadow {
-            self.add_occluder(c, size, -rho, None);
+            // Shadows come from the physics body rectangle (§4.7), which for
+            // hull plating is often narrower and rotated against the sprite.
+            // Structures without a body keep the sprite rectangle (UNVERIFIED).
+            if let Some(prefab) = self.prefabs.structures.get(s.prefab)
+                && prefab.body
+                && !prefab.is_stairs()
+            {
+                let (bc, bsize, angle) = abyssal_sim::physics::structure_body_rect(e, s, prefab);
+                let sp = sub.position;
+                self.add_occluder([sp[0] + bc[0], sp[1] + bc[1]], bsize, angle, None);
+            } else {
+                self.add_occluder(c, size, -rho, None);
+            }
         }
     }
 
@@ -639,6 +707,41 @@ impl<'a> SceneBuilder<'a> {
         }
     }
 
+    /// Registers a damageable wall and its sections (§8.1); returns its tag
+    /// for the wall's sprites.
+    fn add_wall(
+        &mut self,
+        sub: &Submarine,
+        e: &MapEntity,
+        s: &Structure,
+        prefab: &StructurePrefab,
+        center: [f32; 2],
+        rotation: f32,
+    ) -> f32 {
+        let geometry = abyssal_sim::sim::walls::WallGeometry::new(
+            e.rect, prefab, s.flipped, s.rotation, e.scale,
+        );
+        let p = sub.position;
+        let base = self.wall_sections.len() as u32;
+        for r in geometry.split() {
+            self.wall_sections.push(if geometry.horizontal {
+                [p[0] + r.x as f32, p[0] + (r.x + r.w) as f32]
+            } else {
+                [p[1] + (r.y - r.h) as f32, p[1] + r.y as f32]
+            });
+        }
+        self.walls.push(WallView {
+            center,
+            rotation,
+            horizontal: if geometry.horizontal { 1.0 } else { 0.0 },
+            base,
+            count: self.wall_sections.len() as u32 - base,
+            pad: [0; 2],
+        });
+        self.wall_ids.push(e.id);
+        self.walls.len() as f32
+    }
+
     /// A convex caster for a rectangle centred at `c`, rotated by `angle`
     /// (counter-clockwise, Y up); split into pieces of at most 1024 units.
     fn add_occluder(&mut self, c: [f32; 2], size: [f32; 2], angle: f32, max_stretch: Option<f32>) {
@@ -664,7 +767,9 @@ impl<'a> SceneBuilder<'a> {
                 let (x, y) = (x + cx, y + cy);
                 [c[0] + x * cs - y * sn, c[1] + x * sn + y * cs]
             });
-            self.occluders.push(Occluder { corners });
+            if self.light_occluders {
+                self.occluders.push(Occluder { corners });
+            }
         }
         // The LOS segment runs along the centre line of the long axis; its
         // ends are merged with neighbouring segments in `finish` (§4.7).
@@ -914,11 +1019,19 @@ impl<'a> SceneBuilder<'a> {
                 }
             }
         }
-        // Door leaf (closed doors only at rest).
+        // Door leaf: always drawn; the simulation's open amount cuts it per
+        // frame through the door's body transform (`set_doors`).
+        // Without a tag an open door shows no leaf (static picture).
+        let animated = self.door_tags.contains_key(&e.id);
         if let Some(door) = prefab.door.clone()
-            && !item.door_open
+            && (animated || !item.door_open)
+            && let Some(leaf) = &door.sprite
         {
-            if let Some(leaf) = &door.sprite {
+            {
+                let saved = self.current_body;
+                if let Some(&tag) = self.door_tags.get(&e.id) {
+                    self.current_body = tag;
+                }
                 let r = e.rect;
                 let at = if door.horizontal {
                     [p[0] + r.x as f32, p[1] + r.y as f32 - r.h as f32 / 2.0]
@@ -937,8 +1050,18 @@ impl<'a> SceneBuilder<'a> {
                     inst_flip,
                     leaf_color,
                 );
+                self.current_body = saved;
             }
+        }
+        // Doors cast light shadows from their closed part, updated by the
+        // renderer as they move; their LOS segment is still static (closed
+        // at load only).
+        if let Some(door) = &prefab.door {
             let r = e.rect;
+            // Every door gets a LOS segment (merged as if closed, §4.7); the
+            // renderer cuts it to the closed part each frame.
+            let los = u32::try_from(self.los_hulls.len()).ok();
+            self.light_occluders = false;
             self.add_occluder(
                 [
                     p[0] + r.x as f32 + r.w as f32 / 2.0,
@@ -949,6 +1072,14 @@ impl<'a> SceneBuilder<'a> {
                 // Doors merge their LOS segments within 35 units (§4.7).
                 Some(35.0),
             );
+            self.light_occluders = true;
+            self.door_ids.push(e.id);
+            self.door_shadows.push(DoorShadow {
+                rect: [p[0] + r.x as f32, p[1] + r.y as f32, r.w as f32, r.h as f32],
+                horizontal: door.horizontal,
+                open: if item.door_open { 1.0 } else { 0.0 },
+                los,
+            });
         }
         // Ladder background.
         if let Some(bg) = prefab.ladder.clone()
@@ -1139,13 +1270,23 @@ impl<'a> SceneBuilder<'a> {
                         inst_flip[0] && csprite.can_flip[0],
                         inst_flip[1] && csprite.can_flip[1],
                     ];
+                    // §4.8: a contained item with a body is drawn at minus its
+                    // body rotation, which the container sets to `itemrotation`
+                    // (counter-clockwise); body-less items draw unrotated. The
+                    // container's own rotation is added (UNVERIFIED: vanilla
+                    // racks are never rotated).
+                    let crot = if cp.body.is_some() {
+                        rho - container.item_rotation.to_radians()
+                    } else {
+                        0.0
+                    };
                     self.simple(
                         list,
                         cd,
                         &csprite,
                         at,
                         [ce.scale; 2],
-                        0.0,
+                        crot,
                         cflip,
                         rgba(ci.sprite_color),
                     );
@@ -1177,9 +1318,15 @@ impl<'a> SceneBuilder<'a> {
         })
     }
 
+    /// Game ids of the scene's hulls, in [`WorldScene::hulls`] order.
+    pub fn hull_ids(&self) -> &[EntityId] {
+        &self.hull_ids
+    }
+
     /// Finishes the scene: sorts every list back to front (stable).
     pub fn finish(mut self, generation: u64) -> WorldScene {
         let bump = self.install_texture(WATER_BUMP);
+        let wall_stencil = self.install_texture(WALL_STENCIL);
         let penumbra = self.install_texture(PENUMBRA);
         let mut lists: [Vec<SceneSprite>; 5] = Default::default();
         for (slot, parts) in self.lists.iter_mut().enumerate() {
@@ -1200,6 +1347,10 @@ impl<'a> SceneBuilder<'a> {
             },
             lights: self.lights,
             occluders: self.occluders,
+            door_shadows: self.door_shadows,
+            walls: self.walls,
+            wall_sections: self.wall_sections,
+            wall_stencil,
             los_segments: merge_los_segments(&self.los_hulls),
             hulls: self.hulls,
             bump_texture: bump,

@@ -82,6 +82,17 @@ pub struct StructurePrefab {
     pub resize: [bool; 2],
     /// `ishorizontal`, if given.
     pub is_horizontal: Option<bool>,
+    /// `health`: default max health of new instances (default 100, never
+    /// below `minhealth`; `wall-damage.md` §3.4).
+    pub health: f32,
+    /// `minhealth`: section damage is capped at max health − this
+    /// (default 0).
+    pub min_health: f32,
+    /// `indestructible`: the fallback when an instance does not save the
+    /// flag (default false, `wall-damage.md` §2).
+    pub indestructible: bool,
+    /// `indestructibleinoutposts` (default true, `wall-damage.md` §2).
+    pub indestructible_in_outposts: bool,
     /// `<Upgrade gameversion=…>` children, for legacy subs.
     pub upgrades: Vec<Element>,
 }
@@ -150,6 +161,7 @@ pub fn parse_structure(
         tags.push("wall".to_owned());
     }
     let ts = vec2_or(el, "texturescale", [1.0, 1.0]);
+    let min_health = f32_or(el, "minhealth", 0.0);
     StructurePrefab {
         name: el
             .attr("name")
@@ -184,6 +196,10 @@ pub fn parse_structure(
         is_horizontal: el
             .attr("ishorizontal")
             .and_then(|v| abyssal_xml::values::parse_bool(v).ok()),
+        health: f32_or(el, "health", 100.0).max(min_health),
+        min_health,
+        indestructible: bool_or(el, "indestructible", false),
+        indestructible_in_outposts: bool_or(el, "indestructibleinoutposts", true),
         upgrades,
     }
 }
@@ -227,6 +243,19 @@ mod tests {
             (p.body_offset, p.body_rotation, p.stair_angle),
             ([0.0; 2], 0.0, 45.0)
         );
+        assert_eq!((p.health, p.min_health), (100.0, 0.0));
+        assert!(!p.indestructible && p.indestructible_in_outposts);
+        let doc = abyssal_xml::Document::parse(
+            r#"<ice identifier="i" body="true" health="125" minhealth="200" indestructible="true" indestructibleinoutposts="false"/>"#,
+        )
+        .unwrap();
+        let p = parse_structure(&doc.root, "i".into(), ctx, &mut errors);
+        assert_eq!(
+            (p.health, p.min_health),
+            (200.0, 200.0),
+            "raised to minhealth"
+        );
+        assert!(p.indestructible && !p.indestructible_in_outposts);
         assert!(errors.is_empty());
     }
 }

@@ -19,7 +19,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/AfflictionsFile.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Element dispatch, class by element name, duplicates and overrides. (spec: docs/specs/afflictions.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/BackgroundCreaturePrefabsFile.cs"
@@ -39,7 +41,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/CharacterFile.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Cache clearing on load/unload, override root, client ragdoll preload (spec: docs/specs/character-params.md §1.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/ContainerTagFile.cs"

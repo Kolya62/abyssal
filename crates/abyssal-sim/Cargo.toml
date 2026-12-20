@@ -14,6 +14,7 @@ abyssal-core = { version = "0.1.0", path = "../abyssal-core" }
 abyssal-formats = { version = "0.1.0", path = "../abyssal-formats" }
 abyssal-physics = { version = "0.1.0", path = "../abyssal-physics" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 thiserror = "2.0.21"
 tracing = "0.1.45"
 

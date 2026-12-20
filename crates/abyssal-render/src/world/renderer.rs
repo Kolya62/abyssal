@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
 
-use super::{SceneSprite, WHITE_TEXTURE, WorldFrame, WorldScene, WorldSprite};
+use super::{
+    SceneSprite, WHITE_TEXTURE, WaterColumn, WorldFrame, WorldScene, WorldSprite, water_columns,
+};
 use crate::{GpuContext, Texture};
 
 pub(crate) const WORLD_SHADER: &str = include_str!("../../shaders/world.wgsl");
@@ -57,14 +59,6 @@ struct EdgeInstance {
     tile: [f32; 4],
 }
 
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-struct HullInstance {
-    rect: [f32; 4],
-    surface: f32,
-    pad: [f32; 3],
-}
-
 /// An uploaded sprite list: one buffer, one draw per texture run.
 #[derive(Debug)]
 struct SpriteList {
@@ -102,13 +96,22 @@ struct Uploaded {
     scene: Arc<WorldScene>,
     lists: [SpriteList; 5],
     hull_fill: SpriteList,
-    hulls: Option<(wgpu::Buffer, u32)>,
+    /// Water columns (vertex instances), how many fit and how many are
+    /// drawn.
+    hulls: wgpu::Buffer,
+    hull_capacity: usize,
+    hull_count: u32,
     /// Background lights, then the others (ranges into one buffer).
     lights: Option<wgpu::Buffer>,
     behind: Range<u32>,
     normal: Range<u32>,
     /// Light texture per instance (for bind groups).
     light_textures: Vec<u32>,
+    /// Shadow-casting lights with a mask tile: scene light index, tile clip
+    /// rect and tile uv rect.
+    shadow_lights: Vec<(usize, [f32; 4], [f32; 4])>,
+    /// Door open amounts the masks were drawn with (`WorldScene::door_shadows`).
+    door_applied: Vec<f32>,
     /// LOS segments.
     los_segments: Option<(wgpu::Buffer, u32)>,
     /// Segment ends for the penumbra wedges: end, other end.
@@ -120,6 +123,9 @@ struct Uploaded {
     /// Moving body transforms (storage) and how many fit.
     bodies: wgpu::Buffer,
     body_capacity: usize,
+    /// The damage shader's bind group and its per-section damage buffer.
+    wall_group: wgpu::BindGroup,
+    wall_damage: wgpu::Buffer,
 }
 
 /// Screen-sized targets.
@@ -147,6 +153,8 @@ struct Targets {
 pub struct WorldRenderer {
     texture_layout: wgpu::BindGroupLayout,
     storage_layout: wgpu::BindGroupLayout,
+    /// Wall table, sections, damage and stencil for the damage shader.
+    wall_layout: wgpu::BindGroupLayout,
     water_layout: wgpu::BindGroupLayout,
     los_layout: wgpu::BindGroupLayout,
     los_buffer: wgpu::Buffer,
@@ -166,6 +174,8 @@ pub struct WorldRenderer {
     post_buffer: wgpu::Buffer,
     post_group: wgpu::BindGroup,
     sprite_alpha: wgpu::RenderPipeline,
+    /// Damageable walls through the damage shader (§8.1).
+    sprite_wall: wgpu::RenderPipeline,
     sprite_additive: wgpu::RenderPipeline,
     sprite_replace: wgpu::RenderPipeline,
     copy_replace: wgpu::RenderPipeline,
@@ -178,6 +188,8 @@ pub struct WorldRenderer {
     water_hull: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
     edge: wgpu::RenderPipeline,
+    /// Clears one atlas tile (scissored) before a redraw.
+    mask_clear: wgpu::RenderPipeline,
     white: (Texture, wgpu::BindGroup),
     textures: Vec<Option<(Texture, wgpu::BindGroup)>>,
     atlas: Texture,
@@ -539,6 +551,56 @@ impl WorldRenderer {
             Some(&texture_layout),
             Some(&storage_layout),
         ];
+        // Damageable walls: the sprite attributes plus the wall index.
+        let mut wall_attributes = sprite_buffer.attributes.to_vec();
+        wall_attributes.push(wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32,
+            offset: 68,
+            shader_location: 8,
+        });
+        let wall_buffer = wgpu::VertexBufferLayout {
+            attributes: &wall_attributes,
+            ..sprite_buffer.clone()
+        };
+        let fragment_storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let wall_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("wall damage"),
+            entries: &[
+                fragment_storage(0),
+                fragment_storage(1),
+                fragment_storage(2),
+                texture_entry(3),
+                sampler_entry(4),
+            ],
+        });
+        let sprite_wall = pipeline(
+            device,
+            PipelineSpec {
+                label: "damageable walls",
+                module: &world,
+                vs: "vs_wall",
+                fs: "fs_wall",
+                layouts: &[
+                    Some(&one_uniform),
+                    Some(&texture_layout),
+                    Some(&storage_layout),
+                    Some(&wall_layout),
+                ],
+                buffers: &[Some(wall_buffer)],
+                format: TARGET,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                strip: true,
+            },
+        );
         let sprite = |label, fs, blend| {
             pipeline(
                 device,
@@ -624,7 +686,7 @@ impl WorldRenderer {
             },
         );
         let hull_buffer = wgpu::VertexBufferLayout {
-            array_stride: size_of::<HullInstance>() as u64,
+            array_stride: size_of::<WaterColumn>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &[
                 wgpu::VertexAttribute {
@@ -633,9 +695,14 @@ impl WorldRenderer {
                     shader_location: 0,
                 },
                 wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
+                    format: wgpu::VertexFormat::Float32x2,
                     offset: 16,
                     shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 24,
+                    shader_location: 2,
                 },
             ],
         };
@@ -752,6 +819,20 @@ impl WorldRenderer {
                 strip: true,
             },
         );
+        let mask_clear = pipeline(
+            device,
+            PipelineSpec {
+                label: "shadow tile clear",
+                module: &light,
+                vs: "vs_clear",
+                fs: "fs_clear",
+                layouts: &edge_layouts,
+                buffers: &[],
+                format: wgpu::TextureFormat::R8Unorm,
+                blend: None,
+                strip: false,
+            },
+        );
         let los_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("los shader"),
             source: wgpu::ShaderSource::Wgsl(LOS_SHADER.into()),
@@ -844,6 +925,7 @@ impl WorldRenderer {
         Self {
             texture_layout,
             storage_layout,
+            wall_layout,
             water_layout,
             los_layout,
             los_buffer,
@@ -863,6 +945,7 @@ impl WorldRenderer {
             post_buffer,
             post_group,
             sprite_alpha,
+            sprite_wall,
             sprite_additive,
             sprite_replace,
             copy_replace,
@@ -875,6 +958,7 @@ impl WorldRenderer {
             water_hull,
             light: light_pipeline,
             edge,
+            mask_clear,
             white: (white_texture, white_group),
             textures: Vec::new(),
             atlas,
@@ -974,26 +1058,18 @@ impl WorldRenderer {
             })
             .collect();
         let hull_fill = SpriteList::upload(gpu, "hull fill", &fill);
-        let hull_data: Vec<HullInstance> = scene
+        let columns: Vec<WaterColumn> = scene
             .hulls
             .iter()
-            .map(|h| HullInstance {
-                rect: h.rect,
-                surface: h.surface,
-                pad: [0.0; 3],
-            })
+            .flat_map(|h| water_columns(h.rect, h.surface, &[]))
             .collect();
-        let hulls = (!hull_data.is_empty()).then(|| {
-            (
-                gpu.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("hulls"),
-                        contents: bytemuck::cast_slice(&hull_data),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                hull_data.len() as u32,
-            )
-        });
+        let hulls = column_buffer(gpu, columns.len().max(16));
+        if !columns.is_empty() {
+            gpu.queue
+                .write_buffer(&hulls, 0, bytemuck::cast_slice(&columns));
+        }
+        let hull_capacity = columns.len().max(16);
+        let hull_count = columns.len() as u32;
 
         // Shadow mask tiles for shadow-casting lights.
         let shadowed: Vec<usize> = scene
@@ -1021,6 +1097,9 @@ impl WorldRenderer {
         order.extend((0..scene.lights.len()).filter(|&i| !scene.lights[i].behind_subs));
         let normal = behind.end..order.len() as u32;
         let mut edges = Vec::new();
+        let door_applied: Vec<f32> = scene.door_shadows.iter().map(|d| d.open).collect();
+        let occluders = shadow_occluders(scene, &door_applied);
+        let mut shadow_lights = Vec::new();
         for &i in &order {
             let l = &scene.lights[i];
             let (clip, uv) = tiles[i].map_or(([0.0; 4], [0.0; 4]), |t| tile_rects(t, per_row));
@@ -1034,7 +1113,8 @@ impl WorldRenderer {
             });
             light_textures.push(l.texture);
             if tiles[i].is_some() {
-                push_edges(&mut edges, l.position, l.range, &scene.occluders, clip);
+                push_edges(&mut edges, l.position, l.range, &occluders, clip);
+                shadow_lights.push((i, clip, uv));
             }
         }
         let lights = (!instances.is_empty()).then(|| {
@@ -1046,17 +1126,7 @@ impl WorldRenderer {
                 })
         });
         self.draw_masks(gpu, &edges);
-        let los_segments = (!scene.los_segments.is_empty()).then(|| {
-            (
-                gpu.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("los segments"),
-                        contents: bytemuck::cast_slice(&scene.los_segments),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                scene.los_segments.len() as u32,
-            )
-        });
+        let (los_segments, los_ends) = los_buffers(gpu, scene, &door_applied);
         tracing::info!(
             "world scene: {} textures, {} sprites, {} lights ({} shadowed), {} shadow edges",
             scene.textures.len(),
@@ -1068,22 +1138,6 @@ impl WorldRenderer {
             shadowed.len(),
             edges.len()
         );
-        let ends: Vec<[f32; 4]> = scene
-            .los_segments
-            .iter()
-            .flat_map(|s| [[s[0], s[1], s[2], s[3]], [s[2], s[3], s[0], s[1]]])
-            .collect();
-        let los_ends = (!ends.is_empty()).then(|| {
-            (
-                gpu.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("los ends"),
-                        contents: bytemuck::cast_slice(&ends),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                ends.len() as u32,
-            )
-        });
         let brightness = gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1093,27 +1147,99 @@ impl WorldRenderer {
             });
         let bodies = body_buffer(gpu, 16);
         let brightness_group = self.storage_group(gpu, &brightness, &bodies);
+        let (wall_group, wall_damage) = self.wall_group(gpu, scene);
         self.uploaded = Some(Uploaded {
             brightness,
             brightness_group,
             bodies,
             body_capacity: 16,
+            wall_group,
+            wall_damage,
             light_count: scene.lights.len(),
             generation: scene.generation,
             scene: Arc::clone(scene),
             lists,
             hull_fill,
             hulls,
+            hull_capacity,
+            hull_count,
             lights,
             behind,
             normal,
             light_textures,
+            shadow_lights,
+            door_applied,
             los_segments,
             los_ends,
         });
         if let Some(t) = &mut self.targets {
             t.water_group = None;
         }
+    }
+
+    /// The damage shader's bind group (§8.1) and its damage buffer.
+    fn wall_group(&self, gpu: &GpuContext, scene: &WorldScene) -> (wgpu::BindGroup, wgpu::Buffer) {
+        let storage = |label: &str, bytes: &[u8], copy: bool| {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytes,
+                    usage: if copy {
+                        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
+                    } else {
+                        wgpu::BufferUsages::STORAGE
+                    },
+                })
+        };
+        let walls = if scene.walls.is_empty() {
+            vec![super::WallView::default()]
+        } else {
+            scene.walls.clone()
+        };
+        let sections = if scene.wall_sections.is_empty() {
+            vec![[0.0f32; 2]]
+        } else {
+            scene.wall_sections.clone()
+        };
+        let walls = storage("walls", bytemuck::cast_slice(&walls), false);
+        let section_buffer = storage("wall sections", bytemuck::cast_slice(&sections), false);
+        let damage = storage(
+            "wall damage",
+            bytemuck::cast_slice(&vec![0.0f32; sections.len()]),
+            true,
+        );
+        let stencil = scene
+            .wall_stencil
+            .and_then(|t| self.textures.get(t as usize))
+            .and_then(Option::as_ref)
+            .map_or(&self.white.0.view, |(t, _)| &t.view);
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("wall damage"),
+            layout: &self.wall_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: walls.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: section_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: damage.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(stencil),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.wrap),
+                },
+            ],
+        });
+        (group, damage)
     }
 
     fn storage_group(
@@ -1167,6 +1293,87 @@ impl WorldRenderer {
             }
         }
         gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// Redraws the mask tiles of the lights reached by doors that moved.
+    fn update_door_shadows(
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &WorldFrame,
+    ) {
+        let Some(up) = &mut self.uploaded else { return };
+        if frame.door_open.is_empty() || up.door_applied.is_empty() {
+            return;
+        }
+        let scene = Arc::clone(&up.scene);
+        let mut moved: Vec<usize> = Vec::new();
+        for (i, d) in scene.door_shadows.iter().enumerate() {
+            let (Some(&open), Some(applied)) = (frame.door_open.get(i), up.door_applied.get_mut(i))
+            else {
+                continue;
+            };
+            if door_moved(d, *applied, open) {
+                *applied = open;
+                moved.push(i);
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        if moved.iter().any(|&d| scene.door_shadows[d].los.is_some()) {
+            let (segments, ends) = los_buffers(gpu, &scene, &up.door_applied);
+            up.los_segments = segments;
+            up.los_ends = ends;
+        }
+        let occluders = shadow_occluders(&scene, &up.door_applied);
+        let reaches = |l: &super::WorldLight, d: &super::DoorShadow| {
+            let [x, top, w, h] = d.rect;
+            x + w >= l.position[0] - l.range
+                && x <= l.position[0] + l.range
+                && top >= l.position[1] - l.range
+                && top - h <= l.position[1] + l.range
+        };
+        let mut work: Vec<([f32; 4], Vec<EdgeInstance>)> = Vec::new();
+        for &(i, clip, uv) in &up.shadow_lights {
+            let Some(l) = scene.lights.get(i) else {
+                continue;
+            };
+            if !moved.iter().any(|&d| reaches(l, &scene.door_shadows[d])) {
+                continue;
+            }
+            let mut edges = Vec::new();
+            push_edges(&mut edges, l.position, l.range, &occluders, clip);
+            work.push((uv, edges));
+        }
+        let all: Vec<EdgeInstance> = work.iter().flat_map(|(_, e)| e.iter().copied()).collect();
+        let buffer = (!all.is_empty()).then(|| {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("door shadow edges"),
+                    contents: bytemuck::cast_slice(&all),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
+        let mut pass = begin(encoder, "door shadows", &self.atlas.view, None);
+        let mut first = 0u32;
+        for (uv, edges) in &work {
+            let px = |v: f32| (v * ATLAS as f32).round() as u32;
+            let (x0, y0, x1, y1) = (px(uv[0]), px(uv[1]), px(uv[2]), px(uv[3]));
+            pass.set_scissor_rect(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0));
+            pass.set_pipeline(&self.mask_clear);
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            pass.draw(0..3, 0..1);
+            if let Some(buffer) = &buffer
+                && !edges.is_empty()
+            {
+                pass.set_pipeline(&self.edge);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let n = edges.len() as u32;
+                pass.draw(0..4, first..first + n);
+                first += n;
+            }
+        }
     }
 
     fn ensure_targets(&mut self, gpu: &GpuContext, size: (u32, u32)) {
@@ -1385,6 +1592,28 @@ impl WorldRenderer {
                 t.water_group = group;
             }
         }
+        // Water columns of this frame's hull water.
+        if !frame.hull_water.is_empty() {
+            let columns: Vec<WaterColumn> = frame
+                .scene
+                .hulls
+                .iter()
+                .enumerate()
+                .flat_map(|(i, h)| match frame.hull_water.get(i) {
+                    Some(w) if w.surface.is_finite() => water_columns(h.rect, w.surface, &w.waves),
+                    _ => water_columns(h.rect, h.surface, &[]),
+                })
+                .collect();
+            if let Some(up) = &mut self.uploaded {
+                if columns.len() > up.hull_capacity {
+                    up.hull_capacity = columns.len().next_power_of_two();
+                    up.hulls = column_buffer(gpu, up.hull_capacity);
+                }
+                gpu.queue
+                    .write_buffer(&up.hulls, 0, bytemuck::cast_slice(&columns));
+                up.hull_count = columns.len() as u32;
+            }
+        }
         // Grow the body buffer when more bodies move than fit.
         if let Some(up) = &self.uploaded
             && frame.bodies.len() > up.body_capacity
@@ -1398,12 +1627,21 @@ impl WorldRenderer {
                 up.body_capacity = capacity;
             }
         }
+        self.update_door_shadows(gpu, encoder, frame);
         let (Some(up), Some(t)) = (&self.uploaded, &self.targets) else {
             return;
         };
         if !frame.bodies.is_empty() {
             gpu.queue
                 .write_buffer(&up.bodies, 0, bytemuck::cast_slice(&frame.bodies));
+        }
+        if !frame.wall_damage.is_empty() && !up.scene.wall_sections.is_empty() {
+            let n = frame.wall_damage.len().min(up.scene.wall_sections.len());
+            gpu.queue.write_buffer(
+                &up.wall_damage,
+                0,
+                bytemuck::cast_slice(&frame.wall_damage[..n]),
+            );
         }
         if up.light_count > 0 {
             let mut values = frame.brightness.clone();
@@ -1425,10 +1663,11 @@ impl WorldRenderer {
         // 3. Damageable walls.
         {
             let mut pass = begin(encoder, "walls", &t.damageable.view, Some([0.0; 4]));
+            pass.set_bind_group(3, &up.wall_group, &[]);
             self.draw_list(
                 &mut pass,
                 &up.lists[2],
-                &self.sprite_alpha,
+                &self.sprite_wall,
                 &self.camera_group,
             );
         }
@@ -1515,10 +1754,10 @@ impl WorldRenderer {
                 pass.set_bind_group(0, &self.water_uniform_group, &[]);
                 pass.set_bind_group(1, water, &[]);
                 pass.draw(0..3, 0..1);
-                if let Some((buffer, count)) = &up.hulls {
+                if up.hull_count > 0 {
                     pass.set_pipeline(&self.water_hull);
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(0..4, 0..*count);
+                    pass.set_vertex_buffer(0, up.hulls.slice(..));
+                    pass.draw(0..4, 0..up.hull_count);
                 }
             }
             self.screen_pass(&mut pass, &self.copy_alpha, &t.damageable_group);
@@ -1550,6 +1789,83 @@ impl WorldRenderer {
             self.screen_pass(&mut pass, pipeline, &t.final_group);
         }
     }
+}
+
+/// LOS segments (doors cut to their closed part) and their penumbra ends.
+fn los_lists(scene: &WorldScene, door_open: &[f32]) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    let mut doors: Vec<Option<(usize, &super::DoorShadow)>> = vec![None; scene.los_segments.len()];
+    for (i, d) in scene.door_shadows.iter().enumerate() {
+        if let Some(slot) = d.los.and_then(|s| doors.get_mut(s as usize)) {
+            *slot = Some((i, d));
+        }
+    }
+    let segments: Vec<[f32; 4]> = scene
+        .los_segments
+        .iter()
+        .zip(&doors)
+        .filter_map(|(&s, door)| match door {
+            Some((i, d)) => d.los_segment(s, door_open.get(*i).copied().unwrap_or(d.open)),
+            None => Some(s),
+        })
+        .collect();
+    let ends = segments
+        .iter()
+        .flat_map(|s| [[s[0], s[1], s[2], s[3]], [s[2], s[3], s[0], s[1]]])
+        .collect();
+    (segments, ends)
+}
+
+type LosBuffer = Option<(wgpu::Buffer, u32)>;
+
+/// Uploads the LOS segment and penumbra end buffers.
+fn los_buffers(gpu: &GpuContext, scene: &WorldScene, door_open: &[f32]) -> (LosBuffer, LosBuffer) {
+    let (segments, ends) = los_lists(scene, door_open);
+    let upload = |label: &str, data: &[[f32; 4]]| {
+        (!data.is_empty()).then(|| {
+            (
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytemuck::cast_slice(data),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+                data.len() as u32,
+            )
+        })
+    };
+    (upload("los segments", &segments), upload("los ends", &ends))
+}
+
+/// Static occluders plus the closed parts of the doors at these open amounts.
+fn shadow_occluders(scene: &WorldScene, door_open: &[f32]) -> Vec<super::Occluder> {
+    let mut out = scene.occluders.clone();
+    out.extend(
+        scene
+            .door_shadows
+            .iter()
+            .zip(door_open)
+            .filter_map(|(d, &open)| d.occluder(open)),
+    );
+    out
+}
+
+/// True when a door moved enough to rebuild shadows (`world-rendering.md`
+/// §4.7: more than 5 units of its extent, or reaching fully open/closed).
+fn door_moved(d: &super::DoorShadow, applied: f32, open: f32) -> bool {
+    if open == applied {
+        return false;
+    }
+    let extent = if d.horizontal { d.rect[2] } else { d.rect[3] };
+    (open - applied).abs() * extent > 5.0 || open <= 0.0 || open >= 1.0
+}
+
+fn column_buffer(gpu: &GpuContext, capacity: usize) -> wgpu::Buffer {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("water columns"),
+        size: (capacity.max(1) * size_of::<WaterColumn>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 fn body_buffer(gpu: &GpuContext, capacity: usize) -> wgpu::Buffer {
@@ -1613,5 +1929,25 @@ fn push_edges(
                 tile,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod door_shadow_tests {
+    use super::*;
+
+    #[test]
+    fn doors_rebuild_after_five_units_or_at_the_ends() {
+        let d = super::super::DoorShadow {
+            rect: [0.0, 0.0, 24.0, 208.0],
+            horizontal: false,
+            open: 0.0,
+            los: None,
+        };
+        assert!(!door_moved(&d, 0.0, 0.0));
+        assert!(!door_moved(&d, 0.0, 0.02), "4.16 units");
+        assert!(door_moved(&d, 0.0, 0.03), "6.24 units");
+        assert!(door_moved(&d, 0.99, 1.0), "fully open");
+        assert!(door_moved(&d, 0.01, 0.0), "fully closed");
     }
 }

@@ -15,7 +15,9 @@ notes = "Empty identifier throws (fails the package). (spec: docs/specs/map-enti
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/PrefabCollection.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(partial) uint identifier from MD5 fold, collision increment, override keeps the key. (spec: docs/specs/afflictions.md §1.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/PrefabSelector.cs"

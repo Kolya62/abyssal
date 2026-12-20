@@ -40,7 +40,8 @@ pub struct WorldSprite {
     pub color: [f32; 4],
     /// Moving bodies: `i + 1` applies [`WorldFrame::bodies`]`[i]`; 0 = static.
     pub body: f32,
-    /// Padding.
+    /// `pad[0]`: the damageable wall this sprite belongs to
+    /// ([`WorldScene::walls`] index + 1, 0 = none); the rest is padding.
     pub pad: [f32; 3],
 }
 
@@ -54,8 +55,12 @@ pub struct BodyTransform {
     pub delta: [f32; 2],
     /// Rotation since then, radians, counter-clockwise (Y up).
     pub angle: f32,
+    /// Door leaf: the fraction cut from the sprite (the open amount).
+    pub crop: f32,
+    /// Door leaf axis: 0 none, 1 cut along Y (doors), 2 along X (hatches).
+    pub crop_axis: f32,
     /// Padding.
-    pub pad: [f32; 3],
+    pub pad: f32,
 }
 
 /// A sprite with its texture, in drawing order.
@@ -108,6 +113,84 @@ pub struct Occluder {
     pub corners: [[f32; 2]; 4],
 }
 
+/// A damageable wall for the damage shader (`world-rendering.md` §8.1).
+#[derive(Debug, Clone, Copy, PartialEq, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct WallView {
+    /// Pivot of the wall's sprites (world).
+    pub center: [f32; 2],
+    /// Rotation of the wall's sprites (as [`WorldSprite::rotation`]).
+    pub rotation: f32,
+    /// 1 if the sections run along X, else 0.
+    pub horizontal: f32,
+    /// First section in [`WorldScene::wall_sections`].
+    pub base: u32,
+    /// Number of sections.
+    pub count: u32,
+    /// Padding.
+    pub pad: [u32; 2],
+}
+
+/// A door as a shadow caster.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DoorShadow {
+    /// x, top, width, height (world, Y up) of the door item.
+    pub rect: [f32; 4],
+    /// Hatch (slides along X) rather than a door (slides along Y).
+    pub horizontal: bool,
+    /// Open amount when the scene was built.
+    pub open: f32,
+    /// Index of the door's LOS segment in [`WorldScene::los_segments`]
+    /// (merged as if closed); it is cut to the closed part each frame.
+    pub los: Option<u32>,
+}
+
+impl DoorShadow {
+    /// The closed part of the door as an occluder (`world-rendering.md` §4.7):
+    /// doors keep the top part (the leaf slides up), hatches the left part;
+    /// none once fully open. Windows are not cut out yet.
+    pub fn occluder(&self, open: f32) -> Option<Occluder> {
+        let closed = (1.0 - open).clamp(0.0, 1.0);
+        let [x, top, w, h] = self.rect;
+        let (w, h) = if self.horizontal {
+            (w * closed, h)
+        } else {
+            (w, h * closed)
+        };
+        (w > 0.0 && h > 0.0).then_some(Occluder {
+            corners: [[x, top], [x + w, top], [x + w, top - h], [x, top - h]],
+        })
+    }
+
+    /// The door's LOS segment cut to its closed part: from the top end
+    /// down for doors, from the left end along for hatches; none once
+    /// fully open. `segment` is the merged closed segment (x0, y0, x1, y1).
+    pub fn los_segment(&self, segment: [f32; 4], open: f32) -> Option<[f32; 4]> {
+        let closed = (1.0 - open).clamp(0.0, 1.0);
+        if closed <= 0.0 {
+            return None;
+        }
+        let (a, b) = ([segment[0], segment[1]], [segment[2], segment[3]]);
+        // The fixed end: the top for doors, the left for hatches.
+        let a_fixed = if self.horizontal {
+            a[0] <= b[0]
+        } else {
+            a[1] >= b[1]
+        };
+        let (fixed, free) = if a_fixed { (a, b) } else { (b, a) };
+        let end = [
+            fixed[0] + (free[0] - fixed[0]) * closed,
+            fixed[1] + (free[1] - fixed[1]) * closed,
+        ];
+        // Keep the segment's direction: the LOS passes depend on it.
+        Some(if a_fixed {
+            [a[0], a[1], end[0], end[1]]
+        } else {
+            [end[0], end[1], b[0], b[1]]
+        })
+    }
+}
+
 /// A hull: its rectangle, water surface and ambient light.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HullView {
@@ -148,6 +231,17 @@ pub struct WorldScene {
     pub lights: Vec<WorldLight>,
     /// Shadow casters.
     pub occluders: Vec<Occluder>,
+    /// Doors: their closed part casts light shadows (§4.7), following the
+    /// open amount of each frame.
+    pub door_shadows: Vec<DoorShadow>,
+    /// Damageable walls (§8.1); sprites of the walls list refer to them
+    /// through [`WorldSprite::pad`]`[0]` (index + 1).
+    pub walls: Vec<WallView>,
+    /// Section extents of all walls (start, end along the wall's axis,
+    /// world units, unrotated), indexed by [`WallView::base`].
+    pub wall_sections: Vec<[f32; 2]>,
+    /// The wall damage stencil (`Content/Map/walldamage.png`).
+    pub wall_stencil: Option<u32>,
     /// Line-of-sight segments (wall centre lines): x0, y0, x1, y1.
     pub los_segments: Vec<[f32; 4]>,
     /// Hulls.
@@ -216,11 +310,123 @@ pub struct WorldFrame {
     pub bodies: Vec<BodyTransform>,
     /// Line of sight, when there is a view point.
     pub los: Option<LosView>,
+    /// Water of every hull this frame (same order as
+    /// [`WorldScene::hulls`]); empty = the scene's static surfaces.
+    pub hull_water: Vec<HullWater>,
+    /// Open amount of every door this frame (same order as
+    /// [`WorldScene::door_shadows`]); empty = as built.
+    pub door_open: Vec<f32>,
+    /// Damage ÷ max health of every wall section (same order as
+    /// [`WorldScene::wall_sections`]); empty = undamaged.
+    pub wall_damage: Vec<f32>,
+}
+
+/// Spacing of wave points along a hull (`world-rendering.md` §6.2).
+pub const WAVE_SPACING: f32 = 32.0;
+
+/// The water of one hull in one frame.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HullWater {
+    /// Drawn surface height (world); the hull bottom when dry. NaN = use
+    /// the scene's static surface.
+    pub surface: f32,
+    /// Wave offsets at points every [`WAVE_SPACING`] units from the hull's
+    /// left edge (may be empty).
+    pub waves: Vec<f32>,
+}
+
+/// Water columns of one hull: each column spans one wave interval
+/// (clipped to the hull) and carries the surface at both interval ends
+/// (`world-rendering.md` §6.4: the original draws water per column).
+pub fn water_columns(rect: [f32; 4], surface: f32, waves: &[f32]) -> Vec<WaterColumn> {
+    let [x, top, w, h] = rect;
+    if w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    if waves.len() < 2 {
+        let s = surface + waves.first().copied().unwrap_or(0.0);
+        return vec![WaterColumn {
+            rect,
+            span: [x, x + w],
+            surface: [s, s],
+        }];
+    }
+    let mut out = Vec::with_capacity(waves.len() - 1);
+    for (i, pair) in waves.windows(2).enumerate() {
+        let x0 = x + i as f32 * WAVE_SPACING;
+        if x0 >= x + w {
+            break;
+        }
+        let x1 = x0 + WAVE_SPACING;
+        out.push(WaterColumn {
+            rect: [x0, top, x1.min(x + w) - x0, h],
+            span: [x0, x1],
+            surface: [surface + pair[0], surface + pair[1]],
+        });
+    }
+    out
+}
+
+/// One drawn water column.
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct WaterColumn {
+    /// x, top, width, height (world, Y up) of the drawn area.
+    pub rect: [f32; 4],
+    /// x of the wave points at both ends.
+    pub span: [f32; 2],
+    /// Surface height at both ends.
+    pub surface: [f32; 2],
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn door_shadows_keep_the_closed_part() {
+        let door = DoorShadow {
+            rect: [10.0, 100.0, 20.0, 200.0],
+            horizontal: false,
+            open: 0.0,
+            los: None,
+        };
+        let closed = door.occluder(0.0).expect("closed");
+        assert_eq!(closed.corners[2], [30.0, -100.0]);
+        let half = door.occluder(0.5).expect("half");
+        assert_eq!(half.corners[2], [30.0, 0.0], "the top half stays");
+        assert!(door.occluder(1.0).is_none(), "fully open casts nothing");
+        assert_eq!(
+            door.los_segment([20.0, -100.0, 20.0, 100.0], 0.25),
+            Some([20.0, -50.0, 20.0, 100.0]),
+            "the top three quarters, direction kept"
+        );
+        assert!(door.los_segment([0.0; 4], 1.0).is_none());
+        let hatch = DoorShadow {
+            horizontal: true,
+            ..door
+        };
+        assert_eq!(
+            hatch.occluder(0.75).expect("hatch").corners[1],
+            [15.0, 100.0]
+        );
+    }
+
+    #[test]
+    fn water_columns_follow_wave_points() {
+        // A 70-wide hull: points at 0, 32, 64, 96 (ceil(70/32) + 1 = 4).
+        let cols = water_columns([10.0, 100.0, 70.0, 100.0], 50.0, &[0.0, 2.0, -2.0, 4.0]);
+        assert_eq!(cols.len(), 3);
+        assert_eq!(cols[0].rect, [10.0, 100.0, 32.0, 100.0]);
+        assert_eq!(cols[0].surface, [50.0, 52.0]);
+        assert_eq!(cols[2].rect, [74.0, 100.0, 6.0, 100.0]);
+        assert_eq!(cols[2].span, [74.0, 106.0]);
+        assert_eq!(cols[2].surface, [48.0, 54.0]);
+        let flat = water_columns([0.0, 10.0, 50.0, 10.0], 3.0, &[]);
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0].surface, [3.0, 3.0]);
+        assert!(water_columns([0.0, 0.0, 0.0, 10.0], 0.0, &[]).is_empty());
+    }
 
     #[test]
     fn camera_round_trip() {

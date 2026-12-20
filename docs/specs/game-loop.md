@@ -276,6 +276,8 @@ character list and appended again when the event spawns it.
 
 ### 3.1 Hull update
 
+Formulas: `hull-water.md` §3.
+
 1. Count down the "avoid staying" timer; ballast flora update.
 2. **[client]** Ease the drawn water surface toward the real level (factor 10 × step);
    as a multiplayer client, apply the latest server state when its delay has passed and
@@ -306,6 +308,8 @@ character list and appended again when the event spawns it.
     surface reached the bottom), clear the water-update flag.
 
 ### 3.2 Gap update and throttling
+
+Formulas and linking: `hull-water.md` §4–§8.
 
 Each gap keeps a tick counter. Its **update interval** in ticks is chosen every tick:
 
@@ -394,7 +398,7 @@ of the "full condition" state queue a condition message (§9.2).
 
 | What | Rule |
 |---|---|
-| Items | Active flag only; no distance or interval throttling in the loop. Some components keep their own timers (e.g. vents every 5 s with a random start offset, motion sensors with their configured interval, AI checks every 0.2 s). |
+| Items | Active flag only; no distance or interval throttling in the loop. Some components keep their own timers (e.g. oxygen generators rebuild their vent list every 5 s — the random start offset is discarded at the first rebuild, `pumps-vents-oxygen.md` §5.3 — motion sensors with their configured interval, AI checks every 0.2 s). |
 | Gaps | Every 1, 4 or 8 ticks by flow and pressure (§3.2), dt scaled. |
 | Hulls | Water/wave part skipped while the hull is dry and settled. Server network events only near clients. |
 | Characters | Disabled beyond the disable distance (default 25 000 px) from the sub/players, re-enabled within 90 % of it (§4.1). |
@@ -471,7 +475,8 @@ client stops here for its own character until it is synced); despawn timer; stop
 disabled; disable and kill (pressure) below the level's maximum entity depth; **Always**
 effects; move inventory items with the character when it moved; sight and sound ranges;
 attackers; talents; stop if dead; network input; impact-damage timer; pressure (organ
-damage and death in a high-pressure hull; implosion below crush depth **[authority]**);
+damage and death in a high-pressure hull; implosion below crush depth **[authority]**,
+a branch that never fires in 1.15.40.0, `character-health.md` §12.4);
 **InWater/NotInWater** and **OnActive** effects; controlled-character work; oxygen;
 health (afflictions update and expire, speed multipliers, damage reductions); stop if
 incapacitated (forced stun, deselection); ragdolling decision (stop if ragdolled or
@@ -559,10 +564,9 @@ damaged) affect the **next** tick's solve.
 Grid order: grids live in a hash map keyed by random ids from the **unsynced**
 generator; iteration follows insertion order with reuse of freed slots (.NET dictionary
 behaviour, UNVERIFIED: confirm with a trace). Order matters only for components that sit
-on two grids, e.g. a relay: its output side reads a buffer that its input side fills in
-the grid-resolved step, so whether it delivers this tick's or the last tick's buffer
-depends on which grid is resolved first. The electricity spec must settle the
-order rule to reproduce (§14).
+on two grids. Settled by `power.md` §4.8 (registry slot order: `power.md` §2.5): relays
+do **not** depend on it (both sides use the previous tick's buffer and the buffer update
+is symmetric); power distributors and, slightly, batteries do.
 
 ### 6.2 When grids are rebuilt
 
@@ -621,7 +625,7 @@ Per tick, in order:
    hulls after the gaps, dt = step.
 6. Item and character bodies feel the gap flow forces (item update, ragdoll stage).
 
-Detailed flow and pressure formulas: later water spec (§14). Constants seen here:
+Detailed flow and pressure formulas: `hull-water.md`. Constants seen here:
 oxygen deterioration 0.3/s, oxygen distribution 30 000/s, maximum compression 1.05,
 pressure build-up 15, pressure drop 10, maximum gap force 500, wave column width 32.
 
@@ -842,8 +846,7 @@ Parity traces (`crates/abyssal-parity`, `#[ignore]`, need `ABYSSAL_GAME_DIR`):
 
 - Electricity: consumption, min/max output and output of reactors, relays, batteries,
   junction boxes; overvoltage; grid order rule (§6.1).
-- Water and pressure: room-to-room and room-to-outside flow, overpressure, outside water
-  for connected hulls, wave formulas, flow forces on bodies.
+- Water and pressure: written, `hull-water.md` (flow forces on bodies: ragdoll/item specs).
 - Fire: growth, damage, spreading, extinguishing, merging.
 - Status effects and conditionals: full rules of application, targets, intervals,
   stacking, delays.
@@ -856,7 +859,8 @@ Parity traces (`crates/abyssal-parity`, `#[ignore]`, need `ABYSSAL_GAME_DIR`):
 
 ## Open questions / UNVERIFIED
 
-- Grid iteration order after partial rebuilds (§6.1): settle with the power trace.
+- Grid iteration order after partial rebuilds (§6.1): rule in `power.md` §2.5, §4.8;
+  confirm with the power trace.
 - Whether the 15th catch-up tick runs at exactly 0.25 s of backlog (§1.2): irrelevant
   for behaviour; no test needed beyond curiosity.
 - Seeded .NET `Random` algorithm for item density (§8.3): check the .NET 8 runtime source

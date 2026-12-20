@@ -374,7 +374,8 @@ Static bodies in hidden coordinates (§6.5):
 
 A static rectangle (door size, density 1.5), category Wall, mask Character | Item |
 ItemBlocking | Projectile, in hidden coordinates; enabled/disabled as the door
-opens/closes (derived; door behaviour spec later).
+opens/closes: disabled while fully open and still disabled while closing from fully
+open; broken doors become sensors instead (`doors.md` §3.1, §4.4–§4.5, §7).
 
 ### 3.6 Level
 
@@ -480,9 +481,10 @@ a freshly loaded vanilla sub.
   is centred on the rect centre, angle = `stairangle` (default 45, at most 75°)
   rising to the right for `Right`, to the left for `Left`, length = rect width ÷
   cos(angle).
-- **Door body size** = the door item's rect; position = rect centre. UNVERIFIED (the
-  door's "item loaded" hook sizes a door rect that may differ). Open or broken
-  doors: interior body disabled, outside fixture mask None.
+- **Door body size**: resolved by `doors.md` §3.1: leaf `<Sprite>` size × instance
+  scale ((int) truncation), centred on the rect centre, not the item rect. Body
+  enabled/disabled and outside fixture mask per `doors.md` §3.3, §4.4–§4.5; broken
+  doors become sensors, not disabled (`doors.md` §7).
 - **A sub without hulls**: a static body with a single 1 × 1 display-unit rectangle,
   density 1 (UNVERIFIED: the unit).
 - Static subs (§3.3): `type` `Outpost`, `OutpostModule` or `Ruin`
@@ -871,7 +873,8 @@ Processed in the sub's next update from the impact queue:
   collide with any sub body; creatures that cannot enter always collide; otherwise the
   game looks for a hull just inside the contact point (three probes) and a gap within
   200 px; with a gap (or a fully broken wall) the contact is vetoed and the character
-  is moved into the hull's space (deferred), else it collides.
+  is moved into the hull's space (deferred), else it collides. A breach gap counts
+  only while its wall section is a hole (`wall-damage.md` §7.3).
 
 ### 6.4 Forces on the submarine
 
@@ -891,7 +894,8 @@ only the position correction runs):
   (no torque matters: fixed rotation). If the sub is nearly still and touches the
   level on opposite sides, ×100 extra force to dislodge it.
 - Engines and other devices add forces through the same helper (later specs).
-- Depth damage (random wall damage below crush depth) — later spec.
+- Depth damage (random wall damage below crush depth) — later spec; wall side in
+  `wall-damage.md` §4.5.
 
 ### 6.5 Coordinate spaces (world vs hidden)
 
@@ -998,7 +1002,8 @@ fallback tolerance 1e-4 m / 1e-4 rad over 600 steps):
 4. Prismatic and distance joints line-by-line equality with Box2D 2.3 (§4.7).
 5. JIT floating-point behaviour and Windows vs Linux trig differences (§5).
 6. Whether anything is queued during a step (D35).
-7. Chain shapes unused (§3.9); door outside-fixture mask toggling details (§3.5).
+7. Chain shapes unused (§3.9); ~~door outside-fixture mask toggling details (§3.5).~~
+   Door part resolved: `doors.md` §3.3, §4.5, §7.
 8. Item velocity on sub transitions (§6.5).
 
 ## Implementation status

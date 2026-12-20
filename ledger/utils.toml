@@ -159,7 +159,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/Rand.cs"
 status = "studying"
 source = "reference"
-notes = "Streams: unsynced, server-and-client, client-only; SetSyncedSeed replaces both MT instances; draw counts and double/float formulas of Range/Int/Value/Vector/Color; reseed table. (spec: docs/specs/random.md §3, §6; usage: docs/specs/game-loop.md §8)"
+notes = "Streams: unsynced, server-and-client, client-only; SetSyncedSeed replaces both MT instances; draw counts and double/float formulas of Range/Int/Value/Vector/Color; reseed table. (spec: docs/specs/random.md §3, §6; usage: docs/specs/game-loop.md §8) Random helpers as in random.md; overloads used by resource placement. (spec: docs/specs/level-resources.md §1, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/ReadOnlyListExtensions.cs"
@@ -209,10 +209,40 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Utils/ToolBox.cs"
 status = "studying"
 rust = "crates/abyssal-platform/src/paths.rs"
 source = "reference"
-notes = "case-insensitive path lookup done; rest of file not ported (spec: docs/specs/content-hash.md). StringToInt seed hash, IdentifierToInt, SelectWeightedRandom, RandomSeed, GetRandomLine studied (spec: docs/specs/random.md §3.4, §3.5, §4)"
+notes = "case-insensitive path lookup done; rest of file not ported (spec: docs/specs/content-hash.md). StringToInt seed hash, IdentifierToInt, SelectWeightedRandom, RandomSeed, GetRandomLine studied (spec: docs/specs/random.md §3.4, §3.5, §4) Random helpers as in random.md; overloads used by resource placement. (spec: docs/specs/level-resources.md §1, §7)"
 
 [[entry]]
 original = "Libraries/BarotraumaLibs/BarotraumaCore/Extensions/RngExtensions.cs"
 status = "studying"
 source = "reference"
 notes = "Float and double Range on any generator: NextDouble x (max - min) + min in double, one rounding to float. (spec: docs/specs/random.md §3.3)"
+
+[[entry]]
+original = "Libraries/BarotraumaLibs/BarotraumaCore/Extensions/VectorExtensions.cs"
+status = "studying"
+source = "reference"
+notes = "NearlyEquals semantics for vectors. (spec: docs/specs/level-resources.md §1, §4)"
+
+[[entry]]
+original = "Libraries/BarotraumaLibs/BarotraumaCore/Utils/MathUtils.cs"
+status = "studying"
+source = "reference"
+notes = "InverseLerp, NearlyEqual, rect/line intersection, WrapAnglePi semantics. (spec: docs/specs/level-resources.md §1, §4)"
+
+[[entry]]
+original = "Libraries/XNATypes/MathHelper.cs"
+status = "studying"
+source = "reference"
+notes = "MIT. Arithmetic semantics only. (spec: docs/specs/level-resources.md §1)"
+
+[[entry]]
+original = "Libraries/XNATypes/Rectangle.cs"
+status = "studying"
+source = "reference"
+notes = "MIT. Arithmetic semantics only. (spec: docs/specs/level-resources.md §1)"
+
+[[entry]]
+original = "Libraries/XNATypes/Vector2.cs"
+status = "studying"
+source = "reference"
+notes = "MIT. Arithmetic semantics only. (spec: docs/specs/level-resources.md §1)"

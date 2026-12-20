@@ -95,6 +95,8 @@ pub struct DoorDef {
     pub horizontal: bool,
     /// Window rectangle (x, y, w, h relative to the item), if any.
     pub window: Option<[f32; 4]>,
+    /// `impassable`: the body stays solid when open (ducts, doors.md §2.1).
+    pub impassable: bool,
 }
 
 /// One `<Containable>` rule of a container.
@@ -302,6 +304,8 @@ pub struct ItemPrefab {
     pub sprite_color: [u8; 4],
     /// Default size.
     pub size: [f32; 2],
+    /// Maximum condition (`health`, default 100).
+    pub max_condition: f32,
     /// May the item be flipped at all.
     pub can_flip: [bool; 2],
     /// Rotation allowed.
@@ -490,6 +494,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         scale: f32_or(el, "scale", 1.0),
         sprite_color: color_or(el, "spritecolor", [255; 4]),
         size: [0.0; 2],
+        max_condition: f32_or(el, "health", 100.0),
         can_flip: [
             bool_or(el, "canflipx", true),
             bool_or(el, "canflipy", el.child("holdable").is_none()),
@@ -587,6 +592,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
                             welded: sprite_child(child, &["weldedsprite"], ctx, true),
                             horizontal: bool_or(child, "horizontal", false),
                             window: child.attr("window").map(super::attrs::vec4),
+                            impassable: bool_or(child, "impassable", false),
                         });
                     }
                     "itemcontainer" if prefab.container.is_none() => {

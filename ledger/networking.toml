@@ -383,7 +383,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/RespawnManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Respawn shuttle walls repaired by −100000 per section (indestructible skipped). (spec: docs/specs/wall-damage.md §4.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ServerListContentPackageInfo.cs"

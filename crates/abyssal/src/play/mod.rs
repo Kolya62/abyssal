@@ -213,7 +213,7 @@ pub struct TestInput {
     /// Frames drawn before the screenshot.
     pub screenshot_frame: u32,
     /// Further steps (`click:X,Y`, `rclick:X,Y`, `move:X,Y`, `down:X,Y`,
-    /// `up`, `type:TEXT`, `key:NAME`, `wait:N`).
+    /// `up`, `type:TEXT`, `key:NAME`, `wait:N`, `hold:K`, `release:K`).
     pub steps: Vec<String>,
     /// Open this submarine in the submarine view instead of the menu.
     pub sub: Option<PathBuf>,
@@ -277,6 +277,19 @@ fn scripted_step(tx: &Sender<InputEvent>, step: &str) {
         }
     } else if let Some(text) = step.strip_prefix("type:") {
         let _ = tx.send(InputEvent::Text(text.to_owned()));
+        let _ = tx.send(InputEvent::Barrier);
+    } else if let Some((name, pressed)) = step
+        .strip_prefix("hold:")
+        .map(|n| (n, true))
+        .or_else(|| step.strip_prefix("release:").map(|n| (n, false)))
+    {
+        // A letter key held down (or let go) until the next such step.
+        let _ = tx.send(InputEvent::Key {
+            key: K::Character(name.to_owned()),
+            pressed,
+            repeat: false,
+            code: Some(name.to_ascii_uppercase()),
+        });
         let _ = tx.send(InputEvent::Barrier);
     } else if let Some(name) = step.strip_prefix("key:") {
         let (ctrl, name) = match name.strip_prefix("ctrl+") {
@@ -757,8 +770,9 @@ impl App {
         };
         let system = system_info(&monitors, monitor.as_ref());
         let window = Arc::new(event_loop.create_window(attributes)?);
-        // The GUI draws the style's cursor sprites (`gui-layout.md` §6).
-        window.set_cursor_visible(false);
+        // The GUI draws the style's cursor sprites (`gui-layout.md` §6); the
+        // submarine view has no GUI yet, so it keeps the system cursor.
+        window.set_cursor_visible(self.script.sub.is_some());
         let size = window.inner_size();
         let size = (size.width, size.height);
 

@@ -86,8 +86,17 @@ pub struct Structure {
     pub use_drop_shadow: bool,
     /// Drop shadow offset (`0,0` = automatic).
     pub drop_shadow_offset: [f32; 2],
-    /// Damage per wall section index.
+    /// Damage per wall section index, raw as saved (`wall-damage.md`
+    /// §10.1: no clamp, indices not checked yet).
     pub sections: Vec<(i32, f32)>,
+    /// `MaxHealth` (default 100 when absent, not the prefab health:
+    /// `wall-damage.md` §3.4).
+    pub max_health: f32,
+    /// `Indestructible`, falling back to the prefab's flag when absent
+    /// (`wall-damage.md` §2).
+    pub indestructible: bool,
+    /// `DisableCollision`: no body, no damage (`wall-damage.md` §2).
+    pub disable_collision: bool,
 }
 
 /// State of a light component (§3.3.3).
@@ -105,6 +114,32 @@ pub struct LightState {
     pub cast_shadows: bool,
     /// Background light.
     pub draw_behind_subs: bool,
+}
+
+/// One end of a wire attached to a connection (§3.3.3 `ConnectionPanel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireLink {
+    /// Runtime id of the wire item.
+    pub wire: EntityId,
+    /// Which end of the wire (0 or 1); `None` = the wire picks a free end.
+    pub end: Option<u8>,
+}
+
+/// A connection of an item's connection panel (§3.3.3, `power.md` §2.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionRecord {
+    /// Name from the prefab (`output` / `input` when absent).
+    pub name: String,
+    /// An `output` element (otherwise an input).
+    pub output: bool,
+    /// Carries power (`ispower`, else the name is `power_in`, `power` or
+    /// `power_out`, case-sensitive).
+    pub power: bool,
+    /// Maximum wire count: prefab `maxwires` (default 5), raised to the
+    /// saved link count.
+    pub max_wires: usize,
+    /// Saved wire links in file order, wires that exist only.
+    pub wires: Vec<WireLink>,
 }
 
 /// An item instance (§3.3).
@@ -131,6 +166,11 @@ pub struct Item {
     pub wire_nodes: Vec<[f32; 2]>,
     /// How many connection panel links refer to this wire.
     pub wire_links: u8,
+    /// Connection panel connections aligned with the prefab's `input` /
+    /// `output` elements (empty without a connection panel).
+    pub connections: Vec<ConnectionRecord>,
+    /// Tags: the instance `Tags` attribute, else the prefab's.
+    pub tags: Vec<String>,
     /// Light component states.
     pub lights: Vec<LightState>,
     /// Door open (0 or 1).
@@ -146,6 +186,11 @@ pub struct Item {
 pub struct Hull {
     /// Water volume (area units).
     pub water: f32,
+    /// Oxygen volume (area units, 0 … volume).
+    pub oxygen: f32,
+    /// Wet room (`IsWetRoom`, forced for ballast, bilge, airlock and
+    /// docking port rooms).
+    pub is_wet_room: bool,
     /// Room name text key.
     pub room_name: String,
     /// Ambient light inside (default transparent → black).

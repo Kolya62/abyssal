@@ -12,13 +12,16 @@ use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, StructurePrefab};
 use abyssal_xml::{Element, color, values};
 
 use crate::entities::{
-    EntityKind, Gap, Hull, Item, LightState, LinkedSubPlaceholder, MapEntity, Rect, Structure,
-    WayPoint,
+    ConnectionRecord, EntityKind, Gap, Hull, Item, LightState, LinkedSubPlaceholder, MapEntity,
+    Rect, Structure, WayPoint, WireLink,
 };
 use crate::{EntityId, EntityIds, IdError, IdRemap};
 
 /// A game version `a.b.c.d`.
 pub type Version = [u32; 4];
+
+/// Saved `(wire file id, end)` links of each connection of one panel.
+type RawLinks = Vec<Vec<(i64, Option<u8>)>>;
 
 /// Parses `a.b[.c[.d]]`; `None` if it is not a version.
 pub fn parse_version(value: &str) -> Option<Version> {
@@ -222,6 +225,8 @@ struct Loader<'a> {
     contained: Vec<Vec<Vec<i64>>>,
     /// Raw wire ids referenced by connection panels.
     wire_refs: Vec<i64>,
+    /// Raw `(wire id, end)` links per connection, by entity index.
+    raw_connections: Vec<(usize, RawLinks)>,
     /// Inline element of each linked sub placeholder, by entity index.
     linked_elements: Vec<(usize, &'a Element)>,
 }
@@ -334,6 +339,9 @@ impl<'a> Loader<'a> {
             use_drop_shadow: attr_bool(el, "usedropshadow", prefab.body),
             drop_shadow_offset: attr_vec2(el, "dropshadowoffset", [0.0; 2]),
             sections,
+            max_health: attr_f32(el, "maxhealth", 100.0),
+            indestructible: attr_bool(el, "indestructible", prefab.indestructible),
+            disable_collision: attr_bool(el, "disablecollision", false),
         };
         self.push(
             MapEntity {
@@ -517,6 +525,14 @@ impl<'a> Loader<'a> {
                 }
             }
         }
+        let (connections, raw_links) = connection_records(prefab, &components);
+        if !raw_links.is_empty() {
+            self.raw_connections.push((self.entities.len(), raw_links));
+        }
+        let tags = match el.attr("tags") {
+            Some(list) => values::identifier_list(list).map(str::to_owned).collect(),
+            None => prefab.tags.clone(),
+        };
         let rotation_limits = prefab.turret.as_ref().map(|t| {
             prefab
                 .components
@@ -541,6 +557,8 @@ impl<'a> Loader<'a> {
             container: None,
             wire_nodes,
             wire_links: 0,
+            connections,
+            tags,
             lights,
             door_open,
             attached,
@@ -595,6 +613,19 @@ impl<'a> Loader<'a> {
         } else {
             0.0
         };
+        // §3.4 items 7-8: absent oxygen means a full room.
+        let oxygen = attr_f32(el, "oxygen", volume);
+        let oxygen = if oxygen.is_finite() {
+            oxygen.clamp(0.0, volume)
+        } else {
+            volume
+        };
+        let room_name = el.attr("roomname").unwrap_or("").to_owned();
+        let lower = room_name.to_lowercase();
+        let is_wet_room = attr_bool(el, "iswetroom", false)
+            || ["ballast", "bilge", "airlock", "dockingport"]
+                .iter()
+                .any(|w| lower.contains(w));
         let (layer, hidden, disabled, depth) = Self::common(el);
         self.push(
             MapEntity {
@@ -608,7 +639,9 @@ impl<'a> Loader<'a> {
                 links: Vec::new(),
                 kind: EntityKind::Hull(Hull {
                     water,
-                    room_name: el.attr("roomname").unwrap_or("").to_owned(),
+                    oxygen,
+                    is_wet_room,
+                    room_name,
                     ambient_light: attr_color(el, "ambientlight", [0; 4]),
                 }),
             },
@@ -711,6 +744,82 @@ impl<'a> Loader<'a> {
     }
 }
 
+/// The prefab's connection panel connections with the saved links matched
+/// by index among `input`/`output` elements (§3.3.3, `power.md` §2.1).
+/// Returns the records (without wires) and the raw links per connection.
+fn connection_records(
+    prefab: &ItemPrefab,
+    components: &[Option<Element>],
+) -> (Vec<ConnectionRecord>, RawLinks) {
+    let Some(panel) = prefab
+        .components
+        .iter()
+        .position(|c| c.name.eq_ignore_ascii_case("connectionpanel"))
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let is_connection = |c: &&Element| c.is("input") || c.is("output");
+    let saved: Vec<&Element> = components
+        .get(panel)
+        .and_then(Option::as_ref)
+        .map(|e| e.children.iter().filter(is_connection).collect())
+        .unwrap_or_default();
+    let mut records = Vec::new();
+    let mut raw = Vec::new();
+    let mut any_link = false;
+    for (k, def) in prefab.components[panel]
+        .element
+        .children
+        .iter()
+        .filter(is_connection)
+        .enumerate()
+    {
+        let output = def.is("output");
+        let name = def
+            .attr("name")
+            .unwrap_or(if output { "output" } else { "input" })
+            .to_owned();
+        let power = match def.attr("ispower") {
+            Some(v) => values::parse_bool(v).unwrap_or(false),
+            None => matches!(name.as_str(), "power_in" | "power" | "power_out"),
+        };
+        let links: Vec<&Element> = saved
+            .get(k)
+            .map(|s| s.children_named("link").collect())
+            .unwrap_or_default();
+        let max_wires = def
+            .attr("maxwires")
+            .and_then(|v| values::parse_i32(v).ok())
+            .map_or(5, |n| usize::try_from(n).unwrap_or(0))
+            .max(links.len());
+        let parsed: Vec<(i64, Option<u8>)> = links
+            .iter()
+            .filter_map(|l| {
+                let w = l.attr("w").and_then(|v| v.trim().parse::<i64>().ok())?;
+                let end = l
+                    .attr("i")
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .and_then(|i| u8::try_from(i).ok())
+                    .filter(|i| *i < 2);
+                Some((w, end))
+            })
+            .collect();
+        any_link |= !parsed.is_empty();
+        raw.push(parsed);
+        records.push(ConnectionRecord {
+            name,
+            output,
+            power,
+            max_wires,
+            wires: Vec::new(),
+        });
+    }
+    if !any_link {
+        raw.clear();
+    }
+    (records, raw)
+}
+
 /// Wire nodes: `x;y;x;y;…`, bad numbers 0, an odd trailing value ignored.
 fn parse_nodes(value: &str) -> Vec<[f32; 2]> {
     let numbers: Vec<f32> = value
@@ -768,6 +877,7 @@ impl World {
             links: Vec::new(),
             contained: Vec::new(),
             wire_refs: Vec::new(),
+            raw_connections: Vec::new(),
             linked_elements: Vec::new(),
         };
         let name = root.attr("name").unwrap_or("").to_owned();
@@ -948,6 +1058,34 @@ fn resolve_references(loader: &mut Loader<'_>) {
             && let EntityKind::Item(item) = &mut loader.entities[j].kind
         {
             item.wire_links = item.wire_links.saturating_add(1);
+        }
+    }
+    // Connection links: remapped, kept only when the target is a wire item.
+    for (i, raw) in &loader.raw_connections {
+        let resolved: Vec<Vec<WireLink>> = raw
+            .iter()
+            .map(|links| {
+                links
+                    .iter()
+                    .filter_map(|&(w, end)| {
+                        let wire = remap.get(w);
+                        let &j = by_id.get(&wire)?;
+                        match &loader.entities[j].kind {
+                            EntityKind::Item(it)
+                                if loader.prefabs.items[it.prefab].wire.is_some() =>
+                            {
+                                Some(WireLink { wire, end })
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        if let EntityKind::Item(item) = &mut loader.entities[*i].kind {
+            for (record, wires) in item.connections.iter_mut().zip(resolved) {
+                record.wires = wires;
+            }
         }
     }
     // Doors set the open state of their first linked gap.

@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use abyssal_config::LosMode;
 use abyssal_config::Settings;
 use abyssal_platform::CaseInsensitiveResolver;
-use abyssal_render::world::{BodyTransform, LosView, WorldFrame};
+use abyssal_render::world::{BodyTransform, HullWater, LosView, WorldFrame};
 use abyssal_sim::World;
-use abyssal_sim::{EntityId, PhysicsScene};
+use abyssal_sim::{EntityId, PhysicsScene, SimOptions, Simulation};
 use abyssal_ui::{InputEvent, MouseButton, UiDrawList};
 use crossbeam_channel::{Receiver, TryRecvError};
 use winit::event_loop::EventLoopProxy;
@@ -59,7 +59,14 @@ pub fn find_sub(install_root: &Path, sub: &Path) -> Option<PathBuf> {
 struct Loaded {
     scene: Arc<abyssal_render::world::WorldScene>,
     origin: [f32; 2],
-    physics: PhysicsScene,
+    sim: Simulation,
+    /// Game ids of the scene's hulls, in `WorldScene::hulls` order.
+    hull_ids: Vec<EntityId>,
+    /// Game ids of the scene's doors, in `WorldScene::door_shadows` order.
+    door_ids: Vec<EntityId>,
+    /// Damageable walls by game id: first section and count in
+    /// `WorldScene::wall_sections`.
+    walls: std::collections::HashMap<EntityId, (usize, usize)>,
     /// Items with moving bodies, in `WorldFrame::bodies` order.
     dynamic: Vec<EntityId>,
     /// World position of each submarine.
@@ -83,15 +90,25 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
     let root = content.install_root.clone();
     let resolver = CaseInsensitiveResolver::new();
     let resolve = move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
-    let physics = PhysicsScene::new(&world, &content.prefabs);
-    for issue in physics.issues() {
+    let sim = Simulation::new(&world, &content.prefabs, SimOptions::default());
+    for issue in sim.physics().issues() {
         tracing::warn!("physics: {issue}");
     }
-    let dynamic: Vec<EntityId> = physics.dynamic_items().collect();
+    let dynamic: Vec<EntityId> = sim.physics().dynamic_items().collect();
+    let doors: Vec<EntityId> = sim.snapshot().doors.iter().map(|d| d.id).collect();
     let mut builder = SceneBuilder::new(&content.prefabs, &resolve);
     builder.set_dynamic(&dynamic);
+    builder.set_doors(&doors);
     builder.add_world(&world);
+    let hull_ids = builder.hull_ids().to_vec();
+    let door_ids = builder.door_ids().to_vec();
+    let wall_ids = builder.wall_ids().to_vec();
     let scene = builder.finish(1);
+    let walls = wall_ids
+        .iter()
+        .zip(&scene.walls)
+        .map(|(id, w)| (*id, (w.base as usize, w.count as usize)))
+        .collect();
     tracing::info!(
         "{name}: {entities} entities, {} sprites, {} lights, {} hulls in {:.0} ms",
         scene.lists.back_structures.len()
@@ -106,7 +123,10 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
     Ok(Loaded {
         scene: Arc::new(scene),
         origin: world.submarines[index].position,
-        physics,
+        sim,
+        hull_ids,
+        door_ids,
+        walls,
         dynamic,
         sub_positions: world.submarines.iter().map(|s| s.position).collect(),
     })
@@ -124,7 +144,10 @@ pub fn run(
         let Loaded {
             scene,
             origin,
-            mut physics,
+            mut sim,
+            hull_ids,
+            door_ids,
+            walls,
             dynamic,
             sub_positions,
         } = load_scene(&content, &setup.sub)?;
@@ -146,10 +169,12 @@ pub fn run(
         // Debug view point for line of sight (the view has no character).
         let mut eye: Option<[f32; 2]> = None;
         let mut place_eye = false;
+        let mut toggle_door = false;
+        let mut break_walls = false;
+        let mut fix_walls = false;
         let los_mode = setup.settings.graphics.los_mode;
         let tick = Duration::from_secs_f64(1.0 / f64::from(setup.rate_hz.max(1)));
-        let step = 1.0 / 60.0;
-        let mut accumulator = 0.0_f32;
+        let step = abyssal_sim::sim::STEP as f32;
         let mut wheel = 0.0;
         let mut pan = [0.0_f32; 2];
         let mut last = Instant::now();
@@ -186,6 +211,9 @@ pub fn run(
                                 "L" => lighting = !lighting,
                                 "C" => aberration = !aberration,
                                 "V" => place_eye = true,
+                                "E" => toggle_door = true,
+                                "B" => break_walls = true,
+                                "N" => fix_walls = true,
                                 _ => {}
                             }
                         }
@@ -200,14 +228,15 @@ pub fn run(
                 }
             }
             let now = Instant::now();
-            accumulator += now.duration_since(last).as_secs_f32().min(0.25);
+            let ticks = sim.advance(now.duration_since(last).as_secs_f64());
             last = now;
             let is = |b: &str| held.iter().any(|k| k.eq_ignore_ascii_case(b));
-            while accumulator >= step {
-                accumulator -= step;
+            for _ in 0..ticks {
+                // The movement bindings, and the arrow keys as well.
+                let axis = |a: bool, b: bool| f32::from(u8::from(a)) - f32::from(u8::from(b));
                 let direction = [
-                    f32::from(u8::from(is(&right))) - f32::from(u8::from(is(&left))),
-                    f32::from(u8::from(is(&up))) - f32::from(u8::from(is(&down))),
+                    axis(is(&right) || is("Right"), is(&left) || is("Left")),
+                    axis(is(&up) || is("Up"), is(&down) || is("Down")),
                 ];
                 let input = CameraInput {
                     direction,
@@ -218,12 +247,62 @@ pub fn run(
                     pan: std::mem::take(&mut pan),
                 };
                 camera.update(&input, step, size);
-                physics.step();
+                // Debug water edit at the cursor (the original's cheat rate).
+                if std::mem::take(&mut break_walls) {
+                    // Debug: a small explosion's structure damage at the
+                    // cursor (wall-damage.md §4.4).
+                    let at = camera.camera.screen_to_world(cursor, size);
+                    let hit = sim.damage_walls_in_range(&abyssal_sim::sim::RangedDamage::new(
+                        at, 80.0, 60.0,
+                    ));
+                    tracing::info!("wall damage at {at:?}: {} walls hit", hit.len());
+                }
+                if std::mem::take(&mut fix_walls) {
+                    sim.fix_all_walls();
+                    tracing::info!("all walls repaired");
+                }
+                if std::mem::take(&mut toggle_door) {
+                    let at = camera.camera.screen_to_world(cursor, size);
+                    match sim.toggle_door_at(at, 100.0) {
+                        Some(open) => tracing::info!("door at {at:?}: open = {open}"),
+                        None => tracing::info!("no door to toggle at {at:?}"),
+                    }
+                }
+                let edit = f32::from(u8::from(is("F"))) - f32::from(u8::from(is("G")));
+                if edit != 0.0 {
+                    let at = camera.camera.screen_to_world(cursor, size);
+                    sim.edit_water(at, edit * 100_000.0 * step);
+                }
             }
-            let bodies: Vec<BodyTransform> = dynamic
+            let mut bodies: Vec<BodyTransform> = dynamic
                 .iter()
-                .map(|id| body_transform(&physics, &sub_positions, *id))
+                .map(|id| body_transform(sim.physics(), &sub_positions, *id))
                 .collect();
+            // Door leaves after the moving items (`SceneBuilder::set_doors`).
+            let snapshot_doors = sim.snapshot().doors;
+            let open_by_id: std::collections::HashMap<EntityId, f32> =
+                snapshot_doors.iter().map(|d| (d.id, d.amount)).collect();
+            let door_open: Vec<f32> = door_ids
+                .iter()
+                .map(|id| open_by_id.get(id).copied().unwrap_or(0.0))
+                .collect();
+            bodies.extend(snapshot_doors.iter().map(|d| BodyTransform {
+                crop: d.amount,
+                crop_axis: if d.horizontal { 2.0 } else { 1.0 },
+                ..BodyTransform::default()
+            }));
+            let hull_water = hull_water(&sim, &hull_ids, &sub_positions);
+            // Section damage for the damage shader (§8.1).
+            let mut wall_damage = vec![0.0f32; scene.wall_sections.len()];
+            for w in sim.snapshot().walls {
+                if let Some(&(base, count)) = walls.get(&w.id) {
+                    for (section, ratio) in w.sections {
+                        if section < count {
+                            wall_damage[base + section] = ratio;
+                        }
+                    }
+                }
+            }
             if std::mem::take(&mut place_eye) {
                 eye = match eye {
                     Some(_) => None,
@@ -257,6 +336,9 @@ pub fn run(
                         .collect(),
                     los,
                     bodies,
+                    hull_water,
+                    door_open,
+                    wall_damage,
                 }),
             });
             next += tick;
@@ -268,6 +350,33 @@ pub fn run(
         }
     })();
     let _ = proxy.send_event(UserEvent::Exit(result.err().map(|e| format!("{e:#}"))));
+}
+
+/// World water of every scene hull from the simulation.
+fn hull_water(
+    sim: &Simulation,
+    hull_ids: &[EntityId],
+    sub_positions: &[[f32; 2]],
+) -> Vec<HullWater> {
+    let snapshot = sim.snapshot();
+    let by_id: std::collections::HashMap<EntityId, &abyssal_sim::sim::HullSnapshot> =
+        snapshot.hulls.iter().map(|h| (h.id, h)).collect();
+    hull_ids
+        .iter()
+        .map(|id| match by_id.get(id) {
+            Some(h) => {
+                let y = sub_positions.get(h.sub).map_or(0.0, |p| p[1]);
+                HullWater {
+                    surface: y + h.draw_surface,
+                    waves: h.waves.clone(),
+                }
+            }
+            None => HullWater {
+                surface: f32::NAN,
+                waves: Vec::new(),
+            },
+        })
+        .collect()
 }
 
 /// How far a moving item is from where the scene was built.
@@ -291,6 +400,6 @@ fn body_transform(
             now.position[1] - rest.position[1],
         ],
         angle: now.rotation - rest.rotation,
-        pad: [0.0; 3],
+        ..BodyTransform::default()
     }
 }

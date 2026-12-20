@@ -11,4 +11,6 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ProcGen/VoronoiElements.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Edge centre/length/normal and cell point test as used by resource placement. (spec: docs/specs/level-resources.md §4, §6.1)"

@@ -7,21 +7,27 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Explosion.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Particles, flash light, tinnitus hooks. (spec: docs/specs/attacks-and-explosions.md §10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/FireSource.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Fire light (range 5 × max size, flicker (1,0.45,0.3) × U(0.8,1), +30 offset) and flame/smoke particles (clamp(w/2,10,200)/s); unsynced draws, visual only. (spec: docs/specs/fire.md §14.1, §14.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Gap.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Particles and debug arrows only read flow force, smoothed force, flow target, higher/lower surface and open; particles use the unsynced stream. (spec: docs/specs/hull-water.md §11, §13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Hull.cs"
 status = "studying"
 source = "reference"
-notes = "Draw surface easing, water/air geometry per 32-unit column, surface band, zoom 0.6 threshold, buffer limits; hull draws only decals and painted colours in game. (spec: docs/specs/world-rendering.md §6.1, §6.4, §8.4)"
+notes = "Draw surface easing, water/air geometry per 32-unit column, surface band, zoom 0.6 threshold, buffer limits; hull draws only decals and painted colours in game. (spec: docs/specs/world-rendering.md §6.1, §6.4, §8.4) Hull water: draw surface eased every tick without the 1-px threshold, client sleep condition, remote status application with 0.5 s edit delay, editwater cheat 100000/s. (spec: docs/specs/hull-water.md §2.5, §3, §10, §12) Remote fire application by index with size-setter shift; editfire cheat (create, extinguish 120/s, remove all). (spec: docs/specs/fire.md §3.2, §6.2, §13.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/ItemAssemblyPrefab.cs"
@@ -141,7 +147,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Structure.cs"
 status = "studying"
 source = "reference"
-notes = "Back/front sprite split, damage shader parameters per section, background sprite and drop shadow, convex hull creation (1024-unit split). (spec: docs/specs/world-rendering.md §4.7, §8.1, §8.2) Legacy texture-offset upgrade for subs <= 1.2.7.0 (named only). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawing: background, drop shadow, tiled main sprite with texture offset, rotation sign, decorative sprites; old-sub texture offset upgrade. (spec: docs/specs/map-entity-prefabs.md §3.6-3.7)"
+notes = "Back/front sprite split, damage shader parameters per section, background sprite and drop shadow, convex hull creation (1024-unit split). (spec: docs/specs/world-rendering.md §4.7, §8.1, §8.2) Legacy texture-offset upgrade for subs <= 1.2.7.0 (named only). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawing: background, drop shadow, tiled main sprite with texture offset, rotation sign, decorative sprites; old-sub texture offset upgrade. (spec: docs/specs/map-entity-prefabs.md §3.6-3.7) Wall damage client side: network read (count check throws, ratio × local max health → SetDamage), limb impact sound (mass ≥ 100, impact > 10), damage particles only as hooks. (spec: docs/specs/wall-damage.md §11, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/StructurePrefab.cs"
@@ -179,11 +185,13 @@ status = "todo"
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Hull.cs"
 status = "studying"
 source = "reference"
-notes = "Hull status/decal network event thresholds and intervals, 20000 px client distance. (spec: docs/specs/game-loop.md §3.1)"
+notes = "Hull status/decal network event thresholds and intervals, 20000 px client distance. (spec: docs/specs/game-loop.md §3.1) Status event fields and conditions, no events for freed-id hulls, permission-checked client edits. (spec: docs/specs/hull-water.md §12) Fire count change triggers status events; client fire edits need fire/editfire permission, forced status update on count mismatch. (spec: docs/specs/fire.md §13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Structure.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Structure event: section count byte + 8-bit truncated damage ratio per section; karma hook on health change. (spec: docs/specs/wall-damage.md §8, §11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Submarine.cs"
@@ -227,7 +235,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/DummyFireSource.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Fake fire: max size, damage range 5, no oxygen use, no drift, no spreading; still evaporates hull water. (spec: docs/specs/fire.md §11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Entity.cs"
@@ -241,29 +251,33 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Explosion.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Explosions create no fire sources; they run OnFire effects (dt 1) of items within half the display range. (spec: docs/specs/fire.md §3.2) RangedStructureDamage (3 × range broad check, per-section linear falloff, wall-list order) and wall cover factors 0.01 / 0.1 / none by section state, as hooks. (spec: docs/specs/wall-damage.md §4.4, §7.3) Explosion data, multipliers reset, structure/level/ballast flora/EMP/repair/character/item passes, falloff, cover multipliers, limb-count division with cap 15, forces. (spec: docs/specs/attacks-and-explosions.md §7–§9) Abyssal: ranged structure damage implemented (Simulation::damage_walls_in_range); the explosion itself and wall cover not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/FireSource.cs"
 status = "studying"
 source = "reference"
-notes = "Updated inside the hull update, merged after; spreading uses the unsynced generator. (spec: docs/specs/game-loop.md §3.1)"
+notes = "Updated inside the hull update, merged after; spreading uses the unsynced generator. (spec: docs/specs/game-loop.md §3.1) Fire state (top-left local position, size, spread timer), creation at +5/−5 with size 10 and surface test, growth 20 px/s × min(O2%/10 − 1, 1), settling lerp, size limit, oxygen use 50 × w, water/tool extinguish with evaporation, merge (older survives), spreading 15 % per gap every 5 s, character burn √min(w,500)/s and item OnFire, authority-only removal, burn decals. (spec: docs/specs/fire.md §2–§10, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Gap.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Gap loading: horizontal attribute (exact \"true\"), hull search points, open state from doors. (spec: docs/specs/submarine-format.md) Game loop: Update interval 1/4/8 ticks with dt scaled by skipped ticks; oxygen before water; immediate hull changes. (spec: docs/specs/game-loop.md §3.2, §7)"
+notes = "Gap loading: horizontal attribute (exact \"true\"), hull search points, open state from doors. (spec: docs/specs/submarine-format.md) Game loop: Update interval 1/4/8 ticks with dt scaled by skipped ticks; oxygen before water; immediate hull changes. (spec: docs/specs/game-loop.md §3.2, §7) Hull water: linking via inclusive first-match hull lookup and re-link triggers, open setter and opened timer, overlapping-gap reduction, oxygen equalisation, room-to-room horizontal/vertical flow, room-to-outside inflow 500*size*open^2, overpressure and lethal pressure, outside propagation, no level dependence except damage depth. (spec: docs/specs/hull-water.md §4-§8, §11, §14) Abyssal: water, oxygen, linking, overlaps, throttle and propagation implemented in abyssal-sim/src/sim/water.rs (hull-water.md §18); docking gaps, runtime re-link and breach gaps not yet. Breach gaps: created by walls with ids freed, not saved, connected wall; FindAdjacent ignores wall gaps whose section is not a hole. (spec: docs/specs/wall-damage.md §6.4, §7.3) Abyssal: breach gaps (id freed at once, not saved, connected wall, single-gap link and removal) implemented."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Hull.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Water volume clamp, surface easing, wave constants (summary only; simulation spec pending), AmbientLight attribute. (spec: docs/specs/world-rendering.md §4.6, §6.1, §6.2) Hull loading: rect/legacy x,y,width,height, water clamp, backgroundsections cells, decals, oxygen default, wet-room forcing, room name generation. (spec: docs/specs/submarine-format.md) Game loop: Per-tick hull update order: oxygen decay, fires, decals, tick-based wave step with neighbour coupling, pressure drop, water-update flag. (spec: docs/specs/game-loop.md §3.1, §7)"
+notes = "Water volume clamp, surface easing, wave constants (summary only; simulation spec pending), AmbientLight attribute. (spec: docs/specs/world-rendering.md §4.6, §6.1, §6.2) Hull loading: rect/legacy x,y,width,height, water clamp, backgroundsections cells, decals, oxygen default, wet-room forcing, room name generation. (spec: docs/specs/submarine-format.md) Game loop: Per-tick hull update order: oxygen decay, fires, decals, tick-based wave step with neighbour coupling, pressure drop, water-update flag. (spec: docs/specs/game-loop.md §3.1, §7) Hull water: water/oxygen setters, pressure height, lethal pressure, surface rules, wave arrays and step, gap coupling, sleep rule, FindHullUnoptimized/FindHull lookup, status event fields, removal. (spec: docs/specs/hull-water.md §2, §3, §4.3, §12, §14) Abyssal: hull water state, setters, wave step, coupling, lethal decay and sleep implemented in abyssal-sim/src/sim/water.rs (hull-water.md §18); fires and network status not yet. Fires: real/fake lists, cap 16, fake purge without psychosis then fake and real update/merge in the hull update, status write of fire count and normalised x/top/width, read clamp 0.05..0.95, positional extinguish (no caller). (spec: docs/specs/fire.md §3.3, §4.1, §6.3, §13) GetLinkedHulls (recursive editor links) and GetConnectedHulls (gap walk with shared expansion budget) as used by pumps and oxygen generators. (spec: docs/specs/pumps-vents-oxygen.md §2.2–2.3) Abyssal: linked/connected hull walks implemented (sim/machines/hulls.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/HullEventData.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Hull event kinds (status, background sections, decal, ballast flora); fields only. (spec: docs/specs/hull-water.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/IDamageable.cs"
@@ -271,7 +285,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/ISpatialEntity.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sight through door windows (unscaled window, hatch range empty). (spec: docs/specs/doors.md §11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/ISpeakable.cs"
@@ -283,7 +299,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/Biome.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Difficulty range and adjusted max. (spec: docs/specs/level-resources.md §2.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/CaveGenerationParams.cs"
@@ -301,7 +319,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/Level.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Beacon station wall damage: per wall probability, section [0, count − 1), 0.2–1.0 × max health, unsynced. (spec: docs/specs/wall-damage.md §4.5) GenerateItems, path points, clusters, candidate edges, PlaceResources, mission resource placement; rest of level generation todo (level-generation.md). (spec: docs/specs/level-resources.md §3–§7, §10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelData.cs"
@@ -311,11 +331,13 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelGenerationParams.cs"
 status = "studying"
 source = "reference"
-notes = "Visual colours and water particle parameters used by the level-less view (AmbientLightColor, BackgroundColor, BackgroundTextureColor, WaterParticle*). (spec: docs/specs/world-rendering.md §3.5)"
+notes = "Visual colours and water particle parameters used by the level-less view (AmbientLightColor, BackgroundColor, BackgroundTextureColor, WaterParticle*). (spec: docs/specs/world-rendering.md §3.5) Resource attributes and defaults only. (spec: docs/specs/level-resources.md §1.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/LevelObject.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Direct attack damage = max(health, level wall damage). (spec: docs/specs/attacks-and-explosions.md §6.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/LevelObjectManager.cs"
@@ -345,7 +367,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/LinkedSubmarine.cs"
 status = "studying"
 source = "reference"
-notes = "Inline linked subs: placeholder id from remap max, load conditions, child load and docking placement. (spec: docs/specs/submarine-format.md)"
+notes = "Inline linked subs: placeholder id from remap max, load conditions, child load and docking placement. (spec: docs/specs/submarine-format.md) Bought lost shuttle repair sets all wall damage to 0 without events. (spec: docs/specs/wall-damage.md §4.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Map/Location.cs"
@@ -387,7 +409,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/MapEntity.cs"
 status = "studying"
 source = "reference"
-notes = "LoadAll element dispatch in file order, vent conversion, MapLoaded order, link init/resolution, rect/position conventions. (spec: docs/specs/submarine-format.md) Prefab/drawing side: SpriteDepth override clamps (items max 0.9), back/front classification, flips, list insertion. (spec: docs/specs/map-entity-prefabs.md §5.2-5.3) Game loop: UpdateAll order: hulls, structures, gaps (reset, unsynced Fisher-Yates shuffle), power, condition flush, items, spawner. (spec: docs/specs/game-loop.md §3)"
+notes = "LoadAll element dispatch in file order, vent conversion, MapLoaded order, link init/resolution, rect/position conventions. (spec: docs/specs/submarine-format.md) Prefab/drawing side: SpriteDepth override clamps (items max 0.9), back/front classification, flips, list insertion. (spec: docs/specs/map-entity-prefabs.md §5.2-5.3) Game loop: UpdateAll order: hulls, structures, gaps (reset, unsynced Fisher-Yates shuffle), power, condition flush, items, spawner. (spec: docs/specs/game-loop.md §3) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/MapEntityPrefab.cs"
@@ -429,31 +451,31 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Structure.cs"
-status = "studying"
+status = "implemented"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "DrawBelowWater/DrawOverWater, DrawDamageEffect, drop shadow default, physics-body rectangles that become convex hulls. (spec: docs/specs/world-rendering.md §3.2, §4.7, §8.2) Structure loading: prefab lookup and structure-to-item fallback, absent-attribute defaults, sections, scale/rotation, version upgrades. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Orientation, 96-pixel sections, TextureOffset wrap, property reset to defaults, flips without rotation negation. (spec: docs/specs/map-entity-prefabs.md §3.4-3.5) Physics side: static wall/platform section bodies (density 1.5, friction 0.5), stair bodies, repairable-wall sensor, wall collision handler. (spec: docs/specs/physics.md §3.4, §6.2) Abyssal: interior wall/platform/stair bodies implemented from physics.md §3.4, §3.11 (geometry details UNVERIFIED); section damage and repairable-wall sensor not yet."
+notes = "DrawBelowWater/DrawOverWater, DrawDamageEffect, drop shadow default, physics-body rectangles that become convex hulls. (spec: docs/specs/world-rendering.md §3.2, §4.7, §8.2) Structure loading: prefab lookup and structure-to-item fallback, absent-attribute defaults, sections, scale/rotation, version upgrades. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Orientation, 96-pixel sections, TextureOffset wrap, property reset to defaults, flips without rotation negation. (spec: docs/specs/map-entity-prefabs.md §3.4-3.5) Physics side: static wall/platform section bodies (density 1.5, friction 0.5), stair bodies, repairable-wall sensor, wall collision handler. (spec: docs/specs/physics.md §3.4, §6.2) Abyssal: interior wall/platform/stair bodies implemented from physics.md §3.4, §3.11 (geometry details UNVERIFIED); section damage and repairable-wall sensor not yet. Wall damage: 96-px sections, max/min health (absent attribute → 100), indestructible and god-mode checks, both AddDamage forms, SetDamage step order, leak 0.1 / big gap 0.7 / open 0.35–0.75, breach gap rect (body-based, rotated placement, 10-px padding, f32 re-orientation band, diagonal 30–60°), id freed and not saved, removal on repair, breach explosion parameters, hole body rebuild with RepairableWall body and no-physics-body sections, section save format, map-loaded SetDamage pass, AI sight update. (spec: docs/specs/wall-damage.md §2–§10, §12–§13) Attack on a structure damages every section intersecting the damage range circle. (spec: docs/specs/attacks-and-explosions.md §6.3) Abyssal: sections, SetDamage, breach gaps, holes and body rebuild implemented (sim/walls.rs, tests/walls.rs, real_subs::every_install_sub_breaches_walls); network, save, upgrades, outpost rule not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/StructurePrefab.cs"
 status = "implemented"
 rust = "crates/abyssal-content/src/prefabs/structure.rs"
 source = "reference"
-notes = "castshadow attribute, background sprite colour. (spec: docs/specs/world-rendering.md §4.7, §8.2) Aliases (own name not added: quirk). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Identifiers (legacystructure_), attributes, sprite/backgroundsprite/decorativesprite children, default size, aliases quirk. (spec: docs/specs/map-entity-prefabs.md §1.3, §3.1-3.3) Body data (bodyoffset, bodyrotation, stairdirection, stairangle) parsed for physics.md §3.11."
+notes = "castshadow attribute, background sprite colour. (spec: docs/specs/world-rendering.md §4.7, §8.2) Aliases (own name not added: quirk). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Identifiers (legacystructure_), attributes, sprite/backgroundsprite/decorativesprite children, default size, aliases quirk. (spec: docs/specs/map-entity-prefabs.md §1.3, §3.1-3.3) Body data (bodyoffset, bodyrotation, stairdirection, stairangle) parsed for physics.md §3.11. Damage attributes: health (default 100, ≥ minhealth), minhealth, indestructibleinoutposts (default true), damagesound, damageparticle (default shrapnel), body size/offset/rotation as used by sections and gaps. (spec: docs/specs/wall-damage.md §2, §3.4, §3.5) Abyssal: damage attributes parsed (health >= minhealth, minhealth, indestructible, indestructibleinoutposts)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Submarine.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5."
+notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5. NeutralizeBallast: dynamic subs only, last steering's neutral level, ballast hulls from ballast pumps with connection panels, (n − dry-water fraction)·0.9. (spec: docs/specs/pumps-vents-oxygen.md §8) Outpost indestructibility rule (multiplayer, server setting, missions, generation params, IndestructibleInOutposts), god mode, ray casts skipping hole sections. (spec: docs/specs/wall-damage.md §2, §7.3) PickBody nearest-hit ray with start-inside query, used by launches. (spec: docs/specs/projectiles.md §4.1, §8.2; turrets.md §8) AbsRect and the outpost rule that leaves level resources detachable. (spec: docs/specs/level-resources.md §4, §11) Abyssal: NeutralizeBallast implemented (Simulation::neutralize_ballast)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineBody.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Impacts from the previous step handled first, then forces (authority only). (spec: docs/specs/game-loop.md §5.1, §5.2) Physics side: sub body fixtures (walls 50, hulls 100, doors/static items 5), fixed rotation, no sleep, ignores gravity; buoyancy, drag, out-of-bounds forces; impact handling and character entry summarised. (spec: docs/specs/physics.md §3.3, §6.2-§6.4) Abyssal: sub body fixtures, flags and placement, buoyancy and drag (optional) implemented from physics.md §3.3, §6.4; impacts, level bounds, docking not yet."
+notes = "Impacts from the previous step handled first, then forces (authority only). (spec: docs/specs/game-loop.md §5.1, §5.2) Physics side: sub body fixtures (walls 50, hulls 100, doors/static items 5), fixed rotation, no sleep, ignores gravity; buoyancy, drag, out-of-bounds forces; impact handling and character entry summarised. (spec: docs/specs/physics.md §3.3, §6.2-§6.4) Abyssal: sub body fixtures, flags and placement, buoyancy and drag (optional) implemented from physics.md §3.3, §6.4; impacts, level bounds, docking not yet. Door outside fixture (interior body size, density 5, at item position, mask toggled by the door). (spec: docs/specs/doors.md §3.3, §8) Wall damage hooks: ApplyImpact ranged damage (range impact × 50, damage impact × 3), destructible level wall touch (range 500), depth damage (5–10 s, 60 s grace, 50–500, range 100), character entry needs a hole or an all-holes wall; sub body fixtures never change with damage. (spec: docs/specs/wall-damage.md §4.5, §7.3, §7.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineInfo.cs"
