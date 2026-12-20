@@ -49,4 +49,7 @@ notes = "graphics and audio settings model, defaults and import from config_play
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Settings/ServerLanguageOptions.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/host_server.rs"
+source = "reference"
+notes = "(spec: docs/specs/texts.md §5.1, docs/specs/host-server-menu.md §5.4)"

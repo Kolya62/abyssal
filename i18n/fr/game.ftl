@@ -1,15 +1,15 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal's own strings shown inside the game window (fr).
+# Abyssal's own strings shown inside the game window (fr).
 
 # review
-menu-version = abyssal { $version } (jeu { $game })
+menu-version = Abyssal { $version } (jeu { $game })
 # review
-menu-disclaimer = abyssal est une réimplémentation non officielle du moteur du jeu. Il nécessite votre propre copie du jeu original.
+menu-disclaimer = Abyssal est une réimplémentation non officielle du moteur du jeu. Il nécessite votre propre copie du jeu original.
 # review
 menu-not-implemented = Pas encore implémenté
 # review
 settings-remote-content = Charger les actualités du site du jeu
 # review
-settings-remote-content-tooltip = Affiche la colonne d'actualités du menu principal et utilise la liste de serveurs indésirables du site du jeu. Désactivé par défaut : abyssal ne contacte aucun serveur sans votre accord.
+settings-remote-content-tooltip = Affiche la colonne d'actualités du menu principal et utilise la liste de serveurs indésirables du site du jeu. Désactivé par défaut : Abyssal ne contacte aucun serveur sans votre accord.

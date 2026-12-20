@@ -1,7 +1,7 @@
 # Additional permissions
 
-abyssal is licensed under the GNU General Public License, version 3 or (at
-your option) any later version (`COPYING`). The copyright holders of abyssal
+Abyssal is licensed under the GNU General Public License, version 3 or (at
+your option) any later version (`COPYING`). The copyright holders of Abyssal
 grant the following additional permission under section 7 of the GNU General
 Public License, version 3.
 
@@ -16,7 +16,7 @@ a combination shall not include the source code for the parts of the
 Steamworks SDK used, as well as that of the covered work.
 
 This permission applies only to the Steamworks SDK. It does not apply to any
-other library, and it does not change the licence of abyssal's own code.
+other library, and it does not change the licence of Abyssal's own code.
 
 You may remove this additional permission from your copy, or from any part of
 it, when you convey a modified version (GPL-3.0 section 7).

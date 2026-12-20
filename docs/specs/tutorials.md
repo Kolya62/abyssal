@@ -129,7 +129,7 @@ Notes:
 
 ### 1.6 Errors (summary)
 
-Fail the package (as in `content-packages.md` §6.3; abyssal may skip only the broken
+Fail the package (as in `content-packages.md` §6.3; Abyssal may skip only the broken
 element in lenient mode and must say that the original refuses the package):
 
 - missing or empty `identifier`;
@@ -188,7 +188,7 @@ completion. Completed tutorials stay listed (with a check mark, §4.5).
   with the largest int).
 - Ties: the original uses a stable sort over the prefab collection's enumeration order,
   which is the iteration order of a concurrent hash map, i.e. **not defined** by the
-  data. abyssal breaks ties by the identifier compared case-insensitively (ordinal), so
+  data. Abyssal breaks ties by the identifier compared case-insensitively (ordinal), so
   the result is deterministic. Original tie order in practice: **UNVERIFIED** (verify:
   test mod with two tutorials without `order`, observe the list in the original over a
   few restarts).
@@ -207,7 +207,7 @@ The list is rebuilt whenever the tutorial prefab collection is re-sorted (any ch
 the enabled packages that loads or unloads tutorial files), if the main menu already
 exists. A rebuild selects the first entry again and starts without check marks; check
 marks come back the next time the panel is opened (§4.5). The original's rebuild
-duplicates the panel content (`main-menu.md` §5.5); abyssal rebuilds cleanly.
+duplicates the panel content (`main-menu.md` §5.5); Abyssal rebuilds cleanly.
 
 ## 4. Completed tutorials
 
@@ -246,7 +246,7 @@ duplicates the panel content (`main-menu.md` §5.5); abyssal rebuilds cleanly.
   from the file in document order (first spelling of each), followed by tutorials
   completed in this session in completion order, since entries are never removed.
   **UNVERIFIED** (verify: config with three names, complete a fourth, compare the file).
-  abyssal writes exactly this order so that files round-trip unchanged.
+  Abyssal writes exactly this order so that files round-trip unchanged.
 - The empty identifier (from §4.2) is written as `name=""` (derived).
 
 ### 4.4 When a tutorial becomes completed
@@ -341,7 +341,7 @@ A later `tutorial-mode.md` spec will need, at least:
   a human spawn point of the start outpost; items without one of the
   `startingitemtags` removed from the inventory; the ID card gets extra access tags. A
   definition without `CharacterInfo` is not handled by the original when starting
-  (derived); abyssal must report an error instead of crashing.
+  (derived); Abyssal must report an error instead of crashing.
 - World tweaks: main submarine invulnerable, outpost walls indestructible, doors cannot
   be welded, door item requirements cleared unless locked; oxygen never below a
   minimum; `allowcharacterswitch`; `disablebotconversations` stops idle crew chatter.
@@ -378,7 +378,7 @@ A later `tutorial-mode.md` spec will need, at least:
 - Expected panel on a fresh install: two entries, "Basics" selected, its banner and
   description shown, no check marks.
 
-## 9. abyssal notes
+## 9. Abyssal notes
 
 - Load tutorial definitions with the generic prefab loader (`content-packages.md` §5).
   Keep the parsed runtime fields (§1.3, §1.4) even though the menu does not use them,
@@ -386,7 +386,7 @@ A later `tutorial-mode.md` spec will need, at least:
 - The completed set is part of the player config model (`settings.md`); it must
   round-trip: names of unknown tutorials, spellings, order (§4.3) and the empty-name
   quirk are preserved.
-- Tie-breaking of equal `order` values (§3.2) is abyssal's choice, made for
+- Tie-breaking of equal `order` values (§3.2) is Abyssal's choice, made for
   determinism; it can only differ from the original when two tutorials share an order.
 - Banner texture reads happen off the simulation thread and must not block the main
   thread (`AGENTS.md` §4); until the texture is ready nothing is drawn in the holder.

@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The launcher window: winit + egui on the wgpu (Vulkan) renderer.
@@ -22,7 +22,7 @@ pub struct LaunchOptions {
     pub screenshot: Option<(PathBuf, crate::app::Tab)>,
 }
 
-/// Opens the launcher and runs it until it is closed. `exe` is the abyssal
+/// Opens the launcher and runs it until it is closed. `exe` is the Abyssal
 /// executable used to start the game.
 pub fn run(
     settings_path: &Path,
@@ -106,7 +106,7 @@ impl App {
         let width = (logical_w * 0.6).clamp(900.0, 1500.0).min(logical_w);
         let height = (logical_h * 0.65).clamp(620.0, 1000.0).min(logical_h);
         let attributes = Window::default_attributes()
-            .with_title("abyssal")
+            .with_title("Abyssal")
             .with_inner_size(winit::dpi::LogicalSize::new(width, height))
             .with_min_inner_size(winit::dpi::LogicalSize::new(760.0, 520.0));
         let window = Arc::new(

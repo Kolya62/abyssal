@@ -186,7 +186,7 @@ Derived values (HUD scale 1):
   background. At 1920×1080 it covers x 0…876, full height; it darkens the left side
   behind the navigation column.
 - The original dereferences the vignette before checking it exists (a missing style
-  would crash). abyssal: report a content error, skip the vignette and use the whole
+  would crash). Abyssal: report a content error, skip the vignette and use the whole
   screen as the background area.
 
 ## 3. Fixed overlay elements
@@ -217,14 +217,14 @@ Derived values (HUD scale 1):
      that box are white; otherwise both are white with alpha 178. Clicking opens the
      open-link prompt (§5.11) for the publisher's privacy-policy URL.
 - Both footers are hidden while the Credits panel is open, shown otherwise.
-- abyssal deviations: §11.
+- Abyssal deviations: §11.
 
 ### 3.2 Version-mismatch warning
 
 - Shown only when the executable's version is **lower** than the game version
   declared by the vanilla core package; recomputed each time the screen is selected.
-  For abyssal the "executable version" is the target game version (1.15.40.0), so the
-  warning appears when the install's vanilla content is newer than what abyssal
+  For Abyssal the "executable version" is the target game version (1.15.40.0), so the
+  warning appears when the install's vanilla content is newer than what Abyssal
   targets — keep it.
 - Frame: relative size 0.7 × 0.065 of the root, anchor top-left, absolute offset
   (15 × GUI scale, truncated) on both axes, style `InnerFrame`, tinted with the named
@@ -349,7 +349,7 @@ Details:
 - Position, every frame while visible: horizontal offset from the button's left edge =
   measured width of the button's displayed label (font of the button) + 25 × GUI scale
   (truncated); vertically centred on the button.
-- Steam is required for both; without it both stay hidden. abyssal must not fake
+- Steam is required for both; without it both stay hidden. Abyssal must not fake
   ownership (`AGENTS.md` §2.3).
 
 ### 4.5 Enabled state
@@ -477,7 +477,7 @@ notification column where they overlap.
   left padding) anchored centre-left in the entry.
 - When the set of tutorial prefabs changes (content reload), the list is rebuilt. The
   original appends a second copy of the whole panel content without removing the
-  first (derived from reading); abyssal rebuilds cleanly.
+  first (derived from reading); Abyssal rebuilds cleanly.
 
 ### 5.6 Settings, Mods, Extra Content
 
@@ -500,7 +500,7 @@ and `DLC` tabs.
   panel". Title and footers are hidden while Credits is open.
 - The credits player rebuilds its list on resolution change; the original's rebuild
   also removes the close button (derived from reading; UNVERIFIED — open Credits,
-  change resolution, check for the button). abyssal keeps the button.
+  change resolution, check for the button). Abyssal keeps the button.
 
 ### 5.8 Host Server panel (overview)
 
@@ -549,7 +549,7 @@ scope (networking specs).
 
 ### 5.10 Quit
 
-Immediate normal exit (no confirmation). abyssal: the same, through its own shutdown
+Immediate normal exit (no confirmation). Abyssal: the same, through its own shutdown
 path (save config, stop threads).
 
 ### 5.11 Open-link prompt
@@ -644,7 +644,7 @@ An unknown element name is an error that aborts loading of the rest of the docum
   `appnotsubscribed` decides.
 - Version attributes that are not valid version strings raise an error that aborts
   the document (as an unknown element does).
-- For abyssal: "executable version" = target game version; "build type" = `release`;
+- For Abyssal: "executable version" = target game version; "build type" = `release`;
   Steam conditions use the real Steam state (never faked).
 
 ### 6.5 `Accordion`
@@ -684,7 +684,7 @@ An unknown element name is an error that aborts loading of the rest of the docum
   (comma-separated identifiers, `settings.md`); adding one saves the config
   immediately. A dismissed element does not disappear at once: `identifierdismissed`
   is only re-checked when the content is rebuilt (next launch or resolution change).
-- abyssal: open URLs only through a confirmation prompt of our own (a deliberate,
+- Abyssal: open URLs only through a confirmation prompt of our own (a deliberate,
   documented deviation; see §11), or through the Steam overlay when available.
 
 ### 6.7 Remote images (`url` on `Image`)
@@ -720,15 +720,15 @@ with a `Conditional` and a full-size `Link` (style `MainMenuNotificationButtonLa
 1.01 × 1.05, `autoscalehorizontal`, a two-line text with `\n`, tooltip, identifier for
 dismissal). All texts are English literals, not text keys.
 
-### 6.10 abyssal policy
+### 6.10 Abyssal policy
 
-- **No network request without the user's consent.** abyssal does not request remote
-  menu content (nor the spam list) unless the user has opted in through an abyssal
+- **No network request without the user's consent.** Abyssal does not request remote
+  menu content (nor the spam list) unless the user has opted in through an Abyssal
   setting; until then the container stays empty, which is exactly what the original
   shows offline or with `remotemainmenucontenturl=""`. The original's attribute is
   still honoured (empty = disabled even after opting in). The consent setting, its
   wording (our own i18n strings) and where it is asked need an ADR (§11).
-- Never write into the install: the image cache lives in abyssal's own data/cache
+- Never write into the install: the image cache lives in Abyssal's own data/cache
   directory, with the same file-name rule.
 - Remote images are fetched off the simulation and render threads; the banner appears
   when ready (the original blocks instead; the end result after loading is the same).
@@ -772,7 +772,7 @@ blocker's ultrawide offset is not updated (set once at creation).
   the right-aligned footer lines after a switch to a fresh start), and remote content
   (`language` conditions are only re-checked on a rebuild; the snapshot's texts are
   English literals anyway).
-- abyssal rule: after a language change the main menu must look like a fresh start in
+- Abyssal rule: after a language change the main menu must look like a fresh start in
   the new language, unless a check of the original shows a visible difference that
   matters for parity (then spec it here).
 - Content package changes re-pick the background (§2.1), and tutorial changes rebuild
@@ -799,24 +799,27 @@ type `default` on non-game screens. Vanilla's `menu` track is the music entry wi
 identifier `mainmenumusic` in `Content/Sounds/sounds.xml`. Track selection and
 cross-fading belong to the audio spec.
 
-## 11. abyssal deviations (decided 2026-12-20)
+## 11. Abyssal deviations (decided 2026-12-20)
 
 These follow from `AGENTS.md` §2.3 (branding) and the no-unrequested-network rule.
 Decisions were made with the user; see `docs/adr/0006-remote-content-opt-in.md`.
 
-1. **Version line**: abyssal's own version and the target game version (own i18n
-   string, e.g. "abyssal 0.1.0 (game 1.15.40.0)"), in the original's place and font.
-2. **Copyright lines**: replaced by abyssal's own disclaimer (a reimplementation of the
+1. **Version line**: Abyssal's own version and the target game version (own i18n
+   string, e.g. "Abyssal 0.1.0 (game 1.15.40.0)"), in the original's place and font.
+2. **Copyright lines**: replaced by Abyssal's own disclaimer (a reimplementation of the
    engine that requires the original game; own i18n string), same place and font. The
    original's copyright lines are not shown.
-3. **Privacy-policy link**: omitted (abyssal collects no data).
+3. **Privacy-policy link**: omitted (Abyssal collects no data).
 4. **Analytics status line**: omitted.
 5. **Remote content and spam list**: off by default. A setting ("load news from the
    game's website", own i18n string) enables fetching the remote `MenuContent.xml`, its
    images and the global spam list (§6.10). With it off, the notification column is
    empty and no request is made.
 6. **Remote `Link` URLs**: always opened only after a confirmation prompt (§6.6).
-7. **Host Server enabling**: open; decide with the networking work (phase 6).
+7. **Host Server enabling**: the button is enabled and the panel is built
+   (`host-server-menu.md`); Start runs the checks of §6.1 steps 1–3, logs the
+   dedicated server's arguments and shows a "not implemented yet" notice until the
+   networking work (phase 6) can launch the server.
 
 ## 12. Data references
 
@@ -883,7 +886,7 @@ Fixtures are hand-written; tests needing the install are `#[ignore]` and read
    (or compared with the drift frozen at a known offset), since the original's time
    cannot be controlled. Additional captures: hover on one navigation button; each
    panel frame open (Settings, Tutorials, Host Server, Credits at a known scroll
-   position masked); the version-mismatch warning (abyssal side forced on).
+   position masked); the version-mismatch warning (Abyssal side forced on).
 7. **Resolution change**: switch 1920×1080 → 1280×720 with the Settings panel open;
    panel positions match a fresh start; remote content rebuilt from the cache without a
    new request.

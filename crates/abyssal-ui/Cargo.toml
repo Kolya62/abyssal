@@ -9,10 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+abyssal-content = { version = "0.1.0", path = "../abyssal-content" }
 abyssal-config = { version = "0.1.0", path = "../abyssal-config" }
+abyssal-formats = { version = "0.1.0", path = "../abyssal-formats" }
 abyssal-font = { version = "0.1.0", path = "../abyssal-font" }
 abyssal-render = { version = "0.1.0", path = "../abyssal-render" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
+fastrand = "2.5.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 rayon = "1.12"
 thiserror = "2.0.21"

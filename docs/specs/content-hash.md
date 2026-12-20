@@ -187,7 +187,7 @@ It is **not cached on disk**. The only stored copy is `expectedhash`.
 - **VERIFIED** (2026-12-20) against a real value: Workshop mod *DynamicEuropa*
   (id 2532991202, mod version 2.0.286, 350 files incl. `FileGroup`s, `.sub` files,
   blank-hash types and 19 paths with wrong letter case) has
-  `expectedhash="4134FBBB0423CD3E40BCCA4A8FDFE831"`, and abyssal computes exactly
+  `expectedhash="4134FBBB0423CD3E40BCCA4A8FDFE831"`, and Abyssal computes exactly
   that. Regression test: `crates/abyssal-content/tests/real_install.rs`
   `mods_hash_to_their_expected_hash` (run with `ABYSSAL_TEST_MODS_DIR`).
   Still unverified: UTF-16/32 files and invalid UTF-8 (no real sample yet).

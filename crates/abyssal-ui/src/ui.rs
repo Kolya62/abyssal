@@ -1,9 +1,13 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The component tree: rect transforms, layout groups, component types,
 //! states, the update list, the mouse-on rule and drawing.
 //! Rules: `docs/specs/gui-layout.md` §2–§7, §10.
+
+mod text_box;
+
+pub use text_box::{Clipboard, MemoryClipboard};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,7 +16,7 @@ use abyssal_font::{FontDef, GuiScale, ResolvedFont, TextRenderer};
 
 use crate::color::Color;
 use crate::draw::{DrawCmd, UiDrawList};
-use crate::input::{InputEvent, MouseButton};
+use crate::input::{InputEvent, Key, Modifiers, MouseButton};
 use crate::paint::{self, TextureSizes};
 use crate::rect::{
     Anchor, Offsets, Rect, ScaleBasis, clamp_size, place, scale_i, size_from_relative,
@@ -162,6 +166,10 @@ struct TextBlock {
     scale: f32,
     /// Colour ranges of rich text.
     rich: Vec<text::RichRange>,
+    /// Horizontal text position shift (text boxes keep the caret visible).
+    shift: f32,
+    /// Strikethrough: thickness and how far it extends past both ends.
+    strike: Option<(f32, f32)>,
 }
 
 /// How an image scales its sprite (`gui-layout.md` §10.2).
@@ -194,6 +202,10 @@ enum Kind {
     Scroll(Box<ScrollBar>),
     List(Box<ListBox>),
     Drop(Box<DropDown>),
+    /// A text box (`host-server-menu.md` §8.1).
+    TextBox(Box<text_box::TextBox>),
+    /// The caret and selection layer of a text box (its owner).
+    Caret(NodeId),
 }
 
 /// A scroll bar or slider (`gui-layout.md` §10.6).
@@ -273,6 +285,19 @@ struct Node {
     overlay: bool,
     /// Clip rectangle from enclosing list boxes, set each update.
     clip: Option<Rect>,
+    /// Remaining flash time (`gui-layout.md` §4.5).
+    flash: f32,
+    /// Total flash time.
+    flash_duration: f32,
+    /// Flash colour.
+    flash_color: Color,
+    /// Non-sliced style sprites are drawn mirrored horizontally.
+    flip_h: bool,
+    /// Sound of a button click.
+    click_sound: UiSound,
+    /// Children are clipped to this component's rectangle (and only hit
+    /// inside it).
+    clip_children: bool,
 }
 
 /// Something that happened in an update.
@@ -286,6 +311,12 @@ pub enum UiEvent {
     Moved(NodeId, f32),
     /// A dropdown or list box entry was chosen (index).
     Chosen(NodeId, usize),
+    /// A text box's text changed by user input.
+    TextChanged(NodeId),
+    /// A text box lost keyboard focus.
+    FocusLost(NodeId),
+    /// Enter was pressed in a focused text box.
+    Submitted(NodeId),
 }
 
 /// UI sound types triggered by components (`gui-layout.md` §12).
@@ -295,6 +326,10 @@ pub enum UiSound {
     Select,
     /// Tick box.
     TickBox,
+    /// Decrease buttons.
+    Decrease,
+    /// Increase buttons.
+    Increase,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -346,6 +381,18 @@ pub struct Ui {
     update_list: Vec<NodeId>,
     events: Vec<UiEvent>,
     sounds: Vec<UiSound>,
+    /// The text box with keyboard focus (`host-server-menu.md` §8.1).
+    focus: Option<NodeId>,
+    /// Key presses (and repeats) since the last update.
+    keys: Vec<Key>,
+    /// Text typed since the last update.
+    typed: Vec<String>,
+    /// Modifier keys held.
+    mods: Modifiers,
+    /// System clipboard (or an in-memory one).
+    clipboard: Box<dyn Clipboard>,
+    /// Seconds since the GUI was created (double-click timing).
+    time: f64,
 }
 
 impl std::fmt::Debug for Ui {
@@ -375,6 +422,12 @@ impl Ui {
             update_list: Vec::new(),
             events: Vec::new(),
             sounds: Vec::new(),
+            focus: None,
+            keys: Vec::new(),
+            typed: Vec::new(),
+            mods: Modifiers::default(),
+            clipboard: Box::new(MemoryClipboard::default()),
+            time: 0.0,
         })
     }
 
@@ -385,6 +438,7 @@ impl Ui {
         self.roots.clear();
         self.update_list.clear();
         self.mouse_on = None;
+        self.focus = None;
     }
 
     /// Changes the screen size; callers rebuild their components.
@@ -663,6 +717,12 @@ impl Ui {
             canvas: false,
             overlay: false,
             clip: None,
+            flash: 0.0,
+            flash_duration: 0.0,
+            flash_color: Color::TRANSPARENT,
+            flip_h: false,
+            click_sound: UiSound::Select,
+            clip_children: false,
         }));
         match parent {
             Some(p) => {
@@ -925,6 +985,8 @@ impl Ui {
             layout: None,
             scale: 1.0,
             rich: Vec::new(),
+            shift: 0.0,
+            strike: None,
         };
         let id = self.add(parent, layout, Kind::Text(Box::new(block)));
         let style = self.style_for(style, "GUITextBlock");
@@ -1189,10 +1251,16 @@ impl Ui {
         }
         let frame = self.add(Some(id), Layout::rel(1.0, 1.0), Kind::Frame);
         self.apply_style(frame, style.clone());
-        let label_style = style
-            .as_ref()
-            .and_then(|s| s.child("GUITextBlock").cloned())
-            .map(Arc::new);
+        // UNVERIFIED (`gui-layout.md` §10.4): a style without a
+        // `GUITextBlock` child gives the label the default text-block style.
+        let label_style = match &style {
+            Some(st) => st
+                .child("GUITextBlock")
+                .cloned()
+                .map(Arc::new)
+                .or_else(|| self.res.styles.style("GUITextBlock").cloned()),
+            None => None,
+        };
         let label = self.add(
             Some(id),
             Layout::rel(1.0, 1.0).anchor(Anchor::Center),
@@ -1212,6 +1280,8 @@ impl Ui {
                 layout: None,
                 scale: 1.0,
                 rich: Vec::new(),
+                shift: 0.0,
+                strike: None,
             })),
         );
         self.apply_text_style(label, label_style.as_deref());
@@ -1304,6 +1374,129 @@ impl Ui {
         }
     }
 
+    /// Sets only the normal-state colour (the other states keep the
+    /// style's colours).
+    pub fn set_normal_color(&mut self, id: NodeId, color: Color) {
+        if let Some(n) = self.node_mut(id) {
+            n.colors[0] = color;
+            if n.state == State::None {
+                n.blended = color;
+            }
+        }
+    }
+
+    /// Draws a line through a text block's text (`campaign-setup.md` §4.4).
+    pub fn set_strikethrough(&mut self, id: NodeId, strike: Option<(f32, f32)>) {
+        let label = self.label_of(id);
+        if let Some(Node {
+            kind: Kind::Text(block),
+            ..
+        }) = self.node_mut(label)
+        {
+            block.strike = strike;
+        }
+    }
+
+    /// Clips a component's children to its rectangle.
+    pub fn set_clip_children(&mut self, id: NodeId, clip: bool) {
+        if let Some(n) = self.node_mut(id) {
+            n.clip_children = clip;
+        }
+    }
+
+    /// True while the primary button is held on this button.
+    pub fn is_pressed(&self, id: NodeId) -> bool {
+        self.node(id).is_some_and(|n| n.state == State::Pressed)
+    }
+
+    /// Changes a text block's alignment.
+    pub fn set_text_align(&mut self, id: NodeId, align: Alignment) {
+        let label = self.label_of(id);
+        if let Some(Node {
+            kind: Kind::Text(block),
+            ..
+        }) = self.node_mut(label)
+        {
+            block.params.align = align;
+        }
+        self.relayout_text(label);
+    }
+
+    /// Puts a component's children in a new order (sorting list rows).
+    /// `order` must hold exactly the current children.
+    pub fn set_children_order(&mut self, parent: NodeId, order: Vec<NodeId>) {
+        let Some(n) = self.node_mut(parent) else {
+            return;
+        };
+        let mut current = n.t.children.clone();
+        let mut wanted = order.clone();
+        current.sort();
+        wanted.sort();
+        if current == wanted {
+            n.t.children = order;
+            if let Kind::Group(g) = &mut n.kind {
+                g.dirty = true;
+            }
+        }
+    }
+
+    /// Sets a text block's text cut to one line with `...` so it fits its
+    /// inner width (`ui-style.md` §4.4); blank text becomes empty.
+    pub fn set_text_truncated(&mut self, id: NodeId, text: &str) {
+        let label = self.label_of(id);
+        let Some(Node {
+            kind: Kind::Text(block),
+            t,
+            ..
+        }) = self.node(label)
+        else {
+            return;
+        };
+        if text.trim().is_empty() {
+            self.set_text(id, "");
+            return;
+        }
+        let inner = t.rect.w as f32 - block.params.padding[0] - block.params.padding[2];
+        let (slot, scale) = (block.font, block.scale);
+        let Some(font) = self.font(slot) else {
+            self.set_text(id, text);
+            return;
+        };
+        let mut width = self.text.measure(&font, "...").map_or(0.0, |m| m.0) * scale;
+        let mut cut = None;
+        for (i, c) in text.chars().enumerate() {
+            let mut buf = [0; 4];
+            width += self
+                .text
+                .measure(&font, c.encode_utf8(&mut buf))
+                .map_or(0.0, |m| m.0)
+                * scale;
+            if width > inner {
+                cut = Some(i);
+                break;
+            }
+        }
+        let shown = match cut {
+            Some(i) => {
+                let keep: String = text.chars().take(i.saturating_sub(2).max(1)).collect();
+                format!("{keep}...")
+            }
+            None => text.to_owned(),
+        };
+        self.set_text(id, &shown);
+    }
+
+    /// Number of lines of a text block after wrapping.
+    pub fn text_line_count(&self, id: NodeId) -> usize {
+        match self.node(self.label_of(id)).map(|n| &n.kind) {
+            Some(Kind::Text(block)) => block
+                .layout
+                .as_ref()
+                .map_or(0, |l| l.wrapped.split('\n').count()),
+            _ => 0,
+        }
+    }
+
     /// Sets the tooltip text.
     pub fn set_tooltip(&mut self, id: NodeId, tooltip: Option<String>) {
         if let Some(n) = self.node_mut(id) {
@@ -1382,6 +1575,11 @@ impl Ui {
             } => self.mouse.right_held = *pressed,
             InputEvent::Focused(false) => self.mouse.held = false,
             InputEvent::Wheel(lines) => self.mouse.wheel += *lines,
+            InputEvent::Key {
+                key, pressed: true, ..
+            } => self.keys.push(key.clone()),
+            InputEvent::Text(t) => self.typed.push(t.clone()),
+            InputEvent::Modifiers(m) => self.mods = *m,
             _ => {}
         }
     }
@@ -1419,6 +1617,12 @@ impl Ui {
             Kind::List(l) => Some(l.content),
             _ => None,
         };
+        let child_clip = if node.clip_children {
+            let r = node.t.rect;
+            Some(clip.map_or(r, |c| c.intersect(r)))
+        } else {
+            clip
+        };
         if let Some(n) = self.node_mut(id) {
             n.clip = clip;
         }
@@ -1448,7 +1652,7 @@ impl Ui {
                     }
                 }
             } else {
-                self.push_visible(child, clip, overlays, false);
+                self.push_visible(child, child_clip, overlays, false);
             }
         }
     }
@@ -1515,6 +1719,7 @@ impl Ui {
     /// Runs one GUI update: layout, mouse-on, component updates. Returns
     /// the events of this update.
     pub fn update(&mut self, dt: f32) -> Vec<UiEvent> {
+        self.time += f64::from(dt);
         self.recompute();
         self.build_update_list();
         self.find_mouse_on();
@@ -1531,6 +1736,8 @@ impl Ui {
         self.mouse.clicked = false;
         self.mouse.wheel = 0.0;
         self.mouse.last_pos = self.mouse.pos;
+        self.keys.clear();
+        self.typed.clear();
         std::mem::take(&mut self.events)
     }
 
@@ -1555,6 +1762,7 @@ impl Ui {
         if let Some(n) = self.node_mut(id) {
             n.sprite_timer = (n.sprite_timer - dt).max(0.0);
             n.color_timer = (n.color_timer - dt).max(0.0);
+            n.flash = (n.flash - dt).max(0.0);
         }
         let Some(node) = self.node(id) else { return };
         match &node.kind {
@@ -1564,17 +1772,19 @@ impl Ui {
             // Dropdowns react to their parts' events after every other
             // update (below).
             Kind::Drop(_) => return,
+            Kind::TextBox(_) => return self.update_text_box(id, dt),
             _ => {}
         }
         if let Kind::Button { frame, label } = node.kind {
             let inside = node.t.rect.contains(self.mouse.pos);
             let (enabled, focusable, selected) = (node.enabled, node.focusable, node.selected);
+            let click_sound = node.click_sound;
             let state = if inside && enabled && focusable && self.mouse_is_on(id) {
                 if self.mouse.held {
                     State::Pressed
                 } else if self.mouse.clicked {
                     self.events.push(UiEvent::Clicked(id));
-                    self.sounds.push(UiSound::Select);
+                    self.sounds.push(click_sound);
                     State::Selected
                 } else if selected {
                     State::HoverSelected
@@ -1664,6 +1874,8 @@ impl Ui {
         let state = node.state;
         let selected = node.selected;
         let outline = node.outline;
+        let flash =
+            (node.flash > 0.0).then_some((node.flash, node.flash_duration, node.flash_color));
         match kind {
             Kind::Group(_)
             | Kind::Button { .. }
@@ -1756,6 +1968,92 @@ impl Ui {
                 );
                 self.draw_text(id, &block, rect, list);
             }
+            Kind::TextBox(_) => {
+                self.draw_base(
+                    id,
+                    list,
+                    rect,
+                    blended,
+                    style.as_deref(),
+                    state,
+                    selected,
+                    &language,
+                );
+            }
+            Kind::Caret(owner) => self.draw_caret(owner, list),
+        }
+        if let Some((timer, duration, color)) = flash {
+            self.draw_flash(list, rect, timer, duration, color);
+        }
+    }
+
+    /// The flash of `gui-layout.md` §4.5: the `UIGlow` sprite pulsing in the
+    /// flash colour.
+    fn draw_flash(
+        &mut self,
+        list: &mut UiDrawList,
+        rect: Rect,
+        timer: f32,
+        duration: f32,
+        color: Color,
+    ) {
+        let cycles = duration.trunc().max(1.0);
+        let cycle = duration / cycles;
+        if cycle <= 0.0 {
+            return;
+        }
+        let intensity = ((timer % cycle) / cycle * 0.8 * std::f32::consts::PI).sin();
+        let color = color.mul_alpha(intensity.max(0.0));
+        let language = self.res.language.clone();
+        let slice_scale = self.scale.slice_scale;
+        let styles = Arc::clone(&self.res.styles);
+        match styles.sprite("UIGlow") {
+            Some(sprite) => paint::draw_ui_sprite(
+                list,
+                sprite,
+                rect,
+                color,
+                &language,
+                slice_scale,
+                &mut self.textures,
+            ),
+            None => list.rect(rect.to_f32(), color.with_own_alpha().to_f32()),
+        }
+    }
+
+    /// Starts a flash (`gui-layout.md` §4.5); `None` = the named colour
+    /// `Red`, for 1.5 s. A text box flashes its frame.
+    pub fn flash(&mut self, id: NodeId, color: Option<Color>) {
+        let target = match self.node(id).map(|n| &n.kind) {
+            Some(Kind::TextBox(b)) => b.frame,
+            _ => id,
+        };
+        let color = color
+            .or_else(|| self.res.styles.color("Red"))
+            .unwrap_or(Color {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255,
+            });
+        if let Some(n) = self.node_mut(target) {
+            n.flash = 1.5;
+            n.flash_duration = 1.5;
+            n.flash_color = color;
+        }
+    }
+
+    /// Mirrors a component's non-sliced style sprites horizontally.
+    pub fn set_flip_horizontal(&mut self, id: NodeId, flip: bool) {
+        if let Some(n) = self.node_mut(id) {
+            n.flip_h = flip;
+        }
+    }
+
+    /// The sound a button plays when clicked (default `Select`).
+    pub fn set_click_sound(&mut self, id: NodeId, sound: UiSound) {
+        if let Some(n) = self.node_mut(id) {
+            n.click_sound = sound;
         }
     }
 
@@ -1781,6 +2079,7 @@ impl Ui {
             return;
         };
         let slice_scale = self.scale.slice_scale;
+        let flip = self.node(id).is_some_and(|n| n.flip_h);
         let mut current = state;
         if !style.has_sprites_for(current) {
             current = match style.fallback {
@@ -1808,7 +2107,8 @@ impl Ui {
             for sprite in style.sprites_for(prev) {
                 if sprite.crossfade_out || current_fades_in {
                     let m = (sprite.transition.apply(timer) / fade).clamp(0.0, 1.0);
-                    paint::draw_ui_sprite(
+                    paint::draw_ui_sprite_flipped(
+                        flip,
                         list,
                         sprite,
                         rect,
@@ -1826,7 +2126,8 @@ impl Ui {
                 } else {
                     f32::from(blended.a) / 255.0
                 };
-                paint::draw_ui_sprite(
+                paint::draw_ui_sprite_flipped(
+                    flip,
                     list,
                     sprite,
                     rect,
@@ -1839,7 +2140,8 @@ impl Ui {
         } else {
             let m = f32::from(blended.a) / 255.0;
             for sprite in style.sprites_for(current) {
-                paint::draw_ui_sprite(
+                paint::draw_ui_sprite_flipped(
+                    flip,
                     list,
                     sprite,
                     rect,
@@ -1892,7 +2194,7 @@ impl Ui {
             font,
             text: layout.wrapped.clone(),
             origin: [
-                (rect.x as f32 + layout.offset[0]).trunc(),
+                (rect.x as f32 + layout.offset[0] + block.shift).trunc(),
                 (rect.y as f32 + layout.offset[1]).trunc(),
             ],
             color: color.to_f32(),
@@ -1900,6 +2202,25 @@ impl Ui {
             align: layout.line_align,
             colors: self.glyph_colors(block, &layout.wrapped, color),
         });
+        if let Some((thickness, extend)) = block.strike {
+            let w = layout.size[0] * layout.scale;
+            let x = rect.x as f32 + layout.offset[0]
+                - match layout.line_align {
+                    abyssal_font::LineAlign::Left => 0.0,
+                    abyssal_font::LineAlign::Center => w / 2.0,
+                    abyssal_font::LineAlign::Right => w,
+                };
+            let y = rect.y as f32 + layout.offset[1] + layout.size[1] * layout.scale / 2.0;
+            list.rect(
+                [
+                    x - extend,
+                    (y - thickness / 2.0).trunc(),
+                    w + 2.0 * extend,
+                    thickness,
+                ],
+                color.to_f32(),
+            );
+        }
         if clip.is_some() {
             list.clip(outer.map(Rect::to_f32));
         }
@@ -2100,6 +2421,8 @@ impl Ui {
                 layout: None,
                 scale: 1.0,
                 rich: Vec::new(),
+                shift: 0.0,
+                strike: None,
             })),
         );
         self.apply_text_style(text, label_style.as_deref());
@@ -2808,6 +3131,71 @@ impl Ui {
         }) = self.node_mut(id)
         {
             d.dropped = dropped;
+        }
+    }
+
+    /// Selects a dropdown entry from code: button text and selection
+    /// change, no sound, no event (`host-server-menu.md` §8.5). Out of
+    /// range does nothing.
+    pub fn select_drop_down(&mut self, id: NodeId, index: usize) {
+        let Some(Node {
+            kind: Kind::Drop(d),
+            ..
+        }) = self.node(id)
+        else {
+            return;
+        };
+        let (button, list) = (d.button, d.list);
+        let Some(item) = d.items.get(index).copied() else {
+            return;
+        };
+        if let Some(text) = self.raw_text(item) {
+            self.set_text(button, &text);
+        }
+        self.select_list_item(list, index);
+        if let Some(Node {
+            kind: Kind::Drop(d),
+            ..
+        }) = self.node_mut(id)
+        {
+            d.selected = Some(index);
+        }
+    }
+
+    /// Gives a dropdown entry a tooltip and a normal text colour.
+    pub fn set_drop_down_item_style(
+        &mut self,
+        id: NodeId,
+        index: usize,
+        tooltip: Option<String>,
+        color: Option<Color>,
+    ) {
+        let Some(item) = (match self.node(id).map(|n| &n.kind) {
+            Some(Kind::Drop(d)) => d.items.get(index).copied(),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.set_tooltip(item, tooltip);
+        if let Some(c) = color
+            && let Some(Node {
+                kind: Kind::Text(b),
+                ..
+            }) = self.node_mut(item)
+        {
+            b.colors[0] = c;
+        }
+    }
+
+    /// Runs a layout group's layout again (after children were shown,
+    /// hidden or excluded).
+    pub fn relayout_group(&mut self, id: NodeId) {
+        if let Some(Node {
+            kind: Kind::Group(g),
+            ..
+        }) = self.node_mut(id)
+        {
+            g.dirty = true;
         }
     }
 

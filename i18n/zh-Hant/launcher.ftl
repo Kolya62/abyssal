@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (zh-Hant).
+# Abyssal launcher strings (zh-Hant).
 
-app-name = abyssal
+app-name = Abyssal
 # review
 app-tagline = Barotrauma 引擎的重新實作
 # review
@@ -45,7 +45,7 @@ install-auto = 自動偵測
 # review
 install-found = 已找到遊戲 { $version }（{ $source }）
 # review
-install-version-unsupported = 遊戲版本 { $version } 不是 abyssal 的目標版本（{ $target }）。
+install-version-unsupported = 遊戲版本 { $version } 不是 Abyssal 的目標版本（{ $target }）。
 # review
 install-invalid = 不是遊戲安裝資料夾：{ $reason }
 # review
@@ -105,7 +105,7 @@ about-version = 版本 { $version }
 # review
 about-licence = 授權：GNU GPL 3.0 或更新版本，附帶 Steamworks SDK 的額外許可。
 # review
-about-disclaimer = abyssal 是非官方的粉絲專案，並非由 FakeFish、Undertow Games 或 Daedalic Entertainment 製作、認可或支援。它不包含原版遊戲檔案，需要你自己的遊戲副本。
+about-disclaimer = Abyssal 是非官方的粉絲專案，並非由 FakeFish、Undertow Games 或 Daedalic Entertainment 製作、認可或支援。它不包含原版遊戲檔案，需要你自己的遊戲副本。
 # review
 about-source = 原始碼
 # review
@@ -139,7 +139,7 @@ content-summary = { $packages } 個內容包，{ $refused } 個被拒絕
 # review
 status-checking = 正在檢查…
 # review
-about-title = 關於 abyssal
+about-title = 關於 Abyssal
 # review
 gfx-resolution-auto = 自動（顯示器：{ $size }）
 # review
@@ -147,6 +147,6 @@ lang-auto = 系統語言（{ $name }）
 # review
 gfx-frame-limit = 關閉垂直同步時的影格率上限（0 = 不限制）
 # review
-gfx-abyssal-extras = abyssal 額外設定
+gfx-abyssal-extras = Abyssal 額外設定
 # review
 settings-need-install = 這些是遊戲本身的設定，使用遊戲內建的文字。請先選擇遊戲安裝資料夾。

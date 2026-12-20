@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (en).
+# Abyssal launcher strings (en).
 
-app-name = abyssal
+app-name = Abyssal
 app-tagline = Reimplementation of the Barotrauma engine
 install-not-found = Game install not found
 tab-play = Play
@@ -24,7 +24,7 @@ install-path = Install folder
 install-browse = Browse…
 install-auto = Detect automatically
 install-found = Game { $version } found ({ $source })
-install-version-unsupported = Game version { $version } is not the version abyssal targets ({ $target }).
+install-version-unsupported = Game version { $version } is not the version Abyssal targets ({ $target }).
 install-invalid = Not a game install: { $reason }
 install-dlc = DLC: { $names }
 mods-loading = Checking content packages…
@@ -54,7 +54,7 @@ diag-copied = Copied to the clipboard
 diag-settings-file = Settings file
 about-version = Version { $version }
 about-licence = Licence: GNU GPL 3.0 or later, with an additional permission for the Steamworks SDK.
-about-disclaimer = abyssal is an unofficial fan project. It is not made, approved or supported by FakeFish, Undertow Games or Daedalic Entertainment. It contains no original game files and needs your own copy of the game.
+about-disclaimer = Abyssal is an unofficial fan project. It is not made, approved or supported by FakeFish, Undertow Games or Daedalic Entertainment. It contains no original game files and needs your own copy of the game.
 about-source = Source code
 settings-broken = Your settings file was broken and has been reset: { $error }
 install-source-explicit = chosen manually
@@ -71,9 +71,9 @@ card-language = Language
 game-supported = Supported version
 content-summary = { $packages } packages, { $refused } refused
 status-checking = Checking…
-about-title = About abyssal
+about-title = About Abyssal
 gfx-resolution-auto = Automatic (monitor: { $size })
 lang-auto = System language ({ $name })
 gfx-frame-limit = Frame rate limit when vertical sync is off (0 = unlimited)
-gfx-abyssal-extras = abyssal extras
+gfx-abyssal-extras = Abyssal extras
 settings-need-install = These are the game's own settings and use its texts. Select the game install first.

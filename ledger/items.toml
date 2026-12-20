@@ -831,4 +831,7 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/StartItemSet.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-content/src/crew.rs"
+source = "reference"
+notes = "Identifier and order only. (spec: docs/specs/campaign-setup.md §2.2.2)"

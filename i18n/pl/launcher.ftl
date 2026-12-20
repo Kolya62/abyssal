@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (pl).
+# Abyssal launcher strings (pl).
 
-app-name = abyssal
+app-name = Abyssal
 # review
 app-tagline = Nowa implementacja silnika Barotrauma
 # review
@@ -45,7 +45,7 @@ install-auto = Wykryj automatycznie
 # review
 install-found = Znaleziono grę { $version } ({ $source })
 # review
-install-version-unsupported = Wersja gry { $version } nie jest wersją docelową abyssal ({ $target }).
+install-version-unsupported = Wersja gry { $version } nie jest wersją docelową Abyssal ({ $target }).
 # review
 install-invalid = To nie jest instalacja gry: { $reason }
 # review
@@ -105,7 +105,7 @@ about-version = Wersja { $version }
 # review
 about-licence = Licencja: GNU GPL 3.0 lub nowsza, z dodatkowym zezwoleniem dla Steamworks SDK.
 # review
-about-disclaimer = abyssal to nieoficjalny projekt fanowski. Nie jest tworzony, zatwierdzany ani wspierany przez FakeFish, Undertow Games ani Daedalic Entertainment. Nie zawiera plików oryginalnej gry i wymaga twojej kopii gry.
+about-disclaimer = Abyssal to nieoficjalny projekt fanowski. Nie jest tworzony, zatwierdzany ani wspierany przez FakeFish, Undertow Games ani Daedalic Entertainment. Nie zawiera plików oryginalnej gry i wymaga twojej kopii gry.
 # review
 about-source = Kod źródłowy
 # review
@@ -139,7 +139,7 @@ content-summary = Pakiety: { $packages }, odrzucone: { $refused }
 # review
 status-checking = Sprawdzanie…
 # review
-about-title = O abyssal
+about-title = O Abyssal
 # review
 gfx-resolution-auto = Automatycznie (monitor: { $size })
 # review
@@ -147,6 +147,6 @@ lang-auto = Język systemu ({ $name })
 # review
 gfx-frame-limit = Limit klatek przy wyłączonej synchronizacji pionowej (0 = bez limitu)
 # review
-gfx-abyssal-extras = Dodatki abyssal
+gfx-abyssal-extras = Dodatki Abyssal
 # review
 settings-need-install = To ustawienia samej gry, z jej tekstami. Najpierw wybierz instalację gry.

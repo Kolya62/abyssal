@@ -1,6 +1,6 @@
 # Authors
 
-abyssal is written by:
+Abyssal is written by:
 
 - **Nikolai** ([@Kolya62](https://github.com/Kolya62)) — project founder and lead.
 - **Claude** (Anthropic, AI assistant) — co-author: architecture, code and

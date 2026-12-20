@@ -151,11 +151,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CampaignModePresets.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-config/src/campaign.rs"
+source = "reference"
+notes = "Presets and definitions file. (spec: docs/specs/campaign-setup.md §2.2.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CampaignSettings.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-config/src/campaign.rs"
+source = "reference"
+notes = "Fields, parsing, config attributes, initial money; settings window in crates/abyssal-ui/src/screens/campaign_settings.rs. (spec: docs/specs/campaign-setup.md §2.2, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CharacterCampaignData.cs"

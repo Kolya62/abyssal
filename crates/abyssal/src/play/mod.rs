@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! `abyssal play`: the game window.
@@ -20,7 +20,12 @@ use abyssal_font::{FontDef, StyleFile};
 use abyssal_l10n::TextFile;
 use abyssal_platform::{CaseInsensitiveResolver, GameInstall, OriginalUserData};
 use abyssal_render::GpuOptions;
-use abyssal_ui::{InputEvent, MouseButton, StyleRegistry, StyleSource, UiDrawList};
+use abyssal_ui::screens::host_server::{
+    ForbiddenWords, HostData, HostDefaults, ServerExecutable, parse_server_languages,
+};
+use abyssal_ui::screens::load_game::PackageInfo;
+use abyssal_ui::screens::new_game::{NewGameData, SubEntry, SubOrigin};
+use abyssal_ui::{InputEvent, Modifiers, MouseButton, StyleRegistry, StyleSource, UiDrawList};
 use abyssal_xml::Document;
 use crossbeam_channel::Sender;
 use winit::application::ApplicationHandler;
@@ -44,6 +49,42 @@ pub struct Content {
     pub tutorials: Vec<abyssal_ui::screens::tutorials::TutorialInfo>,
     /// Root element of `Content/Texts/Credits.xml`.
     pub credits: Option<abyssal_xml::Element>,
+    /// Host Server panel data (`host-server-menu.md` §2, §5.4, §6.2).
+    pub host: HostData,
+    /// `ServerExecutable` files of the enabled packages (§5.5).
+    pub server_executables: Vec<ServerExecutable>,
+    /// Enabled packages, core first, for the save checks (`save-list.md`
+    /// §2.9).
+    pub packages: Vec<PackageInfo>,
+    /// Single-player save folders in scan order (`save-list.md` §1.1).
+    pub save_folders: Vec<PathBuf>,
+    /// New Game panel data without the settings (`campaign-setup.md` §2).
+    pub new_game: NewGameData,
+}
+
+/// Content types whose files are submarines (`campaign-setup.md` §2.1).
+const SUB_TYPES: &[&str] = &[
+    "submarine",
+    "outpost",
+    "outpostmodule",
+    "wreck",
+    "beaconstation",
+    "enemysubmarine",
+    "nonplayersubmarine",
+];
+
+/// Writes a preview PNG into the cache folder and returns its path; the
+/// renderer loads textures from files.
+fn cache_preview(png: &[u8]) -> Option<PathBuf> {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let dir = dirs::cache_dir()?.join("abyssal").join("sub-previews");
+    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(png);
+    let path = dir.join(format!("{hash:016x}-{}.png", png.len()));
+    if !path.exists() {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&path, png).ok()?;
+    }
+    Some(path)
 }
 
 /// Scripted input for screenshot tests.
@@ -55,6 +96,89 @@ pub struct TestInput {
     pub hover: Option<[f32; 2]>,
     /// Frames drawn before the screenshot.
     pub screenshot_frame: u32,
+    /// Further steps (`click:X,Y`, `type:TEXT`, `key:NAME`, `wait:N`).
+    pub steps: Vec<String>,
+}
+
+/// Sends one scripted click: move, press, release in separate updates.
+fn scripted_click(tx: &Sender<InputEvent>, point: [f32; 2]) {
+    let _ = tx.send(InputEvent::PointerMoved(point));
+    let _ = tx.send(InputEvent::Barrier);
+    let _ = tx.send(InputEvent::Button {
+        button: MouseButton::Left,
+        pressed: true,
+    });
+    let _ = tx.send(InputEvent::Barrier);
+    let _ = tx.send(InputEvent::Button {
+        button: MouseButton::Left,
+        pressed: false,
+    });
+    let _ = tx.send(InputEvent::Barrier);
+}
+
+/// Sends one scripted step (see [`TestInput::steps`]).
+fn scripted_step(tx: &Sender<InputEvent>, step: &str) {
+    use abyssal_ui::Key as K;
+    if let Some(point) = step.strip_prefix("click:") {
+        let mut it = point
+            .split(',')
+            .filter_map(|v| v.trim().parse::<f32>().ok());
+        if let (Some(x), Some(y)) = (it.next(), it.next()) {
+            scripted_click(tx, [x, y]);
+        }
+    } else if let Some(n) = step.strip_prefix("wait:") {
+        // N empty GUI updates (animations, page switches).
+        for _ in 0..n.trim().parse::<u32>().unwrap_or(0) {
+            let _ = tx.send(InputEvent::Barrier);
+        }
+    } else if let Some(text) = step.strip_prefix("type:") {
+        let _ = tx.send(InputEvent::Text(text.to_owned()));
+        let _ = tx.send(InputEvent::Barrier);
+    } else if let Some(name) = step.strip_prefix("key:") {
+        let (ctrl, name) = match name.strip_prefix("ctrl+") {
+            Some(rest) => (true, rest),
+            None => (false, name),
+        };
+        let key = match name {
+            "enter" => K::Enter,
+            "escape" => K::Escape,
+            "backspace" => K::Backspace,
+            "delete" => K::Delete,
+            "left" => K::Left,
+            "right" => K::Right,
+            "up" => K::Up,
+            "down" => K::Down,
+            other => K::Character(other.to_owned()),
+        };
+        let mods = |ctrl| {
+            InputEvent::Modifiers(Modifiers {
+                ctrl,
+                ..Modifiers::default()
+            })
+        };
+        if ctrl {
+            let _ = tx.send(mods(true));
+        }
+        let _ = tx.send(InputEvent::Key {
+            key: key.clone(),
+            pressed: true,
+            repeat: false,
+            code: None,
+        });
+        let _ = tx.send(InputEvent::Barrier);
+        let _ = tx.send(InputEvent::Key {
+            key,
+            pressed: false,
+            repeat: false,
+            code: None,
+        });
+        if ctrl {
+            let _ = tx.send(mods(false));
+        }
+        let _ = tx.send(InputEvent::Barrier);
+    } else {
+        tracing::warn!("unknown test step {step:?}");
+    }
 }
 
 /// Runs the game window until it is closed.
@@ -106,6 +230,9 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
     let mut style_docs: Vec<(usize, &ContentPackage, &Document)> = Vec::new();
     let mut text_files = Vec::new();
     let mut tutorial_docs: Vec<(&ContentPackage, &Document)> = Vec::new();
+    let mut jobs = Vec::new();
+    let mut item_sets = Vec::new();
+    let mut human: Option<(&ContentPackage, &Document)> = None;
     for report in &loaded {
         let owner = &selected[report.package];
         for (entry, result) in &report.files {
@@ -117,6 +244,18 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
                 text_files.push(TextFile::from_element(&doc.root));
             } else if entry.kind.eq_ignore_ascii_case("tutorials") {
                 tutorial_docs.push((owner, doc));
+            } else if entry.kind.eq_ignore_ascii_case("jobs") {
+                jobs.extend(abyssal_content::crew::parse_jobs(&doc.root));
+            } else if entry.kind.eq_ignore_ascii_case("startitems") {
+                item_sets.extend(abyssal_content::crew::parse_start_item_sets(&doc.root));
+            } else if entry.kind.eq_ignore_ascii_case("character") {
+                let root = doc.root.child("Character").unwrap_or(&doc.root);
+                if root
+                    .attr("speciesname")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("human"))
+                {
+                    human = Some((owner, doc));
+                }
             }
         }
     }
@@ -178,6 +317,174 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
         .and_then(|bytes| Document::parse_bytes(&bytes).ok())
         .map(|doc| doc.root);
 
+    // Host Server data: files at fixed paths in the install, read-only
+    // (`host-server-menu.md` §2.1, §5.4, §6.2).
+    let read_install = |rel: &str| {
+        resolver
+            .resolve(&install.root.join(rel))
+            .and_then(|r| std::fs::read(r.path).ok())
+    };
+    let settings_root = read_install("serversettings.xml")
+        .and_then(|bytes| Document::parse_bytes(&bytes).ok())
+        .map(|doc| doc.root);
+    let languages = read_install("Data/languageoptions.xml")
+        .and_then(|bytes| Document::parse_bytes(&bytes).ok())
+        .map(|doc| parse_server_languages(&doc.root))
+        .unwrap_or_default();
+    let forbidden = match read_install("Data/forbiddenwordlist.txt") {
+        Some(bytes) => ForbiddenWords::parse(&String::from_utf8_lossy(&bytes)),
+        None => {
+            tracing::error!("cannot read Data/forbiddenwordlist.txt");
+            ForbiddenWords::default()
+        }
+    };
+    let host = HostData {
+        defaults: HostDefaults::parse(settings_root.as_ref()),
+        languages,
+        ui_language: String::new(),
+        forbidden: Arc::new(forbidden),
+    };
+    // Core package first, then the regular packages in list order.
+    let vanilla_version = packages[enabled.core].game_version;
+    let mut server_executables = Vec::new();
+    for &i in std::iter::once(&enabled.core).chain(&enabled.regular) {
+        let package = &packages[i];
+        for entry in &package.files {
+            if !entry.kind.eq_ignore_ascii_case("serverexecutable") {
+                continue;
+            }
+            let Some(path) = entry
+                .path
+                .resolve(package, &install.root, packages)
+                .ok()
+                .and_then(|p| resolver.resolve(&p).map(|r| r.path))
+            else {
+                tracing::warn!("{}: server executable not found", package.name);
+                continue;
+            };
+            let outdated = match (package.game_version, vanilla_version) {
+                (Some(own), Some(vanilla)) if own < vanilla => {
+                    Some((own.to_string(), vanilla.to_string()))
+                }
+                _ => None,
+            };
+            server_executables.push(ServerExecutable {
+                package: package.name.clone(),
+                path,
+                outdated,
+            });
+        }
+    }
+
+    let package_info = std::iter::once(&enabled.core)
+        .chain(&enabled.regular)
+        .map(|&i| {
+            let p = &packages[i];
+            PackageInfo {
+                name: p.name.clone(),
+                alt_names: p.alt_names.clone(),
+                synced: p.has_synced_content(),
+                fresh: p.requires_fresh_save,
+            }
+        })
+        .collect();
+    // The default folder, then the legacy `Data/Saves` of the install
+    // (`savepath` is not imported yet).
+    let mut save_folders: Vec<PathBuf> = OriginalUserData::locate()
+        .map(|u| u.root)
+        .into_iter()
+        .collect();
+    if let Some(legacy) = resolver.resolve(&install.root.join("Data/Saves")) {
+        save_folders.push(legacy.path);
+    }
+
+    // New Game data (`campaign-setup.md` §2.1, §2.2.2, §6).
+    let (heads, names) = match human {
+        Some((owner, doc)) => {
+            let root = doc.root.child("Character").unwrap_or(&doc.root);
+            let resolve = resolve_for(owner);
+            let names = abyssal_content::crew::names_path(root)
+                .and_then(|p| resolve(&p))
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|bytes| Document::parse_bytes(&bytes).ok())
+                .map(|doc| Arc::new(abyssal_content::crew::NamesFile::parse(&doc.root)));
+            (abyssal_content::crew::parse_head_tags(root), names)
+        }
+        None => (Vec::new(), None),
+    };
+    let presets = read_install("Data/campaignsettings.xml")
+        .and_then(|bytes| Document::parse_bytes(&bytes).ok())
+        .map(|doc| abyssal_config::campaign::CampaignPresets::parse(&doc.root))
+        .unwrap_or_else(|| {
+            tracing::error!("cannot read Data/campaignsettings.xml");
+            abyssal_config::campaign::CampaignPresets::parse(&abyssal_xml::Element::default())
+        });
+    let mut sub_files: Vec<(PathBuf, usize)> = Vec::new();
+    for &i in std::iter::once(&enabled.core).chain(&enabled.regular) {
+        let package = &packages[i];
+        for entry in &package.files {
+            if !SUB_TYPES.iter().any(|t| entry.kind.eq_ignore_ascii_case(t)) {
+                continue;
+            }
+            if let Some(path) = entry
+                .path
+                .resolve(package, &install.root, packages)
+                .ok()
+                .and_then(|p| resolver.resolve(&p).map(|r| r.path))
+                && !sub_files.iter().any(|(p, _)| *p == path)
+            {
+                sub_files.push((path, i));
+            }
+        }
+    }
+    let downloaded = install.root.join("Submarines").join("Downloaded");
+    let subs: Vec<SubEntry> = {
+        use rayon::prelude::*;
+        sub_files
+            .par_iter()
+            .filter_map(|(path, owner)| {
+                let mut info = abyssal_formats::sub_info::SubInfo::read(path)?;
+                let package = &packages[*owner];
+                let origin = match package.origin {
+                    abyssal_content::PackageOrigin::Vanilla => SubOrigin::Vanilla,
+                    abyssal_content::PackageOrigin::Dlc => {
+                        SubOrigin::Dlc(package.name.clone(), package.accent_color.clone())
+                    }
+                    abyssal_content::PackageOrigin::Local => SubOrigin::Local(package.name.clone()),
+                    abyssal_content::PackageOrigin::Workshop => {
+                        SubOrigin::Workshop(package.name.clone())
+                    }
+                };
+                let preview = if info.campaign_listable() {
+                    info.preview_png.as_deref().and_then(cache_preview)
+                } else {
+                    None
+                };
+                // The PNG bytes live in the cache file now.
+                info.preview_png = None;
+                Some(SubEntry {
+                    vanilla: package.origin == abyssal_content::PackageOrigin::Vanilla,
+                    downloaded: path.parent() == Some(downloaded.as_path()),
+                    origin,
+                    info,
+                    preview,
+                })
+            })
+            .collect()
+    };
+    tracing::info!("{} submarines", subs.len());
+    let new_game = NewGameData {
+        subs,
+        packages: Vec::new(),
+        settings: abyssal_config::campaign::CampaignSettings::default(),
+        presets: Arc::new(presets),
+        item_sets,
+        jobs,
+        names,
+        heads,
+        save_folder: PathBuf::new(),
+    };
+
     Ok(Content {
         install_root: install.root.clone(),
         fonts,
@@ -185,6 +492,11 @@ fn load_content(install: &GameInstall, settings: &Settings) -> anyhow::Result<Co
         text_files,
         tutorials,
         credits,
+        host,
+        server_executables,
+        packages: package_info,
+        save_folders,
+        new_game,
     })
 }
 
@@ -255,7 +567,7 @@ impl App {
             .map_or((1920, 1080), |m| (m.size().width, m.size().height));
         let (width, height) = g.window_size(desktop);
         let mut attributes = Window::default_attributes()
-            .with_title("abyssal")
+            .with_title("Abyssal")
             .with_inner_size(winit::dpi::PhysicalSize::new(width, height));
         // An automatic size in windowed mode fills the screen like the
         // original's desktop-sized window.
@@ -321,18 +633,10 @@ impl App {
         // Scripted input: each click is a press and a release in separate
         // GUI updates (the client applies one input batch per update).
         for point in &self.script.click {
-            let _ = input_tx.send(InputEvent::PointerMoved(*point));
-            let _ = input_tx.send(InputEvent::Barrier);
-            let _ = input_tx.send(InputEvent::Button {
-                button: MouseButton::Left,
-                pressed: true,
-            });
-            let _ = input_tx.send(InputEvent::Barrier);
-            let _ = input_tx.send(InputEvent::Button {
-                button: MouseButton::Left,
-                pressed: false,
-            });
-            let _ = input_tx.send(InputEvent::Barrier);
+            scripted_click(&input_tx, *point);
+        }
+        for step in &self.script.steps {
+            scripted_step(&input_tx, step);
         }
         if let Some(point) = self.script.hover {
             let _ = input_tx.send(InputEvent::PointerMoved(point));
@@ -388,7 +692,9 @@ impl App {
         let Some(running) = &self.running else {
             return;
         };
-        let scripted = !self.script.click.is_empty() || self.script.hover.is_some();
+        let scripted = !self.script.click.is_empty()
+            || !self.script.steps.is_empty()
+            || self.script.hover.is_some();
         let input = match event {
             // A scripted test ignores the real mouse.
             WindowEvent::CursorMoved { .. }
@@ -441,6 +747,14 @@ impl App {
                 }
             }
             WindowEvent::Focused(focused) => InputEvent::Focused(focused),
+            WindowEvent::ModifiersChanged(m) => {
+                let state = m.state();
+                InputEvent::Modifiers(Modifiers {
+                    ctrl: state.control_key(),
+                    shift: state.shift_key(),
+                    alt: state.alt_key(),
+                })
+            }
             _ => return,
         };
         let _ = running.input.send(input);

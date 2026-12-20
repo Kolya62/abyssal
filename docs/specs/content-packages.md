@@ -65,7 +65,7 @@ Root attributes (looked up case-insensitively, see `xml-reading.md`):
 | `requiresfreshsave` | bool | `false` | Package must be enabled from the start of a campaign; loading an older save shows a warning. Only meaningful if the package has multiplayer-synced content. |
 | `accentcolor` | colour | `MediumPurple` | UI accent colour. Local packages and workshop packages are forced to fixed colours; only Vanilla/DLC colours are actually shown. |
 | `steamappid` | u32 | `0` | Non-zero → the package belongs to a Steam DLC with that app id. |
-| `checksteamappownership` | bool | `true` if `steamappid` is set, else `false` | Ownership gate for DLC content. abyssal must honour it, never bypass it (AGENTS.md §2.3). |
+| `checksteamappownership` | bool | `true` if `steamappid` is set, else `false` | Ownership gate for DLC content. Abyssal must honour it, never bypass it (AGENTS.md §2.3). |
 | `expectedhash` | hex string | none | Hash the package must have (see `content-hash.md`). |
 
 Unknown root attributes are ignored.
@@ -237,7 +237,7 @@ a cycle (including a self-edge). Then:
 
 - One console error is reported, saying the mod list could not be rearranged because
   of a cyclic dependency, typically two packages each demanding to be above the other.
-  The message does not name the packages involved (abyssal may name them).
+  The message does not name the packages involved (Abyssal may name them).
 - The list is left **exactly as it was** — also the parts that are not in the cycle.
 - Enabling carries on with the unsorted list (the callers ignore the failure).
 
@@ -247,7 +247,7 @@ enabled.
 **Duplicates.** The sort assumes each package appears once. If the same package object
 appears twice (possible from a config with a repeated entry), a copy with no incoming
 edges is output twice, while one with incoming edges is output once; the enabling step
-then rejects any list with duplicates as an invalid operation. abyssal should drop
+then rejects any list with duplicates as an invalid operation. Abyssal should drop
 repeated entries (keep the first) when reading the config, before sorting. UNVERIFIED
 what the original does at startup with a repeated config entry (likely an unhandled
 error); check with a config listing one mod twice.
@@ -428,10 +428,10 @@ For each folder source, only **immediate subfolders** are scanned. A subfolder c
 if it contains `filelist.xml`. The game looks the name up through its
 case-correcting path helper, so `FileList.xml` is still found on Linux, but then logs
 a console error asking for a lowercase file name (the package still loads). The
-original creates each source folder if it is missing; abyssal must not (we never write
+original creates each source folder if it is missing; Abyssal must not (we never write
 into the install). Workshop folders that are being installed right now are skipped;
 at startup the original deletes half-copied workshop folders (marked by a `.copying`
-file), which abyssal must not do either.
+file), which Abyssal must not do either.
 
 ### 3.2 Duplicates and conflicts
 
@@ -516,9 +516,9 @@ Backslashes become `/`, a leading `file:` is stripped, and repeated `//` are col
   workshop mods get corrected below `<save folder>/`).
 - Wrong case is otherwise silent in release builds: the original runs a case check
   when opening XML files and textures but discards the result (textures only report it
-  in debug builds). abyssal may log it as a warning.
+  in debug builds). Abyssal may log it as a warning.
 
-abyssal implements this in the case-insensitive resolver of `abyssal-platform`.
+Abyssal implements this in the case-insensitive resolver of `abyssal-platform`.
 
 ### 4.3 Path equality
 
@@ -606,7 +606,7 @@ follow the active parent.
 
 - Unreadable file, broken XML, DTD present, or no root element → the package is not
   listed. Local/DLC: silently skipped (console error). Workshop: the original **deletes
-  the installed folder** to force a reinstall; abyssal must not delete anything (we never
+  the installed folder** to force a reinstall; Abyssal must not delete anything (we never
   write to the install or the user's mod folders).
 - Otherwise the package is listed, collecting *fatal load errors*: missing `file`
   attribute, file not found, exception while creating a file entry, any console error
@@ -628,7 +628,7 @@ follow the active parent.
   base prefab), the whole package fails: everything it loaded is unloaded, it is
   removed from the enabled list (regular) or replaced by Vanilla (custom core).
 - So the original does not skip a single broken item inside a mod; it rejects the
-  whole mod. Warnings do not count. abyssal may choose to be more lenient (skip the
+  whole mod. Warnings do not count. Abyssal may choose to be more lenient (skip the
   broken element and report it), but compatibility tests should know the original
   rejects such mods.
 - Per-file XML loading: a missing or broken XML file used by a content type is a console

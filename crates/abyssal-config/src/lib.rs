@@ -1,15 +1,21 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! abyssal's own settings, shared by the launcher and the game.
+//! Abyssal's own settings, shared by the launcher and the game.
 //! Design: `docs/adr/0004-settings.md`.
 //!
 //! Every field has a default, so partial or older files load fine and unknown
 //! keys are ignored. The original's `config_player.xml` is only read (once,
 //! on first run), never written.
 
+pub mod campaign;
 pub mod keys;
 mod original;
+
+pub use campaign::{
+    CampaignPresets, CampaignSettings, DEFAULT_INITIAL_MONEY, FLOAT_SETTINGS, FloatSetting,
+    PatdownProbability, StartingBalance, WorldHostility,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -38,6 +44,8 @@ pub struct Settings {
     pub gameplay: GameplaySettings,
     /// Key bindings.
     pub controls: ControlSettings,
+    /// Single-player campaign settings last used in the New Game panel.
+    pub campaign: CampaignSettings,
     /// Logging and validation.
     pub diagnostics: DiagnosticsSettings,
     /// True once values were imported from the original's config.
@@ -158,7 +166,7 @@ pub struct GameplaySettings {
     pub tutorial_skip_warning: bool,
     /// Completed tutorials (`<tutorials>`; names like `tutorial.basic`).
     pub completed_tutorials: Vec<String>,
-    /// abyssal: load the main menu news and the server spam list from the
+    /// Abyssal: load the main menu news and the server spam list from the
     /// game's website (off by default, `docs/adr/0006-remote-content-opt-in.md`).
     pub remote_content: bool,
 }
@@ -274,7 +282,7 @@ impl VoiceMode {
 pub const UNLIMITED_LIGHTS: i32 = i32::MAX;
 
 /// Graphics settings: the original's `<graphicssettings>` (same meaning,
-/// defaults and units; `docs/specs/settings.md` §3) plus abyssal's own
+/// defaults and units; `docs/specs/settings.md` §3) plus Abyssal's own
 /// `gpu` and `frames_in_flight`. Values are not clamped on load, like the
 /// original.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -314,9 +322,9 @@ pub struct GraphicsSettings {
     pub text_scale: f32,
     /// Affliction-driven radial distortion ("fisheye").
     pub radial_distortion: bool,
-    /// abyssal: Vulkan adapter name; `None` = automatic.
+    /// Abyssal: Vulkan adapter name; `None` = automatic.
     pub gpu: Option<String>,
-    /// abyssal: frames the CPU may prepare ahead of the GPU.
+    /// Abyssal: frames the CPU may prepare ahead of the GPU.
     pub frames_in_flight: u32,
 }
 
@@ -559,9 +567,10 @@ impl Settings {
         std::fs::rename(&tmp, path).map_err(io)
     }
 
-    /// Imports the original's graphics and audio settings from
-    /// `config_player.xml` in the install, once (first run). The language is
-    /// not imported: it follows the system unless the user picks one.
+    /// Imports the original's graphics, audio, gameplay, control and
+    /// campaign settings from `config_player.xml` in the install, once (first
+    /// run). The language is not imported: it follows the system unless the
+    /// user picks one.
     /// Returns true if this was the first import.
     pub fn import_original_config(&mut self, install_root: &Path) -> bool {
         if self.imported_original_config {
@@ -586,6 +595,9 @@ impl Settings {
         }
         original::read_gameplay(&root, &mut self.gameplay);
         original::read_controls(&root, &mut self.controls);
+        if let Some(c) = root.child("campaignsettings") {
+            self.campaign = CampaignSettings::from_element(c);
+        }
         true
     }
 }
@@ -627,6 +639,9 @@ mod tests {
             ..Settings::default()
         };
         s.graphics.vsync = false;
+        s.campaign.preset_name = String::new();
+        s.campaign.world_hostility = WorldHostility::Hellish;
+        s.campaign.set_float("ShopPriceMultiplier", 1.3000001);
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).settings, s);
 
@@ -662,7 +677,7 @@ mod tests {
         let dir = temp("import");
         std::fs::write(
             dir.join("config_player.xml"),
-            "\u{feff}<config language=\"Polish\"><graphicssettings particlelimit=\"800\" displaymode=\"Windowed\"/><audio musicvolume=\"0.9\"/></config>",
+            "\u{feff}<config language=\"Polish\"><graphicssettings particlelimit=\"800\" displaymode=\"Windowed\"/><audio musicvolume=\"0.9\"/><campaignsettings PresetName=\"Hard\" StartingBalanceAmount=\"Low\"/></config>",
         )
         .unwrap();
         let mut s = Settings::default();
@@ -671,6 +686,9 @@ mod tests {
         assert_eq!(s.graphics.display_mode, DisplayMode::Windowed);
         assert!((s.audio.music_volume - 0.9).abs() < 1e-6);
         assert!(s.language.is_none(), "language follows the system");
+        assert_eq!(s.campaign.preset_name, "Hard");
+        assert_eq!(s.campaign.starting_balance, StartingBalance::Low);
+        assert_eq!(s.campaign.start_item_set, "normal", "missing → default");
         s.graphics.particle_limit = 100;
         assert!(!s.import_original_config(&dir), "only once");
         assert_eq!(s.graphics.particle_limit, 100);

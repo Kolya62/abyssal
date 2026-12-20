@@ -383,7 +383,7 @@ No clamping on load or save (§2). Behaviour of notable cases:
 - Enums: unknown names → default; unknown numbers kept.
 - Sliders bring a value into range only when moved (§6.1).
 
-For abyssal: reproduce the read/keep/write-back behaviour exactly (so a file round-trips
+For Abyssal: reproduce the read/keep/write-back behaviour exactly (so a file round-trips
 unchanged); clamping for safety may be done at the point of use without changing the
 stored value.
 

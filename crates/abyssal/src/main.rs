@@ -1,7 +1,7 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! abyssal: a reimplementation of the Barotrauma engine.
+//! Abyssal: a reimplementation of the Barotrauma engine.
 //!
 //! One executable: the launcher (default), the game, the dedicated server and
 //! developer tools are subcommands. Only `check-install` exists so far.
@@ -61,6 +61,11 @@ enum Command {
         /// Testing: leave the pointer at X,Y after the clicks.
         #[arg(long, value_name = "X,Y", value_parser = parse_point)]
         hover: Option<[f32; 2]>,
+        /// Testing: more input after the clicks, in order: `click:X,Y`,
+        /// `type:TEXT`, `key:NAME` (enter, escape, backspace, left, right,
+        /// ctrl+a, …) or `wait:N` (N GUI updates).
+        #[arg(long, value_name = "STEP")]
+        step: Vec<String>,
     },
     /// Validate the game install and all content packages, then print a report.
     CheckInstall {
@@ -92,11 +97,13 @@ fn main() -> ExitCode {
             screenshot_frame,
             click,
             hover,
+            step,
         }) => {
             let script = play::TestInput {
                 click,
                 hover,
                 screenshot_frame,
+                steps: step,
             };
             match play::run(&config, cli.game_dir.as_deref(), screenshot, script) {
                 Ok(()) => ExitCode::SUCCESS,

@@ -12,7 +12,7 @@ inside the game folder and opens `Link` URLs from that content without asking
 option and shows its own copyright, privacy policy and analytics status in the
 main menu footer.
 
-abyssal must not contact third-party servers without the user's consent, must
+Abyssal must not contact third-party servers without the user's consent, must
 never write into the game install, and must not present itself as the original
 game.
 
@@ -22,12 +22,12 @@ game.
   **off by default**. One setting enables it; it appears in the launcher and as
   an extra row on the Gameplay tab of the in-game settings, where the original
   shows the analytics row.
-- Downloaded images are cached in abyssal's own cache folder, never in the
+- Downloaded images are cached in Abyssal's own cache folder, never in the
   install.
 - URLs from remote content open only after a confirmation prompt.
-- The analytics consent row is hidden; abyssal sends no analytics.
-- Main menu footer: abyssal's version with the target game version, and
-  abyssal's disclaimer, instead of the original's version line, copyright
+- The analytics consent row is hidden; Abyssal sends no analytics.
+- Main menu footer: Abyssal's version with the target game version, and
+  Abyssal's disclaimer, instead of the original's version line, copyright
   lines, privacy policy link and analytics status.
 
 ## Consequences

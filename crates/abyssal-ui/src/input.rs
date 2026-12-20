@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Input events as the GUI receives them, independent of the windowing
@@ -48,6 +48,17 @@ pub enum Key {
     Other(String),
 }
 
+/// Modifier keys held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Modifiers {
+    /// Control (Command is not mapped).
+    pub ctrl: bool,
+    /// Shift.
+    pub shift: bool,
+    /// Alt (AltGr included).
+    pub alt: bool,
+}
+
 /// One input event, in the order the window received it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputEvent {
@@ -82,6 +93,8 @@ pub enum InputEvent {
     Resized(u32, u32),
     /// The window gained (true) or lost focus.
     Focused(bool),
+    /// The held modifier keys changed.
+    Modifiers(Modifiers),
     /// Testing: end the current input batch; the following events belong to
     /// the next GUI update.
     Barrier,

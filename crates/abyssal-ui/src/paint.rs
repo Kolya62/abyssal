@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Drawing UI sprites into draw lists: tiled, aspect-kept, stretched and
@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::color::Color;
-use crate::draw::{TextureKey, UiDrawList};
+use crate::draw::{DrawCmd, TextureKey, UiDrawList};
 use crate::rect::Rect;
 use crate::style::{SpriteDef, UiSprite};
 
@@ -126,6 +126,37 @@ pub fn draw_ui_sprite(
             resolved.source,
             color,
         );
+    }
+}
+
+/// Like [`draw_ui_sprite`], mirrored horizontally when `flip` is set.
+/// Sliced sprites ignore the flip (`gui-layout.md` §9.3–9.4).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_ui_sprite_flipped(
+    flip: bool,
+    list: &mut UiDrawList,
+    sprite: &UiSprite,
+    rect: Rect,
+    color: Color,
+    language: &str,
+    slice_scale: f32,
+    sizes: &mut TextureSizes,
+) {
+    let start = list.cmds.len();
+    draw_ui_sprite(list, sprite, rect, color, language, slice_scale, sizes);
+    if !flip || sprite.slice.is_some() {
+        return;
+    }
+    for cmd in &mut list.cmds[start..] {
+        if let DrawCmd::Quad {
+            src: Some([x, _, w, _]),
+            ..
+        } = cmd
+        {
+            // A negative width samples the source right to left.
+            *x += *w;
+            *w = -*w;
+        }
     }
 }
 
@@ -281,6 +312,7 @@ mod tests {
             crossfade_in: true,
             crossfade_out: true,
             transition: Transition::Linear,
+            banner_color: None,
         }
     }
 

@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (ko).
+# Abyssal launcher strings (ko).
 
-app-name = abyssal
+app-name = Abyssal
 # review
 app-tagline = Barotrauma 엔진 재구현
 # review
@@ -139,7 +139,7 @@ content-summary = 패키지 { $packages }개, 거부 { $refused }개
 # review
 status-checking = 확인하는 중…
 # review
-about-title = abyssal 정보
+about-title = Abyssal 정보
 # review
 gfx-resolution-auto = 자동 (모니터: { $size })
 # review
@@ -147,6 +147,6 @@ lang-auto = 시스템 언어 ({ $name })
 # review
 gfx-frame-limit = 수직 동기화가 꺼져 있을 때 프레임 제한 (0 = 무제한)
 # review
-gfx-abyssal-extras = abyssal 추가 설정
+gfx-abyssal-extras = Abyssal 추가 설정
 # review
 settings-need-install = 게임 자체의 설정이며 게임의 텍스트를 사용합니다. 먼저 게임 설치 폴더를 선택하세요.

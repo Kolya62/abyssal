@@ -1,10 +1,13 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Original file formats that are more than plain XML.
 //!
-//! Phase 0 covers submarine files (`.sub`): gzip-compressed XML. Save archives
-//! (`.save`) follow once their layout is specified.
+//! Submarine files (`.sub`): gzip-compressed XML. Save archives (`.save`):
+//! [`save`].
+
+pub mod save;
+pub mod sub_info;
 
 use std::io::Read;
 

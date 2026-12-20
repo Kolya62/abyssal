@@ -166,7 +166,7 @@ When no pivot is given, the pivot equals the anchor.
   - local scale → own and descendants' scale;
   - anchor or pivot alone → only the element's own anchor point or pivot offset; its
     descendants keep their previously computed anchor points until another change
-    reaches them (every known caller follows with a propagating change, so abyssal
+    reaches them (every known caller follows with a propagating change, so Abyssal
     may recompute descendants immediately; **UNVERIFIED** that no visible case
     depends on the stale state);
   - re-parenting to a non-null parent appends the element as the last child and
@@ -627,7 +627,9 @@ Background as §4.5, then text, then an outline.
 - Structure: the button (focusable, cursor `Hand`) with two children filling it: a
   frame (not focusable) that shows the button style, and a text block (not focusable,
   anchored `Center`, default alignment `Center`) styled by the button style's child
-  `GUITextBlock`. The button itself draws only an optional pulse glow and its outline;
+  `GUITextBlock`. A style without that child (e.g. `ListBoxElement`) is assumed to
+  give the label the default `GUITextBlock` style (UNVERIFIED: screenshot the
+  original's gender buttons on the New Game crew page). The button itself draws only an optional pulse glow and its outline;
   the visuals come from the frame and text. Default style `GUIButton` (vanilla: sliced
   sprites per state, text colour 16,34,33, padding 10,0,10,0, `SubHeadingFont`,
   height 30/35/37/40/45 px at the breakpoints, then 3.4vh).
@@ -870,9 +872,9 @@ Visual and layout rules only; editing behaviour is summarised.
   leading junk before the first `<` is dropped, and it is reloaded on resolution
   change. Any exception while loading aborts the rest of the document (components
   already created stay) and is only reported to analytics.
-- Open question for abyssal (user decision): the original fetches this document from
+- Open question for Abyssal (user decision): the original fetches this document from
   the network and caches remote images in `Downloads/` under the working directory
-  (the install). abyssal must not write into the install (AGENTS.md §5), so whether to
+  (the install). Abyssal must not write into the install (AGENTS.md §5), so whether to
   fetch remote content at all, and where to cache images, has to be decided.
 - Credits (`Content/Texts/Credits.xml`): root attributes `scrollspeed` (default 100) and
   `spacing` (int, default 0); each child is loaded into an unstyled list box's content;
@@ -895,7 +897,7 @@ loaded on its own produces nothing. Its attributes are evaluated in document ord
 | `appsubscribed` / `appnotsubscribed` | **decides immediately**: (not) subscribed to the Steam app id; fails without Steam or with an unparseable id |
 
 So in `identifierdismissed="x" mingamelaunches="20" buildconfiguration="release"` the
-build is never checked. abyssal's build counts as `release`.
+build is never checked. Abyssal's build counts as `release`.
 
 ### 11.3 Element names
 
@@ -1020,7 +1022,7 @@ attributes as for text blocks.
   exception; the remaining XML is not loaded, created components stay.
 - Missing style, missing texture: error logged, component shown unstyled / magenta
   outline (§9.1).
-- abyssal reports these through its error channel instead of analytics; whether to keep
+- Abyssal reports these through its error channel instead of analytics; whether to keep
   the "partial tree stays" behaviour is a parity question (keep it).
 
 ## 12. UI sounds

@@ -83,7 +83,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ForbiddenWordFilter.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/host_server.rs"
+source = "reference"
+notes = "Server-name check only. (spec: docs/specs/host-server-menu.md §6.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/InputType.cs"

@@ -1,11 +1,11 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The original game's per-user data folder (saves, Workshop mods).
 
 use std::path::PathBuf;
 
-/// The original's user data folder, shared with abyssal so saves and Workshop
+/// The original's user data folder, shared with Abyssal so saves and Workshop
 /// mods carry over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginalUserData {

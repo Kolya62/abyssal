@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Locating and validating the user's game install.
@@ -10,7 +10,7 @@ use crate::{GAME_DIR_ENV, steam};
 /// Path of the core content package, relative to the install root.
 pub const VANILLA_PACKAGE: &str = "Content/ContentPackages/Vanilla.xml";
 
-/// A validated game install. abyssal only ever reads from it.
+/// A validated game install. Abyssal only ever reads from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameInstall {
     /// Install root (the folder that contains `Content/`).

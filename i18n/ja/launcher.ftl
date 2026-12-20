@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (ja).
+# Abyssal launcher strings (ja).
 
-app-name = abyssal
+app-name = Abyssal
 # review
 app-tagline = Barotrauma エンジンの再実装
 # review
@@ -45,7 +45,7 @@ install-auto = 自動検出
 # review
 install-found = ゲーム { $version } を検出しました（{ $source }）
 # review
-install-version-unsupported = ゲームのバージョン { $version } は abyssal の対象バージョン（{ $target }）ではありません。
+install-version-unsupported = ゲームのバージョン { $version } は Abyssal の対象バージョン（{ $target }）ではありません。
 # review
 install-invalid = ゲームのインストールではありません: { $reason }
 # review
@@ -105,7 +105,7 @@ about-version = バージョン { $version }
 # review
 about-licence = ライセンス: GNU GPL 3.0 以降（Steamworks SDK に関する追加許可付き）。
 # review
-about-disclaimer = abyssal は非公式のファンプロジェクトです。FakeFish、Undertow Games、Daedalic Entertainment が制作、承認、サポートしているものではありません。オリジナル版のゲームファイルは含まれておらず、ゲーム本体が必要です。
+about-disclaimer = Abyssal は非公式のファンプロジェクトです。FakeFish、Undertow Games、Daedalic Entertainment が制作、承認、サポートしているものではありません。オリジナル版のゲームファイルは含まれておらず、ゲーム本体が必要です。
 # review
 about-source = ソースコード
 # review
@@ -139,7 +139,7 @@ content-summary = パッケージ { $packages } 個、拒否 { $refused } 個
 # review
 status-checking = 確認中…
 # review
-about-title = abyssal について
+about-title = Abyssal について
 # review
 gfx-resolution-auto = 自動（モニター: { $size }）
 # review
@@ -147,6 +147,6 @@ lang-auto = システムの言語（{ $name }）
 # review
 gfx-frame-limit = 垂直同期オフ時のフレームレート上限（0 = 無制限）
 # review
-gfx-abyssal-extras = abyssal の追加設定
+gfx-abyssal-extras = Abyssal の追加設定
 # review
 settings-need-install = これはゲーム本体の設定で、表示にはゲームのテキストを使います。先にゲームのインストール先を選択してください。

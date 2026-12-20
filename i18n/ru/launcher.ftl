@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (ru).
+# Abyssal launcher strings (ru).
 
-app-name = abyssal
+app-name = Abyssal
 app-tagline = Новая реализация движка Barotrauma
 install-not-found = Установка игры не найдена
 tab-play = Играть
@@ -24,7 +24,7 @@ install-path = Папка игры
 install-browse = Обзор…
 install-auto = Найти автоматически
 install-found = Найдена игра { $version } ({ $source })
-install-version-unsupported = Версия игры { $version } не совпадает с целевой версией abyssal ({ $target }).
+install-version-unsupported = Версия игры { $version } не совпадает с целевой версией Abyssal ({ $target }).
 install-invalid = Это не папка игры: { $reason }
 install-dlc = Дополнения: { $names }
 mods-loading = Проверка пакетов контента…
@@ -54,7 +54,7 @@ diag-copied = Скопировано в буфер обмена
 diag-settings-file = Файл настроек
 about-version = Версия { $version }
 about-licence = Лицензия: GNU GPL 3.0 или новее, с дополнительным разрешением для Steamworks SDK.
-about-disclaimer = abyssal — неофициальный фанатский проект. Он не создан, не одобрен и не поддерживается FakeFish, Undertow Games или Daedalic Entertainment. Он не содержит файлов оригинальной игры и требует вашей копии игры.
+about-disclaimer = Abyssal — неофициальный фанатский проект. Он не создан, не одобрен и не поддерживается FakeFish, Undertow Games или Daedalic Entertainment. Он не содержит файлов оригинальной игры и требует вашей копии игры.
 about-source = Исходный код
 settings-broken = Файл настроек был повреждён и сброшен: { $error }
 install-source-explicit = указана вручную
@@ -71,9 +71,9 @@ card-language = Язык
 game-supported = Поддерживаемая версия
 content-summary = Пакетов: { $packages }, отклонено: { $refused }
 status-checking = Проверка…
-about-title = Об abyssal
+about-title = Об Abyssal
 gfx-resolution-auto = Автоматически (монитор: { $size })
 lang-auto = Язык системы ({ $name })
 gfx-frame-limit = Ограничение FPS при выключенной вертикальной синхронизации (0 — без ограничения)
-gfx-abyssal-extras = Дополнительно (abyssal)
+gfx-abyssal-extras = Дополнительно (Abyssal)
 settings-need-install = Это настройки самой игры, и подписи у них из игры. Сначала выберите папку с игрой.

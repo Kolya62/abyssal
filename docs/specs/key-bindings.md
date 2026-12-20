@@ -566,13 +566,13 @@ Ranges expand in order (`D0` = 48 … `D9` = 57; `A` = 65 … `Z` = 90; `NumPad0
 `NumPad9` = 105; `F1` = 112 … `F24` = 135). No two names share a code; codes not in
 the table are "undefined" (§3).
 
-## 9. Notes for abyssal
+## 9. Notes for Abyssal
 
 - Key identity must follow §4.4 (character first, physical fall-back), otherwise
-  stored bindings from the original mean different physical keys in abyssal. The
+  stored bindings from the original mean different physical keys in Abyssal. The
   layout query needs the windowing layer to expose "key code for scan code on the
   active layout"; record the chosen API in the platform crate's docs.
-- The two crash cases (§5.2 step 6, malformed `version`) must not crash abyssal
+- The two crash cases (§5.2 step 6, malformed `version`) must not crash Abyssal
   (AGENTS.md §3). Suggested handling, to be confirmed by the user: log an error,
   treat a repeated input as "later wins", treat a malformed version as `0.0.0`; the
   file stays readable by the original only if it is rewritten in the §5.7 form.

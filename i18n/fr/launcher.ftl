@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (fr).
+# Abyssal launcher strings (fr).
 
-app-name = abyssal
+app-name = Abyssal
 # review
 app-tagline = Réimplémentation du moteur de Barotrauma
 # review
@@ -45,7 +45,7 @@ install-auto = Détecter automatiquement
 # review
 install-found = Jeu { $version } trouvé ({ $source })
 # review
-install-version-unsupported = La version { $version } du jeu n'est pas celle visée par abyssal ({ $target }).
+install-version-unsupported = La version { $version } du jeu n'est pas celle visée par Abyssal ({ $target }).
 # review
 install-invalid = Ce n'est pas une installation du jeu : { $reason }
 # review
@@ -105,7 +105,7 @@ about-version = Version { $version }
 # review
 about-licence = Licence : GNU GPL 3.0 ou ultérieure, avec une permission supplémentaire pour le SDK Steamworks.
 # review
-about-disclaimer = abyssal est un projet de fans non officiel. Il n'est ni créé, ni approuvé, ni soutenu par FakeFish, Undertow Games ou Daedalic Entertainment. Il ne contient aucun fichier du jeu original et nécessite votre propre copie du jeu.
+about-disclaimer = Abyssal est un projet de fans non officiel. Il n'est ni créé, ni approuvé, ni soutenu par FakeFish, Undertow Games ou Daedalic Entertainment. Il ne contient aucun fichier du jeu original et nécessite votre propre copie du jeu.
 # review
 about-source = Code source
 # review
@@ -139,7 +139,7 @@ content-summary = { $packages } paquets, { $refused } refusés
 # review
 status-checking = Vérification…
 # review
-about-title = À propos d'abyssal
+about-title = À propos d'Abyssal
 # review
 gfx-resolution-auto = Automatique (écran : { $size })
 # review
@@ -147,6 +147,6 @@ lang-auto = Langue du système ({ $name })
 # review
 gfx-frame-limit = Limite d'images par seconde sans synchronisation verticale (0 = illimitée)
 # review
-gfx-abyssal-extras = Options d'abyssal
+gfx-abyssal-extras = Options d'Abyssal
 # review
 settings-need-install = Ce sont les paramètres du jeu lui-même, avec ses textes. Sélectionnez d'abord l'installation du jeu.

@@ -4,7 +4,7 @@ Status: accepted (2026-12-20)
 
 ## Context
 
-The launcher (`docs/ARCHITECTURE.md` §14) is abyssal's own UI, not the
+The launcher (`docs/ARCHITECTURE.md` §14) is Abyssal's own UI, not the
 original's. It needs ordinary widgets (tabs, lists, sliders, file dialogs),
 all 13 languages including CJK, and the same renderer as the game.
 

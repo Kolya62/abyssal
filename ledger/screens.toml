@@ -11,7 +11,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignSetupUI/CampaignSetupUI.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/load_game.rs"
+notes = "Load menu implemented; new-game setup todo. (spec: docs/specs/campaign-setup.md, docs/specs/save-list.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignSetupUI/MultiPlayerCampaignSetupUI.cs"
@@ -19,7 +22,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignSetupUI/SinglePlayerCampaignSetupUI.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/new_game.rs"
+source = "reference"
+notes = "New Game pages, sub list, preview, crew (portraits and appearance menu stubbed), start checks; load menu in load_game.rs. Campaign start todo. (spec: docs/specs/campaign-setup.md, docs/specs/save-list.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignUI.cs"
@@ -81,7 +87,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Screens/MainMenuScreen/Main
 status = "implemented"
 rust = "crates/abyssal-ui/src/screens/main_menu.rs"
 source = "reference"
-notes = "Layout, background drift, vignette, title, footers (abyssal deviations), navigation, panel frames. Panel contents, badges, remote content, version warning todo. (spec: docs/specs/main-menu.md)"
+notes = "Layout, background drift, vignette, title, footers (Abyssal deviations), navigation, panel frames, Host Server panel (crates/abyssal-ui/src/screens/host_server.rs; launch todo), Load Game panel (load_game.rs; loading todo). New Game panel, badges, remote content, version warning todo. (spec: docs/specs/main-menu.md, docs/specs/host-server-menu.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ModDownloadScreen.cs"

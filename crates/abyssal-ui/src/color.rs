@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Colours as the original stores and combines them.
@@ -47,6 +47,18 @@ impl Color {
     pub fn mul_alpha(self, factor: f32) -> Self {
         let a = (f32::from(self.a) * factor).trunc().clamp(0.0, 255.0) as u8;
         Self { a, ..self }
+    }
+
+    /// Every channel, alpha included, × factor (truncated); used where the
+    /// specs say so (`campaign-setup.md` §4.4, `save-list.md` §3.3).
+    pub fn scale(self, factor: f32) -> Self {
+        let f = |c: u8| (f32::from(c) * factor).trunc().clamp(0.0, 255.0) as u8;
+        Self {
+            r: f(self.r),
+            g: f(self.g),
+            b: f(self.b),
+            a: f(self.a),
+        }
     }
 
     /// Colour × (A / 255), the factor most GUI draw calls apply: alpha becomes

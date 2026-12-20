@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Message boxes: a dimmed screen, an inner frame with a header, a body and
@@ -131,6 +131,112 @@ impl MessageBox {
         Self {
             canvas,
             buttons: ids,
+        }
+    }
+
+    /// A box sized relative to the screen (with a minimum size) whose
+    /// content is built by the caller into [`MessageBox::content`]: header
+    /// on top, buttons in a column at the bottom (`gui-layout.md` §10.10;
+    /// used by `save-list.md` §3.10–3.11).
+    pub fn build_custom(
+        ui: &mut Ui,
+        header: &str,
+        buttons: &[String],
+        relative: [f32; 2],
+        min_size: [i32; 2],
+    ) -> (Self, NodeId) {
+        let canvas = ui.canvas();
+        let full_w = ui.screen().0 as f32 / ui.ui_rect().w.max(1) as f32;
+        let style = if ui
+            .resources()
+            .styles
+            .style("GUIMessageBox.Default")
+            .is_some()
+        {
+            "GUIMessageBox.Default"
+        } else {
+            "GUIMessageBox"
+        };
+        let dim = ui.frame(
+            Some(canvas),
+            Layout::rel(full_w, 1.0).anchor(Anchor::Center),
+            StyleRef::Named(style),
+        );
+        let inner_style = ui
+            .resources()
+            .styles
+            .style(style)
+            .and_then(|s| s.child("GUIFrame"))
+            .map(|s| s.name.clone());
+        let inner = ui.frame(
+            Some(dim),
+            Layout::rel(relative[0] / full_w, relative[1])
+                .anchor(Anchor::Center)
+                .limits(min_size, [i32::MAX, i32::MAX]),
+            inner_style
+                .as_deref()
+                .map_or(StyleRef::Default, StyleRef::Named),
+        );
+        let button_h = ui.style_height("GUIButton").unwrap_or(35);
+        let count = buttons.len().max(1) as i32;
+        let column_h = (button_h + 5) * count;
+        let frame = ui.rect(inner);
+        let content_h = scale_i(frame.h, 0.85) - column_h - 10;
+        let content = ui.group(
+            Some(inner),
+            Layout::abs(scale_i(frame.w, 0.9), content_h.max(0))
+                .anchor(Anchor::TopCenter)
+                .offset(0, (frame.h - scale_i(frame.h, 0.85)) / 2),
+            false,
+            Anchor::TopCenter,
+        );
+        ui.set_group(content, 5, 0.0, false);
+        if !header.is_empty() {
+            let head = ui.text(
+                Some(content),
+                Layout::rel(1.0, 0.0),
+                header,
+                Alignment::CENTER,
+                StyleRef::Default,
+            );
+            ui.set_text_options(head, Some("SubHeadingFont"), true, None);
+            ui.fit_text_height(head);
+            ui.set_fixed_size(head, true);
+        }
+        let column = ui.group(
+            Some(inner),
+            Layout::abs(scale_i(frame.w, 0.9), column_h)
+                .anchor(Anchor::BottomCenter)
+                .offset(0, (frame.h - scale_i(frame.h, 0.85)) / 2),
+            false,
+            Anchor::TopCenter,
+        );
+        ui.set_group(column, 5, 0.0, false);
+        let ids = buttons
+            .iter()
+            .map(|label| {
+                ui.button(
+                    Some(column),
+                    Layout::rel(0.6, 1.0 / count as f32).limits([0, 0], [i32::MAX, button_h]),
+                    label,
+                    Alignment::CENTER,
+                    StyleRef::Default,
+                )
+            })
+            .collect();
+        (
+            Self {
+                canvas,
+                buttons: ids,
+            },
+            content,
+        )
+    }
+
+    /// Enables or disables a button.
+    pub fn set_button_enabled(&self, ui: &mut Ui, index: usize, enabled: bool) {
+        if let Some(b) = self.buttons.get(index) {
+            ui.set_enabled(*b, enabled);
         }
     }
 

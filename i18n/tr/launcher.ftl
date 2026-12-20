@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (tr).
+# Abyssal launcher strings (tr).
 
-app-name = abyssal
+app-name = Abyssal
 # review
 app-tagline = Barotrauma motorunun yeniden uygulaması
 # review
@@ -45,7 +45,7 @@ install-auto = Otomatik algıla
 # review
 install-found = Oyun { $version } bulundu ({ $source })
 # review
-install-version-unsupported = Oyun sürümü { $version }, abyssal'ın hedeflediği sürüm değil ({ $target }).
+install-version-unsupported = Oyun sürümü { $version }, Abyssal'ın hedeflediği sürüm değil ({ $target }).
 # review
 install-invalid = Oyun kurulumu değil: { $reason }
 # review
@@ -105,7 +105,7 @@ about-version = Sürüm { $version }
 # review
 about-licence = Lisans: GNU GPL 3.0 veya sonrası, Steamworks SDK için ek izinle.
 # review
-about-disclaimer = abyssal resmi olmayan bir hayran projesidir. FakeFish, Undertow Games veya Daedalic Entertainment tarafından yapılmamış, onaylanmamış ve desteklenmemektedir. Orijinal oyun dosyası içermez ve kendi oyun kopyanızı gerektirir.
+about-disclaimer = Abyssal resmi olmayan bir hayran projesidir. FakeFish, Undertow Games veya Daedalic Entertainment tarafından yapılmamış, onaylanmamış ve desteklenmemektedir. Orijinal oyun dosyası içermez ve kendi oyun kopyanızı gerektirir.
 # review
 about-source = Kaynak kodu
 # review
@@ -139,7 +139,7 @@ content-summary = { $packages } paket, { $refused } reddedildi
 # review
 status-checking = Denetleniyor…
 # review
-about-title = abyssal hakkında
+about-title = Abyssal hakkında
 # review
 gfx-resolution-auto = Otomatik (monitör: { $size })
 # review
@@ -147,6 +147,6 @@ lang-auto = Sistem dili ({ $name })
 # review
 gfx-frame-limit = Dikey senkronizasyon kapalıyken kare hızı sınırı (0 = sınırsız)
 # review
-gfx-abyssal-extras = abyssal ekstraları
+gfx-abyssal-extras = Abyssal ekstraları
 # review
 settings-need-install = Bunlar oyunun kendi ayarlarıdır ve oyunun metinlerini kullanır. Önce oyun kurulumunu seçin.

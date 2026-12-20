@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Content package manifests (`Vanilla.xml`, `filelist.xml`).
@@ -112,11 +112,29 @@ pub struct ContentPackage {
     /// File entries: top-level entries first, then each group's entries.
     /// This is the order the package hash uses.
     pub files: Vec<ContentFileEntry>,
+    /// `requiresfreshsave`: must be enabled from the start of a campaign.
+    pub requires_fresh_save: bool,
+    /// `accentcolor` as written (shown only for Vanilla and DLC packages).
+    pub accent_color: Option<String>,
     /// Errors that make the original refuse the package.
     pub fatal_errors: Vec<String>,
     /// Non-fatal problems.
     pub warnings: Vec<String>,
 }
+
+/// Content types that need not match between server and clients, as the
+/// client sees them (`content-packages.md` §4, "not synced").
+const NOT_SYNCED_TYPES: &[&str] = &[
+    "BackgroundCreaturePrefabs",
+    "ItemAssembly",
+    "NPCConversations",
+    "Other",
+    "None",
+    "Particles",
+    "Submarine",
+    "Text",
+    "UIStyle",
+];
 
 /// Why a manifest could not be read at all (the package is not listed).
 #[derive(Debug, thiserror::Error)]
@@ -291,9 +309,21 @@ impl ContentPackage {
             dependencies,
             file_groups,
             files,
+            requires_fresh_save: bool_attr(root, "requiresfreshsave", false, &mut fatal_errors),
+            accent_color: root.attr("accentcolor").map(str::to_owned),
             fatal_errors,
             warnings,
         }
+    }
+
+    /// True if any file (file groups included) is of a type that must match
+    /// in multiplayer (`content-packages.md` §4).
+    pub fn has_synced_content(&self) -> bool {
+        self.files.iter().any(|f| {
+            !NOT_SYNCED_TYPES
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(&f.kind))
+        })
     }
 
     /// True if `key` is this package's name, an alt name or its Workshop id

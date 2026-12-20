@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The original's GUI framework, reimplemented: anchored rectangles, component
@@ -25,10 +25,13 @@ mod ui;
 pub use color::{Color, parse_color, xna_color};
 pub use draw::{DrawCmd, TextureKey, UiDrawList};
 pub use gpu::UiRenderer;
-pub use input::{InputEvent, Key, MouseButton};
+pub use input::{InputEvent, Key, Modifiers, MouseButton};
 pub use rect::{Anchor, Offsets, Rect, ScaleBasis};
 pub use style::{
     ComponentStyle, Fallback, SpriteDef, State, StyleRegistry, StyleSource, Transition, UiSprite,
 };
 pub use text::Alignment;
-pub use ui::{Layout, NodeId, ScaleMode, StyleRef, Ui, UiEvent, UiResources, UiSound};
+pub use ui::{
+    Clipboard, Layout, MemoryClipboard, NodeId, ScaleMode, StyleRef, Ui, UiEvent, UiResources,
+    UiSound,
+};

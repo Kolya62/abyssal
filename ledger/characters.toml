@@ -479,7 +479,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Jobs/JobPrefab.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-content/src/crew.rs"
+source = "reference"
+notes = "Minimal: identifier, initialcount, campaignsetupuiorder, uicolor, variants, hiddenjob. (spec: docs/specs/campaign-setup.md §6.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Jobs/Skill.cs"

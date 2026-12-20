@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Launcher state (independent of the window and renderer).
@@ -104,7 +104,7 @@ pub struct LauncherState {
     pending_gpus: Option<Receiver<Vec<GpuInfo>>>,
     /// Transient message (e.g. "copied").
     pub status: Option<String>,
-    /// The abyssal executable (for starting the game).
+    /// The Abyssal executable (for starting the game).
     pub exe: PathBuf,
     /// Set when the launcher should close.
     pub quit: bool,
@@ -263,7 +263,7 @@ impl LauncherState {
     /// Plain-text report for bug reports.
     pub fn system_report(&self) -> String {
         let mut report = format!(
-            "abyssal {}\nOS: {} {}\nSettings: {}\n",
+            "Abyssal {}\nOS: {} {}\nSettings: {}\n",
             abyssal_core::ENGINE_VERSION,
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -309,7 +309,7 @@ fn describe(error: DiscoveryError) -> String {
     }
 }
 
-/// Folder for abyssal's logs.
+/// Folder for Abyssal's logs.
 pub fn logs_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|d| d.join("abyssal").join("logs"))
 }

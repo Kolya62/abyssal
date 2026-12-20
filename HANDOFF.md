@@ -3,14 +3,14 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done; phase 2 in progress)._
+_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done; phase 2 in progress: Host Server, Load Game and New Game panels done)._
 
 ---
 
 ## State
 
 **Phases 0 and 1 are done; phase 2 is in progress** (main menu, settings menu,
-message boxes, credits and tutorials panels done). What works:
+message boxes, credits, tutorials, Host Server, Load Game and New Game panels done). What works:
 
 ```bash
 cargo test --workspace
@@ -22,8 +22,12 @@ cargo run --release -p abyssal -- play               # game window (phase 1 demo
 cargo run --release -p abyssal -- launcher --screenshot out.png --tab mods --config <file>
 cargo run --release -p abyssal -- play --screenshot out.png --config <file>
 cargo run --release -p abyssal -- play --screenshot out.png --click 262,224 --hover 271,260
+cargo run --release -p abyssal -- play --screenshot out.png --click 245,468 \
+  --step click:1560,612 --step "type:My server" --step key:enter   # Host Server, typing
 ABYSSAL_GAME_DIR=… cargo test -p abyssal-ui --test main_menu_install -- --ignored
 cargo run --release -p abyssal -- check-install --mods-dir ~/src/abyssal-test-mods
+ABYSSAL_SAVE_DIR="$HOME/.local/share/Daedalic Entertainment GmbH/Barotrauma" \
+  cargo test -p abyssal-formats --test real_save -- --ignored --nocapture
 ```
 
 Phase 1 result:
@@ -46,7 +50,7 @@ Phase 1 result:
   system report; launcher window sized relative to the monitor.
 - **Settings** (`abyssal-config`): `~/.config/abyssal/config.toml`. Graphics
   and audio settings are the original's (`docs/specs/settings.md`: same names,
-  defaults, enums; not clamped on load) plus abyssal's `gpu` and
+  defaults, enums; not clamped on load) plus Abyssal's `gpu` and
   `frames_in_flight`; imported once from `config_player.xml` (enums
   case-sensitive, device names decoded). The language follows the system
   locale unless chosen (English fallback). Size 0 = monitor size.
@@ -86,7 +90,7 @@ Phase 2 so far:
   rule, colour/sprite fades, tooltips, UI sprites (tile, aspect, stretch,
   nine-slice incl. the original's quirks), scissor clipping.
 - **Main menu** (`abyssal-ui/src/screens/main_menu.rs`): background with Perlin
-  drift, vignette, title + shadow (per-language override), footers (abyssal
+  drift, vignette, title + shadow (per-language override), footers (Abyssal
   version + disclaimer, ADR 0006), the four navigation groups, panel frames,
   credits close; geometry equals the spec tables (ignored install test).
   Quit works; other panels show "not implemented yet".
@@ -115,6 +119,56 @@ Phase 2 so far:
   tutorial is not implemented. `play --screenshot-frame N` waits N frames.
 - Specs: `gui-layout.md`, `main-menu.md`, `settings-menu.md` (new);
   `ui-style.md` §2.5 blending settled (non-premultiplied).
+- **Host Server panel** (`screens/host_server.rs`, spec `host-server-menu.md`):
+  play-style banners with arrows, name / max players / password / language /
+  server executable rows, tick boxes, Start checks (empty name flash, forbidden
+  words, outdated mod executable), dedicated-server argument builder. Values
+  come from `<install>/serversettings.xml` (read-only), languages from
+  `Data/languageoptions.xml`, forbidden names from `Data/forbiddenwordlist.txt`,
+  executables from enabled packages. Start logs the arguments and shows "not
+  implemented yet" (launching needs networking). The Host Server button is now
+  enabled (`main-menu.md` §11 item 7).
+- **Text box** (`abyssal-ui/src/ui/text_box.rs`): keyboard focus, caret blink,
+  typing, Backspace/Delete/arrows, Ctrl+A/C/X/V/Z/R, Ctrl+Backspace, mouse
+  selection, double-click, undo history, max length, masking, overflow shift,
+  pen icon, flash; system clipboard through `arboard` (already in the lock via
+  egui-winit). Escape releases a focused box. Modifier keys are forwarded.
+- `play --step click:X,Y|type:TEXT|key:NAME` (ordered, after `--click`) for
+  scripted typing in screenshot tests.
+- **Load Game panel** (`screens/load_game.rs`, spec `save-list.md`): save list
+  from the original's save folder (+ legacy `Data/Saves`), filter box with clear
+  button and placeholder, sort dropdown, rows with warnings (incompatible,
+  package mismatch), info frame (location name, state, submarine, time, seed),
+  Delete (confirmation, deletes backups too), Backups popup, missing fresh-save
+  package prompt, Show in folder. Load ends in "not implemented yet". Dates use
+  the machine's UTC offset via `jiff`. Gaps: `save-list.md` §5 status list.
+- **`.save` reader** (`abyssal-formats/src/save.rs`): gzip + entry archive,
+  session-root fast path, save records, save times (Unix and tagged), folder
+  listing, backups, delete. Ignored test `real_save` reads a real save folder
+  (`ABYSSAL_SAVE_DIR=…`). `ContentPackage` gained `requires_fresh_save` and
+  `has_synced_content()`.
+- `MenuTexts` gained `game_opt` and `selected_variants`; `MessageBox` gained
+  `build_custom` (content group, relative size) and `set_button_enabled`.
+- **New Game panel** (`screens/new_game.rs`, `campaign_settings.rs`, spec
+  `campaign-setup.md`, status in §10.1): page 0 (save name, seed, category,
+  search, sub list with prices/classes/strikethrough, preview image and specs,
+  live starting balance), settings window (presets from
+  `Data/campaignsettings.xml`, tick boxes, carousels, number inputs), page 1
+  crew (jobs from `Jobs`, names from the human names file, gender buttons,
+  randomise, rename), start checks; Start ends in "not implemented yet".
+  Portraits and the appearance menu are stubs (need character rendering).
+- Data: `.sub` headers (`abyssal-formats/src/sub_info.rs`, only the start of the
+  file is decompressed), campaign settings in `config.toml` `[campaign]`
+  (imported once from `config_player.xml`; `abyssal-config/src/campaign.rs`),
+  jobs / start item sets / names / head tags (`abyssal-content/src/crew.rs`).
+  Sub previews are cached as PNG files in `~/.cache/abyssal/sub-previews`.
+- UI additions: strikethrough, clipping container (`set_clip_children`),
+  `is_pressed`, `Color::scale`, `MessageBox::build_custom`; button labels fall
+  back to the `GUITextBlock` style (UNVERIFIED, `gui-layout.md` §10.4).
+- `play --step wait:N` waits N GUI updates (page animations).
+- **ADR 0007**: Rust mods as WebAssembly components (wasmtime), sandboxed,
+  outside `filelist.xml`; built with the simulation's hook registry
+  (`ARCHITECTURE.md` §7.5).
 
 ### Known gaps after phase 1
 
@@ -127,7 +181,7 @@ Phase 2 so far:
 
 | Decision | Value |
 |---|---|
-| Project name | `abyssal` |
+| Project name | Abyssal (crates, binary and paths stay `abyssal`) |
 | Licence | GPL-3.0-or-later + Steamworks exception (`COPYING` downloaded from gnu.org); header in every source file |
 | Porting model | like the Horizon project (Minecraft in Rust): read the original as a reference, write our own implementation, port ledger, parity tests against the original |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
@@ -140,7 +194,7 @@ Phase 2 so far:
 | Main technical goals | multithreading and GPU usage |
 | Platforms | Linux (AppImage only) and Windows |
 | Mods | content packages, **C# mods** (vanilla `PluginInfo.xml` plugins, Harmony patches) and **Lua mods** (LuaCs API) — via a .NET compat facade (`docs/ARCHITECTURE.md` §7.4) |
-| Saves | original saves must work **both ways** (abyssal reads and writes the original format) |
+| Saves | original saves must work **both ways** (Abyssal reads and writes the original format) |
 | Multiplayer | must work **with original clients** and original servers, same game version (original protocol: Lidgren UDP + Steam P2P, Steam auth) |
 | Physics | as close to the original as possible: own Farseer/Box2D-2.x-style solver, parallel by island |
 | Repository | local git for now; will be pushed to a git host later |
@@ -197,10 +251,9 @@ Phase 2 so far:
 
 ## Next steps
 
-1. Rest of phase 2: New Game / Load Game / Host Server panels need specs of
-   the campaign setup, the save list and server settings (pointers in
-   `main-menu.md` §5.8–5.9); Mods tab (`workshop-menu.md` spec); cursor
-   sprites; icon font; UI sounds once audio exists.
+1. Rest of phase 2:
+   - Mods tab (`workshop-menu.md` spec); cursor sprites; icon font; UI sounds
+     once audio exists.
 2. Settings menu gaps (`settings-menu.md` §13) and layout conversion of default
    letter keys (`key-bindings.md` §4).
 3. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
@@ -208,11 +261,35 @@ Phase 2 so far:
 
 ## Open questions for the user
 
+- Where Abyssal-hosted servers keep `serversettings.xml` (the original's
+  dedicated server writes it into the install; `host-server-menu.md` §9).
+  Decide with the networking work (ADR).
+- `campaign-setup.md` §10–11: which original quirks to fix (marked "fix?");
+  sub sorting uses the proposed collation (§10.2); quirk §11.3 is currently
+  not reproduced.
+- `save-list.md` §5: de-duplicate save paths by canonical path? Accept both
+  `/` and `\` in legacy `selectedcontentpackages`?
+
 - Git hosting later: GitHub? Public from the start?
 - Decided 2026-12-20: remote news/spam list off by default (opt-in), own main
   menu footer, analytics row hidden (ADR 0006).
 
 ## Gotchas
+
+- Spec follow-ups found by the spec agents, not applied yet: `xml-reading.md`
+  §4.2 says a failed int parse gives the default, but the original's getter
+  yields 0 (`host-server-menu.md` §2.2); `main-menu.md` §5.3 lists the Host
+  Server frame at 1280×720 as 538×562, truncation gives 537×561 (verify);
+  `settings.md` §8 should note that the `campaignsettings` element writes
+  booleans as `True`/`False` (`campaign-setup.md` §11).
+- The user's real save lives in `~/.local/share/Daedalic Entertainment
+  GmbH/Barotrauma/Сохранение.save` (+ `.Сохранение.save.bk0`). Screenshot tests
+  of the Load Game panel read it; **never click Delete → Ok in a scripted test**
+  (it deletes the real save and its backup). Use a copy in a temp folder for
+  delete tests.
+- Ui keyboard input: `Ui::input` collects key presses and typed text; only the
+  focused text box consumes them, and they are cleared after each update.
+  Text with Ctrl held (and no Alt) is ignored as a command.
 
 - The release game does **not** read `Content/UI/MenuContent.xml`; the main
   menu is built in code and the notification column is downloaded
@@ -253,7 +330,7 @@ Phase 2 so far:
   fine as a data source, but Steam auth, P2P and the DLC ownership check will
   not behave like a genuine install, so multiplayer compatibility tests need a
   genuine Steam install (Steam is installed in `~/.local/share/Steam`).
-  abyssal must not rely on or support emulators (`AGENTS.md` §2.3).
+  Abyssal must not rely on or support emulators (`AGENTS.md` §2.3).
 - The install ships HarmonyX, MonoMod, Roslyn (Microsoft.CodeAnalysis) and
   ICSharpCode.Decompiler: vanilla supports C# plugins itself. Lua comes from the
   LuaCs Workshop mod, not vanilla.

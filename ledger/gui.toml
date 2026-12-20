@@ -116,7 +116,10 @@ notes = "Default type layout, sizing, button column; other types and Enter todo.
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUINumberInput.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-ui/src/screens/campaign_settings.rs"
+source = "reference"
+notes = "Composite in the campaign settings window (external buttons, hold repeat, F1). Standalone component todo. (spec: docs/specs/campaign-setup.md §5.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIPrefab.cs"
@@ -161,9 +164,10 @@ notes = "Layout, wrap, auto-scale, alignment done; rich text, shadow, outline, t
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITextBox.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/ui/text_box.rs"
 source = "reference"
-notes = "(spec: docs/specs/gui-layout.md)"
+notes = "Focus, caret, editing keys, mouse selection, undo, max length, masking, overflow shift, pen icon, flash. IME composition and clear button todo. (spec: docs/specs/host-server-menu.md §8.1, docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITickBox.cs"

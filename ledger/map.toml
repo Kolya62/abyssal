@@ -399,7 +399,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineInfo.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-formats/src/sub_info.rs"
+source = "reference"
+notes = "Header attributes and preview image only. (spec: docs/specs/campaign-setup.md §2.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/WayPoint.cs"

@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Game version numbers as written in content packages (`gameversion="1.15.40.0"`).
@@ -6,7 +6,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// Game versions abyssal targets. Content and saves from other versions load
+/// Game versions Abyssal targets. Content and saves from other versions load
 /// with a warning; multiplayer requires an exact match.
 pub const SUPPORTED_GAME_VERSIONS: &[GameVersion] = &[GameVersion::new(1, 15, 40, 0)];
 
@@ -36,7 +36,7 @@ impl GameVersion {
         }
     }
 
-    /// Returns true if abyssal targets exactly this version.
+    /// Returns true if Abyssal targets exactly this version.
     pub fn is_supported(&self) -> bool {
         SUPPORTED_GAME_VERSIONS.contains(self)
     }

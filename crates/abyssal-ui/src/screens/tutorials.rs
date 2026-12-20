@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The tutorial list the main menu shows.
@@ -93,7 +93,7 @@ fn walk(
 
 /// Combines the files of all enabled packages (highest priority first) into
 /// the list order: overrides replace the base with the same identifier;
-/// sorted by `order`, ties by identifier (abyssal's deterministic choice,
+/// sorted by `order`, ties by identifier (Abyssal's deterministic choice,
 /// §3.2).
 pub fn combine(files: Vec<Vec<TutorialInfo>>) -> Vec<TutorialInfo> {
     let mut list: Vec<TutorialInfo> = Vec::new();

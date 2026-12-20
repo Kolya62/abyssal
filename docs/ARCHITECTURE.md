@@ -1,6 +1,6 @@
-# abyssal — Architecture
+# Abyssal — Architecture
 
-abyssal is a from-scratch engine reimplementation, written in Rust, of the game
+Abyssal is a from-scratch engine reimplementation, written in Rust, of the game
 Barotrauma (by FakeFish / Undertow Games, published by Daedalic Entertainment).
 It ships **no** original game code, assets, data or text: everything is loaded
 at runtime from the user's own installed copy of the game.
@@ -33,10 +33,10 @@ Architecture Decision Record in `docs/adr/` before code depends on them.
 8. Platforms: **Linux** (distributed only as `.AppImage`) and **Windows**.
 9. **Code mods**: C# mods (the original's plugin system, Harmony patches) and
    Lua mods (LuaCs API) run through a compatibility layer (§7.4).
-10. **Original saves work both ways**: abyssal loads saves made by the original,
-    and the original loads saves made by abyssal (§6.2).
-11. **Multiplayer with original clients**: an original client can join an abyssal
-    server, and an abyssal client can join an original server, when both run the
+10. **Original saves work both ways**: Abyssal loads saves made by the original,
+    and the original loads saves made by Abyssal (§6.2).
+11. **Multiplayer with original clients**: an original client can join an Abyssal
+    server, and an Abyssal client can join an original server, when both run the
     same game version (§12).
 12. **Physics close to the original**: a Farseer/Box2D-2.x-style solver, not a
     different engine tuned to look similar (§8.5).
@@ -156,7 +156,7 @@ abyssal/
 │   ├── abyssal-xml/           # XML DOM, lenient attribute parsing, %ModDir%, overrides
 │   ├── abyssal-formats/       # .sub, .save, config_player.xml, other binary/compressed formats
 │   ├── abyssal-content/       # content packages, load order, prefab registries, variants
-│   ├── abyssal-config/        # abyssal's own settings (config.toml)
+│   ├── abyssal-config/        # Abyssal's own settings (config.toml)
 │   ├── abyssal-l10n/          # game infotexts + Fluent bundles for our own strings
 │   ├── abyssal-assets/        # textures, sprites, sounds, fonts; async loading + caches
 │   ├── abyssal-physics/       # physics wrapper, ragdolls, collision categories
@@ -277,16 +277,16 @@ Linux `~/.config/abyssal`, `~/.local/share/abyssal`, `~/.cache/abyssal`; Windows
   crew, inventories, the owned submarines (`.sub` inside the archive), and
   everything else the archive holds.
 - Writing: produces a `.save` that the original loads without errors or
-  differences. Elements and attributes that abyssal does not understand yet are
+  differences. Elements and attributes that Abyssal does not understand yet are
   kept and written back unchanged (lossless round trip), so a save never loses
-  data by passing through abyssal.
+  data by passing through Abyssal.
 - Saves record the `gameversion` and the content packages; loading a save made
   with a different mod set warns like the original does.
 - Parity tests: (1) load original saves and compare the resulting world state
-  with the probe's dump; (2) write a save with abyssal and load it in the
+  with the probe's dump; (2) write a save with Abyssal and load it in the
   original through the probe without errors; (3) read→write with no changes must
   produce semantically identical XML.
-- Before overwriting a save, abyssal keeps a backup copy (the original does the
+- Before overwriting a save, Abyssal keeps a backup copy (the original does the
   same with `.bk` files).
 
 ### 6.3 Case-insensitive paths
@@ -366,7 +366,7 @@ Roslyn, loads plugin assemblies declared in a package's `PluginInfo.xml`
 can compile C# sources from mods. Lua mods use the community LuaCs API, which
 exposes the game's C# types to Lua (MoonSharp) and lets scripts hook and patch
 game methods. Both kinds of mod are written against the original's **C# API**.
-abyssal therefore provides one compatibility surface for both.
+Abyssal therefore provides one compatibility surface for both.
 
 ```
  mod.dll / mod .cs / mod .lua
@@ -409,6 +409,16 @@ abyssal therefore provides one compatibility surface for both.
 - **Limits** (stated honestly in the launcher): mods that reflect over private
   members of the original, or patch internals that have no hook point yet, will
   not work until the facade covers them.
+
+### 7.5 Rust mods (Abyssal only, `abyssal-modding`)
+
+Decided in `docs/adr/0007-rust-mods-webassembly.md`: mods written in Rust are
+WebAssembly components run by wasmtime in a sandbox, through a versioned WIT
+API (`abyssal:mod`) with the same hook points as C# and Lua, in the scripting
+stage. Modules live in the package folder outside `filelist.xml`, so the
+original still loads the package's other content. Modules that change synced
+state need Abyssal on every machine; the protocol never changes. Built together
+with the simulation's hook registry.
 
 ---
 
@@ -470,7 +480,7 @@ is enabled only if it is present in the install. Its ownership check
 
 The original uses Farseer Physics 3.5 (a C# port of Box2D 2.x, modified for the
 game; source in the reference repo under `Libraries/`). To behave the same,
-abyssal has its **own** solver of the same family, not `rapier` or Box2D v3:
+Abyssal has its **own** solver of the same family, not `rapier` or Box2D v3:
 
 - Same model: rigid bodies, fixtures with collision categories and masks,
   polygon/circle/edge/chain shapes, broad phase with a dynamic tree, contact
@@ -567,9 +577,9 @@ cap. MSAA is not needed for 2D sprites.
 
 ## 12. Networking (`abyssal-net`)
 
-**Requirement**: original clients and abyssal clients play together on either
-an original server or an abyssal server, as long as everyone runs the same game
-version (1.15.40.0) and the same content packages. This means abyssal speaks the
+**Requirement**: original clients and Abyssal clients play together on either
+an original server or an Abyssal server, as long as everyone runs the same game
+version (1.15.40.0) and the same content packages. This means Abyssal speaks the
 original's protocol bit for bit; there is no protocol of our own.
 
 ### 12.1 Layers
@@ -597,10 +607,10 @@ original's protocol bit for bit; there is no protocol of our own.
 - **Steam transport**: for Steam-hosted games and friends joining through
   Steam. Requires the Steam client running and a genuine copy of the game.
 - **Steam authentication**: original servers validate a Steam auth ticket,
-  and original clients send one. abyssal does the same through Steamworks (server:
+  and original clients send one. Abyssal does the same through Steamworks (server:
   `SteamGameServer` validation; client: ticket creation). Never bypassed.
 - **Server listing**: published the same way the original publishes servers
-  (Steam game server / lobby data with the same keys), so abyssal servers appear
+  (Steam game server / lobby data with the same keys), so Abyssal servers appear
   in the original's server browser and vice versa.
 
 ### 12.2 Replication
@@ -610,14 +620,14 @@ original's protocol bit for bit; there is no protocol of our own.
   (each item component, character, hull, gap, structure, submarine has its own
   serializer). Each serializer is a ledger entry with a byte-level parity test.
 - Client-side prediction and reconciliation follow the original's rules so an
-  original server accepts an abyssal client's inputs.
+  original server accepts an Abyssal client's inputs.
 - Voice: Opus frames in the original's packet format (the original uses
   Concentus, a C# port of libopus; the bitstream is standard Opus).
 - File transfer: subs, mods and campaign saves are sent the way the original
   sends them (needed for joining with missing mods/subs).
 - Listen server: when a player hosts from the client, the original starts its
-  dedicated server as a child process. abyssal starts `abyssal server` the same
-  way, so an abyssal host can be joined by original clients.
+  dedicated server as a child process. Abyssal starts `abyssal server` the same
+  way, so an Abyssal host can be joined by original clients.
 
 ### 12.3 Verification
 
@@ -625,10 +635,10 @@ original's protocol bit for bit; there is no protocol of our own.
   state and compares bytes with the original's serializer (via the probe).
 - **Recorded sessions**: `abyssal-net` can record raw traffic (opt-in) from a
   session between original clients and an original server. Replaying it
-  against abyssal (as client or server) must parse every message without
+  against Abyssal (as client or server) must parse every message without
   errors and produce the same world state.
 - **Mixed sessions**: manual and scripted test matrix — original server +
-  abyssal client, abyssal server + original client, mixed clients. The original
+  Abyssal client, Abyssal server + original client, mixed clients. The original
   runs under Wine/Proton on Linux.
 
 ### 12.4 Configuration
@@ -673,7 +683,7 @@ Tabs:
 
 | Tab | Settings / actions |
 |---|---|
-| **Play** | Start game, start dedicated server, continue last save, news/changelog of abyssal |
+| **Play** | Start game, start dedicated server, continue last save, news/changelog of Abyssal |
 | **Game install** | Detected path, browse, validation report, game version vs supported versions, DLC detected |
 | **Mods** | Enable/disable packages, load order (drag and drop), conflicts, load errors per mod, open mod folder |
 | **Graphics** | GPU selection (lists Vulkan devices), resolution, window mode, VSync, FPS cap, frames in flight, UI scale, lighting quality, particle limit, texture compression |
@@ -699,7 +709,7 @@ updates and links to the download.
   assemblies from the user's install and runs one scenario (e.g. "load all
   content", "generate level with seed S", "apply affliction A for N ticks",
   "run power grid of sub X for N ticks"), then writes JSON. It is never shipped
-  and never linked into abyssal.
+  and never linked into Abyssal.
 - `abyssal-parity` runs the same scenario in our engine and compares, with
   tolerances per field.
 - Visual parity: screenshots of the same scene from both, compared with a
@@ -759,8 +769,8 @@ behaviour updates its entries.
 | 2. UI + main menu | main menu and settings screen look like the original, language switch works |
 | 3. Submarine view | load any `.sub`, render structures, items, hulls, lighting, LOS, water; free camera; entity ids match the original |
 | 4. Physics + core simulation | Farseer-compatible physics with parity scenes; characters, ragdolls, inventory, items and components, power, signals, water and gas, afflictions — "test sub" mode |
-| 5. Levels, campaign, saves | level generation by seed (parity), missions, events, AI, outposts; original saves load, and saves written by abyssal load in the original |
-| 6. Multiplayer | bit stream + Lidgren transport, Steam auth and P2P, all serializers with byte parity; abyssal client joins an original server, original client joins an abyssal server; voice; server listing |
+| 5. Levels, campaign, saves | level generation by seed (parity), missions, events, AI, outposts; original saves load, and saves written by Abyssal load in the original |
+| 6. Multiplayer | bit stream + Lidgren transport, Steam auth and P2P, all serializers with byte parity; Abyssal client joins an original server, original client joins an Abyssal server; voice; server listing |
 | 7. Code mods | .NET hosting, `Barotrauma.Compat` facade, hook points for Harmony patches, LuaCs-compatible Lua; top Workshop mods from the `mod-api-usage` ranking work |
 | 8. Editors and extras | sub editor, character editor, Workshop browser/publishing, native DLC behaviour |
 | 9. Release | AppImage and Windows packages, performance passes, update channel |

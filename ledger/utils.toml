@@ -167,7 +167,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SaveUtil.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-formats/src/save.rs"
+source = "reference"
+notes = "Reading: archive, session root fast path, save records, times, folders, backups, delete. Writing and full extraction todo. (spec: docs/specs/save-list.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SegmentTable.cs"

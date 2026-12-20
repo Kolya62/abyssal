@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Whether the original would accept a package.
@@ -145,7 +145,7 @@ pub fn assess(
             .iter()
             .any(|f| f.kind.eq_ignore_ascii_case("PluginInfo"));
         let source = if own_plugin {
-            "this package's own C# plugin (abyssal must provide it natively or through the mod layer)"
+            "this package's own C# plugin (Abyssal must provide it natively or through the mod layer)"
         } else {
             "a plugin of another package; loading fails if none provides them"
         };

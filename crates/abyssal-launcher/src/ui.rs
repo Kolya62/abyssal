@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The launcher's egui layout.
@@ -124,7 +124,7 @@ fn sidebar(ui: &mut egui::Ui, state: &mut LauncherState) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::WAVES).size(30.0).color(ACCENT));
-                ui.label(bold("abyssal", 30.0).color(ACCENT));
+                ui.label(bold("Abyssal", 30.0).color(ACCENT));
             });
             ui.add(
                 egui::Label::new(
@@ -189,7 +189,7 @@ fn status_bar(ui: &mut egui::Ui, state: &LauncherState) {
                 ui.label(RichText::new(text).small().color(DIM));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(format!("abyssal {}", abyssal_core::ENGINE_VERSION))
+                        RichText::new(format!("Abyssal {}", abyssal_core::ENGINE_VERSION))
                             .small()
                             .color(DIM),
                     );
@@ -1199,7 +1199,7 @@ fn about(ui: &mut egui::Ui, state: &mut LauncherState) {
     let t = &state.l10n;
     let title = t.tr("about-title");
     card(ui, icon::WAVES, &title, |ui| {
-        ui.label(bold("abyssal", 22.0).color(ACCENT));
+        ui.label(bold("Abyssal", 22.0).color(ACCENT));
         ui.label(t.tr_args(
             "about-version",
             &[("version", abyssal_core::ENGINE_VERSION)],

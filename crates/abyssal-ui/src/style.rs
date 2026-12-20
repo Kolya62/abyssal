@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Component styles, colour slots and sprite slots from UI style files.
@@ -258,6 +258,8 @@ pub struct UiSprite {
     pub crossfade_out: bool,
     /// Fade curve.
     pub transition: Transition,
+    /// `bannercolor` of play-style banners (`host-server-menu.md` §4.1).
+    pub banner_color: Option<Color>,
 }
 
 impl UiSprite {
@@ -285,6 +287,9 @@ impl UiSprite {
             transition: element
                 .attr("transition")
                 .map_or(Transition::Linear, Transition::parse),
+            banner_color: element
+                .attr("bannercolor")
+                .and_then(|v| parse_color(v, &|_| None).ok()),
         }
     }
 }

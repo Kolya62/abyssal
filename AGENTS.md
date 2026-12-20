@@ -1,6 +1,6 @@
-# AGENTS.md — rules for AI agents working on abyssal
+# AGENTS.md — rules for AI agents working on Abyssal
 
-abyssal is a Rust reimplementation of the Barotrauma engine. It loads all game
+Abyssal is a Rust reimplementation of the Barotrauma engine. It loads all game
 content from the user's own install. Licence: **GPL-3.0-or-later** (with a Steamworks exception).
 
 Read these before doing anything:
@@ -26,7 +26,7 @@ Read these before doing anything:
 ## 2. Legal rules (mandatory)
 
 The original game's source is published under a restrictive EULA, not an open
-licence. abyssal is our own implementation that reproduces the original's
+licence. Abyssal is our own implementation that reproduces the original's
 behaviour. These rules keep it that way.
 
 ### 2.1 Reading the original
@@ -71,7 +71,7 @@ behaviour. These rules keep it that way.
   Test fixtures must be written by us from scratch (minimal hand-written XML).
 - `.gitignore` excludes `reference/`, `decompiled/`, `game/` and `*.sub`/`*.save`
   outside `crates/*/tests/fixtures/`.
-- Do not use the Barotrauma name, logo or art as abyssal's branding. Saying it is
+- Do not use the Barotrauma name, logo or art as Abyssal's branding. Saying it is
   "a reimplementation of the Barotrauma engine; requires the original game" is fine.
   Keep the disclaimer in `README.md` and the launcher's About tab.
 - Never bypass DRM, ownership checks or authentication (Steam DLC ownership,
@@ -116,7 +116,7 @@ behaviour. These rules keep it that way.
 - **Every source file starts with the licence header** (Rust, C#, shaders,
   Fluent, scripts), in the file's comment syntax:
   ```
-  // Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+  // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
   // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
   ```
   `cargo xtask license-check` (also in CI) fails without it.
@@ -153,7 +153,7 @@ behaviour. These rules keep it that way.
 - Content loading must accept everything vanilla and common mods use: lenient
   case-insensitive XML names, `%ModDir%`, `<Override>`, `variantof`/`inherit`, load
   order. On errors the original refuses the **whole** package
-  (`docs/specs/content-packages.md` §6). abyssal reports every error and, by
+  (`docs/specs/content-packages.md` §6). Abyssal reports every error and, by
   default, refuses the package the same way, so behaviour (and multiplayer
   content) matches; a lenient mode may skip only the broken element, and the
   launcher must say that the original would refuse the mod.
@@ -167,14 +167,14 @@ behaviour. These rules keep it that way.
 
 ### 5.1 Saves (must work both ways)
 
-- Saves made by the original load in abyssal; saves made by abyssal load in the
+- Saves made by the original load in Abyssal; saves made by Abyssal load in the
   original. Breaking either direction is a blocking bug.
 - Keep unknown XML elements and attributes and write them back unchanged.
 - Back up a save before overwriting it.
 
 ### 5.2 Multiplayer with original clients
 
-- abyssal speaks the original's protocol exactly (`docs/ARCHITECTURE.md` §12).
+- Abyssal speaks the original's protocol exactly (`docs/ARCHITECTURE.md` §12).
   There is no abyssal-only protocol; never "improve" the wire format.
 - Every message serializer needs a byte-parity test before it is marked `parity`.
 - Anything that affects entity ids, RNG streams, content order or content hashes
@@ -262,7 +262,7 @@ No code that reproduces original behaviour is written before its spec.
 4. **Split work when possible**: one agent writes the spec from the reference,
    another implements it without reading the reference. Mandatory for
    behaviour learned from decompiled binaries.
-5. Behaviour that is purely abyssal's own (launcher, renderer internals,
+5. Behaviour that is purely Abyssal's own (launcher, renderer internals,
    threading) needs an ADR or a section in `docs/ARCHITECTURE.md` instead of a spec.
 
 ### End of every session: update `HANDOFF.md`

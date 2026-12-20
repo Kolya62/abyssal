@@ -498,7 +498,7 @@ Right column:
 - Ticking asks for consent (state `Ask` → the consent prompt opens once content has
   loaded). Unticking shows a "please wait" box (text key `PleaseWait`) and sends `No`;
   the box closes when the answer is sent.
-- abyssal: behaviour is an open question (§13).
+- Abyssal: behaviour is an open question (§13).
 
 ## 8. Mods tab (summary)
 
@@ -531,7 +531,7 @@ defined by the mods; the frame is:
   0.9 of the page height. The first package is selected automatically.
 - Mod setting changes are pending changes (§11.1); Apply applies them and, outside
   multiplayer, saves them; Close reverts them.
-- abyssal: this needs the plugin settings API in the compat layer
+- Abyssal: this needs the plugin settings API in the compat layer
   (`AGENTS.md` §5.4); until then the tab shows the empty frame.
 
 ## 10. Extra Content tab (summary)
@@ -564,7 +564,7 @@ Full spec deferred (Steam-dependent; DLC ownership must never be bypassed, `AGEN
   key-binding tables by **identity**: any rebinding or Reset counts as a change even if
   the resulting bindings are identical (derived from .NET equality of the original's
   types; UNVERIFIED on screen: rebind a key to the same key and watch the Close button
-  turn into Cancel). abyssal should reproduce this visible behaviour.
+  turn into Cancel). Abyssal should reproduce this visible behaviour.
 - Moving a slider back to its original position only clears the change if the snapped
   value equals the stored one exactly (off-grid stored values never come back,
   `settings.md` §6.1).
@@ -703,20 +703,20 @@ their own styles (`gui-layout.md`). Fonts: `LargeFont`, `SubHeadingFont`, `Font`
 Text keys are looked up case-insensitively (`texts.md` §3); the casing above follows the
 usage, not the files.
 
-## 13. Notes for abyssal
+## 13. Notes for Abyssal
 
-- Platform-specific rows: abyssal follows the platform it runs on (macOS rows only on
+- Platform-specific rows: Abyssal follows the platform it runs on (macOS rows only on
   macOS).
 - Steam-only parts (Mods sub-tabs, Extra Content) depend on the Steamworks integration;
   without it, show exactly what the original shows without Steam.
-- The analytics consent row is **hidden** (decided with the user 2026-12-20: abyssal
+- The analytics consent row is **hidden** (decided with the user 2026-12-20: Abyssal
   sends no analytics). The rows below it move up by one row; nothing else changes.
-- abyssal adds one row to the Gameplay tab for the remote-content opt-in
+- Abyssal adds one row to the Gameplay tab for the remote-content opt-in
   (`docs/adr/0006-remote-content-opt-in.md`), in the place of the hidden analytics
   row, with an own i18n label and tooltip.
 - Reproduce the quirks marked "derived" only after they are confirmed in the original;
   until then implement the straightforward reading given here.
-- Current abyssal gaps (2026-12-20): rebinding binds the key of the press event rather
+- Current Abyssal gaps (2026-12-20): rebinding binds the key of the press event rather
   than the lowest code of all keys down, and a left click on a button outside the list
   also binds the left mouse button; audio device lists and the level meter wait for the
   audio engine; Mods, Mod Settings and Extra Content pages, the two confirmation

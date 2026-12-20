@@ -1,4 +1,4 @@
-# ADR 0004: abyssal settings file
+# ADR 0004: Abyssal settings file
 
 Status: accepted (2026-12-20)
 
@@ -23,5 +23,5 @@ performance, audio, diagnostics). The original keeps its own settings in
 
 ## Consequences
 
-- abyssal never changes the original's settings; switching between the two
+- Abyssal never changes the original's settings; switching between the two
   games keeps each one's own configuration.

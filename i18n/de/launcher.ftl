@@ -1,9 +1,9 @@
-# Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# abyssal launcher strings (de).
+# Abyssal launcher strings (de).
 
-app-name = abyssal
+app-name = Abyssal
 # review
 app-tagline = Neuimplementierung der Barotrauma-Engine
 # review
@@ -45,7 +45,7 @@ install-auto = Automatisch erkennen
 # review
 install-found = Spiel { $version } gefunden ({ $source })
 # review
-install-version-unsupported = Spielversion { $version } ist nicht die Zielversion von abyssal ({ $target }).
+install-version-unsupported = Spielversion { $version } ist nicht die Zielversion von Abyssal ({ $target }).
 # review
 install-invalid = Keine Spielinstallation: { $reason }
 # review
@@ -105,7 +105,7 @@ about-version = Version { $version }
 # review
 about-licence = Lizenz: GNU GPL 3.0 oder später, mit einer zusätzlichen Erlaubnis für das Steamworks SDK.
 # review
-about-disclaimer = abyssal ist ein inoffizielles Fanprojekt. Es wird nicht von FakeFish, Undertow Games oder Daedalic Entertainment erstellt, genehmigt oder unterstützt. Es enthält keine Dateien des Originalspiels und benötigt deine eigene Kopie des Spiels.
+about-disclaimer = Abyssal ist ein inoffizielles Fanprojekt. Es wird nicht von FakeFish, Undertow Games oder Daedalic Entertainment erstellt, genehmigt oder unterstützt. Es enthält keine Dateien des Originalspiels und benötigt deine eigene Kopie des Spiels.
 # review
 about-source = Quellcode
 # review
@@ -139,7 +139,7 @@ content-summary = { $packages } Pakete, { $refused } abgelehnt
 # review
 status-checking = Wird geprüft…
 # review
-about-title = Über abyssal
+about-title = Über Abyssal
 # review
 gfx-resolution-auto = Automatisch (Monitor: { $size })
 # review

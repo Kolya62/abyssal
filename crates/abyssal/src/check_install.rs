@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! `abyssal check-install`: validates the install and every package, and
@@ -259,7 +259,7 @@ fn print_report(r: &Report) {
     } else {
         "NOT the targeted version"
     };
-    print_line(&format!("abyssal {}", r.abyssal_version));
+    print_line(&format!("Abyssal {}", r.abyssal_version));
     print_line(&format!(
         "Install:   {} (found via {})",
         r.install, r.install_source

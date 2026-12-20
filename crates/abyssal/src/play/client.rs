@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The client thread: owns the GUI, updates it at the display's refresh rate
@@ -15,14 +15,19 @@ use abyssal_config::Settings;
 use abyssal_font::FontDef;
 use abyssal_l10n::fluent::Localizer;
 use abyssal_l10n::{TextFile, TextStore};
+use abyssal_ui::screens::host_server::{
+    HostAction, HostConfirm, HostData, HostServerPanel, ServerExecutable,
+};
+use abyssal_ui::screens::load_game::{LoadAction, LoadData, LoadGamePanel, PackageInfo};
 use abyssal_ui::screens::main_menu::{MainMenu, MenuAction, MenuData, MenuTexts, Panel};
 use abyssal_ui::screens::message_box::MessageBox;
+use abyssal_ui::screens::new_game::{NewGameAction, NewGameData, NewGamePanel, StartConfirm};
 use abyssal_ui::screens::settings_menu::{
     Confirm, SettingsAction, SettingsContext, SettingsMenu, Tab,
 };
 use abyssal_ui::screens::tutorials::TutorialInfo;
 use abyssal_ui::screens::xml_layout::XmlContext;
-use abyssal_ui::{InputEvent, StyleRegistry, Ui, UiDrawList, UiResources};
+use abyssal_ui::{Clipboard, InputEvent, StyleRegistry, Ui, UiDrawList, UiResources};
 use crossbeam_channel::{Receiver, TryRecvError};
 use winit::event_loop::EventLoopProxy;
 
@@ -46,7 +51,7 @@ pub struct ClientSetup {
     pub rate_hz: u32,
 }
 
-/// Game texts of the active language plus abyssal's own strings.
+/// Game texts of the active language plus Abyssal's own strings.
 struct Texts {
     game: TextStore,
     own: Localizer,
@@ -62,6 +67,48 @@ impl MenuTexts for Texts {
     fn own(&self, key: &str, args: &[(&str, &str)]) -> String {
         self.own.tr_args(key, args)
     }
+
+    fn game_opt(&self, key: &str) -> Option<String> {
+        self.game.get(key).map(abyssal_l10n::unescape)
+    }
+
+    fn selected_variants(&self, key: &str) -> Vec<String> {
+        if !self.game.has_in_selected(key) {
+            return Vec::new();
+        }
+        self.game
+            .variants(key)
+            .into_iter()
+            .map(abyssal_l10n::unescape)
+            .collect()
+    }
+}
+
+/// The machine's current UTC offset in seconds (`save-list.md` §2.8).
+fn utc_offset() -> i64 {
+    i64::from(
+        jiff::tz::TimeZone::system()
+            .to_offset(jiff::Timestamp::now())
+            .seconds(),
+    )
+}
+
+/// Reads the single-player saves of `folders` (`save-list.md` §3.1).
+fn scan_saves(folders: &[PathBuf]) -> Vec<abyssal_formats::save::SaveRecord> {
+    abyssal_formats::save::list_saves(folders)
+        .into_iter()
+        .filter_map(|path| {
+            let record = abyssal_formats::save::SaveRecord::read(&path);
+            if record.is_none() {
+                tracing::error!(
+                    "error reading save file {} (may be corrupted)",
+                    path.display()
+                );
+            }
+            record
+        })
+        .filter(|r| !r.multiplayer)
+        .collect()
 }
 
 /// Why a message box is open.
@@ -73,6 +120,43 @@ enum Purpose {
     TutorialWarning(Option<Panel>),
     /// Yes / No or Ok / Cancel of a settings action.
     Confirm(Confirm),
+    /// A question of the Host Server panel.
+    Host(HostConfirm),
+    /// A notice with an OK button.
+    Info(String),
+    /// Delete this save? (`save-list.md` §3.9)
+    DeleteSave(PathBuf, String),
+    /// The save folder could not be opened (folder, error).
+    ShowFolderError(String, String),
+    /// A simple message (header key, text key).
+    Message(String, String),
+    /// A question before starting a campaign.
+    StartConfirm(StartConfirm),
+}
+
+/// The system clipboard for text boxes.
+struct SystemClipboard(arboard::Clipboard);
+
+impl Clipboard for SystemClipboard {
+    fn get(&mut self) -> Option<String> {
+        self.0.get_text().ok()
+    }
+
+    fn set(&mut self, text: &str) {
+        if let Err(e) = self.0.set_text(text) {
+            tracing::warn!("clipboard: {e}");
+        }
+    }
+}
+
+fn system_clipboard() -> Option<Box<dyn Clipboard>> {
+    match arboard::Clipboard::new() {
+        Ok(c) => Some(Box::new(SystemClipboard(c))),
+        Err(e) => {
+            tracing::warn!("no system clipboard: {e}");
+            None
+        }
+    }
 }
 
 /// The client's screens and the data to rebuild them.
@@ -92,6 +176,14 @@ struct Client {
     settings_menu: Option<SettingsMenu>,
     /// Open message boxes, oldest first; only the first is shown.
     boxes: Vec<(MessageBox, Purpose)>,
+    host_data: HostData,
+    server_executables: Vec<ServerExecutable>,
+    host: Option<HostServerPanel>,
+    packages: Vec<PackageInfo>,
+    save_folders: Vec<PathBuf>,
+    load: Option<LoadGamePanel>,
+    new_game_data: NewGameData,
+    new_game: Option<NewGamePanel>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -171,10 +263,17 @@ impl Client {
             self.credits.as_ref(),
             &self.install_root,
         );
+        if let Some(c) = system_clipboard() {
+            self.ui.set_clipboard(c);
+        }
+        self.build_host();
+        self.build_load();
+        self.build_new_game();
         let purposes: Vec<Purpose> = self.boxes.drain(..).map(|(_, p)| p).collect();
         self.settings_menu = None;
-        let mut ignored = Vec::new();
-        self.menu.select(&mut self.ui, panel, &mut ignored);
+        let mut actions = Vec::new();
+        self.menu.select(&mut self.ui, panel, &mut actions);
+        self.menu_opened(&actions);
         if panel == Panel::Settings {
             self.open_settings(tab.unwrap_or(Tab::Graphics));
         }
@@ -182,6 +281,150 @@ impl Client {
             self.show_box(purpose);
         }
         Ok(())
+    }
+
+    /// Builds the Host Server panel into its frame (`host-server-menu.md`).
+    fn build_host(&mut self) {
+        let Some(frame) = self.menu.panel_frame(Panel::HostServer) else {
+            return;
+        };
+        let mut data = self.host_data.clone();
+        data.ui_language = self.ui.resources().language.clone();
+        self.host = Some(HostServerPanel::build(
+            &mut self.ui,
+            frame,
+            &self.texts,
+            &data,
+        ));
+    }
+
+    fn load_data(&self, scan: bool) -> LoadData {
+        LoadData {
+            records: if scan {
+                scan_saves(&self.save_folders)
+            } else {
+                Vec::new()
+            },
+            packages: self.packages.clone(),
+            utc_offset: utc_offset(),
+            folder: self.save_folders.first().cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Builds the Load Game panel (empty until it is opened).
+    fn build_load(&mut self) {
+        let Some(frame) = self.menu.panel_frame(Panel::LoadGame) else {
+            return;
+        };
+        let data = self.load_data(false);
+        self.load = Some(LoadGamePanel::build(&mut self.ui, frame, &self.texts, data));
+    }
+
+    /// Builds the New Game panel (`campaign-setup.md` §1.1).
+    fn build_new_game(&mut self) {
+        let Some(frame) = self.menu.panel_frame(Panel::NewGame) else {
+            return;
+        };
+        let mut data = self.new_game_data.clone();
+        data.settings = self.settings.campaign.clone();
+        data.packages = self.packages.clone();
+        data.save_folder = self.save_folders.first().cloned().unwrap_or_default();
+        self.new_game = Some(NewGamePanel::build(&mut self.ui, frame, &self.texts, data));
+    }
+
+    fn handle_new_game(&mut self, actions: Vec<NewGameAction>) {
+        for action in actions {
+            match action {
+                NewGameAction::SettingsChanged(s) => {
+                    self.settings.campaign = *s;
+                    if let Err(e) = self.settings.save(&self.settings_path) {
+                        tracing::error!("{e}");
+                    }
+                }
+                NewGameAction::Message(header, body) => {
+                    self.show_box(Purpose::Message(header, body));
+                }
+                NewGameAction::Confirm(c) => self.show_box(Purpose::StartConfirm(c)),
+                NewGameAction::Start(request) => {
+                    // Starting the campaign needs the game session
+                    // (`campaign-setup.md` §7.2 step 4).
+                    tracing::info!("would start a campaign: {request:?}");
+                    let body = self.texts.own("menu-not-implemented", &[]);
+                    self.show_box(Purpose::Info(body));
+                }
+            }
+        }
+    }
+
+    /// Opening steps the client runs for panels (`main-menu.md` §5.2).
+    fn menu_opened(&mut self, actions: &[MenuAction]) {
+        for action in actions {
+            match action {
+                MenuAction::HostServerOpened => self.refresh_host(),
+                MenuAction::NewGameOpened => {
+                    if let Some(n) = self.new_game.as_mut() {
+                        n.open(&mut self.ui, &self.texts);
+                    }
+                }
+                MenuAction::LoadGameOpened => {
+                    let data = self.load_data(true);
+                    if let Some(l) = self.load.as_mut() {
+                        l.reload(&mut self.ui, &self.texts, data);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_load(&mut self, actions: Vec<LoadAction>) {
+        for action in actions {
+            match action {
+                LoadAction::ShowFolder(folder) => {
+                    if let Err(e) = open::that_detached(&folder) {
+                        self.show_box(Purpose::ShowFolderError(
+                            folder.display().to_string(),
+                            e.to_string(),
+                        ));
+                    }
+                }
+                LoadAction::ConfirmDelete { path, name } => {
+                    self.show_box(Purpose::DeleteSave(path, name));
+                }
+                LoadAction::Load { path, backup } => {
+                    // Loading the campaign needs the game session
+                    // (`save-list.md` §3.12).
+                    tracing::info!("would load {} (backup {backup:?})", path.display());
+                    let body = self.texts.own("menu-not-implemented", &[]);
+                    self.show_box(Purpose::Info(body));
+                }
+            }
+        }
+    }
+
+    fn refresh_host(&mut self) {
+        if let Some(h) = self.host.as_mut() {
+            h.refresh_executables(&mut self.ui, &self.texts, &self.server_executables);
+        }
+    }
+
+    fn handle_host(&mut self, actions: Vec<HostAction>) {
+        for action in actions {
+            match action {
+                HostAction::Confirm(c) => self.show_box(Purpose::Host(c)),
+                HostAction::Start(s) => {
+                    // Launching the dedicated server belongs to the
+                    // networking work (`host-server-menu.md` §6.3).
+                    tracing::info!(
+                        "would start {} {:?}",
+                        s.executable_path(cfg!(windows)).display(),
+                        s.args()
+                    );
+                    let body = self.texts.own("menu-not-implemented", &[]);
+                    self.show_box(Purpose::Info(body));
+                }
+            }
+        }
     }
 
     fn open_settings(&mut self, tab: Tab) {
@@ -242,6 +485,41 @@ impl Client {
                 vec![t.game("Ok"), t.game("Cancel")],
                 Some([300, 175]),
             ),
+            Purpose::Host(c) => {
+                let (header, body, buttons) = c.texts(t);
+                (header, body, buttons, None)
+            }
+            Purpose::Info(body) => (String::new(), body.clone(), vec![t.game("Ok")], None),
+            Purpose::DeleteSave(_, name) => (
+                t.game("deletedialoglabel"),
+                t.game("deletedialogquestion").replace("[file]", name),
+                vec![t.game("Ok"), t.game("Cancel")],
+                None,
+            ),
+            Purpose::Message(header, body) => {
+                (t.game(header), t.game(body), vec![t.game("Ok")], None)
+            }
+            Purpose::StartConfirm(StartConfirm::MissingPackages(names)) => (
+                t.game("ContentPackageMismatch"),
+                t.game("ContentPackageMismatchWarning")
+                    .replace("[requiredcontentpackages]", &names.join(", ")),
+                vec![t.game("Yes"), t.game("No")],
+                None,
+            ),
+            Purpose::StartConfirm(StartConfirm::Shuttle) => (
+                t.game("ShuttleSelected"),
+                t.game("ShuttleWarning"),
+                vec![t.game("Yes"), t.game("No")],
+                None,
+            ),
+            Purpose::ShowFolderError(folder, error) => (
+                t.game("error"),
+                t.game("showinfoldererror")
+                    .replace("[folder]", folder)
+                    .replace("[errormessage]", error),
+                vec!["OK".to_owned()],
+                None,
+            ),
         };
         let mb = MessageBox::build(&mut self.ui, &header, &body, &buttons, min);
         mb.set_visible(&mut self.ui, self.boxes.is_empty());
@@ -282,21 +560,51 @@ impl Client {
                     Some(Panel::Tutorials)
                 };
                 if let Some(panel) = panel {
-                    let mut ignored = Vec::new();
-                    self.menu.select(&mut self.ui, panel, &mut ignored);
+                    let mut actions = Vec::new();
+                    self.menu.select(&mut self.ui, panel, &mut actions);
+                    self.menu_opened(&actions);
                 }
             }
             Purpose::Confirm(c) if button == 0 => {
-                // abyssal keeps neither ignored hints nor a server filter
+                // Abyssal keeps neither ignored hints nor a server filter
                 // yet; never written into the install (AGENTS.md §5).
                 tracing::info!("{c:?}: nothing stored yet");
             }
-            Purpose::Confirm(_) => {}
+            Purpose::Confirm(_)
+            | Purpose::Info(_)
+            | Purpose::ShowFolderError(..)
+            | Purpose::Message(..) => {}
+            Purpose::StartConfirm(_) => {
+                let actions = match self.new_game.as_mut() {
+                    Some(n) => n.answer(button == 0),
+                    None => Vec::new(),
+                };
+                self.handle_new_game(actions);
+            }
+            Purpose::DeleteSave(path, _) if button == 0 => {
+                if let Some(l) = self.load.as_mut() {
+                    l.delete(&mut self.ui, &self.texts, &path);
+                }
+            }
+            Purpose::DeleteSave(..) => {}
+            Purpose::Host(c) => {
+                let actions = match self.host.as_mut() {
+                    Some(h) => h.answer(&mut self.ui, &c, button == 0),
+                    None => Vec::new(),
+                };
+                self.handle_host(actions);
+            }
         }
     }
 
     /// Escape closes an open-link prompt (`main-menu.md` §9).
     fn escape(&mut self) {
+        // A focused text box only loses its focus (`host-server-menu.md`
+        // §7.3).
+        if self.ui.keyboard_focus().is_some() {
+            self.ui.release_focus();
+            return;
+        }
         if matches!(self.boxes.first(), Some((_, Purpose::OpenLink(_)))) {
             let (mb, _) = self.boxes.remove(0);
             mb.close(&mut self.ui);
@@ -368,6 +676,9 @@ pub fn run(
             text_scale: g.text_scale,
         };
         let mut ui = Ui::new(resources, setup.size)?;
+        if let Some(c) = system_clipboard() {
+            ui.set_clipboard(c);
+        }
         let menu = Client::build_menu(
             &mut ui,
             &texts,
@@ -391,8 +702,19 @@ pub fn run(
             menu,
             settings_menu: None,
             boxes: Vec::new(),
+            host_data: content.host,
+            server_executables: content.server_executables,
+            host: None,
+            packages: content.packages,
+            save_folders: content.save_folders,
+            load: None,
+            new_game_data: content.new_game,
+            new_game: None,
             proxy: proxy.clone(),
         };
+        client.build_new_game();
+        client.build_host();
+        client.build_load();
         let mut next = Instant::now();
         let mut last = Instant::now();
         loop {
@@ -443,8 +765,28 @@ pub fn run(
                         client.open_settings(tab.and_then(Tab::from_id).unwrap_or(Tab::Graphics));
                     }
                     MenuAction::CloseSettings => client.close_settings(),
+                    MenuAction::HostServerOpened
+                    | MenuAction::LoadGameOpened
+                    | MenuAction::NewGameOpened => {
+                        client.menu_opened(&[action]);
+                    }
                 }
             }
+            let host_actions = match client.host.as_mut() {
+                Some(h) => h.update(&mut client.ui, &events, &client.texts),
+                None => Vec::new(),
+            };
+            client.handle_host(host_actions);
+            let load_actions = match client.load.as_mut() {
+                Some(l) => l.update(&mut client.ui, &events, &client.texts),
+                None => Vec::new(),
+            };
+            client.handle_load(load_actions);
+            let new_game_actions = match client.new_game.as_mut() {
+                Some(n) => n.update(&mut client.ui, &events, dt, &client.texts),
+                None => Vec::new(),
+            };
+            client.handle_new_game(new_game_actions);
             let actions = match client.settings_menu.as_mut() {
                 Some(m) => m.update(&mut client.ui, &events, &client.texts),
                 None => Vec::new(),

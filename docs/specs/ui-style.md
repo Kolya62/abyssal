@@ -290,7 +290,7 @@ Fallbacks in any language (e.g. CJK player names in an English UI):
     (glyph atlases included) are uploaded without premultiplication. So white glyph
     texels with alpha = coverage give colour × coverage + destination × (1 − coverage ×
     alpha). Settled from `M/Graphics/SpriteBatch.cs` and `M/Graphics/States/BlendState.cs`
-    (see `gui-layout.md` §1); matches what abyssal observed (premultiplied blending drew
+    (see `gui-layout.md` §1); matches what Abyssal observed (premultiplied blending drew
     solid boxes).
 - Text-block extras: shadow = black copy offset by max(trunc(2 × GUI scale), 1) px on
   both axes; outline = four copies at the diagonal (±1, ±1) offsets. The draw position

@@ -1,11 +1,11 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Localization of game texts.
 //! Rules: `docs/specs/texts.md`.
 //!
 //! Game texts are read from the install's text files (`<Text file=…/>`
-//! entries), never copied into this repository. abyssal's own strings live in
+//! entries), never copied into this repository. Abyssal's own strings live in
 //! Fluent files in `i18n/` (used by the launcher).
 
 pub mod fluent;

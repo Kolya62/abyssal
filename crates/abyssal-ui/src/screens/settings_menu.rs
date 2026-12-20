@@ -1,9 +1,9 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The settings menu.
 //! Rules: `docs/specs/settings-menu.md`, values `docs/specs/settings.md`.
-//! abyssal deviations: the analytics row is replaced by the remote-content
+//! Abyssal deviations: the analytics row is replaced by the remote-content
 //! opt-in (`docs/adr/0006-remote-content-opt-in.md`).
 
 use abyssal_config::keys::{INPUT_TYPES, INVENTORY_DEFAULTS};
@@ -438,7 +438,7 @@ impl SettingsMenu {
                 Tab::Controls => menu.controls_page(ui, page, texts),
                 Tab::Gameplay => menu.gameplay(ui, page, texts),
                 Tab::Mods | Tab::ModSettings | Tab::Dlc => {
-                    // abyssal: not ported yet.
+                    // Abyssal: not ported yet.
                     let note = ui.text(
                         Some(page),
                         Layout::rel(0.9, 0.2).anchor(Anchor::Center),
@@ -1179,7 +1179,7 @@ impl SettingsMenu {
         self.confirms.push((filters, Confirm::ClearServerFilters));
         Self::spacer(ui, right);
         Self::spacer(ui, right);
-        // abyssal: the remote-content opt-in replaces the analytics row
+        // Abyssal: the remote-content opt-in replaces the analytics row
         // (ADR 0006).
         self.tick(
             ui,
@@ -1255,6 +1255,7 @@ impl SettingsMenu {
                         self.choose(field, index);
                     }
                 }
+                UiEvent::TextChanged(_) | UiEvent::FocusLost(_) | UiEvent::Submitted(_) => {}
             }
         }
         // Re-evaluated every frame (`settings-menu.md` §11.1).

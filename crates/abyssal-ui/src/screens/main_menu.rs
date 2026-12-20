@@ -1,8 +1,8 @@
-// Copyright (C) 2026 Nikolai and the abyssal contributors (see AUTHORS.md)
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The main menu screen.
-//! Rules: `docs/specs/main-menu.md` (abyssal deviations: §11,
+//! Rules: `docs/specs/main-menu.md` (Abyssal deviations: §11,
 //! `docs/adr/0006-remote-content-opt-in.md`).
 
 use crate::color::Color;
@@ -51,8 +51,18 @@ pub trait MenuTexts {
     /// A game text by key, in the active language (with the original's
     /// fallbacks).
     fn game(&self, key: &str) -> String;
-    /// One of abyssal's own strings (`i18n/<lang>/game.ftl`).
+    /// One of Abyssal's own strings (`i18n/<lang>/game.ftl`).
     fn own(&self, key: &str, args: &[(&str, &str)]) -> String;
+    /// A game text, or `None` when neither the language nor English has it.
+    fn game_opt(&self, key: &str) -> Option<String> {
+        let text = self.game(key);
+        (text != key).then_some(text)
+    }
+    /// Every text with `key` in the active language only (no English
+    /// fallback), in registry order.
+    fn selected_variants(&self, _key: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What the menu asks the client to do.
@@ -71,6 +81,14 @@ pub enum MenuAction {
     /// Show the tutorial warning before opening this panel
     /// (`main-menu.md` §5.4); `None` = the server browser.
     TutorialWarning(Option<Panel>),
+    /// The Host Server panel was opened: refresh its executable list
+    /// (`host-server-menu.md` §5.5).
+    HostServerOpened,
+    /// The Load Game panel was opened: rebuild its save list
+    /// (`save-list.md` §3.1).
+    LoadGameOpened,
+    /// The New Game panel was opened (`campaign-setup.md` §1.2).
+    NewGameOpened,
 }
 
 /// The panel shown on the right (`main-menu.md` §5.1).
@@ -335,10 +353,6 @@ impl MainMenu {
                     StyleRef::Named("MainMenuGUIButton"),
                 );
                 ui.set_text_options(button, None, false, Some(true));
-                // Hosting needs Steam (§4.5), which abyssal cannot use yet.
-                if *action == Button::HostServer {
-                    ui.set_enabled(button, false);
-                }
                 buttons.push((button, *action));
             }
         }
@@ -402,8 +416,10 @@ impl MainMenu {
                 Panel::Tutorials => {
                     tutorials = Some(Self::build_tutorials(ui, frame, texts, data));
                 }
+                // Built by the client (`host-server-menu.md`, `save-list.md`).
+                Panel::HostServer | Panel::LoadGame | Panel::NewGame => {}
                 _ => {
-                    // abyssal: panels whose contents are not ported yet say so.
+                    // Abyssal: panels whose contents are not ported yet say so.
                     let note = ui.text(
                         Some(frame),
                         Layout::rel(0.9, 0.2).anchor(Anchor::Center),
@@ -453,6 +469,14 @@ impl MainMenu {
     /// The frame the settings menu is built into.
     pub fn settings_frame(&self) -> NodeId {
         self.settings_frame
+    }
+
+    /// The frame of a panel.
+    pub fn panel_frame(&self, panel: Panel) -> Option<NodeId> {
+        self.panels
+            .iter()
+            .find(|(p, _)| *p == panel)
+            .map(|(_, f)| *f)
     }
 
     /// Credits (`main-menu.md` §5.7): a darkening blocker, a glow and a
@@ -647,6 +671,12 @@ impl MainMenu {
         }
         for (p, frame) in &self.panels {
             ui.set_visible(*frame, *p == panel);
+        }
+        match panel {
+            Panel::HostServer => actions.push(MenuAction::HostServerOpened),
+            Panel::LoadGame => actions.push(MenuAction::LoadGameOpened),
+            Panel::NewGame => actions.push(MenuAction::NewGameOpened),
+            _ => {}
         }
     }
 
