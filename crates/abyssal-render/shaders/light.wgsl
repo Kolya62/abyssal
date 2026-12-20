@@ -96,7 +96,7 @@ fn fs_clear() -> @location(0) vec4<f32> {
 }
 
 // Atlas size in pixels (replaced when the pipeline is built).
-const ATLAS: u32 = 4096u;
+const ATLAS: u32 = 8192u;
 
 // ---- lights ----
 

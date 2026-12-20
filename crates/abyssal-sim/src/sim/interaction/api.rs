@@ -5,22 +5,16 @@
 //! character, a read-only view for the client, and entry points for AI,
 //! tests and debug tools.
 
-use std::sync::Arc;
-
 use bevy_ecs::prelude::Entity;
 
 use super::act::{self, Force};
-use super::data::{InteractionDefs, ItemInteract};
+use super::data::ItemInteract;
 use super::geometry::WRect;
 use super::reach::{self, Spaces};
 use super::{InteractionEvent, InteractionEvents, InteractionInput, Interactor, ladders};
+use crate::EntityId;
 use crate::sim::characters::{Character, LadderGrip};
-use crate::sim::inventory::{InventoryDefs, Placement, Placements};
-use crate::sim::walls::Ids;
-use crate::sim::{
-    EntityIndex, EntityOrder, GameId, ItemCondition, ItemRef, LocalRect, Simulation, SubIndex,
-};
-use crate::{EntityId, Rect};
+use crate::sim::{EntityIndex, GameId, Simulation};
 
 /// What the client needs to know about a character's interaction state.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -166,83 +160,29 @@ impl Simulation {
     }
 
     /// Creates an item of the prefab `identifier` directly in a character's
-    /// inventory (equipment, tests, debug tools): an entity with condition,
-    /// inventory and interaction data, no body and no component state yet
-    /// (full entity spawning belongs to the entity spawner). `None` when the
-    /// prefab is unknown or the inventory cannot take it.
+    /// inventory (equipment, tests, debug tools) through the runtime item
+    /// spawner (`sim::weapons::spawn`): condition, inventories, effects,
+    /// interaction and weapon state; no body. `None` when the prefab is
+    /// unknown or the inventory cannot take it.
     pub fn spawn_item_in_inventory(
         &mut self,
         character: EntityId,
         identifier: &str,
     ) -> Option<EntityId> {
         let c = self.char_entity(character)?;
-        let (prefab, max, tags) = {
-            let defs = self.world().get_resource::<InventoryDefs>()?;
-            let (p, d) = defs
-                .0
-                .iter()
-                .enumerate()
-                .find(|(_, d)| d.identifier.eq_ignore_ascii_case(identifier))?;
-            (p, d.max_condition, d.tags.clone())
-        };
-        let def = self
-            .world()
-            .get_resource::<InteractionDefs>()?
-            .0
-            .get(prefab)
-            .cloned()?;
+        let prefab = self.prefab_index(identifier)?;
         let sub = self
             .world()
             .get::<crate::sim::characters::Ragdoll>(c)
             .and_then(|r| r.sub);
-        let id = self
-            .world_mut()
-            .resource_mut::<Ids>()
-            .0
-            .take_first_free(1)
-            .ok()?;
+        let at = crate::sim::effects::target_position(
+            self.world(),
+            crate::sim::effects::Target::Character(c),
+        )
+        .unwrap_or([0.0; 2]);
         let world = self.world_mut();
-        let mut spawned = world.spawn((
-            GameId(id),
-            LocalRect(Rect {
-                x: 0,
-                y: 0,
-                w: 1,
-                h: 1,
-            }),
-            ItemRef { prefab },
-            ItemCondition { value: max, max },
-            ItemInteract {
-                prefab,
-                components: def.components.clone(),
-                def: Arc::clone(&def),
-                scale: 1.0,
-                flipped: [false; 2],
-                hidden: false,
-                non_interactable: false,
-                non_player_team_interactable: false,
-                display_side_by_side: false,
-                links: Vec::new(),
-                attached: false,
-                controllers: Vec::new(),
-                barrel: None,
-            },
-        ));
-        if let Some(s) = sub {
-            spawned.insert(SubIndex(s));
-        }
-        let e = spawned.id();
-        world.resource_mut::<EntityOrder>().items.push(e);
-        world.resource_mut::<EntityIndex>().0.insert(id, e);
-        world.resource_mut::<Placements>().0.insert(
-            id,
-            Placement {
-                scale: 1.0,
-                flipped: [false; 2],
-                rotation: 0.0,
-                tags,
-            },
-        );
+        let e = crate::sim::weapons::spawn::create_item(world, prefab, sub, at)?;
+        let id = world.get::<GameId>(e)?.0;
         if self.put_in_character(character, id, None, None) {
             return Some(id);
         }
@@ -250,15 +190,7 @@ impl Simulation {
             "item \"{identifier}\" did not fit into character {}",
             character.0
         );
-        let world = self.world_mut();
-        world
-            .resource_mut::<EntityOrder>()
-            .items
-            .retain(|&x| x != e);
-        world.resource_mut::<EntityIndex>().0.remove(&id);
-        world.resource_mut::<Placements>().0.remove(&id);
-        world.resource_mut::<Ids>().0.free(id);
-        world.despawn(e);
+        crate::sim::weapons::spawn::remove_item(self.world_mut(), e);
         None
     }
 }

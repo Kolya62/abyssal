@@ -749,3 +749,47 @@ body and a projectile, a battery with a power container.
   directly connected batteries as used by turret shots. (spec: docs/specs/turrets.md §10)"
 - `S/Items/Components/ItemComponent.cs` — add to notes: "DegreeOfSuccess (unclamped).
   (spec: docs/specs/turrets.md §5.1)"
+
+## Implementation status (Abyssal)
+
+Implemented (2026-12-20) from this spec only in `crates/abyssal-sim/src/sim/weapons/turret.rs`;
+data in `crates/abyssal-content/src/prefabs/weapons.rs` (`TurretParams`, `TurretAmmoDef`).
+
+- §2.3 state, §3.2/§3.3 barrel and firing positions (item rotation and scale from the
+  placement), §3.4 limits (saved `rotationlimits`, middle at load; degree conversion and
+  `WrapAngle` like the original's helpers: double product, IEEE remainder).
+- §4: `position_in` (invariant float, ignores NaN/∞), users with the 1 s / 10 s timers.
+- §5: rotation every item stage (clamp by the sign, skill spring, charge slowdown, path
+  choice, bounce); §6 charging incl. single charged shots and OnSecondaryUse while winding
+  up.
+- §7–§9: `TryLaunch` with the re-entrancy guard, preconditions, loader search in loader
+  order with the "missing required items" flag, ammo boxes used with no user (their
+  spawns go through the spawn queue, so a fresh box fires on the second trigger), battery
+  check and drain (§10, `PowerNet::direct_batteries`), reload with bursts and turret
+  ammo multipliers, the projectile hand-off (spread on the unsynced stream, wall ray from
+  the turret, sub velocity inheritance), item shifting, OnUse (dt 1 when `Reload` > 0),
+  the loader index; the double OnUse of sender-less triggers (generic use + direct).
+- §11: `trigger_in` (character sender → direct fire; none → generic use), `position_in`,
+  `position_out` in whole degrees. Turrets update in the weapons' item-stage system.
+
+Not yet (hooks): auto-operate (§12, needs the AI), skill gain, talents and tinkering
+(their terms are 0), flips (§3.5), the prefab's allowed-links filter (every linked item
+is a loader candidate), lights turned with the barrel, ropes, network events, removal of
+unwired auto-operate connections, recoil/charge/spinning barrel drawing, crosshair and HUD
+indicators. Broken turrets do not update (§16); the direct fire path has no condition
+check, as specified.
+
+Tests: unit tests (`turret.rs`: §5.2 rotation example bit-close for 3 ticks, unskilled
+constants, target clamp, path choice, fire-rate ticks, limits middle, `WrapAngle` of −π),
+fixture test `tests/weapons.rs::turret_fires_through_trigger_in` (loader + battery,
+sender-less trigger), install test `humpback_coilgun_fires_from_its_periscope` (a human
+selects periscope 534, aims and shoots: coilgun 584 launches a bolt from an ammo box in
+its loader, batteries charged by the test).
+
+Spec questions found while implementing:
+1. §15.1 fire rates: counting down `Reload` by the single-precision step, 2 s takes
+   **121** ticks (not 120); 0.25 → 16 and 0.1 → 7 agree. The table seems computed without
+   rounding; verify in the running game.
+2. §18 item 2, target 90° with limits 180–360: in single precision 90° − 270° is
+   −3.1415925, slightly above −π, so `WrapAngle` keeps it negative and the target clamps
+   to the **min** (180°), not the max as the spec says.

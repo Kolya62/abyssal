@@ -21,6 +21,7 @@ pub mod schedule;
 pub mod signals;
 pub mod walls;
 pub mod water;
+pub mod weapons;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_core::random::MtRandom;
@@ -256,6 +257,7 @@ impl Simulation {
         interaction::build(&mut world, records, prefabs);
         repair::build(&mut world, records, prefabs);
         effects::build(&mut world, prefabs);
+        weapons::build(&mut world, records, prefabs);
 
         let mut schedule = tick_schedule();
         water::add_systems(&mut schedule);
@@ -265,6 +267,7 @@ impl Simulation {
         inventory::add_systems(&mut schedule);
         effects::add_systems(&mut schedule);
         repair::add_systems(&mut schedule);
+        weapons::add_systems(&mut schedule);
         signals::add_systems(&mut schedule);
         walls::add_systems(&mut schedule);
         fire::add_systems(&mut schedule);
@@ -399,6 +402,23 @@ impl Simulation {
         let mut door = self.world.get_mut::<DoorState>(e)?;
         let target = !door.open;
         door.set_state(target).then_some(target)
+    }
+
+    /// Debug: sets every door and hatch to `open` (like a `set_state`
+    /// signal, doors.md §5.2; welded doors refuse). Returns how many
+    /// changed.
+    pub fn set_all_doors(&mut self, open: bool) -> usize {
+        let items = self.world.resource::<EntityOrder>().items.clone();
+        let mut changed = 0;
+        for e in items {
+            if let Some(mut door) = self.world.get_mut::<DoorState>(e)
+                && door.open != open
+                && door.set_state(open)
+            {
+                changed += 1;
+            }
+        }
+        changed
     }
 
     /// Delivers a signal to a pump or vent input between ticks

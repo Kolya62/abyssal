@@ -506,3 +506,324 @@ fn self_containment_is_refused() {
     assert!(s.self_containing(crate_a, t));
     assert!(!s.put_auto(&f, tb, t, None, None, PutOptions::default()));
 }
+
+// ---- player actions (inventory.md §12, inventory-hud.md §5.3, §8.5) ----
+
+const UI_PREFABS: &str = r#"<Items>
+  <Item identifier="toolbelt" tags="toolbelt">
+    <Wearable slots="Bag"/>
+    <Holdable slots="RightHand+LeftHand"/>
+    <ItemContainer capacity="6" maxstacksize="32" slotsperrow="5" keepopenwhenequipped="false">
+      <Containable items="smallitem"/>
+    </ItemContainer>
+  </Item>
+  <Item identifier="flashlight" tags="smallitem">
+    <Holdable slots="Any,RightHand,LeftHand"/>
+    <ItemContainer capacity="1" maxstacksize="1" containedstateindicatorstyle="battery"><Containable items="battery"/></ItemContainer>
+  </Item>
+  <Item identifier="battery" tags="smallitem,battery" health="100"><Pickable slots="Any"/></Item>
+  <Item identifier="welder" tags="smallitem" health="100">
+    <Holdable slots="Any,RightHand,LeftHand"/>
+    <ItemContainer capacity="1" showconditionincontainedstateindicator="true"><Containable items="battery"/></ItemContainer>
+  </Item>
+  <Item identifier="magazine" tags="smallitem">
+    <Pickable slots="Any"/>
+    <ItemContainer capacity="2" containedstateindicatorslot="0" maxstacksize="6"><Containable items="revolverammo"/></ItemContainer>
+  </Item>
+  <Item identifier="ammobox" tags="smallitem">
+    <Pickable slots="Any"/>
+    <ItemContainer capacity="2" maxstacksize="12" showtotalstackcapacityincontainedstateindicator="true">
+      <Containable items="revolverammo"/>
+      <SubContainer capacity="1"><Containable items="battery"/></SubContainer>
+    </ItemContainer>
+  </Item>
+</Items>"#;
+
+impl Mock {
+    fn with_ui_prefabs() -> Self {
+        let mut m = Self::new();
+        let doc = Document::parse(UI_PREFABS).unwrap();
+        for el in &doc.root.children {
+            let id = el.attr("identifier").unwrap().to_owned();
+            let tags: Vec<String> = el
+                .attr("tags")
+                .unwrap_or("")
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let components: Vec<ComponentDef> = el
+                .children
+                .iter()
+                .map(|c| ComponentDef {
+                    name: c.name.clone(),
+                    element: c.clone(),
+                })
+                .collect();
+            m.defs
+                .insert(id.clone(), parse_inventory(el, &id, &tags, &components));
+        }
+        m
+    }
+}
+
+fn ctx() -> QuickContext {
+    QuickContext {
+        character: CHAR,
+        ..QuickContext::default()
+    }
+}
+
+/// inventory-hud.md §5.3: every branch of the indicator value.
+#[test]
+fn indicator_value_branches() {
+    let mut f = Mock::with_ui_prefabs();
+    let mut s = Inventories::default();
+    // Multi-slot: the share of empty slots (quirk 8).
+    let belt = f.add(1, "toolbelt", 100.0);
+    let belt_inv = container(&mut s, &f, belt);
+    assert_eq!(s.indicator_value(&f, belt_inv), 1.0);
+    let w1 = f.add(2, "wrench", 100.0);
+    let w2 = f.add(3, "flare", 100.0);
+    assert!(s.put_auto(&f, w1, belt_inv, None, None, PutOptions::default()));
+    assert!(s.put_auto(&f, w2, belt_inv, None, None, PutOptions::default()));
+    assert!((s.indicator_value(&f, belt_inv) - 4.0 / 6.0).abs() < 1e-6);
+    // Capacity 1, max stack 1: the contained item's condition.
+    let light = f.add(10, "flashlight", 100.0);
+    let light_inv = container(&mut s, &f, light);
+    assert_eq!(s.indicator_value(&f, light_inv), 0.0);
+    let bat = f.add(11, "battery", 25.0);
+    assert!(s.put_auto(&f, bat, light_inv, None, None, PutOptions::default()));
+    assert!((s.indicator_value(&f, light_inv) - 0.25).abs() < 1e-6);
+    // Own condition.
+    let welder = f.add(20, "welder", 40.0);
+    let welder_inv = container(&mut s, &f, welder);
+    assert!((s.indicator_value(&f, welder_inv) - 0.4).abs() < 1e-6);
+    // Explicit slot with a stack: items / max stack (min of stack size and
+    // slot limit: 32 → 6).
+    let mag = f.add(30, "magazine", 100.0);
+    let mag_inv = container(&mut s, &f, mag);
+    for i in 0..3 {
+        let r = f.add(31 + i, "revolverround", 100.0);
+        assert!(s.put_at(&f, r, mag_inv, 0, PutOptions::default()));
+    }
+    assert!((s.indicator_value(&f, mag_inv) - 0.5).abs() < 1e-6);
+    // Total stack capacity: 12 per main slot × 2 main slots; the battery in
+    // the sub-container is ignored once per matching pair.
+    let boxed = f.add(50, "ammobox", 100.0);
+    let box_inv = container(&mut s, &f, boxed);
+    assert_eq!(s.indicator_value(&f, box_inv), 0.0);
+    for i in 0..6 {
+        let r = f.add(51 + i, "revolverround", 100.0);
+        assert!(s.put_auto(&f, r, box_inv, None, None, PutOptions::default()));
+    }
+    let b2 = f.add(60, "battery", 100.0);
+    assert!(s.put_at(&f, b2, box_inv, 2, PutOptions::default()));
+    // (7 contained − 1 ignored) / (12 × 2).
+    assert!((s.indicator_value(&f, box_inv) - 6.0 / 24.0).abs() < 1e-6);
+}
+
+/// inventory.md §12.3: equip, unequip, the *drop* quirk and the toolbelt.
+#[test]
+fn quick_action_equip_unequip_and_drop_quirk() {
+    let mut f = Mock::with_ui_prefabs();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let wrench = f.add(1, "wrench", 100.0);
+    assert!(s.put_at(&f, wrench, ch, 8, PutOptions::default()));
+    let flags = QuickFlags::DOUBLE_CLICK;
+    assert_eq!(
+        s.quick_action_choice(&f, wrench, flags, &ctx()),
+        QuickAction::Equip
+    );
+    let out = s.quick_action(&f, &[wrench], flags, &ctx());
+    assert_eq!(out.moved, vec![wrench]);
+    // Equipped from the general slot: also still in slot 8 (INV §6.4).
+    assert!(s.has_equipped(CHAR, wrench, None));
+    assert_eq!(
+        s.quick_action_choice(&f, wrench, flags, &ctx()),
+        QuickAction::Unequip
+    );
+    s.quick_action(&f, &[wrench], flags, &ctx());
+    assert!(!s.has_equipped(CHAR, wrench, None));
+    // A toolbox in hand cannot go to a general slot: *drop*, which does
+    // nothing (inventory-hud.md §14 quirk 1).
+    let toolbox = f.add(2, "toolbox", 100.0);
+    container(&mut s, &f, toolbox);
+    assert!(s.put_auto(&f, toolbox, ch, Some(CHAR), None, PutOptions::default()));
+    assert!(s.has_equipped(CHAR, toolbox, None));
+    assert_eq!(
+        s.quick_action_choice(&f, toolbox, flags, &ctx()),
+        QuickAction::Drop
+    );
+    let out = s.quick_action(&f, &[toolbox], flags, &ctx());
+    assert_eq!(out.action, Some(QuickAction::Drop));
+    assert!(out.moved.is_empty() && s.has_equipped(CHAR, toolbox, None));
+    // A worn toolbelt (two pickable components) resolves to *equip*.
+    let belt = f.add(3, "toolbelt", 100.0);
+    container(&mut s, &f, belt);
+    assert!(s.put_auto(
+        &f,
+        belt,
+        ch,
+        None,
+        Some(&[slot::BAG]),
+        PutOptions::default()
+    ));
+    assert!(s.has_equipped(CHAR, belt, None));
+    assert_eq!(
+        s.quick_action_choice(&f, belt, flags, &ctx()),
+        QuickAction::Equip
+    );
+}
+
+/// inventory.md §12.3: moves between inventories.
+#[test]
+fn quick_action_moves_between_inventories() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let cab = f.add(1, "steelcabinet", 100.0);
+    let cab_inv = container(&mut s, &f, cab);
+    let wrench = f.add(2, "wrench", 100.0);
+    assert!(s.put_at(&f, wrench, cab_inv, 3, PutOptions::default()));
+    // In a container, nothing held: take from container (§6.7).
+    let flags = QuickFlags::DOUBLE_CLICK;
+    assert_eq!(
+        s.quick_action_choice(&f, wrench, flags, &ctx()),
+        QuickAction::TakeFromContainer
+    );
+    // The equip button never moves items between inventories.
+    assert_eq!(
+        s.quick_action_choice(&f, wrench, QuickFlags::EQUIP_BUTTON, &ctx()),
+        QuickAction::None
+    );
+    let out = s.quick_action(&f, &[wrench], flags, &ctx());
+    assert_eq!(out.moved, vec![wrench]);
+    assert_eq!(s.parent(wrench), Some(ch));
+    // Back: with the cabinet selected, put to container.
+    let with_cab = QuickContext {
+        selected_container: Some(cab_inv),
+        ..ctx()
+    };
+    assert_eq!(
+        s.quick_action_choice(&f, wrench, flags, &with_cab),
+        QuickAction::PutToContainer
+    );
+    s.quick_action(&f, &[wrench], flags, &with_cab);
+    assert_eq!(s.parent(wrench), Some(cab_inv));
+    // Stacks stop at the parent's max stack size.
+    let mut rounds = Vec::new();
+    for i in 0..20 {
+        let r = f.add(10 + i, "revolverround", 100.0);
+        assert!(s.put_at(&f, r, cab_inv, 10, PutOptions::default()));
+        rounds.push(r);
+    }
+    let out = s.quick_action(&f, &rounds, flags, &ctx());
+    assert_eq!(out.action, Some(QuickAction::TakeFromContainer));
+    assert_eq!(out.moved.len(), 20, "cabinet stack limit 32 ≥ 20");
+}
+
+/// inventory.md §12.3: put to equipped item (a held toolbox).
+#[test]
+fn quick_action_puts_into_a_held_container() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let toolbox = f.add(1, "toolbox", 100.0);
+    let tb_inv = container(&mut s, &f, toolbox);
+    assert!(s.put_auto(&f, toolbox, ch, Some(CHAR), None, PutOptions::default()));
+    let flare = f.add(2, "flare", 100.0);
+    assert!(s.put_at(&f, flare, ch, 9, PutOptions::default()));
+    let flags = QuickFlags::DOUBLE_CLICK;
+    assert_eq!(
+        s.quick_action_choice(&f, flare, flags, &ctx()),
+        QuickAction::PutToEquippedItem
+    );
+    let out = s.quick_action(&f, &[flare], flags, &ctx());
+    assert_eq!(out.receivers, vec![toolbox]);
+    assert_eq!(s.parent(flare), Some(tb_inv));
+}
+
+/// inventory-hud.md §8.5 step 5: slot drops.
+#[test]
+fn drops_onto_slots() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    // A wrench dropped onto the empty Head slot goes where it can.
+    let wrench = f.add(1, "wrench", 100.0);
+    let cab = f.add(2, "steelcabinet", 100.0);
+    let cab_inv = container(&mut s, &f, cab);
+    assert!(s.put_at(&f, wrench, cab_inv, 0, PutOptions::default()));
+    let out = s.drop_on_slot(&f, &[wrench], ch, 2, CHAR);
+    assert!(out.redirected);
+    assert_eq!(out.moved, vec![wrench]);
+    assert_eq!(s.parent(wrench), Some(ch));
+    // A stack dropped onto a cabinet slot: stops at the max stack size.
+    let mut rounds = Vec::new();
+    for i in 0..15 {
+        let r = f.add(10 + i, "revolverround", 100.0);
+        assert!(s.put_at(&f, r, cab_inv, 5, PutOptions::default()));
+        rounds.push(r);
+    }
+    let out = s.drop_on_slot(&f, &rounds, ch, 9, CHAR);
+    assert!(!out.redirected);
+    assert_eq!(out.moved.len(), 12, "character stack limit");
+    // Dropping onto a slot holding another item swaps (first item only).
+    let flare = f.add(40, "flare", 100.0);
+    assert!(s.put_at(&f, flare, cab_inv, 7, PutOptions::default()));
+    let out = s.drop_on_slot(&f, &[flare], ch, 8, CHAR);
+    assert_eq!(out.moved, vec![flare]);
+    assert_eq!(s.parent(wrench), Some(cab_inv), "the wrench swapped out");
+}
+
+/// inventory-hud.md §4.4: sort and merge.
+#[test]
+fn sort_and_merge_a_container() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let cab = f.add(1, "steelcabinet", 100.0);
+    let inv = container(&mut s, &f, cab);
+    let w = f.add(2, "wrench", 100.0);
+    let a = f.add(3, "flare", 100.0);
+    let b = f.add(4, "flare", 100.0);
+    assert!(s.put_at(&f, w, inv, 0, PutOptions::default()));
+    assert!(s.put_at(&f, a, inv, 3, PutOptions::default()));
+    assert!(s.put_at(&f, b, inv, 6, PutOptions::default()));
+    s.merge_container(&f, inv);
+    assert_eq!(s.get(inv).unwrap().slots[3], vec![a, b]);
+    assert!(s.get(inv).unwrap().slots[6].is_empty());
+    let names = |x: EntityId| {
+        if x == w {
+            "Wrench".to_owned()
+        } else {
+            "Flare".to_owned()
+        }
+    };
+    s.sort_container(&f, inv, &names);
+    let slots = &s.get(inv).unwrap().slots;
+    assert_eq!(slots[0], vec![a, b]);
+    assert_eq!(slots[1], vec![w]);
+    assert_eq!(s.parent(w), Some(inv));
+}
+
+/// A restricted sub-container slot refuses a dropped stack.
+#[test]
+fn drop_onto_a_restricted_sub_slot_is_refused() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let cab = f.add(1, "steelcabinet", 100.0);
+    let cab_inv = container(&mut s, &f, cab);
+    let mut rounds = Vec::new();
+    for i in 0..12 {
+        let r = f.add(10 + i, "revolverround", 100.0);
+        assert!(s.put_at(&f, r, ch, 9, PutOptions::default()));
+        rounds.push(r);
+    }
+    assert!(!s.can_put_in_slot(&f, rounds[0], cab_inv, 35, false, false));
+    let out = s.drop_on_slot(&f, &rounds, cab_inv, 35, CHAR);
+    assert!(out.moved.is_empty(), "{out:?}");
+    assert!(s.get(cab_inv).unwrap().slots[35].is_empty());
+}

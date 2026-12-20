@@ -535,3 +535,42 @@ N limb bodies (capsules), a wall with three sections, a door item, items with an
   docs/specs/attacks-and-explosions.md §6.4)"
 - `S/StatusEffects/StatusEffect.cs` — add to notes: "Explosion and Fire children
   trigger points. (spec: docs/specs/attacks-and-explosions.md §8)"
+
+## Implementation status (Abyssal)
+
+Implemented (2026-12-20) from this spec only in `crates/abyssal-sim/src/sim/weapons/`
+(`attack.rs`, `explosion.rs`); data in `crates/abyssal-content/src/prefabs/weapons.rs`
+(`AttackDef`, `ExplosionDef` with all §2/§7 attributes, legacy-attribute and
+affliction-identifier errors).
+
+- §3: per-dt rule, damage multiplier passed per hit (the "initial value" bookkeeping is
+  not needed: the multiplier is a parameter, explosions use 1).
+- §5–§6: attack on a limb (afflictions through `character-health.md` §5.5, impulse along
+  the direction of §5.1 step 4, world impulses on the hit and main limb capped at 64 m/s),
+  on a character (closest limb), on items (`ItemDamageMultiplier`, OnDamaged threshold,
+  condition setter with OnBroken), on walls (sections in the damage-range circle). Attack
+  status effects (§5.1 table: This/Character/Parent → attacker, Limb, AllLimbs,
+  UseTarget, Contained) as the conditional type and OnUse.
+- §8: `<Explosion>` children of status effects explode at the effect's position with the
+  entity as damage source and its user as attacker (routed from the effect hooks);
+  `Simulation::explode_at` for tests and the view's debug key.
+- §9: order, range < 0.1 stop, ranged structure damage, EMP (repairable powered items,
+  battery charge), item repair, characters (limb distance minus extent, falloff, cover,
+  division by the limbs hit with the cap 15, legacy stun, attack effects OnUse/Always/
+  InWater|NotInWater, force with the 12.8 m/s cap), items (OnFire within half range,
+  explosion damage with cover, forces except on active projectiles), the cover
+  multiplier of §9.8 (doors, wall sections at the explosion position, other bodies),
+  nesting guard (16 levels, Abyssal's own).
+- §10: an `ExplosionEvent` for the client (flash, particles flags, camera shake values).
+
+Not yet (hooks): quality and talent multipliers (factors 1), level walls and level
+objects, ballast flora, decals, EMP light flicker, tinnitus, severance (§6.1, §9.3 step
+6: the limb's minimum severance damage and joint modifiers are not read), damage modifiers
+and penetration (no armour in `character-health.md` yet), attack logs and karma, camera
+shake and screen colour in the view.
+
+Tests: unit tests (`explosion.rs`: §11 examples 2, 3, 5; `attack.rs`: per-dt rule, extents
+of §8.5 and the crowbar), fixture test `tests/weapons.rs::explosion_falls_off_and_pushes`
+(near/far falloff, division, floor damage, item damage × multiplier), install test
+`vanilla_weapons_load_without_errors` (every vanilla attack and explosion parses without
+errors and names known afflictions).

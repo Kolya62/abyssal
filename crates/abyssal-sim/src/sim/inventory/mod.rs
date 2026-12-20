@@ -19,6 +19,7 @@ mod character;
 mod container;
 mod ecs;
 pub mod load;
+mod player;
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +39,7 @@ pub use ecs::{
     InventoryHooks, InventorySnapshot, Placement, Placements, SlotSnapshot, TakeAmount, build,
     flush_events, refresh_positions, update_container,
 };
+pub use player::{QuickAction, QuickContext, QuickFlags, QuickOutcome, SlotDropOutcome};
 
 /// The inventory snapshot of a world (empty without inventories).
 pub fn ecs_snapshot(world: &bevy_ecs::world::World) -> std::sync::Arc<InventorySnapshot> {

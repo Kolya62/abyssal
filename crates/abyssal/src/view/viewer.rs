@@ -24,6 +24,7 @@ use super::particles::draw::{SpriteTable, sprite_table};
 use super::particles::gaps::GapEmitter;
 use super::particles::{Env, ParticleSystem};
 use super::scene::{SceneBuilder, light_brightness};
+use super::screen_effects::{ViewerFx, los_color};
 use crate::play::render::Frame;
 use crate::play::{Content, UserEvent};
 
@@ -112,6 +113,11 @@ fn load_scene(content: &Content, sub: &Path) -> anyhow::Result<Loaded> {
     for sub in 0..world.submarines.len() {
         sim.neutralize_ballast(sub);
     }
+    // No repair interface yet (`repair.md` §9 hooks): selecting a damaged
+    // item starts repairing it with the held tools.
+    let mut repair = sim.repair_config();
+    repair.start_on_select = true;
+    sim.set_repair_config(repair);
     for issue in sim.physics().issues() {
         tracing::warn!("physics: {issue}");
     }
@@ -235,7 +241,19 @@ pub fn run(
                     .ok()?;
                 resolver.resolve(&wanted).map(|r| r.path)
             };
-            super::audio::WorldAudio::new(world_sounds, &sim, &content.prefabs, Box::new(resolve))
+            let mut audio = super::audio::WorldAudio::new(
+                world_sounds,
+                &sim,
+                &content.prefabs,
+                Box::new(resolve),
+            );
+            // Status-effect sounds (weapons, explosions) use install paths.
+            let root = content.install_root.clone();
+            let resolver = CaseInsensitiveResolver::new();
+            audio.set_effect_resolve(Box::new(move |raw: &str| {
+                resolver.resolve(&root.join(raw)).map(|r| r.path)
+            }));
+            audio
         };
         let mut last_sound = Instant::now();
         let mut size = setup.size;
@@ -260,6 +278,11 @@ pub fn run(
         // Interaction (`interaction.md` §2): bindings hit since the last
         // tick, and the controlled character's last interaction state.
         let interaction_keys = super::interaction::InteractionKeys::new(controls);
+        // The inventory interface (`inventory-hud.md`); K gives the
+        // controlled human the equipment of its screenshot scenario.
+        let mut inventory = super::inventory::InventoryView::new(&content, &setup.settings, size)?;
+        let mut give_kit = false;
+        let mut last_frame = Instant::now();
         let mut hits: Vec<String> = Vec::new();
         let mut last_view = abyssal_sim::sim::interaction::InteractionView::default();
         let mut cursor = [size.0 as f32 / 2.0, size.1 as f32 / 2.0];
@@ -273,6 +296,9 @@ pub fn run(
         // Pending B presses (scripted presses may arrive in one frame).
         let mut break_walls = 0u32;
         let mut fix_walls = false;
+        // Debug: O opens (or closes again) every door and hatch.
+        let mut all_doors: Option<bool> = None;
+        let mut doors_open = false;
         let los_mode = setup.settings.graphics.los_mode;
         let tick = Duration::from_secs_f64(1.0 / f64::from(setup.rate_hz.max(1)));
         let step = abyssal_sim::sim::STEP as f32;
@@ -306,6 +332,24 @@ pub fn run(
                 resolver.resolve(&root.join(raw)).map(|r| r.path)
             }))
         };
+        // Health screen effects of the controlled character
+        // (`character-hud.md` §8); F5–F8 are debug keys while controlling.
+        let mut health_fx = {
+            let root = content.install_root.clone();
+            let resolver = CaseInsensitiveResolver::new();
+            ViewerFx::new(
+                content.characters.afflictions.clone(),
+                Box::new(move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path)),
+            )
+        };
+        let mut fx_keys: Vec<String> = Vec::new();
+        // Weapons (`handheld-weapons.md`, `projectiles.md`): Y gives the
+        // controlled human a revolver with 6 rounds, U a harpoon gun with
+        // spears (aim with the Aim binding, fire with Shoot); X detonates
+        // a debug explosion at the cursor.
+        let mut weapon_fx = super::weapons::WeaponVisuals::default();
+        let mut kits: Vec<String> = Vec::new();
+        let mut explode = 0u32;
         let hull_index: std::collections::HashMap<EntityId, usize> = hull_ids
             .iter()
             .enumerate()
@@ -313,7 +357,11 @@ pub fn run(
             .collect();
         loop {
             loop {
-                match input.try_recv() {
+                let received = input.try_recv();
+                if let Ok(ev) = &received {
+                    inventory.event(ev);
+                }
+                match received {
                     Ok(InputEvent::Resized(w, h)) if w > 0 && h > 0 => size = (w, h),
                     Ok(InputEvent::PointerMoved(p)) => {
                         if middle {
@@ -345,6 +393,13 @@ pub fn run(
                         repeat,
                     }) => {
                         if key == abyssal_ui::Key::Escape && pressed {
+                            // Escape closes a container window first.
+                            if inventory.window_open()
+                                && let Some(id) = controlled
+                            {
+                                sim.select_item(id, None);
+                                continue;
+                            }
                             return Ok(());
                         }
                         let Some(code) = code else { continue };
@@ -358,10 +413,18 @@ pub fn run(
                                 "E" if controlled.is_none() => toggle_door = true,
                                 "B" => break_walls += 1,
                                 "N" => fix_walls = true,
+                                "O" => {
+                                    doors_open = !doors_open;
+                                    all_doors = Some(doors_open);
+                                }
                                 "H" => spawns.push(("human", cursor)),
                                 "Q" => cycle_control = true,
                                 "R" => start_fire += 1,
                                 "J" => spawns.push(("crawler", cursor)),
+                                "K" if controlled.is_some() => give_kit = true,
+                                "Y" | "U" if controlled.is_some() => kits.push(code.clone()),
+                                "X" => explode += 1,
+                                "F5" | "F6" | "F7" | "F8" => fx_keys.push(code.clone()),
                                 _ => {}
                             }
                         }
@@ -380,6 +443,36 @@ pub fn run(
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ok(()),
                 }
+            }
+            if std::mem::take(&mut give_kit)
+                && let Some(id) = controlled
+            {
+                super::inventory::give_test_kit(&mut sim, id);
+            }
+            // The inventory interface takes the mouse first (§8.2, §8.5):
+            // over it, or when a drag is released, the world sees no mouse
+            // buttons.
+            let frame_dt = last_frame.elapsed().as_secs_f32();
+            last_frame = Instant::now();
+            let to_world_drag = inventory.dragging()
+                && controlled
+                    .and_then(|id| sim.interaction(id))
+                    .is_some_and(|v| v.selected.is_none());
+            let hud = inventory.update(&mut sim, controlled, &content.prefabs, frame_dt);
+            for s in &hud.sounds {
+                sound.play_ui(*s);
+            }
+            if hud.close_window
+                && let Some(id) = controlled
+            {
+                sim.select_item(id, None);
+            }
+            let ui_mouse = hud.mouse_on_inventory || hud.mouse_on_window || hud.clear_inputs;
+            if ui_mouse {
+                hits.retain(|h| {
+                    !h.eq_ignore_ascii_case("PrimaryMouse")
+                        && !h.eq_ignore_ascii_case("SecondaryMouse")
+                });
             }
             let now = Instant::now();
             let ticks = clock.advance(now.duration_since(last).as_secs_f64());
@@ -405,7 +498,17 @@ pub fn run(
                     sim.set_character_input(id, Some(movement));
                     let aim = sim_point(camera.camera.screen_to_world(cursor, size), drift);
                     sim.set_character_cursor(id, Some(aim));
-                    let input = interaction_keys.input(&is, &hits);
+                    let world_held = |b: &str| {
+                        !(ui_mouse
+                            && (b.eq_ignore_ascii_case("PrimaryMouse")
+                                || b.eq_ignore_ascii_case("SecondaryMouse")))
+                            && is(b)
+                    };
+                    let mut input = interaction_keys.input(&world_held, &hits);
+                    // Over the inventory (unless an item is dragged to the
+                    // world) the cursor counts as over UI (`interaction.md`
+                    // §4.1).
+                    input.cursor_over_ui = ui_mouse && !to_world_drag;
                     sim.set_interaction_input(id, input);
                 }
                 // Hits count for one tick.
@@ -435,6 +538,10 @@ pub fn run(
                     tracing::info!("wall damage at {at:?}: {} walls hit", hit.len());
                     let tags_of = |id: EntityId| structure_tags(&sim, &content.prefabs, id);
                     world_audio.wall_hits(&hit, at, &tags_of, sound.engine());
+                }
+                if let Some(open) = all_doors.take() {
+                    let n = sim.set_all_doors(open);
+                    tracing::info!("{n} doors set to open = {open}");
                 }
                 if std::mem::take(&mut fix_walls) {
                     sim.fix_all_walls();
@@ -495,9 +602,25 @@ pub fn run(
                         None => tracing::info!("free camera"),
                     }
                 }
+                for key in std::mem::take(&mut kits) {
+                    if let Some(id) = controlled {
+                        super::weapons::give_kit(&mut sim, id, &key);
+                    }
+                }
+                if explode > 0 {
+                    explode -= 1;
+                    let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
+                    sim.explode_at(super::weapons::DEBUG_EXPLOSION, at, controlled);
+                    tracing::info!("debug explosion at {at:?}");
+                }
+                for key in std::mem::take(&mut fx_keys) {
+                    health_fx.debug_key(&mut sim, controlled, &key);
+                }
                 particles.update(&env, step, particle_limit);
                 sim.tick();
+                health_fx.tick(&mut sim, controlled);
                 drift = sub_drift(&sim, &sub_positions);
+                let weapon_events = sim.take_weapon_events();
                 world_audio.tick(
                     &mut sim,
                     &super::audio::TickInputs {
@@ -505,10 +628,19 @@ pub fn run(
                         view_centre: sim_point(camera.camera.position, drift),
                         prefabs: &content.prefabs,
                         characters: &content.characters,
+                        weapon_events: &weapon_events,
                     },
                     sound.engine(),
                 );
                 env = particle_env(&sim, sim_rect(view_rect(&camera.camera, size), drift));
+                weapon_fx.tick(
+                    &weapon_events,
+                    &sim,
+                    &content.prefabs,
+                    &mut particles,
+                    &env,
+                    step,
+                );
                 gap_particles.emit(&mut particles, &env);
                 let fires = sim.fires();
                 if !fires.is_empty() || !fire_visuals.is_empty() {
@@ -626,6 +758,11 @@ pub fn run(
                     None => Some(camera.camera.screen_to_world(cursor, size)),
                 };
             }
+            // The view point (`world-rendering.md` §5.1–§5.2): the
+            // controlled character's head, else the debug eye.
+            let eye = controlled
+                .and_then(|id| view_point(&sim, id, clock.alpha(), drift))
+                .or(eye);
             let los = match (eye, los_mode) {
                 (Some(eye), LosMode::Opaque) => Some(LosView {
                     eye,
@@ -633,7 +770,7 @@ pub fn run(
                 }),
                 (Some(eye), LosMode::Transparent) => Some(LosView {
                     eye,
-                    color: scene.ambient,
+                    color: los_color(scene.ambient, health_fx.overlay_timer()),
                 }),
                 _ => None,
             };
@@ -651,6 +788,20 @@ pub fn run(
                         behind_subs: false,
                         anim: Default::default(),
                     })
+                    // Explosion flashes (`attacks-and-explosions.md` §10).
+                    .chain(
+                        weapon_fx
+                            .flashes()
+                            .map(|f| abyssal_render::world::WorldLight {
+                                position: draw_point(f.position, drift),
+                                range: f.range,
+                                color: f.color,
+                                texture,
+                                cast_shadows: true,
+                                behind_subs: false,
+                                anim: Default::default(),
+                            }),
+                    )
                     .collect(),
                 None => Vec::new(),
             };
@@ -665,6 +816,19 @@ pub fn run(
                     |p: [f32; 2]| camera.camera.world_to_screen(draw_point(p, drift), size);
                 super::interaction::highlight(&mut ui, rect, &to_screen);
             }
+            // Flying projectiles and the aimed weapon's crosshair.
+            {
+                let to_screen =
+                    |p: [f32; 2]| camera.camera.world_to_screen(draw_point(p, drift), size);
+                super::weapons::draw_projectiles(&mut ui, &sim.projectiles(), &to_screen);
+                if let Some(id) = controlled
+                    && is(&controls.binding("Aim"))
+                    && let Some((_, reloading)) = super::weapons::held_ranged(&sim, id)
+                {
+                    super::weapons::draw_crosshair(&mut ui, cursor, reloading);
+                }
+            }
+            inventory.draw(&mut ui);
             frames.write(Frame {
                 ui,
                 world: Some(WorldFrame {
@@ -685,6 +849,7 @@ pub fn run(
                     particles: particle_lists,
                     characters,
                     dynamic_lights,
+                    screen: health_fx.frame(setup.settings.graphics.radial_distortion),
                 }),
             });
             next += tick;
@@ -696,6 +861,26 @@ pub fn run(
         }
     })();
     let _ = proxy.send_event(UserEvent::Exit(result.err().map(|e| format!("{e:#}"))));
+}
+
+/// Where a controlled character looks from (`world-rendering.md` §5.2
+/// step 2): its head's interpolated draw position, else the collider's.
+/// The head-through-a-wall check is not done yet.
+fn view_point(sim: &Simulation, id: EntityId, alpha: f32, drift: [f32; 2]) -> Option<[f32; 2]> {
+    let c = abyssal_sim::sim::characters::snapshot(sim.world())
+        .into_iter()
+        .find(|c| c.id == id)?;
+    let body = c
+        .limbs
+        .iter()
+        .find(|l| l.limb_type == abyssal_content::characters::LimbType::Head && !l.severed)
+        .map_or(&c.collider, |l| &l.body);
+    let lerp = |a: f32, b: f32| a + (b - a) * alpha;
+    let p = [
+        lerp(body.prev_position[0], body.position[0]),
+        lerp(body.prev_position[1], body.position[1]),
+    ];
+    Some(draw_point(p, drift))
 }
 
 /// Tags of a structure's prefab (damage sound `requiredtag`, §2.3).

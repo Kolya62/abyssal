@@ -973,16 +973,17 @@ fn hook(
     kind: HookKind,
 ) {
     let user = state_user(world, eff.key);
-    push_hook(
-        world,
-        EffectHook {
-            effect: eff.def.clone(),
-            entity,
-            user,
-            position,
-            kind,
-        },
-    );
+    let h = EffectHook {
+        effect: eff.def.clone(),
+        entity,
+        user,
+        position,
+        kind,
+    };
+    push_hook(world, h.clone());
+    // Explosions, `<Use>`, `<Remove>` and item spawns are carried out by
+    // the weapons module (`attacks-and-explosions.md` §8).
+    crate::sim::weapons::effect_hook(world, &h);
 }
 
 /// The core apply (§5.3).

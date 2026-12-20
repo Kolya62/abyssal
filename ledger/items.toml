@@ -3,7 +3,7 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/CharacterInventory.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Door.cs"
@@ -266,7 +266,7 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Inventory.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Item.cs"
@@ -687,7 +687,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/Powe
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/power/update.rs"
 source = "reference"
-notes = "Junction boxes: consumption + extra load, extra load decay, overvoltage damage and fire (unsynced draws), broken handling, signal readings with hysteresis, dirty flags. (spec: docs/specs/power.md §7, §12) Abyssal: consumption + extra load, extra-load decay, overvoltage damage with unsynced draws, fire request outbox, broken/repair flagging, hysteresis signals implemented (power.md §16); signal pass-through cache approximated (power.md §16 Q6). Overvoltage fire creation point and size. (spec: docs/specs/fire.md §3.2) Abyssal: overvoltage fire requests are consumed by sim/fire.rs (started at the item, size 10). Signals: junction-box pass-through over signal* connections: reachability cache (refreshed at update start), skip own item and source, no step increment, effects with delta time 1. (spec: docs/specs/signals.md §9) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop)."
+notes = "Junction boxes: consumption + extra load, extra load decay, overvoltage damage and fire (unsynced draws), broken handling, signal readings with hysteresis, dirty flags. (spec: docs/specs/power.md §7, §12) Abyssal: consumption + extra load, extra-load decay, overvoltage damage with unsynced draws, fire request outbox, broken/repair flagging, hysteresis signals implemented (power.md §16); signal pass-through cache approximated (power.md §16 Q6). Overvoltage fire creation point and size. (spec: docs/specs/fire.md §3.2) Abyssal: overvoltage fire requests are consumed by sim/fire.rs (started at the item, size 10). Signals: junction-box pass-through over signal* connections: reachability cache (refreshed at update start), skip own item and source, no step increment, effects with delta time 1. (spec: docs/specs/signals.md §9) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: overvoltage damage and zap event (repair.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/Powered.cs"
@@ -712,9 +712,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Repairable.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Power hooks only: consumption x lerp(1.5,1) below repair threshold, tinkering powers devices. (spec: docs/specs/power.md §11) RepairThreshold default 80, legacy showrepairuithreshold/airepairthreshold, strict compare on condition % relative to default max condition. (spec: docs/specs/pumps-vents-oxygen.md §3.6) Abyssal: threshold read in sim/power/build.rs; MaxRepairConditionMultiplier not modelled. Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
+notes = "Power hooks only: consumption x lerp(1.5,1) below repair threshold, tinkering powers devices. (spec: docs/specs/power.md §11) RepairThreshold default 80, legacy showrepairuithreshold/airepairthreshold, strict compare on condition % relative to default max condition. (spec: docs/specs/pumps-vents-oxygen.md §3.6) Abyssal: threshold read in sim/power/build.rs; MaxRepairConditionMultiplier not modelled. Abyssal: partly implemented in sim/signals/ (see signal-components.md status). Abyssal: implemented in sim/repair (repair.md status); interface and network are hooks."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Rope.cs"
@@ -1024,7 +1024,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Items/Item.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); water forces, sub transitions, impacts not yet. Weld absorbs damage before condition (door). (spec: docs/specs/doors.md §6.1) Water drag ×0.1 for bullet bodies, launched drag coefficient 0.1. (spec: docs/specs/projectiles.md §7) AddDamage for items with ItemDamageMultiplier and OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2) Generic Use: aim requirement, broken items, required contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2) Signals: connection name lookup (first name wins, case-sensitive), send by name/connection, step count, duplicate guard (>5 steps, >2 trail hits), chain limit (>10 → deferred coroutine), recipient trail, sender-side connection effects. (spec: docs/specs/signals.md §3.2, §5, §8) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: inventory parts implemented (inventory.md §21); the rest not yet. Abyssal: status effect parts implemented (sim/effects). Abyssal: interaction parts implemented (interaction.md)."
+notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); water forces, sub transitions, impacts not yet. Weld absorbs damage before condition (door). (spec: docs/specs/doors.md §6.1) Water drag ×0.1 for bullet bodies, launched drag coefficient 0.1. (spec: docs/specs/projectiles.md §7) AddDamage for items with ItemDamageMultiplier and OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2) Generic Use: aim requirement, broken items, required contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2) Signals: connection name lookup (first name wins, case-sensitive), send by name/connection, step count, duplicate guard (>5 steps, >2 trail hits), chain limit (>10 → deferred coroutine), recipient trail, sender-side connection effects. (spec: docs/specs/signals.md §3.2, §5, §8) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: inventory parts implemented (inventory.md §21); the rest not yet. Abyssal: status effect parts implemented (sim/effects). Abyssal: interaction parts implemented (interaction.md). Abyssal: condition model implemented (repair.md §1)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemEventData.cs"

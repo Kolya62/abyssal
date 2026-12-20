@@ -48,7 +48,7 @@ repairs all walls (`fixwalls`). Indoor water is drawn only at zoom > 0.6. Script
 (scripted runs ignore the real mouse and wheel). H spawns a human under the cursor and
 takes control of it (movement bindings, Run/Crouch/Ragdoll; it faces the cursor; the camera
 follows), J spawns a crawler, Q cycles control through spawned characters and the free
-camera, R starts a fire under the cursor (flames, smoke, flickering shadowed light,
+camera, O opens/closes every door and hatch (free camera), K gives the controlled human a test kit (headset, jumpsuit, toolbelt, wrench, rounds), F5–F8 while controlling: oxygen 20 / next affliction / 15 blunt trauma / revive; the inventory HUD (slots, containers, drag and drop) and health screen effects are drawn; LOS follows the controlled character's head. R starts a fire under the cursor (flames, smoke, flickering shadowed light,
 `fire.md` §14.1–§14.2; per-frame lights in `WorldFrame::dynamic_lights`). The viewer runs
 the original's level-less sub forces (§6.4.1) and draws everything in sub 0's frame
 (`sub_drift`: simulation world positions minus the sub's drift since load; cursor points
@@ -318,6 +318,8 @@ Phase 2 so far:
 | Project name | Abyssal (crates, binary and paths stay `abyssal`) |
 | Licence | GPL-3.0-or-later + Steamworks exception (`COPYING` downloaded from gnu.org); header in every source file |
 | Porting model | like the Horizon project (Minecraft in Rust): read the original as a reference, write our own implementation, port ledger, parity tests against the original |
+| Submarine view start | `play --sub` spawns the test-mode crew (captain, engineer, mechanic) and controls the captain, like the original's editor test (`character-info.md`, 2026-12-20); H stays as `spawn human` |
+| Circuit box (`circuit-box.md` §17) | "Filter" label gets an Abyssal i18n key in all languages; a wire that the full wire container (320) cannot take is not created (2026-12-20) |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
 | Copying original code / line-by-line translation | forbidden (`AGENTS.md` §2.2) |
 | Renderer | Vulkan via `wgpu` 30, Vulkan backend only (vulkano rejected: its draw calls are `unsafe`) |
@@ -433,6 +435,19 @@ Phase 2 so far:
    original server under Wine, CoreCLR hosting, Farseer-style physics step.
 
 ## Open questions for the user
+
+- **Open rendering issue (user report, 2026-12-20):** below an open hatch (Humpback,
+  room with junction box "B", ladder and WARNING panel under hatch 395) a diagonal
+  shadow appears. Not reproduced by opening hatch 395 with the debug key E (no character).
+  Waiting for a full screenshot; suspects: controlled character on the ladder / focus
+  highlight, a partially open hatch's closed-part occluder, or the set of active lights.
+  The junction box "D" wedge was explained (lamp 324 through the stairwell).
+- **Stair-stepped shadow edges (user report, 2026-12-20, agreed plan):** shadow masks live
+  in per-light atlas tiles (512² at 4096 for Humpback's 19 shadowed lights + 32 dynamic
+  slots; a 2048-range lamp gets 8 world px per texel). Mitigation done: `ATLAS` = 8192.
+  Planned fix (after the screen-effects agent leaves `renderer.rs`): draw each shadowed
+  light's volume at light-map (screen) resolution like the original (`world-rendering.md`
+  §4.4), with the 25-unit soft rim, instead of atlas tiles.
 
 - Where Abyssal-hosted servers keep `serversettings.xml` (the original's
   dedicated server writes it into the install; `host-server-menu.md` §9).

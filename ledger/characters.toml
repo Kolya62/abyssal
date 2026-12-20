@@ -79,7 +79,7 @@ notes = "Fake fires: max 10, interval lerp(240,30,strength/100), random hull of 
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/CharacterHealth.cs"
 status = "studying"
 source = "reference"
-notes = "Network read, blood particles, oxygen sounds, tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md §8.3, §9.3, §16.3; docs/specs/afflictions.md §6)"
+notes = "Network read, blood particles, oxygen sounds, tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md §8.3, §9.3, §16.3; docs/specs/afflictions.md §6) Abyssal: health screen effects implemented (character-hud.md §8; view/screen_effects.rs, render screen_fx.rs); heartbeat and drowning sounds."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/DamageModifier.cs"

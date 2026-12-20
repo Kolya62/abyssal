@@ -471,14 +471,17 @@ fn ragdolls(world: &mut World) {
 /// The physics step with the character collision handler (§8).
 fn step_physics(world: &mut World) {
     let entities = control::order(world);
-    world.resource_scope(|world, mut physics: Mut<Physics>| {
+    let weapon_results = world.resource_scope(|world, mut physics: Mut<Physics>| {
+        // Weapon bodies (projectiles, melee swings, thrown items) filter
+        // their contacts next to the character handler.
+        let mut weapons = crate::sim::weapons::contacts::WeaponContacts::new(world, &physics.0);
         if entities.is_empty() {
-            physics.0.step();
-            return;
+            physics.0.step_with(&mut weapons.with(&mut NoListener));
+            return weapons.finish();
         }
         let Some(statics) = world.get_resource::<CharacterStatics>() else {
-            physics.0.step();
-            return;
+            physics.0.step_with(&mut weapons.with(&mut NoListener));
+            return weapons.finish();
         };
         let mut parts = HashMap::new();
         let mut chars = Vec::new();
@@ -562,7 +565,8 @@ fn step_physics(world: &mut World) {
             entries: Vec::new(),
             limb_hits: Vec::new(),
         };
-        physics.0.step_with(&mut listener);
+        physics.0.step_with(&mut weapons.with(&mut listener));
+        let weapon_results = weapons.finish();
         let entries: Vec<(Entity, Entity)> = listener
             .entries
             .iter()
@@ -598,7 +602,9 @@ fn step_physics(world: &mut World) {
         if let Some(mut q) = world.get_resource_mut::<sub_contact::SubmarineImpacts>() {
             q.0.extend(limb_hits);
         }
+        weapon_results
     });
+    crate::sim::weapons::contacts::apply(world, weapon_results);
 }
 
 /// `vitality` of the species' first `health` element (default 100).

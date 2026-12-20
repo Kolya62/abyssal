@@ -1020,7 +1020,7 @@ Hand-written fixtures only (minimal item XML with `<Repairable>`, a powered comp
 
 None.
 
-## Findings for other specs
+## Findings for other specs (applied to `game-loop.md` §3.4 and `power.md` §7.3, §11)
 
 - `game-loop.md` §3.4: "ignores changes below 10⁻⁶" — the value is stored anyway; only the
   bookkeeping is skipped, and the tolerance is relative to the last recorded condition
@@ -1064,3 +1064,75 @@ None.
 - `Barotrauma/BarotraumaShared/SharedSource/Items/Components/Quality.cs` (append):
   "Condition stat in max condition; RepairSpeed read only from the repaired item. (spec:
   docs/specs/repair.md §1.1, §7.4)"
+
+## Implementation status (Abyssal)
+
+Implemented from this spec only (no reference reading) in `crates/abyssal-sim/src/sim/repair/`
+(`mod.rs` state, API, snapshot; `wear.rs` §4; `fix.rs` §7; `damage.rs` §1.2, §1.4, §5;
+`math.rs` formulas and the client quick-time slider) and
+`crates/abyssal-content/src/prefabs/repairable.rs` (§2.1–§2.2 data, content errors).
+
+Done:
+- §1.1 max condition `M` = health (capped) × `HealthMultiplier` × `m` (campaign and quality
+  factors are 1); `HealthMultiplier`, `InvulnerableToDamage` loaded from `.sub` items;
+  `m` written by repairs recomputes `M` without touching `c`.
+- §1.2 setter: non-finite ignored, indestructible / invulnerable, store-then-tolerance
+  rule, 0 crossings flag the power net and run OnBroken at once
+  (`repair::set_condition`, also behind `Simulation::set_item_condition`). Deviation: the
+  10⁻⁶ test compares with the previous stored value, not the last *recorded* one (same for
+  every write that is not itself below the tolerance).
+- §2: every attribute, legacy threshold names, `inheritrequiredskillsfrom`, `name` instead
+  of `identifier` and swapped emitter ranges reported as content errors; saved values win.
+- §3 update order in the item loop at the component's place (every `Repairable`
+  component, broken or not): interface request, tinkering reset, `condition_out`, stress,
+  forced timer, 10-update deterioration or the fixer branch.
+- §4 in-use predicates of the §4.1 table, last-active window
+  (`Simulation::mark_item_in_use`), delay multiplier of the first engine/pump/reactor,
+  stress per reporting component, floor as a start condition, forced deterioration.
+- §5.1 junction box overvoltage and relays stay in `sim/power`; the zap/sparks hook is
+  `RepairEvent::Zap` (single player). §5.2 water and §5.3 fire are the content effects
+  run by `sim/effects`. §5.4–§5.5 `Simulation::damage_item` (flags, multipliers,
+  OnDamaged), EMP `Simulation::emp_item`, restorers `Simulation::restore_item`.
+- §7.2 start with the success roll on the unsynced stream (no effects / `cannotrepairfail`
+  / unpowered electrical → no roll; OnSuccess|OnFailure then OnUse of the component, then
+  of the tool's holdable), §7.3 best tool, §7.4 progress formula with the no-tool quirk,
+  §7.5 completion (selection cleared, new delay), §7.6 boost (`Simulation::repair_boost`,
+  slider in `math::QuickTime`), §7.7 stopping, §7.10 sabotage, §7.11 tinkering (pump
+  boost and powered-by-tinkering; engine and fabricator boosts are hooks in their specs).
+- API for interaction and AI: `request_repair` (interface button: consumed at the item's
+  next update), `start_repair` (immediate, AI/network), `stop_repair`, `repair_progress`,
+  `item_repair(_mut)`; `RepairConfig::start_on_select` turns the interaction's
+  `RepairStarted` event into a Repair request (stand-in for the interface, off by default).
+- `SimSnapshot::repairs`: condition, percent of default max, broken, needs repair, icon,
+  fixer, action, deteriorating, delay, stress, forced time.
+
+Stand-ins and hooks:
+- Characters have no skills or talents yet: `RepairStats` (component, set with
+  `Simulation::set_repair_stats` / `set_character_skill`); absent = every skill and stat 0,
+  not a traitor. Skill gain, achievements and talents are `RepairEvent::Completed` /
+  `Sabotaged` with the skills that gain (`SkillSettings.xml` values not read yet).
+- Not modelled: campaign multipliers (§1.1, §2.5 `RepairFailMultiplier`), `Quality`,
+  impacts (§5.6: instance impact properties are not loaded), network events (§10: state
+  changes are reported as `RepairEvent`s), AI (§12), interface and client visuals (§8–§9).
+- Pump and oxygen generator draw use condition ÷ M for the repair threshold
+  (`power::MachineDraw::repair_factor`), not the percentage of the default max; equal while
+  `m` = 1.
+
+Findings:
+- §5.1 / §15.1: 15.8 s is the mean-rate estimate. The expected break time of the random
+  process with the same rules is ≈ 18.6 s (Monte Carlo, 20 000 runs); the fixture test's
+  40 fixed seeds give 19.5 s.
+
+Tests: `crates/abyssal-sim/src/sim/repair/math.rs` (§15.3 table incl. the hardened
+wrench, degree of success, divisor quirk, stress, slider),
+`crates/abyssal-content/src/prefabs/repairable.rs` (parsing, errors, legacy names),
+`crates/abyssal-sim/tests/repair.rs` (§15.2 pump ticks 7220 / 8820 / 15 210 and
+14 410 / 24 000 / 62 400, §15.3 repair ticks 738 / 558 / 378 and 399, success roll and
+effect order, unpowered electrical safety, empty-hands quirk, stopping, busy guard,
+sabotage and forced wear, tinkering, boost, overloaded junction box statistics and zap,
+condition model, attacks, last-active window), ignored
+`crates/abyssal-sim/tests/repair_install.rs` (all 125 vanilla `Repairable`s load without
+errors with the §4.4 values, Humpback's 54 saved values equal the prefabs', Humpback
+machines wear with the reactor running, an overvolted Humpback junction box breaks, a
+human with a wrench repairs a Humpback pump from 40 % in 558 ticks, a failed start on a
+powered junction box gives electric shock and burns).

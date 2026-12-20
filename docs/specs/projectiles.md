@@ -609,3 +609,51 @@ character limb, a hitscan round, a sticking spear.
   coefficient 0.1. (spec: docs/specs/projectiles.md §7)"
 - `S/Map/Submarine.cs` — add to notes: "PickBody nearest-hit ray with start-inside
   query, used by launches. (spec: docs/specs/projectiles.md §4.1, §8.2; turrets.md §8)"
+
+## Implementation status (Abyssal)
+
+Implemented (2026-12-20) from this spec only in `crates/abyssal-sim/src/sim/weapons/`
+(`projectile.rs`, `contacts.rs`, `spawn.rs`); data in
+`crates/abyssal-content/src/prefabs/weapons.rs` (`ProjectileDef`).
+
+- §3: spread index from the global byte counter (`SpreadCounter`, taken when the item's
+  weapon state is created: at load in item order, then at runtime spawns), the spread pool
+  (`spread_pool`, MT seeded 0, float subtraction), damage range default from the body
+  (× prefab scale), original categories.
+- §4: shoot (wall ray weapon → barrel, spawn behind the weapon), internal launch, use
+  (static/random spread per ray, unsynced impulse spread, OnUse), launch-rotation rule
+  via the body angle; status-effect spawns launch through §4.3 (`launch_spawned`).
+- §5: physical launch with its own body (`OwnBody`, created at runtime; speed =
+  min(|impulse|, 60.8) after the reset, kinematic: velocity = impulse), bullet flag,
+  projectile collisions, deactivation timer.
+- §6: category switching (active/deactivated rows).
+- §7: update (deactivation, impacts, bullet below 5 m/s, inactive when slow and not stuck).
+- §8.1–§8.2: the contact filter inside the step (wraps the character handler: both run,
+  results AND-ed), including the submarine-hull ray ±1 m in the sub's space and the
+  "ahead of the launch position" test; severed limbs pushed after the step.
+- §8.3–§8.4: max targets, next-tick impacts: attack per target (limb, collider in simple
+  physics, item damaged by projectiles or door with `DamageDoors`, wall), skill roll
+  (OnSuccess/OnFailure), OnImpact with the use target, impulse on the target (clamp 32
+  m/s), speed factors, sticking with the operator grouping, remove on hit after 0.5 s.
+- §9: hitscan rays in the item's space, world space and the other subs' spaces, start-
+  inside AABB query, 50-hit cap, sorted hits, the lost-projectile removal, tracer event.
+- §10: prismatic (motor 30, limits ± max translation) and weld (10 Hz, 0.5) stick
+  joints with the break point; unstick on target removal, slide beyond the max or a broken
+  joint.
+
+Spaces: a projectile launched inside a hull lives in that sub's hidden space; a spawn
+outside every hull (turrets) is in world space. A projectile leaving its sub's hulls stays
+in the hidden space (items outside hulls move to world space only with levels,
+HANDOFF decisions); so handheld shots inside a sub cannot hit characters outside except
+hitscan rays (which are also cast in world space).
+
+Not yet (hooks): network events and lag compensation, water drag of flying items, ropes,
+the hit limb's own attack effects (monster limbs), level cells, damage modifiers
+(deflection never happens), friendly fire (no teams), the >100 m refresh of stuck
+projectiles, client hiding. Items created at runtime get no physics-scene body, so a
+spear lying on the floor cannot be picked up again yet.
+
+Tests: unit tests (`projectile.rs`: speed factors §16.4, launch speeds §16.2, static
+spread §16.7, damage range §16.1), fixture tests `tests/weapons.rs` (hitscan wall hit,
+spear flight speed and next-tick wall damage), install test `tests/weapons_install.rs`
+(§13 values, revolver rounds hit a crawler in Humpback, coilgun bolts launched).

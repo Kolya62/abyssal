@@ -446,6 +446,40 @@ impl PowerNet {
         sum
     }
 
+    /// The batteries wired directly to a device's power-in whose item is
+    /// intact and whose output is enabled (`turrets.md` §10.2): device
+    /// indices in recipient order.
+    pub fn direct_batteries(&mut self, device: usize) -> Vec<usize> {
+        let Some(pin) = self.devices.get(device).and_then(|d| d.power_in) else {
+            return Vec::new();
+        };
+        let recipients = self.recipients(pin).to_vec();
+        let mut out = Vec::new();
+        for r in recipients {
+            let Some(c) = self.conns.get(r.0 as usize) else {
+                continue;
+            };
+            if !(c.is_power && c.is_output) {
+                continue;
+            }
+            let Some(item) = self.items.get(c.item) else {
+                continue;
+            };
+            if item.condition <= 0.0 {
+                continue;
+            }
+            for &d in &item.devices {
+                if let Some(Role::Battery(b)) = self.devices.get(d).map(|d| &d.role)
+                    && !b.output_disabled
+                    && !out.contains(&d)
+                {
+                    out.push(d);
+                }
+            }
+        }
+        out
+    }
+
     /// Read-only state of every powered component in powered-list order.
     pub fn snapshot(&self) -> Vec<PoweredSnapshot> {
         let view = self.view();

@@ -1434,6 +1434,19 @@ screen with a main submarine and no level:
   `muteintensitytracks` / `forceintensitytrack` (§14.3), muting by
   `mutebackgroundmusic` channels (§14.4).
 
+- **Weapons and status-effect sounds** (2026-12-20, `crates/abyssal/src/view/audio/weapons.rs`,
+  driven by `Simulation::take_weapon_events` and the tick's effect hooks): items created
+  at runtime join the item sound list; ranged weapon and turret `OnUse` on every shot,
+  melee `OnUse` at the swing start (§6.6–§6.7); projectile `OnSuccess` + `OnImpact` at the
+  hit; limb damage sounds `LimbSlash`/`LimbBlunt` with D = max(damage, bleeding) (§8.5);
+  structure damage sounds of hits (`StructureBlunt`, wall tags, §9); status-effect sounds
+  (§7.1: one channel per effect object, `loop` and `selectionmode` of the last child,
+  `dontmuffle`, looping keep-alive 0.1 s) — explosions' booms, pin pulls, casings, reloads;
+  the turret move channel (`startmovesound`/`movesound`/`endmovesound` by |ω|).
+  Still hooks there: `chargesound` of ranged weapons and turrets, tinnitus, the second
+  generic turret `OnUse` on sender-less triggers, status-effect volume properties, the 1 s
+  decode delay (a sound still decoding is skipped), duration-entry restarts.
+
 Not yet (documented hooks; each needs a system that does not exist yet):
 
 - Status-effect sounds (§7, `status-effects.md` §12.1), attack sounds, explosion

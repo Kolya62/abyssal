@@ -245,6 +245,32 @@ fn example_a_bite_on_a_human_arm() {
 }
 
 #[test]
+fn attack_results_are_kept_for_the_client() {
+    let mut f = Fixture::new();
+    let mut h = f.human();
+    let attacker = Some(crate::EntityId(7));
+    let templates = [f.t("bitewounds", 20.0), f.t("bleeding", 10.0)];
+    h.damage_limb(
+        &f.reg, &mut f.rng, &f.body, &mut f.out, 2, &templates, 0.0, 1.0, attacker, true,
+    );
+    let attacks = h.take_recent_attacks();
+    assert_eq!(attacks.len(), 1);
+    assert!(near(attacks[0].damage, 21.0, 1e-4));
+    assert_eq!(attacks[0].attacker, attacker);
+    assert!(h.take_recent_attacks().is_empty(), "drained");
+    for _ in 0..(super::RECENT_ATTACKS + 4) {
+        h.damage_limb(
+            &f.reg, &mut f.rng, &f.body, &mut f.out, 2, &templates, 0.0, 1.0, None, true,
+        );
+    }
+    assert_eq!(
+        h.take_recent_attacks().len(),
+        super::RECENT_ATTACKS,
+        "capped"
+    );
+}
+
+#[test]
 fn example_b_bite_on_a_mudraptor() {
     let mut f = Fixture::new();
     let mut h = f.species("mudraptor", 150.0);

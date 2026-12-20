@@ -229,6 +229,12 @@ behaviour. These rules keep it that way.
 ## 8. Workflow
 
 - Work in small, coherent steps; each step builds and passes the checks in §3.
+- **Sound comes with the feature.** When you implement something that makes a sound
+  in the original (an item component, a character action, a machine state, an
+  effect, a UI control), implement its sounds in the same change, through the world
+  audio of `docs/specs/world-audio.md` (or `audio.md` for UI sounds). Do not leave
+  sound as a later hook unless the audio path it needs does not exist yet; then say
+  so in the report and in `HANDOFF.md`. Specs list the sounds of what they describe.
 - Commit only when the user asks. Commit messages: Conventional Commits
   (`feat(sim): …`, `fix(render): …`), in English.
 - Claude is a co-author of the project (`AUTHORS.md`). Every commit an AI agent

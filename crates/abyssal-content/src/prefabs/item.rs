@@ -360,6 +360,8 @@ pub struct ItemPrefab {
     /// Root element attributes as written (initial values of item
     /// properties status effects read, `status-effects.md` §6.2).
     pub attributes: Vec<(String, String)>,
+    /// What the inventory interface reads (`inventory-hud.md`).
+    pub inventory_ui: super::inventory_ui::ItemInventoryUi,
 }
 
 /// Child elements of an item that are not components.
@@ -543,6 +545,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         inventory: super::inventory::InventoryDef::default(),
         interaction: super::interaction::InteractionDef::default(),
         sounds: crate::round_sound::ItemSoundDefs::default(),
+        inventory_ui: super::inventory_ui::ItemInventoryUi::default(),
     };
     prefab.aliases = abyssal_xml::values::string_list(str_or(el, "aliases"))
         .filter(|a| !a.is_empty())
@@ -665,6 +668,13 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         .collect();
     prefab.interaction = super::interaction::parse_interaction(el, &prefab.components, &containers);
     prefab.sounds = crate::round_sound::ItemSoundDefs::parse(el, &prefab.components, ctx.resolve);
+    let container_elements: Vec<&Element> = prefab
+        .components
+        .iter()
+        .filter(|c| c.name.eq_ignore_ascii_case("itemcontainer"))
+        .map(|c| &c.element)
+        .collect();
+    prefab.inventory_ui = super::inventory_ui::parse_inventory_ui(el, &container_elements, ctx);
     prefab
 }
 

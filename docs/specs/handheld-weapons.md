@@ -519,3 +519,57 @@ fixture with skills, a melee item with a body and an attack, a wall, a throwable
 - `S/StatusEffects/StatusEffect.cs` — add to notes: "`<Use/>` child uses the target item
   with no user and the raw dt; property changes are per second unless disabledeltatime
   (grenade fuse). (spec: docs/specs/handheld-weapons.md §5.5)"
+
+## Implementation status (Abyssal)
+
+Implemented (2026-12-20) from this spec only, in `crates/abyssal-sim/src/sim/weapons/`
+(`ranged.rs`, `melee.rs`, `throwable.rs`, `hold.rs`, `item_use.rs`) with the data in
+`crates/abyssal-content/src/prefabs/weapons.rs` (`WeaponDefs`: holdables, `RangedWeapon`,
+`MeleeWeapon`, `Throwable`, content errors).
+
+- §1 generic use: the character's use (`interaction.md` §10.2) gates every component on
+  its `Contained` required items and lets weapon components decide (ranged: §3.3, melee:
+  §4.3 returning false, throwable: §5.2); use without a character (`<Use/>`, loaders) in
+  `item_use::use_without_character` (a component without a character succeeds unless it
+  is a ranged/melee weapon; turrets fire).
+- §2: hold/aim pose, equip clamp of the reload timers (`hold::sync_holder`), aim
+  requirement, `DisableWhenRangedWeaponEquipped` for throwables. Swing noise and the equip
+  rotation are not modelled.
+- §3: equip, update (reload countdown, charge), use with skill reload, dual-wield
+  penalties, failure roll (OnFailure), spread × the round's current pool value, round
+  lookup with sub-container OnUse (§3.5), suitable projectiles, the shot through
+  `projectiles.md` §4.1, torque on the round. Degree of success reads the skill store of
+  `sim::repair` (`Simulation::set_character_skill`; 0 without one).
+- §4: wind-up, swing timings, swing impulses, the weapon's own body during the swing
+  (category Projectile), contact rules §4.5 in the step, next-tick impacts with the
+  attack, skill roll and OnUse with the target, end of hit.
+- §5: throw states and timings, release (drop, own body, speed `ThrowForce` × 3 with the
+  downward reduction, Wall/Level mask until rest, thrower's bodies ignored, head and torso
+  impulses, OnSecondaryUse with the thrower — the frag grenade's `<Use/>` arms the fuse),
+  flight until rest. Fuse and explosion are data (status effects).
+
+Abyssal approximation (documented in `hold.rs`): the animation's `HoldItem` placement
+(`animation.md` §12.2: handles, smoothing) is not implemented. A held item's centre is the
+aim source + its `aimpos` (aiming) or `holdpos` (px, forward/up in the facing frame,
+unscaled), its body angle points at the cursor; the barrel is the item centre + the
+rotated `BarrelPos` × scale (y of `BarrelPos` taken as up, UNVERIFIED). The holding hand
+is pulled toward it with the hand IK while aiming and the animation's `aiming` flag is
+set (one tick late). The melee swing places the weapon body at the aim source + the aim
+position length turned by the wind-up.
+
+Not yet (hooks): talents, stats and item quality (their terms are 0), recoil impulse on
+the held weapon (held items have no body), crosshair spread circle and charge particles
+(the view draws a plain crosshair), bot hints, attack overrides of melee weapons,
+melee/throwable OnActive effects beyond the generic item loop, water drag of thrown items,
+the hand's angular velocity at release, stun baton battery effects.
+
+Tests: unit tests (`ranged.rs`: revolver spread §3.7, rifle reload, harpoon reload ticks;
+`melee.rs`: wind-up and swing 16 ticks; `throwable.rs`: frag grenade speeds §5.4, 24 + 7
+ticks), fixture tests `crates/abyssal-sim/tests/weapons.rs` (aimed hitscan gun damages a
+dummy, refused without aim, reload 0.5 s, equip clamp; spear 25 m/s), install tests
+`tests/weapons_install.rs` (vanilla values of §6, revolver vs crawler in Humpback, thrown
+frag grenade fuse).
+
+Spec questions found while implementing:
+1. §3.7 harpoon gun: 1.75 s counted down by the single-precision step (1/60 as f32) takes
+   **106** ticks, not 105 (same rounding issue as `turrets.md` §15.1).

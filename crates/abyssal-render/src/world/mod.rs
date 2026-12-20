@@ -11,6 +11,7 @@
 mod character_pass;
 pub mod characters;
 mod renderer;
+mod screen_fx;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -420,6 +421,52 @@ pub struct WorldFrame {
     /// Lights that exist only this frame (fires, `fire.md` §14.1), drawn
     /// after the scene's lights; at most [`DYNAMIC_LIGHTS`] are used.
     pub dynamic_lights: Vec<WorldLight>,
+    /// Screen effects of the controlled character's health (grain,
+    /// blur, distortion, aberration, overlays); default = none.
+    pub screen: ScreenEffects,
+}
+
+/// Health-driven screen effects of one frame (`character-hud.md` §8,
+/// `world-rendering.md` §3.2 steps 16–17, §7). All zero = none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScreenEffects {
+    /// Blur strength (§8.1 final value); the taps are `0.005 ×` this
+    /// apart in uv.
+    pub blur: f32,
+    /// Distortion strength (§8.1 final value): uv displacement scale of
+    /// the normal map.
+    pub distort: f32,
+    /// Uv offset of the normal-map taps (`WavePos × 0.001`; 0 without a
+    /// level).
+    pub distort_offset: [f32; 2],
+    /// The distortion normal map (`Content/Effects/distortnormals.png`);
+    /// without it the distortion is off.
+    pub distort_texture: Option<Arc<Path>>,
+    /// Affliction chromatic aberration strength (added as
+    /// `(−0.03, −0.015, 0) ×` this when the aberration setting is on).
+    pub chromatic_aberration: f32,
+    /// Radial distortion strength (subtracted from every channel's
+    /// aberration when the aberration setting is on); 0 when the
+    /// `radialdistortion` setting is off.
+    pub radial_distort: f32,
+    /// Grain intensity (step 16); 0 = no grain pass.
+    pub grain: f32,
+    /// Grain colour (RGBA, 0..1).
+    pub grain_color: [f32; 4],
+    /// Full-screen HUD overlays in drawing order (affliction overlays,
+    /// then the damage overlay), drawn over the post-processed image.
+    pub overlays: Vec<ScreenOverlay>,
+}
+
+/// One texture stretched over the whole screen, white × alpha.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenOverlay {
+    /// Texture file.
+    pub texture: Arc<Path>,
+    /// Source rectangle in texels (x, y, w, h); `None` = whole texture.
+    pub source: Option<[f32; 4]>,
+    /// Alpha multiplier.
+    pub alpha: f32,
 }
 
 /// How many per-frame lights a frame may carry (each shadow-casting one
@@ -570,6 +617,7 @@ mod tests {
             ("light", renderer::LIGHT_SHADER),
             ("los", renderer::LOS_SHADER),
             ("character", character_pass::CHARACTER_SHADER),
+            ("post", screen_fx::POST_SHADER),
         ] {
             let module =
                 naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {e}"));

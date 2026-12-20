@@ -48,6 +48,9 @@ pub use apply::{
 };
 pub use props::{PropType, Value};
 pub use target::Target;
+pub(crate) use target::{
+    character_items, container_item, hull_at, item_world_position, target_position,
+};
 pub(crate) use triggers::{
     item_post_components, item_pre_components, on_condition_changed, process_inventory_hooks,
     run_component_on_active,
@@ -682,6 +685,27 @@ pub(crate) fn push_hook(world: &mut World, hook: EffectHook) {
             hooks.events.clear();
         }
         hooks.events.push(hook);
+    }
+}
+
+/// Sets the user of one effect object's state (attack and explosion
+/// effects compiled outside the item library).
+pub(crate) fn set_state_user(world: &mut World, key: StateKey, user: Option<EntityId>) {
+    if user.is_some() {
+        apply::with_state(world, key, |s| s.user = user);
+    }
+}
+
+/// Every effect of every component of an item gets `user` (spawned items,
+/// `status-effects.md` §10.1; thrown items, `handheld-weapons.md` §5.3).
+pub(crate) fn set_item_user(world: &mut World, item: Entity, user: EntityId) {
+    let Some(fx) = world.get::<ItemFx>(item).map(|f| f.effects.clone()) else {
+        return;
+    };
+    for i in 0..fx.effects.len() {
+        apply::with_state(world, StateKey::Item(item, i as u32), |s| {
+            s.user = Some(user)
+        });
     }
 }
 

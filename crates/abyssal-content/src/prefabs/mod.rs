@@ -10,11 +10,13 @@ mod attrs;
 pub mod decorative;
 pub mod interaction;
 pub mod inventory;
+pub mod inventory_ui;
 pub mod item;
 pub mod particles;
 pub mod repairable;
 pub mod sprite;
 pub mod structure;
+pub mod weapons;
 
 use std::collections::HashMap;
 

@@ -432,6 +432,16 @@ struct Mouse {
     inside: bool,
 }
 
+/// Where a tooltip box goes relative to its target (`gui-layout.md` §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TooltipPlacement {
+    /// Top-left at the target's bottom-centre (the default form).
+    BelowCenter,
+    /// Top-left at the target's bottom-right corner (inventory slots,
+    /// `inventory-hud.md` §9.1).
+    BottomRight,
+}
+
 /// Shared inputs of the GUI: styles, fonts and the language.
 #[derive(Debug, Clone)]
 pub struct UiResources {
@@ -2412,10 +2422,22 @@ impl Ui {
         wrapped: &str,
         color: Color,
     ) -> Option<Arc<[[f32; 4]]>> {
-        if block.rich.is_empty() {
+        self.rich_colors(&block.params.text, &block.rich, wrapped, color)
+    }
+
+    /// Per-glyph colours of a wrapped rich text whose plain text is
+    /// `plain` (`ui-style.md` §4.3).
+    fn rich_colors(
+        &self,
+        plain: &str,
+        rich: &[text::RichRange],
+        wrapped: &str,
+        color: Color,
+    ) -> Option<Arc<[[f32; 4]]>> {
+        if rich.is_empty() {
             return None;
         }
-        let plain: Vec<char> = block.params.text.chars().collect();
+        let plain: Vec<char> = plain.chars().collect();
         let mut out = Vec::with_capacity(plain.len());
         let mut index = 0;
         for c in wrapped.chars() {
@@ -2426,10 +2448,7 @@ impl Ui {
                 }
                 continue;
             }
-            let range = block
-                .rich
-                .iter()
-                .find(|r| (r.start..r.end).contains(&index));
+            let range = rich.iter().find(|r| (r.start..r.end).contains(&index));
             let mut glyph = color;
             if let Some(r) = range {
                 // A range takes the block's alpha.
@@ -2455,6 +2474,92 @@ impl Ui {
             index += 1;
         }
         Some(out.into())
+    }
+
+    /// Draws a `GUIToolTip` box with rich text next to `target`
+    /// (`gui-layout.md` §7 rectangle form; `placement` picks the default
+    /// corner, `inventory-hud.md` §9.1 uses the slot's bottom-right).
+    pub fn draw_tooltip_at(
+        &mut self,
+        list: &mut UiDrawList,
+        target: Rect,
+        tip: &str,
+        placement: TooltipPlacement,
+    ) {
+        if tip.trim().is_empty() {
+            return;
+        }
+        let Some(style) = self.res.styles.style("GUIToolTip").cloned() else {
+            return;
+        };
+        let Some(font) = self.font("SmallFont") else {
+            return;
+        };
+        let (plain, rich) = text::parse_rich(tip);
+        let width = scale_i(400, self.scale.scale) as f32;
+        let [pl, pt, pr, pb] = style.padding;
+        let Ok(wrapped) = self.text.wrap(&font, &plain, width - pl - pr) else {
+            return;
+        };
+        let Ok((tw, th)) = self.text.measure(&font, &wrapped) else {
+            return;
+        };
+        // Matches original behaviour: left/top padding counts twice.
+        let size = [(tw + 2.0 * pl + pr) as i32, (th + 2.0 * pt + pb) as i32];
+        let (sw, sh) = (self.screen.0 as i32, self.screen.1 as i32);
+        let pos = match placement {
+            TooltipPlacement::BelowCenter => {
+                let below_center = [target.x + target.w / 2, target.bottom()];
+                let mut pos = below_center;
+                let mut right_side = false;
+                if pos[0] + size[0] > sw - 10 {
+                    pos = [target.x - size[0], target.bottom()];
+                    right_side = true;
+                }
+                if pos[1] + size[1] > sh - 10 {
+                    pos[1] = target.y - size[1];
+                    if !right_side {
+                        pos[0] = below_center[0];
+                    }
+                }
+                pos
+            }
+            TooltipPlacement::BottomRight => {
+                let mut pos = [target.right(), target.bottom()];
+                if pos[0] + size[0] > sw - 10 {
+                    pos[0] = target.x - size[0];
+                }
+                if pos[1] + size[1] > sh - 10 {
+                    pos[1] = target.y - size[1];
+                }
+                pos
+            }
+        };
+        let rect = Rect::new(pos[0], pos[1], size[0], size[1]);
+        let language = self.res.language.clone();
+        let slice_scale = self.scale.slice_scale;
+        for sprite in style.sprites_for(State::None) {
+            paint::draw_ui_sprite(
+                list,
+                sprite,
+                rect,
+                style.color.with_own_alpha(),
+                &language,
+                slice_scale,
+                &mut self.textures,
+            );
+        }
+        let color = style.text_color.with_own_alpha();
+        let colors = self.rich_colors(&plain, &rich, &wrapped, color);
+        list.cmds.push(DrawCmd::Text {
+            font,
+            text: wrapped,
+            origin: [(rect.x as f32 + pl).trunc(), (rect.y as f32 + pt).trunc()],
+            color: color.to_f32(),
+            scale: 1.0,
+            align: abyssal_font::LineAlign::Left,
+            colors,
+        });
     }
 
     fn draw_tooltip(&mut self, list: &mut UiDrawList) {

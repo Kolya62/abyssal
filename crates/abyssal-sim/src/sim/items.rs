@@ -414,6 +414,13 @@ pub(crate) fn deliver(
             Part::Machine(part) => devices::signal(world, entity, part, &name, signal),
         }
     }
+    // Turrets take their own inputs (`turrets.md` §11).
+    if world
+        .get::<super::weapons::Weapon>(entity)
+        .is_some_and(|w| w.turret.is_some())
+    {
+        super::weapons::turret::signal(world, entity, &name, signal);
+    }
     // Receiver-side connection effects (§7 step 3): an empty value
     // triggers them too.
     if signal.value != "0" {

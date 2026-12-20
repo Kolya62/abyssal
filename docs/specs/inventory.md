@@ -957,8 +957,8 @@ Choice, first match:
      when it is equipped and can go to `Any` → *unequip*; otherwise *put to equipped item*;
    - equipping allowed and some combination other than exactly `Any` lies outside the
      health-interface flags: not equipped (or the item has several `Pickable` components)
-     → *equip*; equipped and allowed in `Any` → *unequip*; else *drop* (dropped after a
-     delay by the UI);
+     → *equip*; equipped and allowed in `Any` → *unequip*; else *drop*, which does
+     nothing in 1.15.40.0 (`inventory-hud.md` §14 quirk 1);
    - some combination touches the health-interface flags → open the prosthesis interface.
 6. Otherwise none.
 
@@ -1376,7 +1376,9 @@ to the dropper's collider); §9.1–§9.2; §10.4 removal with re-equip; §12.1 
 API on `Simulation`: `create_character_inventory`, `pick_item`, `put_in_character`,
 `put_in_container`, `put_item_at`, `combine_items`, `drop_item`, `unequip_item`,
 `equip_item`, `take_from_slot`, `inventory_hooks`, `inventory_snapshot`; the snapshot
-lists occupied slots of non-empty containers and every character inventory.
+lists occupied slots of non-empty containers and every character inventory. §12.2–§12.3
+(slot drops, world drops, quick actions) are in `sim/inventory/player.rs`, called by the
+inventory interface (`inventory-hud.md`, Implementation status).
 
 Reading of §6.4 step 5: "the list contains exactly `Any`" is taken as "the list
 contains the plain `Any` combination" — §16.1 (revolver into slot 8) needs it; reading
@@ -1385,5 +1387,4 @@ via step 7.
 
 Not yet: §6.11 freeing hands, §6.13 access rules (everything is accessible and
 interactable), §7.1–§7.2 interaction and timed picks, §7.4 detaching, §8.2–§8.3 hand
-drop positions, §8.4 dropped stacks, §10.1–§10.3 item creation, §11 locking checks, §12
-quick actions, §13 network, §14 saves, talent stack bonuses, quality.
+drop positions, §8.4 dropped stacks, §10.1–§10.3 item creation, §11 locking checks, §13 network, §14 saves, talent stack bonuses, quality.

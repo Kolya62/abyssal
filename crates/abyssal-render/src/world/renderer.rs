@@ -23,7 +23,7 @@ pub(crate) const LOS_SHADER: &str = include_str!("../../shaders/los.wgsl");
 /// Format of the intermediate targets (8-bit like the original's).
 const TARGET: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Shadow mask atlas size (must match `ATLAS` in light.wgsl).
-const ATLAS: u32 = 4096;
+const ATLAS: u32 = 8192;
 
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -269,6 +269,8 @@ pub struct WorldRenderer {
     particles: ParticleBuffer,
     /// This frame's characters (`character-rendering.md`).
     characters: super::character_pass::CharacterPass,
+    /// Grain, post-process effects and health overlays (§3.2 steps 16–17).
+    screen_fx: super::screen_fx::ScreenFx,
 }
 
 fn blend(src: wgpu::BlendFactor, dst: wgpu::BlendFactor) -> wgpu::BlendState {
@@ -995,6 +997,7 @@ impl WorldRenderer {
             wgpu::TextureFormat::R8Unorm,
         );
         let atlas_group = make_group(&atlas.view, &linear);
+        let screen_fx = super::screen_fx::ScreenFx::new(gpu, &texture_layout, TARGET, surface);
         Self {
             texture_layout,
             storage_layout,
@@ -1040,6 +1043,7 @@ impl WorldRenderer {
             targets: None,
             particles: ParticleBuffer::default(),
             characters: super::character_pass::CharacterPass::new(gpu, &one_uniform, TARGET),
+            screen_fx,
         }
     }
 
@@ -1826,11 +1830,8 @@ impl WorldRenderer {
             0,
             bytemuck::bytes_of(&Vec4Uniform([indoor, 0.0, 0.0, 0.0])),
         );
-        let aberration = if frame.chromatic_aberration {
-            [-0.02, -0.01, 0.0, 0.0]
-        } else {
-            [0.0; 4]
-        };
+        let aberration = post_aberration(frame.chromatic_aberration, &frame.screen);
+        self.screen_fx.prepare(gpu, &frame.screen, aberration);
         gpu.queue.write_buffer(
             &self.post_buffer,
             0,
@@ -2069,18 +2070,41 @@ impl WorldRenderer {
                 pass.set_bind_group(1, &t.los_group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            // 16. Grain (controlled character only; zero otherwise).
+            self.screen_fx.draw_grain(&mut pass);
         }
-        // 17. Post-process into the surface.
+        // 17. Post-process into the surface: blur / aberration /
+        // distortion combined, aberration alone, or a plain copy.
         {
             let mut pass = begin(encoder, "post", surface, Some([0.0, 0.0, 0.0, 1.0]));
-            let pipeline = if frame.chromatic_aberration {
-                &self.aberration
-            } else {
-                &self.copy_surface
-            };
-            self.screen_pass(&mut pass, pipeline, &t.final_group);
+            if !self.screen_fx.draw_post(&mut pass, &t.final_group) {
+                let pipeline = if aberration[..3].iter().any(|&k| k != 0.0) {
+                    &self.aberration
+                } else {
+                    &self.copy_surface
+                };
+                self.screen_pass(&mut pass, pipeline, &t.final_group);
+            }
+            // 19 (health HUD part): affliction overlays, then the damage
+            // overlay (`character-hud.md` §8.2–§8.3), before the GUI.
+            self.screen_fx.draw_overlays(&mut pass);
         }
     }
+}
+
+/// Radial strength per channel of the post-process (`world-rendering.md`
+/// §7): with the aberration setting on, the base strengths plus the
+/// controlled character's afflictions and radial distortion; zero
+/// otherwise.
+fn post_aberration(setting: bool, fx: &super::ScreenEffects) -> [f32; 4] {
+    if !setting {
+        return [0.0; 4];
+    }
+    // Matches original behaviour: base (−0.02, −0.01, 0), afflictions add
+    // (−0.03, −0.015, 0) × strength, radial distortion −strength on all.
+    let a = fx.chromatic_aberration;
+    let r = fx.radial_distort;
+    [-0.02 - 0.03 * a - r, -0.01 - 0.015 * a - r, -r, 0.0]
 }
 
 /// LOS segments (doors cut to their closed part) and their penumbra ends.
@@ -2227,6 +2251,21 @@ fn push_edges(
 #[cfg(test)]
 mod door_shadow_tests {
     use super::*;
+
+    #[test]
+    fn aberration_adds_afflictions_and_radial_distortion() {
+        let mut fx = super::super::ScreenEffects::default();
+        assert_eq!(post_aberration(true, &fx), [-0.02, -0.01, 0.0, 0.0]);
+        fx.chromatic_aberration = 2.0;
+        fx.radial_distort = 0.5;
+        let k = post_aberration(true, &fx);
+        assert!(
+            (k[0] + 0.58).abs() < 1e-6 && (k[1] + 0.54).abs() < 1e-6,
+            "{k:?}"
+        );
+        assert_eq!(k[2], -0.5);
+        assert_eq!(post_aberration(false, &fx), [0.0; 4], "setting off");
+    }
 
     #[test]
     fn doors_rebuild_after_five_units_or_at_the_ends() {

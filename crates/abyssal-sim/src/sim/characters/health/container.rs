@@ -300,7 +300,24 @@ pub struct CharacterHealth {
     pub speech_impediment: f32,
     /// A game session exists and runs (husk stun on activation).
     pub game_running: bool,
+    /// Attack results since the client last drained them (oldest first,
+    /// at most [`RECENT_ATTACKS`]); the client's "attacked" reaction
+    /// (`character-hud.md` §6.4) reads them.
+    pub(crate) recent_attacks: Vec<RecentAttack>,
     next_id: u64,
+}
+
+/// How many undrained attack results a container keeps.
+pub const RECENT_ATTACKS: usize = 16;
+
+/// One attack result as the client's damage reactions see it
+/// (`character-health.md` §5.5 step 6, `character-hud.md` §6.4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecentAttack {
+    /// The result's damage (Σ nominal vitality decrease, M = 100).
+    pub damage: f32,
+    /// The attacker.
+    pub attacker: Option<EntityId>,
 }
 
 /// Why a container could not be made.
@@ -376,6 +393,7 @@ impl CharacterHealth {
             speed_multipliers: Vec::new(),
             speech_impediment: 0.0,
             game_running: true,
+            recent_attacks: Vec::new(),
             next_id: 0,
         };
         for (i, prefab) in [known.bloodloss, known.stun, known.pressure, known.oxygenlow]
@@ -1187,7 +1205,19 @@ impl CharacterHealth {
             result.afflictions.push((k.prefab, k.strength));
         }
         self.apply_damage(reg, rng, body, out, limb, &kept, recalc);
+        if self.recent_attacks.len() >= RECENT_ATTACKS {
+            self.recent_attacks.remove(0);
+        }
+        self.recent_attacks.push(RecentAttack {
+            damage: result.damage,
+            attacker,
+        });
         result
+    }
+
+    /// Drains the attack results recorded since the last call.
+    pub fn take_recent_attacks(&mut self) -> Vec<RecentAttack> {
+        std::mem::take(&mut self.recent_attacks)
     }
 
     /// `ApplyDamage(limb, result)` (§5.5 step 5).

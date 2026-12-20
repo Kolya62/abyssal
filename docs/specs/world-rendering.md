@@ -671,6 +671,26 @@ Maths:
   origin with strength and radius (radius `r/1000 · z`, aspect corrected), applied one at
   a time with ping-pong targets before the main post pass.
 
+Implementation status (Abyssal): `abyssal-render/src/world/screen_fx.rs` and
+`shaders/post.wgsl`, values in `WorldFrame::screen` (`ScreenEffects`, computed by the
+viewer from the controlled character's health, `character-hud.md` §8.5).
+
+- Step 16 grain: drawn into `final` after the LOS overlay, NonPremultiplied, colour ×
+  a per-pixel hash (our own function; visual noise only), alpha `intensity · |uv − c|²`
+  clamped to 1, a new seed every frame (frame counter).
+- Step 17: with blur or distortion active one pass combines them: the distortion moves
+  the sampling point (two `distortnormals.png` taps, wrap sampling, the normal map
+  stretched over the screen), then every channel is sampled at its radially distorted
+  point through the four-tap blur. The composition order inside the combined technique is
+  UNVERIFIED (check: a screenshot of the original with blur and aberration together).
+  Otherwise the aberration-only pass or a plain copy as before.
+- Aberration: base `(−0.02, −0.01, 0)`, afflictions `(−0.03, −0.015, 0) × strength`,
+  `−radial` on every channel (when the `radialdistortion` setting is on), all only while
+  the chromatic aberration setting is on (reading of "setting on →"; UNVERIFIED whether
+  affliction aberration also shows with the setting off).
+- `WavePos` is 0 without a level, so the distortion offset is 0.
+- Not yet: positional distortions (no gameplay source yet), the level's aberration share.
+
 ## 8. Other visible passes on a resting submarine
 
 ### 8.1 Wall damage shader
@@ -812,9 +832,10 @@ Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.w
 
 - §2 camera transform, zoom scale and limits, free camera (keys from the bindings,
   Shift/Ctrl speed, wheel zoom about the cursor, middle-mouse pan).
-- §3.2 passes 1–13, 15 and 17 for a level-less view: back structures, walls, light
+- §3.2 passes 1–13 and 15–17 for a level-less view: back structures, walls, light
   map, background, main scene, water copy, water and air, walls, front entities, light
-  multiply, LOS overlay, chromatic aberration.
+  multiply, LOS overlay, grain, post-process (blur, chromatic aberration, distortion;
+  status in §7).
 - §4: ambient clear, background lights, hull ambient fill, walls blacked out, light
   sprites, light volumes; shadows on the GPU with cached masks (ADR 0010).
   Each shadow-casting edge is drawn over its light's whole mask tile and the fragment
@@ -834,8 +855,11 @@ Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.w
   UNVERIFIED noise); light sprites follow their light's brightness.
 - §4.7 LOS segment merging (intersection or nearest point within the stretch limits;
   doors limited to 35 units).
-- §5: LOS texture from wall centre-line segments with penumbra wedges, debug view
-  point (key V).
+- §5: LOS texture from wall centre-line segments with penumbra wedges. The view point
+  is the controlled character's head (interpolated draw position; the head-through-a-
+  wall fallback to the collider of §5.2 step 2 is not done), else the debug point
+  (key V). Translucent mode flashes red with the damage overlay timer (§5.4). Vision
+  obstruction (`visioncircle.png`) is not done.
 - §6.3–6.4: full-view water quad, indoor water body and surface band (zoom > 0.6), air.
 - §8.1 damage shader: walls of the damage pass carry a wall tag; the fragment finds its
   section along the wall's unrotated axis (sections from `wall-damage.md` §3) and applies
@@ -857,8 +881,8 @@ masks always current, no recalculation budget (Q2); Windows behaviour where buil
 differ (Q3); editor lighting off by default when the editor exists (Q4).
 
 Not yet: biome background sprites and water particles (§3.5), merge propagation when
-hulls move (§4.7, static scenes only), halo, grain, blur and
-distortion, `lightmapscale` and `visiblelightlimit`, culling (the whole scene is
+hulls move (§4.7, static scenes only), halo, positional
+distortions, `lightmapscale` and `visiblelightlimit`, culling (the whole scene is
 drawn every frame), screenshot parity with the original.
 
 Measured (RTX 3050 Laptop, 1920×1080, everything on, vsync off): Humpback (2,050

@@ -124,7 +124,8 @@ conditionals.
 slots) — UI. The contained-state indicator value (also used by INV §12.3 "put to equipped
 item" priority) is: the container's own condition fraction if
 `showconditionincontainedstateindicator`; otherwise based on the target slot
-(`containedstateindicatorslot`, at least 0) — the UI spec owns the formula.
+(`containedstateindicatorslot`, at least 0) — formula: `inventory-hud.md` §5.3 (a
+multi-slot container shows the share of **empty** slots).
 
 ## 3. Child elements and slots
 
@@ -840,4 +841,6 @@ Not yet: creating spawned items (no runtime item spawner), status effects themse
 moving disabled bodies of contained items (contained items have no body in the physics
 scene; dropping such an item leaves it without a body), hulls and light transforms of
 contained items, §5.3 access and genetic/planter checks, §10.1 writing, §10.3–§10.4,
-§11 access and auto-interaction, §12 AI hooks, client attributes §2.2, parity dump.
+§11 access and auto-interaction, §12 AI hooks, parity dump. Client attributes §2.2 are
+read (`ContainerUiAttrs`, `ItemInventoryUi`) and used by the inventory interface
+(`inventory-hud.md`).

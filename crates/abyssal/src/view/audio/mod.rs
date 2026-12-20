@@ -13,9 +13,11 @@
 pub mod ambience;
 pub mod bank;
 pub mod characters;
+pub mod health;
 pub mod items;
 pub mod muffle;
 pub mod out;
+pub mod weapons;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -218,6 +220,8 @@ pub struct TickInputs<'a> {
     pub prefabs: &'a MapPrefabs,
     /// Character prefabs.
     pub characters: &'a CharacterPrefabs,
+    /// The weapon events of the tick (`Simulation::take_weapon_events`).
+    pub weapon_events: &'a [abyssal_sim::sim::weapons::WeaponEvent],
 }
 
 /// The world sounds of the submarine view.
@@ -237,6 +241,9 @@ pub struct WorldAudio {
     creak: HullCreak,
     flow: FlowSounds,
     fire: FireSounds,
+    /// Heartbeat and drowning of the controlled character.
+    health: health::HealthSounds,
+    weapons: weapons::WeaponAudio,
     time: f64,
     flooded: bool,
 }
@@ -334,6 +341,8 @@ impl WorldAudio {
             creak: HullCreak::default(),
             flow: FlowSounds::default(),
             fire: FireSounds::default(),
+            health: health::HealthSounds::default(),
+            weapons: weapons::WeaponAudio::new(Box::new(|_| None)),
             time: 0.0,
             flooded: false,
         }
@@ -497,6 +506,25 @@ impl WorldAudio {
         self.creak.step(
             creak_hull, &centre, volume, &cx, sounds, &mut out, decoder, rng,
         );
+        // Heartbeat and drowning (`character-health.md` §9.3).
+        let own = controlled.and_then(|c| {
+            let h = c.health.as_ref().filter(|h| h.alive)?;
+            Some((
+                health::HealthHearing {
+                    id: c.id,
+                    oxygen: h.oxygen,
+                    unconscious: h.unconscious,
+                },
+                c.collider.position,
+            ))
+        });
+        for tag in self.health.step(own.map(|(h, _)| h), dt) {
+            if let Some((_, at)) = own {
+                play_tag(
+                    tag, at, None, None, None, &cx, sounds, &mut out, decoder, rng,
+                );
+            }
+        }
         // Music rule 7 (§14.1): the controlled character's submarine more
         // than a quarter flooded.
         self.flooded = controlled.and_then(|c| c.submarine).is_some_and(|sub| {
@@ -839,6 +867,29 @@ impl WorldAudio {
                 _ => {}
             }
         }
+        // Weapons and status-effect sounds (§6.7, §7, §8.5, §9).
+        let mut play = weapons::Play2 {
+            cx: &cx,
+            out: &mut out,
+            decoder: &mut self.decoder,
+            rng: &mut self.rng,
+            sounds: &self.sounds,
+        };
+        weapons::tick(
+            &mut self.weapons,
+            &mut self.items,
+            sim,
+            inputs.prefabs,
+            inputs.weapon_events,
+            self.time,
+            &mut play,
+        );
+    }
+
+    /// Content path resolution of status-effect sounds (install-relative
+    /// paths; the effects do not know their package).
+    pub fn set_effect_resolve(&mut self, resolve: Box<weapons::PathResolve>) {
+        self.weapons = weapons::WeaponAudio::new(resolve);
     }
 
     /// Damage sounds of the view's debug explosion (`wall-damage.md` §4.2

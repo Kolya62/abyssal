@@ -13,6 +13,7 @@ mod color;
 mod color_names;
 mod draw;
 mod gpu;
+pub mod hud;
 mod input;
 pub mod paint;
 mod rect;
@@ -33,5 +34,5 @@ pub use style::{
 pub use text::Alignment;
 pub use ui::{
     Clipboard, DragMode, Layout, MemoryClipboard, MenuOption, NodeId, ScaleMode, SelectMode,
-    StyleRef, Ui, UiEvent, UiResources, UiSound,
+    StyleRef, TooltipPlacement, Ui, UiEvent, UiResources, UiSound,
 };

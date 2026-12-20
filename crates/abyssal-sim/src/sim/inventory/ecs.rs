@@ -1089,7 +1089,7 @@ pub(crate) fn with_world_inventories<R>(
 impl Simulation {
     /// Runs an inventory operation with the world's facts, then applies its
     /// events. `None` when the inventories are not built.
-    fn with_inventories<R>(
+    pub(super) fn with_inventories<R>(
         &mut self,
         op: impl FnOnce(&mut Inventories, &EcsFacts<'_>) -> R,
     ) -> Option<R> {

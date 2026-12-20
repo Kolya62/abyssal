@@ -52,6 +52,7 @@ use crate::sim::{STEP, Simulation};
 pub use container::{
     AfflictionEffectRequest, AttackAffliction, AttackResult, BodyView, CauseOfDeath,
     CauseOfDeathType, CharacterHealth, HealthEffect, HealthOut, LimbView, MissingAffliction,
+    RECENT_ATTACKS, RecentAttack,
 };
 pub use instance::{Affliction, HuskStage};
 pub use tick::{DEPTH_WITHOUT_LEVEL, HullAir};
@@ -978,6 +979,16 @@ impl Simulation {
             })
             .is_some()
         })
+    }
+
+    /// Drains the attack results a character received since the last
+    /// call (at most [`RECENT_ATTACKS`], oldest first); empty for unknown
+    /// characters. The client's damage reactions read them
+    /// (`character-hud.md` §6.4).
+    pub fn take_character_attacks(&mut self, id: EntityId) -> Vec<RecentAttack> {
+        self.character_health_mut(id)
+            .map(CharacterHealth::take_recent_attacks)
+            .unwrap_or_default()
     }
 
     /// Drains the health event outbox (deaths, implosions, husk hooks).

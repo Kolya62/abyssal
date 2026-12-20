@@ -92,7 +92,12 @@ pub fn equip_human(
         return;
     }
     match sim.spawn_item_in_inventory(id, "idcard") {
-        Some(card) => tracing::info!("character {}: ID card {}", id.0, card.0),
+        Some(card) => {
+            // Job ID cards spawn equipped (`inventory.md` §6.10): in the
+            // Card slot.
+            sim.equip_item(id, card);
+            tracing::info!("character {}: ID card {}", id.0, card.0);
+        }
         None => tracing::warn!("character {}: no ID card prefab", id.0),
     }
 }

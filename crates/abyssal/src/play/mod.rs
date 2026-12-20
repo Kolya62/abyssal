@@ -343,8 +343,13 @@ fn scripted_step(tx: &Sender<InputEvent>, step: &str) {
         if ctrl {
             let _ = tx.send(mods(true));
         }
-        // Single letters carry their key-table name, like real key presses.
-        let code = (name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()))
+        // Single letters and function keys (`f5`) carry their key-table
+        // name, like real key presses.
+        let function_key = name.len() > 1
+            && name.starts_with(['f', 'F'])
+            && name[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n));
+        let code = ((name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()))
+            || function_key)
             .then(|| name.to_ascii_uppercase());
         let _ = tx.send(InputEvent::Key {
             key: key.clone(),

@@ -145,12 +145,18 @@ pub(crate) fn use_item(world: &mut World, e: Entity, item: Entity) {
         if !c.auto_activate_on_use {
             continue;
         }
-        // `Contained` requirements are checked by the components that
-        // contain things (hook: pass).
+        // `Contained` requirements gate the component
+        // (`handheld-weapons.md` §1: guns need their rounds).
+        if !crate::sim::weapons::item_use::has_contained(world, item, k) {
+            continue;
+        }
         let ok = match c.role {
             ComponentRole::Controller => controller::use_controller(world, e, item, k),
             _ if c.name == "lightcomponent" => true,
-            _ => c.character_usable,
+            // Weapon components decide themselves (ranged, melee,
+            // throwable); others by `characterusable`.
+            _ => crate::sim::weapons::item_use::use_component(world, e, item, k, c)
+                .unwrap_or(c.character_usable),
         };
         if ok {
             emit(

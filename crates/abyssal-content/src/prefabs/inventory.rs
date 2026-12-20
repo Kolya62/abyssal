@@ -327,6 +327,77 @@ pub struct ItemContainerDef {
     pub sub_containers: Vec<SubContainerDef>,
     /// Legacy upgrades that touch this container.
     pub upgrades: Vec<ContainerUpgrade>,
+    /// Client-side attributes (§2.1 UI rows, §2.2).
+    pub ui: ContainerUiAttrs,
+}
+
+/// The client-side attributes of an `<ItemContainer>`
+/// (`item-containers.md` §2.1 UI rows, §2.2; used by
+/// `docs/specs/inventory-hud.md` and by the quick action priority of
+/// `inventory.md` §12.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContainerUiAttrs {
+    /// `slotsperrow` (< 1 → 1).
+    pub slots_per_row: i32,
+    /// `showsortbutton`.
+    pub show_sort_button: bool,
+    /// `showmergebutton`.
+    pub show_merge_button: bool,
+    /// `showcontainertype` (default: `capacity` ≥ 8).
+    pub show_container_type: bool,
+    /// `uilabel`: `None` when absent, `Some("")` when empty.
+    pub ui_label: Option<String>,
+    /// `containedstateindicatorstyle`, if given.
+    pub indicator_style: Option<String>,
+    /// `containedstateindicatorslot` (−1).
+    pub indicator_slot: i32,
+    /// `showcontainedstateindicator`.
+    pub show_indicator: bool,
+    /// `showconditionincontainedstateindicator`.
+    pub show_condition_in_indicator: bool,
+    /// `showtotalstackcapacityincontainedstateindicator`.
+    pub show_total_stack_capacity: bool,
+    /// `keepopenwhenequipped`.
+    pub keep_open_when_equipped: bool,
+    /// `movableframe`.
+    pub movable_frame: bool,
+    /// The `<GuiFrame>` child (rect transform attributes and `style`).
+    pub gui_frame: Option<Element>,
+    /// Has a `<containedstateindicator>` sprite child (custom indicator).
+    pub custom_indicator: bool,
+}
+
+impl ContainerUiAttrs {
+    /// Reads the attributes of an `<ItemContainer>` element.
+    pub fn parse(el: &Element) -> Self {
+        Self {
+            slots_per_row: i32_or(el, "slotsperrow", 5).max(1),
+            show_sort_button: bool_or(el, "showsortbutton", true),
+            show_merge_button: bool_or(el, "showmergebutton", true),
+            show_container_type: bool_or(el, "showcontainertype", i32_or(el, "capacity", 5) >= 8),
+            ui_label: el.attr("uilabel").map(|v| v.trim().to_owned()),
+            indicator_style: el
+                .attr("containedstateindicatorstyle")
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty()),
+            indicator_slot: i32_or(el, "containedstateindicatorslot", -1),
+            show_indicator: bool_or(el, "showcontainedstateindicator", true),
+            show_condition_in_indicator: bool_or(
+                el,
+                "showconditionincontainedstateindicator",
+                false,
+            ),
+            show_total_stack_capacity: bool_or(
+                el,
+                "showtotalstackcapacityincontainedstateindicator",
+                false,
+            ),
+            keep_open_when_equipped: bool_or(el, "keepopenwhenequipped", false),
+            movable_frame: bool_or(el, "movableframe", false),
+            gui_frame: el.child("guiframe").cloned(),
+            custom_indicator: el.child("containedstateindicator").is_some(),
+        }
+    }
 }
 
 impl ItemContainerDef {
@@ -613,6 +684,7 @@ fn parse_container(
             })
             .collect(),
         upgrades,
+        ui: ContainerUiAttrs::parse(el),
     }
 }
 
