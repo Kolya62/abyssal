@@ -35,6 +35,7 @@ use winit::event_loop::EventLoopProxy;
 use abyssal_content::EnablingAttempt;
 use abyssal_platform::GameInstall;
 
+use super::sound::SoundSystem;
 use super::{Content, ModsState, UserEvent, mods};
 
 /// What the main thread learned about the system.
@@ -196,6 +197,8 @@ struct Client {
     attempts: HashMap<PathBuf, EnablingAttempt>,
     /// The Mods tab while the settings menu is open.
     mods_page: Option<ModsPage>,
+    /// Output device, volumes, UI sounds and music.
+    sound: SoundSystem,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -450,8 +453,8 @@ impl Client {
             displays: self.system.displays.clone(),
             languages,
             language: self.ui.resources().language.clone(),
-            outputs: Vec::new(),
-            inputs: Vec::new(),
+            outputs: abyssal_audio::output_devices(),
+            inputs: abyssal_audio::input_devices(),
         };
         self.settings_menu = Some(SettingsMenu::build(
             &mut self.ui,
@@ -631,6 +634,7 @@ impl Client {
         self.save_folders = content.save_folders;
         self.new_game_data = content.new_game;
         self.mods = content.mods;
+        self.sound.set_content(content.sounds);
         let size = self.ui.screen();
         self.rebuild(size, Some(Tab::Mods))
     }
@@ -798,6 +802,8 @@ impl Client {
     }
 
     fn close_settings(&mut self) {
+        // Undo a volume preview (audio.md §3.3).
+        self.sound.apply(&self.settings.audio);
         // Pending mod-list changes are dropped (`workshop-menu.md` §7.4).
         self.mods_page = None;
         self.ui.close_context_menu();
@@ -812,6 +818,9 @@ impl Client {
         // The mod list belongs to the Mods tab, not to the menu's copy.
         new.content_packages = self.settings.content_packages.clone();
         let old = std::mem::replace(&mut self.settings, new);
+        // Volumes always; the device only if its name changed (audio.md
+        // §3.3, §6.4).
+        self.sound.apply_new(&old.audio, &mut self.settings.audio);
         if let Err(e) = self.settings.save(&self.settings_path) {
             tracing::error!("{e}");
         }
@@ -879,8 +888,11 @@ pub fn run(
             content.credits.as_ref(),
             &install_root,
         );
+        let mut settings = setup.settings;
+        let sound = SoundSystem::start(&mut settings.audio, content.sounds);
         let mut client = Client {
-            settings: setup.settings,
+            sound,
+            settings,
             settings_path: setup.settings_path,
             system: setup.system,
             styles,
@@ -933,6 +945,9 @@ pub fn run(
                         } = &event
                         {
                             client.escape();
+                        }
+                        if let InputEvent::Focused(focused) = event {
+                            client.sound.set_focused(focused);
                         }
                         if let Some(m) = client.settings_menu.as_mut() {
                             m.input(&mut client.ui, &event, &client.texts);
@@ -1009,8 +1024,15 @@ pub fn run(
                     SettingsAction::Confirm(c) => client.show_box(Purpose::Confirm(c)),
                 }
             }
-            // Sounds are played once the audio engine exists.
-            client.ui.take_sounds();
+            // Live volume preview while the settings menu is open.
+            if let Some(m) = client.settings_menu.as_ref() {
+                let audio = m.pending().audio.clone();
+                client.sound.apply(&audio);
+            }
+            for sound in client.ui.take_sounds() {
+                client.sound.play_ui(sound);
+            }
+            client.sound.update(dt);
             let mut list = UiDrawList::new(client.ui.screen());
             client.menu.draw_background(&mut client.ui, &mut list);
             client.ui.draw(&mut list);

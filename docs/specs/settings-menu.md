@@ -332,7 +332,8 @@ Right column ("voice chat"):
 Live preview: moving a volume slider immediately sets the matching sound category
 gain (sound → default and water-ambience categories; music; UI; voice). The voice
 preview uses the raw slider value (up to 2), while a normal apply caps it at 1
-(`settings.md` §10; derived difference).
+(`settings.md` §10; derived difference). Gain chain, device lists and device fallback:
+`audio.md` §3 and §6.
 
 ### 5.3 Level meter and noise gate
 
@@ -534,6 +535,27 @@ defined by the mods; the frame is:
 - Abyssal: this needs the plugin settings API in the compat layer
   (`AGENTS.md` §5.4); until then the tab shows the empty frame.
 
+Exact frame (filled the same way with no settings registered):
+
+- The page holds a vertical layout group filling it (no stretch, no spacing).
+- Heading text block, relative (1.0, 0.05): text `settingstab.modsettings`,
+  `SubHeadingFont`, alignment bottom-left, padding left 25 and bottom 5 (top and right
+  0).
+- A horizontal layout group of relative size (1.0, 1.0) of the page (so it runs past
+  the page bottom by 5 %), holding two style-less frames: left (0.3, 1.0) and right
+  (0.7, 1.0).
+- Left: a vertical group (1.0, 0.9) at the frame's top with a list box (1.0, 1.0),
+  default style: the packages.
+- Right: a vertical group (1.0, 0.9), child anchor top-centre, with a list box
+  (1.0, 1.0), default style, selection mode none, padding 10 on all sides; then an
+  empty frame (1.0, 0.015) and the reset button (0.4, 0.03), style `GUIButtonSmall`,
+  hidden. Both follow the full-height list, so they lie outside the group (clipped by
+  nothing; invisible or empty in practice).
+- The tab button gets a hidden notification badge: a button with style
+  `TalentPointNotification`, half the tab button's height, square, anchored
+  bottom-right, tooltip `settingstab.modsettings.newsettingsavailable`; shown when new
+  mod settings appear after Apply.
+
 ## 10. Extra Content tab (summary)
 
 Only in the main-menu placement. Lists the game's DLCs that have a content package,
@@ -549,6 +571,17 @@ changes the pending mod list. A refresh button (style `GUIReloadButton`, tooltip
 but missing from the English texts (shown only briefly; fallback per `texts.md` §3.1).
 Full spec deferred (Steam-dependent; DLC ownership must never be bypassed, `AGENTS.md`
 §2.3).
+
+Exact layout without Steam (what Abyssal shows):
+
+- The page holds a layout group filling it (vertical, child anchor centre).
+- Refresh button: square of 0.066 × the page height (scale basis both-height), anchored
+  top-right of the page (outside the group), style `GUIReloadButton`, tooltip
+  `RefreshModLists`; clicking it rebuilds the tab (without Steam: the same content).
+- In the group: a vertical group (0.5, 0.8), child anchor centre, holding a vertical
+  group (1.0, 0.4) with two text blocks, each (1.0, 0.4) of it, centred:
+  `dlcnodlcs` (`SubHeadingFont`, colour `Red`) and `dlcnodlcsdescription` (wrapped,
+  default font).
 
 ## 11. Pending changes, Apply, Close
 
@@ -716,12 +749,11 @@ usage, not the files.
   row, with an own i18n label and tooltip.
 - Reproduce the quirks marked "derived" only after they are confirmed in the original;
   until then implement the straightforward reading given here.
-- Current Abyssal gaps (2026-12-20): rebinding binds the key of the press event rather
-  than the lowest code of all keys down, and a left click on a button outside the list
-  also binds the left mouse button; audio device lists and the level meter wait for the
-  audio engine; Mod Settings and Extra Content pages (the Mods page is done,
-  `workshop-menu.md` §12.8), the two confirmation
-  boxes and the green apply flash are not ported yet.
+- Current Abyssal gaps (2026-12-20): audio device lists and the level meter wait for
+  the audio engine; the Mod Settings tab shows only its empty frame (no plugins yet);
+  the Extra Content tab shows only the no-Steam text. Rebinding (lowest key code,
+  no binding over buttons outside the list), the confirmation boxes and the green
+  apply flash are done.
 
 ## 14. Test plan
 

@@ -25,30 +25,113 @@ pub fn library_folders() -> Vec<PathBuf> {
     unique
 }
 
-/// Candidate Steam installation folders for this OS.
+/// The game's Steam app id.
+pub const APP_ID: u32 = 602960;
+
+/// Candidate Steam installation folders and library folders for this OS,
+/// most likely first (`libraryfolders.vdf` adds the rest).
 fn steam_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(windows)]
     {
         use winreg::RegKey;
-        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
         if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam")
             && let Ok(path) = key.get_value::<String, _>("SteamPath")
         {
             roots.push(PathBuf::from(path));
         }
-        roots.push(PathBuf::from("C:\\Program Files (x86)\\Steam"));
+        for sub in [
+            "SOFTWARE\\WOW6432Node\\Valve\\Steam",
+            "SOFTWARE\\Valve\\Steam",
+        ] {
+            if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(sub)
+                && let Ok(path) = key.get_value::<String, _>("InstallPath")
+            {
+                roots.push(PathBuf::from(path));
+            }
+        }
+        // Usual places of Steam and extra libraries on every drive.
+        for drive in b'C'..=b'Z' {
+            let d = format!("{}:\\", drive as char);
+            if !Path::new(&d).is_dir() {
+                continue;
+            }
+            for rel in [
+                "Program Files (x86)\\Steam",
+                "Program Files\\Steam",
+                "Steam",
+                "SteamLibrary",
+                "Games\\Steam",
+                "Games\\SteamLibrary",
+            ] {
+                roots.push(Path::new(&d).join(rel));
+            }
+        }
     }
     #[cfg(not(windows))]
     {
         if let Some(home) = dirs::home_dir() {
-            roots.push(home.join(".local/share/Steam"));
-            roots.push(home.join(".steam/steam"));
-            roots.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+            for rel in [
+                ".local/share/Steam",
+                ".steam/steam",
+                ".steam/root",
+                ".steam/debian-installation",
+                // Flatpak and Snap packages of Steam.
+                ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+                "snap/steam/common/.local/share/Steam",
+            ] {
+                roots.push(home.join(rel));
+            }
         }
     }
     roots.retain(|p| Path::is_dir(p));
     roots
+}
+
+/// Game folders Steam itself knows about, outside the libraries: Windows'
+/// uninstall entry of the app (`InstallLocation`).
+pub fn registered_install_dirs() -> Vec<PathBuf> {
+    #[allow(unused_mut)]
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        let sub =
+            format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App {APP_ID}");
+        for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            if let Ok(key) = RegKey::predef(hive).open_subkey(&sub)
+                && let Ok(path) = key.get_value::<String, _>("InstallLocation")
+            {
+                dirs.push(PathBuf::from(path));
+            }
+        }
+    }
+    dirs
+}
+
+/// The game folder in a library: the `installdir` of the app manifest
+/// (`steamapps/appmanifest_602960.acf`) when present, else the default
+/// folder name.
+pub fn game_dir_in(library: &Path) -> PathBuf {
+    let common = library.join("steamapps").join("common");
+    let manifest = library
+        .join("steamapps")
+        .join(format!("appmanifest_{APP_ID}.acf"));
+    std::fs::read_to_string(manifest)
+        .ok()
+        .and_then(|text| parse_install_dir(&text))
+        .map_or_else(|| common.join("Barotrauma"), |dir| common.join(dir))
+}
+
+/// The `installdir` value of an app manifest.
+pub fn parse_install_dir(acf: &str) -> Option<String> {
+    quoted_tokens(acf)
+        .windows(2)
+        .find(|pair| pair[0].eq_ignore_ascii_case("installdir"))
+        .map(|pair| pair[1].clone())
+        .filter(|d| !d.is_empty() && !d.contains(['/', '\\']) && d != "..")
 }
 
 /// Extracts the values of every `"path"` key from a `libraryfolders.vdf` file.
@@ -92,6 +175,13 @@ fn quoted_tokens(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_install_dir_of_a_manifest() {
+        let acf = r#""AppState" { "appid" "602960" "installdir" "Barotrauma" }"#;
+        assert_eq!(parse_install_dir(acf).as_deref(), Some("Barotrauma"));
+        assert_eq!(parse_install_dir(r#""installdir" "../x""#), None);
+    }
 
     #[test]
     fn reads_library_paths() {

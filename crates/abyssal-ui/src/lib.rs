@@ -28,7 +28,8 @@ pub use gpu::UiRenderer;
 pub use input::{InputEvent, Key, Modifiers, MouseButton};
 pub use rect::{Anchor, Offsets, Rect, ScaleBasis};
 pub use style::{
-    ComponentStyle, Fallback, SpriteDef, State, StyleRegistry, StyleSource, Transition, UiSprite,
+    ComponentStyle, CursorKind, CursorSprite, Fallback, SpriteDef, State, StyleRegistry,
+    StyleSource, Transition, UiSprite,
 };
 pub use text::Alignment;
 pub use ui::{

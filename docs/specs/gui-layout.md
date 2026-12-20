@@ -1419,6 +1419,8 @@ Triggered by the components in this spec:
 Menu screens may assign other types to particular buttons (see `main-menu.md`,
 `settings-menu.md`).
 
+Selection, gain, overlap limits and the type → file mapping: `audio.md` §4.
+
 ## 13. Test plan
 
 Unit tests (hand-written fixtures, no install files):

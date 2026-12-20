@@ -7,6 +7,7 @@
 
 mod bitmap;
 mod context_menu;
+mod cursor;
 mod list_box;
 mod text_box;
 
@@ -348,7 +349,8 @@ pub enum UiEvent {
     MenuChosen(NodeId, usize),
 }
 
-/// UI sound types triggered by components (`gui-layout.md` §12).
+/// UI sound types (`gui-layout.md` §12, `audio.md` §4.3: the
+/// `guisoundtype` values).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiSound {
     /// Button click, drag start.
@@ -359,6 +361,51 @@ pub enum UiSound {
     Decrease,
     /// Increase buttons.
     Increase,
+    /// HUD messages.
+    UiMessage,
+    /// Chat messages.
+    ChatMessage,
+    /// Radio messages.
+    RadioMessage,
+    /// Messages of the dead.
+    DeadMessage,
+    /// Picking up an item.
+    PickItem,
+    /// Picking up failed, invalid input.
+    PickItemFail,
+    /// Dropping an item.
+    DropItem,
+    /// Popups.
+    PopupMenu,
+    /// Machine switches.
+    UiSwitch,
+    /// Purchases.
+    ConfirmTransaction,
+    /// Store cart.
+    Cart,
+}
+
+impl UiSound {
+    /// The `guisoundtype` value.
+    pub fn type_name(self) -> &'static str {
+        match self {
+            Self::Select => "Select",
+            Self::TickBox => "TickBox",
+            Self::Decrease => "Decrease",
+            Self::Increase => "Increase",
+            Self::UiMessage => "UIMessage",
+            Self::ChatMessage => "ChatMessage",
+            Self::RadioMessage => "RadioMessage",
+            Self::DeadMessage => "DeadMessage",
+            Self::PickItem => "PickItem",
+            Self::PickItemFail => "PickItemFail",
+            Self::DropItem => "DropItem",
+            Self::PopupMenu => "PopupMenu",
+            Self::UiSwitch => "UISwitch",
+            Self::ConfirmTransaction => "ConfirmTransaction",
+            Self::Cart => "Cart",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -380,6 +427,8 @@ struct Mouse {
     press_pos: [f32; 2],
     /// GUI time of the last click that can start a double click.
     last_click: Option<f64>,
+    /// The pointer is inside the window (the cursor is drawn).
+    inside: bool,
 }
 
 /// Shared inputs of the GUI: styles, fonts and the language.
@@ -1585,6 +1634,19 @@ impl Ui {
         }
     }
 
+    /// The button the mouse is on (the mouse-on component or its nearest
+    /// button ancestor), as of the last update.
+    pub fn hovered_button(&self) -> Option<NodeId> {
+        let mut cur = self.mouse_on;
+        while let Some(id) = cur {
+            if matches!(self.node(id).map(|n| &n.kind), Some(Kind::Button { .. })) {
+                return Some(id);
+            }
+            cur = self.node_parent(id);
+        }
+        None
+    }
+
     /// The parent of a component.
     pub fn node_parent(&self, id: NodeId) -> Option<NodeId> {
         self.node(id).and_then(|n| n.t.parent)
@@ -1610,7 +1672,11 @@ impl Ui {
     /// Records an input event for the next update.
     pub fn input(&mut self, event: &InputEvent) {
         match event {
-            InputEvent::PointerMoved(p) => self.mouse.pos = *p,
+            InputEvent::PointerMoved(p) => {
+                self.mouse.pos = *p;
+                self.mouse.inside = true;
+            }
+            InputEvent::PointerLeft => self.mouse.inside = false,
             InputEvent::Button {
                 button: MouseButton::Left,
                 pressed,
@@ -1927,6 +1993,7 @@ impl Ui {
             list.clip(None);
         }
         self.draw_tooltip(list);
+        self.draw_cursor(list);
     }
 
     fn target_color(n: &Node) -> Color {

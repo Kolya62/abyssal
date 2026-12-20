@@ -21,6 +21,7 @@ mod order;
 mod package;
 mod path;
 pub mod presets;
+pub mod sounds;
 
 pub use apply::{
     AppliedList, EnablingAttempt, RefusedPackage, apply_mod_list, dependency_display_name,

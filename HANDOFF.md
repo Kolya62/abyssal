@@ -3,14 +3,14 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0 and 1 done; phase 2 in progress: Host Server, Load Game and New Game panels done)._
+_Last updated: 2026-12-20 (session 1: setup, architecture, phases 0, 1 and 2 done; next: phase 3, submarine view)._
 
 ---
 
 ## State
 
-**Phases 0 and 1 are done; phase 2 is in progress** (main menu, settings menu,
-message boxes, credits, tutorials, Host Server, Load Game, New Game panels and the Mods tab done). What works:
+**Phases 0, 1 and 2 are done** (main menu with all its panels, settings menu with
+all tabs, Mods tab, cursors, UI sounds and menu music). What works:
 
 ```bash
 cargo test --workspace
@@ -184,6 +184,25 @@ Phase 2 so far:
   lists), double clicks, secondary clicks, context menus (`ui/context_menu.rs`),
   `Ui::bitmap`. Test `abyssal-ui/tests/list_drag.rs` runs without the install.
 - `play --step` also takes `rclick:X,Y`, `move:X,Y`, `down:X,Y`, `up` (drags).
+- **Audio** (`crates/abyssal-audio`, ADR 0009, spec `audio.md`, status §11):
+  `cpal` output on an "audio" thread, own mixer (categories, gain clamp, 32-voice
+  pool, 5 per sound, no stealing, focus mute, dynamic range compression), `lewton`
+  decoding, streamed music with decode positions. `abyssal-content/src/sounds.rs`
+  reads `guisound`/`music` with identifiers and overrides. Client
+  `play/sound.rs`: all 15 UI sound types (random variants), main-menu music
+  (type `menu`, 5 s timer, 1/60 fades, looping, continue position), live volume
+  preview in the settings menu, device change on Apply. Device lists in the Audio
+  tab come from `cpal` (default first). Checked by ear by the user.
+- **Cursors**: `Cursor` style slot (`style.rs` `CursorKind`), choice rules of
+  `gui-layout.md` §6 (`ui/cursor.rs`), drawn last at GUI scale / 1.5; the system
+  cursor is hidden in the game window.
+- Settings menu: Mod Settings tab (empty frame, hidden badge), Extra Content tab
+  (no-Steam text), rebinding binds the lowest key code held and ignores clicks on
+  buttons outside the list, green flash on Apply.
+- Game folder auto-detection (`abyssal-platform/src/steam.rs`): more Steam roots
+  (Snap, Debian, `~/.steam/root`; Windows HKLM keys and `Steam`/`SteamLibrary`
+  folders on every drive), `appmanifest_602960.acf` `installdir`, Windows uninstall
+  key `Steam App 602960`. Manual choice in the launcher stays.
 - **"Support the author" block** (ADR 0008, `screens/support.rs`): top-right of
   the main menu, USDT addresses (ERC20, TRC20) with QR codes generated at runtime
   (`qrcodegen`, MIT; `Ui::bitmap`, whole pixels per module), click copies the
@@ -275,12 +294,18 @@ Phase 2 so far:
 
 ## Next steps
 
-1. Rest of phase 2:
-   - Mod Settings and Extra Content tabs; read-only Mods variant with the pause
-     menu; cursor sprites (incl. drag cursors); icon font; UI sounds once audio
-     exists.
-2. Settings menu gaps (`settings-menu.md` §13) and layout conversion of default
-   letter keys (`key-bindings.md` §4).
+1. **Phase 3: submarine view** (`docs/ARCHITECTURE.md` §18). Spec first
+   (AGENTS.md §8.1), split between spec and implementation agents:
+   - `.sub` format (full XML, not just the header): structures, items, hulls,
+     gaps, waypoints, linked subs, wiring; element and attribute rules;
+   - prefabs needed to draw them: `Item` and `Structure` content (sprites,
+     decorative sprites, light components, sizes, scale, depth), `variantof`;
+   - entity id assignment order (must match the original);
+   - rendering: sprite batching by depth, lights and line of sight on the GPU,
+     water; free camera; a `play --sub <file>` or `view-sub` command.
+2. Later in phase 2's area (small): read-only Mods variant with the pause menu,
+   icon font, layout conversion of default letter keys (`key-bindings.md` §4),
+   `OpenAL Soft on ` device-name matching (open question below).
 3. Early spikes (spec first): `.save` round trip, Lidgren handshake with an
    original server under Wine, CoreCLR hosting, Farseer-style physics step.
 
@@ -292,6 +317,12 @@ Phase 2 so far:
 - `campaign-setup.md` §10–11: which original quirks to fix (marked "fix?");
   sub sorting uses the proposed collation (§10.2); quirk §11.3 is currently
   not reproduced.
+- `audio.md` §8.3: match device names imported from `config_player.xml` by
+  stripping `OpenAL Soft on `? Fall back to the system default device (Abyssal
+  does now) instead of the original's first list entry?
+- Decided 2026-12-20: mods stay where the original keeps them (`LocalMods`,
+  Workshop folder) plus launcher-added folders; no own default mods folder. Sub
+  editor stays in phase 8.
 - Decided 2026-12-20 (`workshop-menu.md` §12): mod list in `config.toml`,
   presets in Abyssal's folder + the original's read-only, local-mod file
   operations disabled, code mods load only their XML content.
@@ -315,6 +346,8 @@ Phase 2 so far:
   of the Load Game panel read it; **never click Delete → Ok in a scripted test**
   (it deletes the real save and its backup). Use a copy in a temp folder for
   delete tests.
+- `abyssal play` (also screenshot runs) opens the audio device and plays the
+  menu music; `RUST_LOG=info` logs `audio output:` and `music:` lines.
 - `--screenshot` captures after the script; an Apply that reloads content blocks
   the client thread, so add `--screenshot-frame 600` to see the result.
 - Context-menu and list items sized with `set_abs_size` keep a size relative to

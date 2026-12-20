@@ -34,6 +34,8 @@ serde_json = "1.0.157"
 tracing = "0.1.45"
 triple_buffer = "9.0.1"
 winit = "0.30"
+abyssal-audio = { version = "0.1.0", path = "../abyssal-audio" }
+fastrand = "2.5.0"
 
 [lints]
 workspace = true

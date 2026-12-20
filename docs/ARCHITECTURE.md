@@ -568,9 +568,11 @@ cap. MSAA is not needed for 2D sprites.
 
 - `cpal` output stream; a mixer thread fills ring buffers.
 - OGG decoding on workers. Short sounds are cached decoded; music streams.
-- 2D spatialization with distance attenuation, a low-pass "muffle" filter when the
-  listener and the source are in different hulls or underwater, and reverb, as in
-  the original's sound settings.
+- 2D spatialization with distance attenuation and a low-pass "muffle" filter when
+  the listener and the source are in different hulls or underwater, as in the
+  original (which uses no reverb or other effects, `docs/specs/audio.md` §7.6).
+- Mixing currently runs inside the `cpal` callback on the audio thread; music is
+  decoded by one streaming thread per track (`docs/adr/0009-audio-engine.md`).
 - Voice chat: Opus encode/decode, voice activity detection, radio and local modes.
 
 ---

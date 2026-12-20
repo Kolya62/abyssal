@@ -1,0 +1,41 @@
+# ADR 0009: Audio engine
+
+Status: accepted (2026-12-20)
+
+## Context
+
+The original plays sound through OpenAL Soft 1.20.1 (LGPL, reference only for
+us): 32 + 16 sources, gain clamping, a listener gain for focus mute and dynamic
+range compression, streamed music and buffered effects
+(`docs/specs/audio.md`). `docs/ARCHITECTURE.md` §11 chose `cpal` and an own
+mixer.
+
+## Decision
+
+- Crate `abyssal-audio`: `cpal` 0.18 output (Apache-2.0), `lewton` OGG Vorbis
+  decoder (MIT/Apache-2.0). No `unsafe` in our code.
+- The output stream lives on its own thread ("audio"); its callback drains a
+  command channel and runs the mixer. No locks on the callback path.
+- Mixer rules from the spec: categories with linear multipliers, per-voice gain ×
+  category clamped to [0, 1], a 32-voice pool and 5 instances per buffered sound
+  with **no voice stealing**, listener gain = focus mute or dynamic range
+  compression. The compression estimate uses each callback block's peaks
+  instead of OpenAL's 100 ms amplitude tables (same formula and time constants).
+- Buffered sounds (UI) are decoded at content load in parallel; music is
+  streamed by one decoder thread per playing track (blocks of ≈0.1 s, 4 queued),
+  which also reports the decode position for `continuefromprevioustime`.
+- Resampling: linear interpolation to the device rate. OpenAL Soft's resampler,
+  pan law and limiter cannot be matched (spec §8.2).
+- Device names are `cpal`'s; an empty or unknown name opens the system default
+  device, whose name then replaces the setting in memory (spec §6.2; the
+  default comes first in Abyssal's list).
+
+## Consequences
+
+- UI sounds and menu music work now; the voice pool, muffling, spatialization,
+  water ambience and in-game music types come with the game screen.
+- Device names imported from the original's config (`OpenAL Soft on …`) do not
+  match `cpal` names, so the default device is used (open question for the user,
+  spec §8.3).
+- A mixer thread with ring buffers (ARCHITECTURE §11) can replace the callback
+  mixing later without changing the API if the callback gets too heavy.

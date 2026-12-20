@@ -53,7 +53,8 @@ pub enum DiscoveryError {
 
 impl GameInstall {
     /// Finds the install: explicit path first, then `ABYSSAL_GAME_DIR`, then
-    /// Steam libraries. An explicit or environment path that is invalid is an
+    /// Steam libraries (all usual Steam folders, `libraryfolders.vdf`, the
+    /// app manifest's folder name, and on Windows the registry). An explicit or environment path that is invalid is an
     /// error rather than silently falling back, so the user sees the problem.
     pub fn discover(explicit: Option<&Path>) -> Result<Self, DiscoveryError> {
         if let Some(path) = explicit {
@@ -63,8 +64,11 @@ impl GameInstall {
             return Self::open(Path::new(&path), InstallSource::Environment);
         }
         let libraries = steam::library_folders();
-        for library in &libraries {
-            let candidate = library.join("steamapps/common/Barotrauma");
+        let candidates = libraries
+            .iter()
+            .map(|l| steam::game_dir_in(l))
+            .chain(steam::registered_install_dirs());
+        for candidate in candidates {
             if let Ok(install) = Self::open(&candidate, InstallSource::Steam) {
                 return Ok(install);
             }

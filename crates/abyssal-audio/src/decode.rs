@@ -1,0 +1,166 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! OGG Vorbis decoding into interleaved `f32` samples.
+
+use std::io::Cursor;
+
+use lewton::inside_ogg::OggStreamReader;
+
+/// A decoded sound.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundData {
+    /// Channels (1 or 2 in practice).
+    pub channels: u16,
+    /// Sample rate in Hz.
+    pub rate: u32,
+    /// Interleaved samples in −1…1.
+    pub samples: Vec<f32>,
+}
+
+impl SoundData {
+    /// Number of frames (samples per channel).
+    pub fn frames(&self) -> usize {
+        self.samples.len() / usize::from(self.channels.max(1))
+    }
+
+    /// Length in seconds.
+    pub fn duration(&self) -> f32 {
+        self.frames() as f32 / self.rate.max(1) as f32
+    }
+}
+
+/// Decoding failed.
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    /// The stream is not valid OGG Vorbis.
+    #[error("OGG Vorbis: {0}")]
+    Vorbis(#[from] lewton::VorbisError),
+    /// The stream declares no channels or no sample rate.
+    #[error("OGG Vorbis: invalid header ({channels} channels, {rate} Hz)")]
+    Header {
+        /// Declared channels.
+        channels: u8,
+        /// Declared rate.
+        rate: u32,
+    },
+}
+
+/// Decodes a whole OGG Vorbis file.
+pub fn decode_ogg(bytes: &[u8]) -> Result<SoundData, DecodeError> {
+    let mut reader = OggStreamReader::new(Cursor::new(bytes))?;
+    let channels = reader.ident_hdr.audio_channels;
+    let rate = reader.ident_hdr.audio_sample_rate;
+    if channels == 0 || rate == 0 {
+        return Err(DecodeError::Header { channels, rate });
+    }
+    let mut samples = Vec::new();
+    while let Some(packet) = reader.read_dec_packet_itl()? {
+        samples.extend(packet.into_iter().map(|s| f32::from(s) / 32768.0));
+    }
+    Ok(SoundData {
+        channels: u16::from(channels),
+        rate,
+        samples,
+    })
+}
+
+/// Frames per streamed block (≈0.1 s at 44.1 kHz).
+const STREAM_BLOCK_FRAMES: usize = 4410;
+
+/// Starts a decoder thread for a streamed sound (`audio.md` §7.2): blocks
+/// go to the returned source (4 queued at most); `position` counts the
+/// decoded frames (the decode position, §5.7). With `looping` decoding
+/// restarts at the end; `finished` is set once decoding has ended. The
+/// thread ends when the source is dropped.
+pub fn spawn_stream(
+    bytes: std::sync::Arc<[u8]>,
+    start_frame: u64,
+    looping: bool,
+) -> Result<
+    (
+        crate::mixer::StreamSource,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ),
+    DecodeError,
+> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let reader = OggStreamReader::new(Cursor::new(bytes.clone()))?;
+    let channels = reader.ident_hdr.audio_channels;
+    let rate = reader.ident_hdr.audio_sample_rate;
+    if channels == 0 || rate == 0 {
+        return Err(DecodeError::Header { channels, rate });
+    }
+    let (tx, rx) = crossbeam_channel::bounded::<Vec<f32>>(4);
+    let position = std::sync::Arc::new(AtomicU64::new(start_frame));
+    let pos = std::sync::Arc::clone(&position);
+    let finished = std::sync::Arc::new(AtomicBool::new(false));
+    let done = std::sync::Arc::clone(&finished);
+    let ch = usize::from(channels);
+    let spawned = std::thread::Builder::new()
+        .name("audio-stream".into())
+        .spawn(move || {
+            let mut reader = reader;
+            let mut skip = start_frame;
+            let mut decoded: u64 = 0;
+            let mut block: Vec<f32> = Vec::with_capacity(STREAM_BLOCK_FRAMES * ch);
+            loop {
+                match reader.read_dec_packet_itl() {
+                    Ok(Some(packet)) => {
+                        let frames = (packet.len() / ch) as u64;
+                        let mut samples = &packet[..];
+                        if skip > 0 {
+                            let n = skip.min(frames);
+                            skip -= n;
+                            samples = &samples[(n as usize * ch).min(samples.len())..];
+                        }
+                        block.extend(samples.iter().map(|s| f32::from(*s) / 32768.0));
+                        decoded += frames;
+                        if block.len() >= STREAM_BLOCK_FRAMES * ch {
+                            pos.store(decoded, Ordering::Relaxed);
+                            if tx.send(std::mem::take(&mut block)).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Ok(None) if looping => {
+                        match OggStreamReader::new(Cursor::new(bytes.clone())) {
+                            Ok(r) => reader = r,
+                            Err(e) => {
+                                tracing::error!("restarting stream: {e}");
+                                break;
+                            }
+                        }
+                        decoded = 0;
+                        if block.is_empty() && skip > 0 {
+                            // The start position was past the end.
+                            skip = 0;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::error!("decoding stream: {e}");
+                        break;
+                    }
+                }
+            }
+            if !block.is_empty() {
+                let _ = tx.send(block);
+            }
+            pos.store(decoded, Ordering::Relaxed);
+            done.store(true, Ordering::Relaxed);
+        });
+    if let Err(e) = spawned {
+        tracing::error!("stream thread: {e}");
+    }
+    Ok((
+        crate::mixer::StreamSource {
+            channels: u16::from(channels),
+            rate,
+            blocks: rx,
+        },
+        position,
+        finished,
+    ))
+}

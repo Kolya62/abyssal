@@ -3,7 +3,10 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/OggSound.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-audio/src/decode.rs"
+source = "reference"
+notes = "lewton decoding, buffered and streamed (decoder thread, 4 queued blocks, decode position). (spec: docs/specs/audio.md §7.2, §7.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/OpenAL/Al.cs"
@@ -31,15 +34,24 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/SoundManager.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-audio/src/engine.rs, crates/abyssal-audio/src/mixer.rs"
+source = "reference"
+notes = "Categories, gain chain with [0,1] clamp, 32-source pool and 5-per-file limit without stealing, focus mute, dynamic range compression (block peaks), device open with 3 attempts and loss fallback. Voice pool, muffling, spatialization later. (spec: docs/specs/audio.md §3, §6, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/SoundPlayer.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal/src/play/sound.rs"
+source = "reference"
+notes = "UI sound types with random variants; music main slot: type menu, 5 s re-evaluation, 1/60 fades, sequential switch, looping rule, continuefromprevioustime. Slots 1-5, in-game types, damage/ambient sounds later; startfromrandomtime todo. (spec: docs/specs/audio.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/SoundPrefab.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-content/src/sounds.rs"
+source = "reference"
+notes = "guisound and music kinds, identifier derivation, overrides by package index; Clear and other kinds later. (spec: docs/specs/audio.md §2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/VideoSound.cs"

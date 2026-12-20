@@ -479,6 +479,54 @@ pub struct StyleRegistry {
     styles: HashMap<String, Arc<ComponentStyle>>,
     colors: HashMap<String, Color>,
     sprites: HashMap<String, UiSprite>,
+    cursors: HashMap<CursorKind, CursorSprite>,
+}
+
+/// The cursor states of the `Cursor` slot (`ui-style.md` §1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CursorKind {
+    /// Arrow.
+    #[default]
+    Default,
+    /// Over buttons and list items.
+    Hand,
+    /// Over draggable list items.
+    Move,
+    /// Over text boxes.
+    IBeam,
+    /// While a list item is dragged.
+    Dragging,
+    /// Busy.
+    Waiting,
+    /// Busy, in the background.
+    WaitingBackground,
+}
+
+impl CursorKind {
+    /// Parses a `state` value ignoring case; unknown → `Default`.
+    pub fn parse(value: &str) -> Self {
+        [
+            Self::Default,
+            Self::Hand,
+            Self::Move,
+            Self::IBeam,
+            Self::Dragging,
+            Self::Waiting,
+            Self::WaitingBackground,
+        ]
+        .into_iter()
+        .find(|k| format!("{k:?}").eq_ignore_ascii_case(value.trim()))
+        .unwrap_or_default()
+    }
+}
+
+/// A cursor sprite and its origin (fraction of the source size).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorSprite {
+    /// The sprite.
+    pub sprite: SpriteDef,
+    /// The hot spot as a fraction of the sprite size.
+    pub origin: [f32; 2],
 }
 
 /// Where an element of a style file lands.
@@ -573,6 +621,7 @@ impl StyleRegistry {
         let mut colors = Ranked::new();
         let mut sprites = Ranked::new();
         let mut styles = Ranked::new();
+        let mut cursors = Ranked::new();
         for (index, file) in files.iter().enumerate() {
             visit(
                 file.root,
@@ -581,7 +630,8 @@ impl StyleRegistry {
                     Slot::Color => colors.add(index, file.priority, element, is_override),
                     Slot::Sprite => sprites.add(index, file.priority, element, is_override),
                     Slot::Component => styles.add(index, file.priority, element, is_override),
-                    Slot::Font | Slot::SpriteSheet | Slot::Cursor => {}
+                    Slot::Cursor => cursors.add(index, file.priority, element, is_override),
+                    Slot::Font | Slot::SpriteSheet => {}
                 },
             );
         }
@@ -612,11 +662,42 @@ impl StyleRegistry {
                 Some((key, Arc::new(style)))
             })
             .collect();
+        let mut cursor_map = HashMap::new();
+        for (_, (file, element)) in cursors.winners() {
+            let Some(source) = files.get(file) else {
+                continue;
+            };
+            for sprite in element.children_named("sprite") {
+                let kind = CursorKind::parse(sprite.attr("state").unwrap_or(""));
+                let origin = sprite
+                    .attr("origin")
+                    .map(|v| {
+                        let mut it = v
+                            .split(',')
+                            .map(|p| values::parse_f32(p.trim()).unwrap_or(0.0));
+                        [it.next().unwrap_or(0.0), it.next().unwrap_or(0.0)]
+                    })
+                    .unwrap_or([0.0, 0.0]);
+                cursor_map.insert(
+                    kind,
+                    CursorSprite {
+                        sprite: SpriteDef::parse(sprite, source.resolve),
+                        origin,
+                    },
+                );
+            }
+        }
         Self {
             styles: style_map,
             colors: color_map,
             sprites: sprite_map,
+            cursors: cursor_map,
         }
+    }
+
+    /// The cursor sprite of a state, if the styles define it.
+    pub fn cursor(&self, kind: CursorKind) -> Option<&CursorSprite> {
+        self.cursors.get(&kind)
     }
 
     /// A component style by name (case-insensitive).

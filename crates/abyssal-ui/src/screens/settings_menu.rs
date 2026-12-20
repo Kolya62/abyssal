@@ -316,6 +316,10 @@ pub struct SettingsMenu {
     shows_cancel: bool,
     /// The Mods page has unsaved mod-list changes (`workshop-menu.md` §7.1).
     mods_changed: bool,
+    /// Extra Content tab's refresh button.
+    dlc_refresh: Option<NodeId>,
+    /// Keys held down (names), for "lowest key code" binding (§6.3).
+    held: Vec<String>,
 }
 
 fn percent(texts: &dyn MenuTexts, v: f32) -> String {
@@ -401,6 +405,8 @@ impl SettingsMenu {
             close_texts,
             shows_cancel: false,
             mods_changed: false,
+            dlc_refresh: None,
+            held: Vec::new(),
         };
         let mut all = vec![
             Tab::Graphics,
@@ -442,16 +448,9 @@ impl SettingsMenu {
                 Tab::Gameplay => menu.gameplay(ui, page, texts),
                 // Built by the client (`workshop-menu.md`).
                 Tab::Mods => {}
-                Tab::ModSettings | Tab::Dlc => {
-                    // Abyssal: not ported yet.
-                    let note = ui.text(
-                        Some(page),
-                        Layout::rel(0.9, 0.2).anchor(Anchor::Center),
-                        &texts.own("menu-not-implemented", &[]),
-                        Alignment::CENTER,
-                        StyleRef::Default,
-                    );
-                    ui.set_text_options(note, Some("SubHeadingFont"), true, None);
+                Tab::ModSettings => Self::mod_settings_page(ui, page, button, texts),
+                Tab::Dlc => {
+                    menu.dlc_refresh = Some(Self::dlc_page(ui, page, texts));
                 }
             }
             menu.tabs.push((tab, button, page));
@@ -466,6 +465,94 @@ impl SettingsMenu {
             ui.set_visible(*page, *t == tab);
             ui.set_selected(*button, *t == tab);
         }
+    }
+
+    /// The Mod Settings tab without plugin settings: the empty frame
+    /// (`settings-menu.md` §9).
+    fn mod_settings_page(ui: &mut Ui, page: NodeId, tab_button: NodeId, texts: &dyn MenuTexts) {
+        let column = ui.group(Some(page), Layout::rel(1.0, 1.0), false, Anchor::TopLeft);
+        let heading = ui.text(
+            Some(column),
+            Layout::rel(1.0, 0.05),
+            &texts.game("settingstab.modsettings"),
+            Alignment::BOTTOM_LEFT,
+            StyleRef::Default,
+        );
+        ui.set_text_options(heading, Some("SubHeadingFont"), false, None);
+        ui.set_text_padding(heading, [25.0, 0.0, 0.0, 5.0]);
+        let row = ui.group(Some(column), Layout::rel(1.0, 1.0), true, Anchor::TopLeft);
+        let left = ui.frame(Some(row), Layout::rel(0.3, 1.0), StyleRef::None);
+        let right = ui.frame(Some(row), Layout::rel(0.7, 1.0), StyleRef::None);
+        for frame in [left, right] {
+            ui.set_focusable(frame, false);
+        }
+        let left_group = ui.group(Some(left), Layout::rel(1.0, 0.9), false, Anchor::TopLeft);
+        ui.list_box(Some(left_group), Layout::rel(1.0, 1.0), StyleRef::Default);
+        let right_group = ui.group(Some(right), Layout::rel(1.0, 0.9), false, Anchor::TopCenter);
+        let settings = ui.list_box(Some(right_group), Layout::rel(1.0, 1.0), StyleRef::Default);
+        ui.set_list_select_mode(settings, crate::ui::SelectMode::None);
+        let gap = ui.frame(Some(right_group), Layout::rel(1.0, 0.015), StyleRef::None);
+        ui.set_focusable(gap, false);
+        let reset = ui.button(
+            Some(right_group),
+            Layout::rel(0.4, 0.03),
+            &texts.game("settingstab.modsettings.resetsettings"),
+            Alignment::CENTER,
+            StyleRef::Named("GUIButtonSmall"),
+        );
+        ui.set_visible(reset, false);
+        // New-settings badge on the tab button, hidden until plugins exist.
+        let badge = ui.button(
+            Some(tab_button),
+            Layout::rel(0.5, 0.5)
+                .basis(ScaleBasis::BothHeight)
+                .anchor(Anchor::BottomRight),
+            "",
+            Alignment::CENTER,
+            StyleRef::Named("TalentPointNotification"),
+        );
+        ui.set_tooltip(
+            badge,
+            Some(texts.game("settingstab.modsettings.newsettingsavailable")),
+        );
+        ui.set_visible(badge, false);
+    }
+
+    /// The Extra Content tab without Steam (`settings-menu.md` §10).
+    /// Returns the refresh button.
+    fn dlc_page(ui: &mut Ui, page: NodeId, texts: &dyn MenuTexts) -> NodeId {
+        let layout = ui.group(Some(page), Layout::rel(1.0, 1.0), false, Anchor::Center);
+        let refresh = ui.button(
+            Some(page),
+            Layout::rel(0.066, 0.066)
+                .basis(ScaleBasis::BothHeight)
+                .anchor(Anchor::TopRight),
+            "",
+            Alignment::CENTER,
+            StyleRef::Named("GUIReloadButton"),
+        );
+        ui.set_tooltip(refresh, Some(texts.game("RefreshModLists")));
+        let main = ui.group(Some(layout), Layout::rel(0.5, 0.8), false, Anchor::Center);
+        let error = ui.group(Some(main), Layout::rel(1.0, 0.4), false, Anchor::TopLeft);
+        let heading = ui.text(
+            Some(error),
+            Layout::rel(1.0, 0.4),
+            &texts.game("dlcnodlcs"),
+            Alignment::CENTER,
+            StyleRef::Default,
+        );
+        ui.set_text_options(heading, Some("SubHeadingFont"), false, None);
+        let red = ui.resources().styles.color("Red").unwrap_or(Color::WHITE);
+        ui.set_text_color(heading, red);
+        let body = ui.text(
+            Some(error),
+            Layout::rel(1.0, 0.4),
+            &texts.game("dlcnodlcsdescription"),
+            Alignment::CENTER,
+            StyleRef::Default,
+        );
+        ui.set_text_options(body, None, true, None);
+        refresh
     }
 
     /// A tab's page frame.
@@ -772,7 +859,12 @@ impl SettingsMenu {
             if entries.is_empty() {
                 entries.push(current.to_owned());
             }
-            let selected = entries.iter().position(|d| d == current);
+            // Empty or unknown → the first entry, the default device
+            // (`settings.md` §4, `audiooutputdevice`).
+            let selected = entries
+                .iter()
+                .position(|d| d.eq_ignore_ascii_case(current))
+                .or((!entries.is_empty()).then_some(0));
             (entries, selected)
         };
         Self::label(ui, left, texts, "AudioOutputDevice", None);
@@ -1057,6 +1149,20 @@ impl SettingsMenu {
 
     /// Raw input while a binding button waits (`settings-menu.md` §6.3).
     pub fn input(&mut self, ui: &mut Ui, event: &InputEvent, texts: &dyn MenuTexts) {
+        match event {
+            InputEvent::Key {
+                pressed: true,
+                code: Some(name),
+                ..
+            } if !self.held.contains(name) => self.held.push(name.clone()),
+            InputEvent::Key {
+                pressed: false,
+                code: Some(name),
+                ..
+            } => self.held.retain(|h| h != name),
+            InputEvent::Focused(false) => self.held.clear(),
+            _ => {}
+        }
         let Some(button) = self.waiting else { return };
         let value = match event {
             InputEvent::Key {
@@ -1069,13 +1175,27 @@ impl SettingsMenu {
                     self.stop_waiting(ui);
                     return;
                 }
-                Some(name) => name.to_owned(),
+                // The key with the lowest code among those down (§6.3).
+                Some(name) => self
+                    .held
+                    .iter()
+                    .min_by_key(|k| abyssal_config::keys::key_code(k).unwrap_or(i32::MAX))
+                    .cloned()
+                    .unwrap_or_else(|| name.to_owned()),
                 None => return,
             },
             InputEvent::Button {
                 button: b,
                 pressed: false,
             } => match b {
+                // Not over a button outside the binding list (§6.3 step 3).
+                MouseButton::Left
+                    if ui
+                        .hovered_button()
+                        .is_some_and(|h| !self.bindings.iter().any(|(b, _)| *b == h)) =>
+                {
+                    return;
+                }
                 MouseButton::Left => "PrimaryMouse".to_owned(),
                 MouseButton::Right => "SecondaryMouse".to_owned(),
                 MouseButton::Middle => "MiddleMouse".to_owned(),
@@ -1223,6 +1343,9 @@ impl SettingsMenu {
             match *event {
                 UiEvent::Clicked(id) if id == self.close => actions.push(SettingsAction::Close),
                 UiEvent::Clicked(id) if id == self.apply => {
+                    // §11.2 step 5: the frame flashes green.
+                    let green = ui.resources().styles.color("Green");
+                    ui.flash(self.main, green.or(Some(Color::rgba(0, 255, 0, 255))));
                     actions.push(SettingsAction::Apply(Box::new(self.pending.clone())));
                     self.current = self.pending.clone();
                     self.bindings_touched = false;

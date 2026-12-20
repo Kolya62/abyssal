@@ -1,0 +1,370 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! `Sounds` content files: UI sounds and music clips with identifiers and
+//! overrides. Other kinds (damage sounds, ambience, …) come with the game
+//! screen. `<Clear>` is not handled yet.
+//! Rules: `docs/specs/audio.md` §2, `docs/specs/content-packages.md` §5.2.
+
+use std::collections::HashMap;
+
+use abyssal_xml::{Element, values};
+
+/// UI sound types (`guisoundtype`, `audio.md` §4.1), in the original's order.
+pub const GUI_SOUND_TYPES: [&str; 15] = [
+    "UIMessage",
+    "ChatMessage",
+    "RadioMessage",
+    "DeadMessage",
+    "Select",
+    "PickItem",
+    "PickItemFail",
+    "DropItem",
+    "PopupMenu",
+    "Decrease",
+    "Increase",
+    "UISwitch",
+    "TickBox",
+    "ConfirmTransaction",
+    "Cart",
+];
+
+/// A `guisound` entry (`audio.md` §2.6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuiSound {
+    /// Prefab identifier.
+    pub identifier: String,
+    /// One of [`GUI_SOUND_TYPES`], as written there.
+    pub kind: &'static str,
+    /// `file` as written (a content path).
+    pub file: String,
+    /// `volume` (default 1).
+    pub volume: f32,
+}
+
+/// A `music` clip (`audio.md` §2.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MusicClip {
+    /// Prefab identifier.
+    pub identifier: String,
+    /// `type` (music type), lower case.
+    pub kind: String,
+    /// `file` as written (a content path).
+    pub file: String,
+    /// `volume`: fade target gain.
+    pub volume: f32,
+    /// `intensityrange` (inclusive).
+    pub intensity: [f32; 2],
+    /// `duckvolume`.
+    pub duck: bool,
+    /// `startfromrandomtime`.
+    pub random_start: bool,
+    /// `continuefromprevioustime`.
+    pub continue_previous: bool,
+    /// `minimumplayduration` in seconds.
+    pub minimum_play: f32,
+}
+
+/// One sound element read from a file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundEntry {
+    /// `guisound`.
+    Gui(GuiSound),
+    /// `music`.
+    Music(MusicClip),
+}
+
+impl SoundEntry {
+    fn identifier(&self) -> &str {
+        match self {
+            Self::Gui(g) => &g.identifier,
+            Self::Music(m) => &m.identifier,
+        }
+    }
+}
+
+/// A problem the original reports (and then refuses the package for).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundError(pub String);
+
+/// The identifier of a sound element (`audio.md` §2.4).
+pub fn sound_identifier(element: &Element) -> String {
+    if let Some(id) = element
+        .attr("identifier")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return id.to_owned();
+    }
+    let file = element
+        .attr("path")
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| element.attr("file"))
+        .unwrap_or("");
+    let name = file.rsplit(['/', '\\']).next().unwrap_or("");
+    let stem = match name.rfind('.') {
+        Some(dot) if dot > 0 => &name[..dot],
+        _ => name,
+    };
+    if stem.is_empty() {
+        return String::new();
+    }
+    let mut id = format!("{}_{stem}", element.name);
+    for attr in ["damagesoundtype", "type"] {
+        if let Some(v) = element.attr(attr).filter(|v| !v.is_empty()) {
+            id.push('_');
+            id.push_str(v);
+        }
+    }
+    id
+}
+
+fn float(element: &Element, name: &str, default: f32, errors: &mut Vec<SoundError>) -> f32 {
+    match element.attr(name) {
+        None => default,
+        Some(v) => values::parse_f32(v).unwrap_or_else(|_| {
+            errors.push(SoundError(format!(
+                "{}: invalid {name} value {v:?}",
+                element.name
+            )));
+            default
+        }),
+    }
+}
+
+fn boolean(element: &Element, name: &str) -> bool {
+    element
+        .attr(name)
+        .and_then(|v| values::parse_bool(v).ok())
+        .unwrap_or(false)
+}
+
+fn entry(element: &Element, errors: &mut Vec<SoundError>) -> Option<SoundEntry> {
+    let identifier = sound_identifier(element);
+    let file = element.attr("file").unwrap_or("").to_owned();
+    let volume = float(element, "volume", 1.0, errors);
+    if element.is("guisound") {
+        let written = element.attr("guisoundtype").unwrap_or("UIMessage");
+        let Some(kind) = GUI_SOUND_TYPES
+            .iter()
+            .find(|t| t.eq_ignore_ascii_case(written.trim()))
+        else {
+            errors.push(SoundError(format!(
+                "guisound: unknown guisoundtype {written:?}"
+            )));
+            return None;
+        };
+        Some(SoundEntry::Gui(GuiSound {
+            identifier,
+            kind,
+            file,
+            volume,
+        }))
+    } else if element.is("music") {
+        let intensity = element
+            .attr("intensityrange")
+            .map(|v| {
+                let mut it = v.split(',').map(|p| values::parse_f32(p.trim()).ok());
+                match (it.next().flatten(), it.next().flatten()) {
+                    (Some(a), Some(b)) => [a, b],
+                    _ => {
+                        errors.push(SoundError(format!("music: invalid intensityrange {v:?}")));
+                        [0.0, 100.0]
+                    }
+                }
+            })
+            .unwrap_or([0.0, 100.0]);
+        Some(SoundEntry::Music(MusicClip {
+            identifier,
+            kind: element.attr("type").unwrap_or("").trim().to_lowercase(),
+            file,
+            volume,
+            intensity,
+            duck: boolean(element, "duckvolume"),
+            random_start: boolean(element, "startfromrandomtime"),
+            continue_previous: boolean(element, "continuefromprevioustime"),
+            minimum_play: float(element, "minimumplayduration", 0.0, errors),
+        }))
+    } else {
+        // Other kinds come with the game screen.
+        None
+    }
+}
+
+/// Reads the sound entries of one file: `(entry, is_override)`.
+pub fn parse_sounds(root: &Element, errors: &mut Vec<SoundError>) -> Vec<(SoundEntry, bool)> {
+    let mut out = Vec::new();
+    visit(root, false, &mut out, errors);
+    out
+}
+
+fn visit(
+    element: &Element,
+    is_override: bool,
+    out: &mut Vec<(SoundEntry, bool)>,
+    errors: &mut Vec<SoundError>,
+) {
+    if element.is("sounds") || element.is("override") || element.is("clear") {
+        let flag = is_override || element.is("override");
+        for child in &element.children {
+            visit(child, flag, out, errors);
+        }
+    } else if let Some(e) = entry(element, errors) {
+        out.push((e, is_override));
+    }
+}
+
+/// The active sounds of the enabled packages.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SoundSet {
+    /// UI sounds with the index of their package.
+    pub gui: Vec<(GuiSound, usize)>,
+    /// Music clips with the index of their package.
+    pub music: Vec<(MusicClip, usize)>,
+}
+
+impl SoundSet {
+    /// Builds the active set from every file's entries, given with their
+    /// package index (core 0, then the regular list from the top): per
+    /// identifier the override from the lowest index wins, else the base
+    /// (`content-packages.md` §5.2). Repeated base definitions are reported.
+    pub fn build(files: &[(usize, Vec<(SoundEntry, bool)>)], errors: &mut Vec<SoundError>) -> Self {
+        let mut bases: HashMap<String, (usize, SoundEntry)> = HashMap::new();
+        let mut overrides: HashMap<String, (usize, SoundEntry)> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for (package, entries) in files {
+            for (entry, is_override) in entries {
+                let key = entry.identifier().to_lowercase();
+                if !order.contains(&key) {
+                    order.push(key.clone());
+                }
+                if *is_override {
+                    match overrides.get(&key) {
+                        Some((p, _)) if *p <= *package => {}
+                        _ => {
+                            overrides.insert(key, (*package, entry.clone()));
+                        }
+                    }
+                } else {
+                    match bases.entry(key) {
+                        std::collections::hash_map::Entry::Occupied(_) => {
+                            errors.push(SoundError(format!(
+                                "sound {} already exists; try overriding",
+                                entry.identifier()
+                            )));
+                        }
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert((*package, entry.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut set = Self::default();
+        for key in order {
+            let Some((package, entry)) = overrides.remove(&key).or_else(|| bases.remove(&key))
+            else {
+                continue;
+            };
+            match entry {
+                SoundEntry::Gui(g) => set.gui.push((g, package)),
+                SoundEntry::Music(m) => set.music.push((m, package)),
+            }
+        }
+        set
+    }
+
+    /// The UI sounds of a type.
+    pub fn gui_of(&self, kind: &str) -> Vec<&(GuiSound, usize)> {
+        self.gui
+            .iter()
+            .filter(|(g, _)| g.kind.eq_ignore_ascii_case(kind))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abyssal_xml::Document;
+
+    fn entries(xml: &str) -> Vec<(SoundEntry, bool)> {
+        let doc = Document::parse(xml).unwrap();
+        let mut errors = Vec::new();
+        let out = parse_sounds(&doc.root, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        out
+    }
+
+    #[test]
+    fn identifiers_are_derived() {
+        let doc = Document::parse(
+            r#"<sounds>
+                 <guisound file="Content/Sounds/UI/UI_labelSelect.ogg" guisoundtype="Select"/>
+                 <music file="Music/Layer 0 - Basic.ogg" type="intensity"/>
+                 <music identifier="mainmenumusic" file="a.ogg" type="menu"/>
+               </sounds>"#,
+        )
+        .unwrap();
+        let ids: Vec<String> = doc.root.children.iter().map(sound_identifier).collect();
+        assert_eq!(
+            ids,
+            [
+                "guisound_UI_labelSelect",
+                "music_Layer 0 - Basic_intensity",
+                "mainmenumusic"
+            ]
+        );
+    }
+
+    #[test]
+    fn music_attributes_and_defaults() {
+        let e = entries(
+            r#"<sounds><music identifier="m" file="m.ogg" type="Menu"
+                 continuefromprevioustime="true" intensityrange="0,25" volume="0.5"/></sounds>"#,
+        );
+        let SoundEntry::Music(m) = &e[0].0 else {
+            panic!("music expected")
+        };
+        assert_eq!(m.kind, "menu");
+        assert_eq!(m.intensity, [0.0, 25.0]);
+        assert!(m.continue_previous && !m.random_start);
+        assert_eq!(m.volume, 0.5);
+    }
+
+    #[test]
+    fn override_from_the_lowest_index_wins_and_new_ids_add_variants() {
+        let vanilla = entries(
+            r#"<sounds>
+                 <guisound file="UI/select.ogg" guisoundtype="Select"/>
+                 <music identifier="mainmenumusic" file="vanilla.ogg" type="menu"/>
+               </sounds>"#,
+        );
+        let dlc = entries(
+            r#"<sounds><override>
+                 <music identifier="mainmenumusic" file="dlc.ogg" type="menu"/>
+               </override>
+               <guisound file="UI/other.ogg" guisoundtype="select"/></sounds>"#,
+        );
+        let mut errors = Vec::new();
+        let set = SoundSet::build(&[(0, vanilla), (1, dlc)], &mut errors);
+        assert!(errors.is_empty());
+        assert_eq!(set.music.len(), 1);
+        assert_eq!(set.music[0].0.file, "dlc.ogg");
+        assert_eq!(set.gui_of("Select").len(), 2);
+    }
+
+    #[test]
+    fn unknown_gui_type_and_repeated_base_are_errors() {
+        let doc =
+            Document::parse(r#"<sounds><guisound file="a.ogg" guisoundtype="Nope"/></sounds>"#)
+                .unwrap();
+        let mut errors = Vec::new();
+        assert!(parse_sounds(&doc.root, &mut errors).is_empty());
+        assert_eq!(errors.len(), 1);
+        let a = entries(r#"<sounds><guisound file="a.ogg" guisoundtype="Select"/></sounds>"#);
+        let mut errors = Vec::new();
+        SoundSet::build(&[(0, a.clone()), (1, a)], &mut errors);
+        assert_eq!(errors.len(), 1);
+    }
+}

@@ -10,6 +10,7 @@
 mod client;
 mod mods;
 mod render;
+mod sound;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,8 @@ pub struct Content {
     pub install: GameInstall,
     /// Installed packages and the enabled set (`workshop-menu.md` §5.1).
     pub mods: ModsState,
+    /// UI sounds and music of the enabled packages (`audio.md` §2).
+    pub sounds: sound::SoundContent,
 }
 
 /// Every installed package, the applied enabled set and what is known about
@@ -88,6 +91,67 @@ pub fn stored_list(settings: &Settings) -> Option<StoredList> {
         .content_packages
         .as_ref()
         .map(abyssal_launcher::stored_list)
+}
+
+/// Reads the `Sounds` files: UI sounds are decoded now (in parallel), music
+/// is streamed later (`audio.md` §2, §7.2).
+fn load_sounds(
+    docs: &[(usize, &ContentPackage, &Document)],
+    resolve_file: &dyn Fn(usize, &str) -> Option<PathBuf>,
+) -> sound::SoundContent {
+    use abyssal_content::sounds::{SoundSet, parse_sounds};
+    use rayon::prelude::*;
+    let mut errors = Vec::new();
+    let files: Vec<_> = docs
+        .iter()
+        .map(|(index, _, doc)| (*index, parse_sounds(&doc.root, &mut errors)))
+        .collect();
+    let set = SoundSet::build(&files, &mut errors);
+    for e in &errors {
+        tracing::error!("sounds: {}", e.0);
+    }
+    let resolve = |index: usize, file: &str| {
+        let path = resolve_file(index, file);
+        if path.is_none() {
+            tracing::error!("sound file {file:?} not found");
+        }
+        path
+    };
+    let gui: Vec<(&'static str, PathBuf, f32)> = set
+        .gui
+        .iter()
+        .filter_map(|(g, i)| Some((g.kind, resolve(*i, &g.file)?, g.volume)))
+        .collect();
+    let gui = gui
+        .into_par_iter()
+        .filter_map(|(kind, path, volume)| {
+            let data = std::fs::read(&path)
+                .map_err(|e| tracing::error!("{}: {e}", path.display()))
+                .ok()
+                .and_then(|bytes| {
+                    abyssal_audio::decode_ogg(&bytes)
+                        .map_err(|e| tracing::error!("{}: {e}", path.display()))
+                        .ok()
+                })?;
+            Some(sound::UiSoundEntry {
+                kind,
+                data: Arc::new(data),
+                volume,
+            })
+        })
+        .collect::<Vec<_>>();
+    let music = set
+        .music
+        .iter()
+        .filter_map(|(clip, i)| {
+            Some(sound::MusicEntry {
+                clip: clip.clone(),
+                path: resolve(*i, &clip.file)?,
+            })
+        })
+        .collect::<Vec<_>>();
+    tracing::info!("{} UI sounds, {} music clips", gui.len(), music.len());
+    sound::SoundContent { gui, music }
 }
 
 /// Discovers the installed packages and resolves the enabled set
@@ -309,6 +373,7 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
     let mut jobs = Vec::new();
     let mut item_sets = Vec::new();
     let mut human: Option<(&ContentPackage, &Document)> = None;
+    let mut sound_docs: Vec<(usize, &ContentPackage, &Document)> = Vec::new();
     for report in &loaded {
         let owner = &selected[report.package];
         for (entry, result) in &report.files {
@@ -324,6 +389,8 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
                 jobs.extend(abyssal_content::crew::parse_jobs(&doc.root));
             } else if entry.kind.eq_ignore_ascii_case("startitems") {
                 item_sets.extend(abyssal_content::crew::parse_start_item_sets(&doc.root));
+            } else if entry.kind.eq_ignore_ascii_case("sounds") {
+                sound_docs.push((report.package, owner, doc));
             } else if entry.kind.eq_ignore_ascii_case("character") {
                 let root = doc.root.child("Character").unwrap_or(&doc.root);
                 if root
@@ -376,6 +443,14 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
     tracing::info!("{} UI styles", styles.len());
 
     // Highest priority first, as the packages are ordered.
+    let resolve_sound = |index: usize, file: &str| {
+        sound_docs
+            .iter()
+            .find(|(i, _, _)| *i == index)
+            .and_then(|(_, owner, _)| resolve_for(owner)(file))
+    };
+    let sounds = load_sounds(&sound_docs, &resolve_sound);
+
     let tutorial_files = tutorial_docs
         .iter()
         .filter_map(|(owner, doc)| {
@@ -575,6 +650,7 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
         new_game,
         install: install.clone(),
         mods,
+        sounds,
     })
 }
 
@@ -655,6 +731,8 @@ impl App {
         };
         let system = system_info(&monitors, monitor.as_ref());
         let window = Arc::new(event_loop.create_window(attributes)?);
+        // The GUI draws the style's cursor sprites (`gui-layout.md` §6).
+        window.set_cursor_visible(false);
         let size = window.inner_size();
         let size = (size.width, size.height);
 

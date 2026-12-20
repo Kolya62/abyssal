@@ -795,9 +795,11 @@ blocker's ultrawide offset is not updated (set once at creation).
 
 The music selector uses type `menu` while the active screen is not the game screen and
 the game screen has never been entered in this session; after the first round it uses
-type `default` on non-game screens. Vanilla's `menu` track is the music entry with
-identifier `mainmenumusic` in `Content/Sounds/sounds.xml`. Track selection and
-cross-fading belong to the audio spec.
+type `default` on non-game screens. Exceptions (`audio.md` §5.2): before any screen
+is selected (startup) the type is `menu`; editors, test mode and the server lobby use
+`editor`. Vanilla's `menu` track is the music entry with identifier `mainmenumusic` in
+`Content/Sounds/sounds.xml` (overridden by the Home & Harbor DLC). Track selection and
+fades (sequential, not a cross-fade) are in `audio.md` §5.
 
 ## 11. Abyssal deviations (decided 2026-12-20)
 
