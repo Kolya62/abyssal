@@ -693,8 +693,10 @@ signals §12; overvoltage):
 5. With probability 1 % (one unsynced `Range(0, 1)` draw < 0.01): condition −= dt ×
    `Range(10, 500)` × lerp(5, 1, condition ÷ max condition) (a second unsynced draw;
    damaged boxes break faster).
-6. If the condition went from > 0 to ≤ 0 in this tick: cooldown := 5 s; **[client]**
-   zap sound and 10 spark particles; fire: if fire probability > 0 and an unsynced draw
+6. If the condition went from > 0 to ≤ 0 in this tick: cooldown := 5 s; fire (below);
+   then, **in single player only**, the zap sound and 10 spark particles (multiplayer
+   clients leave the routine before this point and a dedicated server has no client
+   part, `repair.md` §5.1). Fire: if fire probability > 0 and an unsynced draw
    < lerp(fire probability, fire probability × 0.1, current event intensity) (intensity
    0.5 without an event manager) → a fire source at the item's world position (fire
    spec).
@@ -913,7 +915,7 @@ run by a player is adjusted rapidly to avoid start-up overvoltage (reactor spec)
 | System | Power fields it touches | Rule (numbers here; mechanics in the other spec) |
 |---|---|---|
 | EMP explosions (explosion spec) | first powered component's `VulnerableToEMP`; condition; light flicker; battery charge | For each item within range whose first powered component is vulnerable: if repairable, condition −= max condition × EMP strength × distance factor; its light flickers for min(strength × factor × 10, 10) s; a battery loses effective capacity × strength × factor charge. Distance factor = 1 − distance ÷ range with falloff, else 1. Vanilla reactor meltdown EMP strength 1.25. |
-| Deterioration (repair spec) | "in use" predicates | Plain powered: has power. Junction box: voltage > 0.1. Battery: \|current consumption\| > 0.1 or \|current output\| > 0.1. Reactor: temperature > 0.1. |
+| Deterioration (repair spec) | "in use" predicates | Full list in `repair.md` §4.1. Plain powered: has power (voltage ≥ min voltage). Pump: \|target flow %\| > 1 and active and has power. Engine: \|target force\| > 1 (no power needed). Oxygen generator: current flow > 0.1. Junction box, distributor, docking port: voltage > 0.1. Battery: \|current consumption\| > 0.1 or \|current output\| > 0.1. Reactor: temperature > 0.1. Lights, fabricators, deconstructors: never. |
 | Repair tinkering (repair spec) | powered by tinkering | Sets it on every powered component of the item except batteries while tinkering (if the repairable allows it): voltage reads 1, input load 0. |
 | Repair threshold (repair spec) | consumption | × lerp(1.5, 1, condition ratio) for engines, pumps, fabricators, oxygen generators below the threshold. |
 | Status effects (status effect spec) | any saved property, e.g. `Voltage`, `CurrPowerConsumption`, `Charge`, `RechargeSpeed`, `IsActive`, `PowerConsumption` | Writes go through the same setters and clamps. Conditionals read `Voltage`, `RelativeVoltage`, `CurrPowerConsumption`, `Overload`, `Charge`… |

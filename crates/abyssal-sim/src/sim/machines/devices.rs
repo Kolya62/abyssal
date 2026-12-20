@@ -495,8 +495,16 @@ fn reactor_contents(world: &mut EcsWorld, e: Entity) -> Vec<FuelItem> {
 }
 
 /// The reactor container's OnContaining fuel effects (§3.1); runs broken
-/// or not.
+/// or not. With the status-effect system and the inventory store present
+/// the containable rules' own effects add the fuel (`status-effects.md`
+/// §4.3) at the container's position in the item loop; this special case
+/// only remains for worlds built without them.
 fn update_fuel(world: &mut EcsWorld, e: Entity) {
+    if world.contains_resource::<crate::sim::effects::EffectLibrary>()
+        && world.contains_resource::<Inventories>()
+    {
+        return;
+    }
     let contents = reactor_contents(world, e);
     if contents.is_empty() {
         return;

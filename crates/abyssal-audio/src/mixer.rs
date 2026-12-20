@@ -5,13 +5,17 @@
 //! buffer. Gain chain, pool limits and the listener gain (focus mute,
 //! dynamic range compression) follow `docs/specs/audio.md` §3.2, §3.4, §7.1;
 //! resampling is linear interpolation (§8.2: OpenAL's resampler cannot be
-//! matched). Pure computation, so it is tested without a sound card.
+//! matched). Positional voices (distance attenuation after the [0, 1]
+//! clamp, panning, muffling, pitch) follow `docs/specs/world-audio.md`
+//! §4.3–§4.6 and §4.9. Pure computation, so it is tested without a sound
+//! card.
 
 use std::sync::Arc;
 
 use crossbeam_channel::Receiver;
 
 use crate::decode::SoundData;
+use crate::spatial::{Listener, LowPass, distance_gain};
 
 /// Sound categories with their own volume (`audio.md` §3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,6 +73,18 @@ pub enum Source {
     Stream(StreamSource),
 }
 
+/// Where a positional voice is and how far it carries
+/// (`world-audio.md` §4.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spatial {
+    /// World position (px, Y up; z = 0).
+    pub position: [f32; 2],
+    /// Near distance: full gain within it.
+    pub near: f32,
+    /// Far distance: silent beyond it.
+    pub far: f32,
+}
+
 /// What to play.
 #[derive(Debug)]
 pub struct PlayRequest {
@@ -82,7 +98,44 @@ pub struct PlayRequest {
     pub gain: f32,
     /// Start over at the end (buffered sounds; streams loop in the decoder).
     pub looping: bool,
+    /// Position and distances; `None` = listener-relative (UI, music).
+    pub spatial: Option<Spatial>,
+    /// Frequency multiplier (clamped to 0.25…4, `world-audio.md` §5.3).
+    pub pitch: f32,
+    /// Play the low-passed signal (`world-audio.md` §4.6; streams never).
+    pub muffled: bool,
 }
+
+impl PlayRequest {
+    /// A non-positional request at pitch 1, not muffled.
+    pub fn plain(
+        id: VoiceId,
+        source: Source,
+        category: Category,
+        gain: f32,
+        looping: bool,
+    ) -> Self {
+        Self {
+            id,
+            source,
+            category,
+            gain,
+            looping,
+            spatial: None,
+            pitch: 1.0,
+            muffled: false,
+        }
+    }
+}
+
+/// Pitch clamp of a channel (`world-audio.md` §5.3).
+// Matches original behaviour: frequency multiplier limited to 0.25…4.
+pub const PITCH_RANGE: (f32, f32) = (0.25, 4.0);
+
+/// Gain removed per second by fade-out-and-dispose (`world-audio.md` §4.9:
+/// 0.1 per 10 ms pass).
+// Matches original behaviour: −0.1 gain per stream-thread pass (≤ 10 ms).
+pub const DISPOSE_FADE_PER_SECOND: f32 = 10.0;
 
 #[derive(Debug)]
 struct StreamState {
@@ -109,6 +162,12 @@ struct Voice {
     /// Position in source frames (in the current block for streams).
     pos: f64,
     done: bool,
+    spatial: Option<Spatial>,
+    pitch: f32,
+    muffled: bool,
+    /// Muffle filters per output side; always fed so a switch keeps the
+    /// position and the filter state.
+    filters: [LowPass; 2],
 }
 
 /// Most buffered instances of one sound at once (`audio.md` §4.2).
@@ -126,6 +185,10 @@ pub struct Mixer {
     compression: bool,
     /// Current compression gain.
     compression_gain: f32,
+    listener: Listener,
+    /// Voices that ended, were stopped or were refused since the last
+    /// [`Mixer::take_ended`].
+    ended: Vec<VoiceId>,
 }
 
 impl Mixer {
@@ -141,12 +204,24 @@ impl Mixer {
             muted: false,
             compression: false,
             compression_gain: 1.0,
+            listener: Listener::default(),
+            ended: Vec::new(),
         }
     }
 
     /// Starts a sound. Refused (silently) when the pool is full or the
-    /// sound already plays five times; nothing is ever cut off (§7.1).
+    /// sound already plays five times; nothing is ever cut off (§7.1). A
+    /// refused voice is reported as ended.
     pub fn play(&mut self, request: PlayRequest) -> bool {
+        let id = request.id;
+        let ok = self.start(request);
+        if !ok {
+            self.ended.push(id);
+        }
+        ok
+    }
+
+    fn start(&mut self, request: PlayRequest) -> bool {
         if self.voices.len() >= self.max_voices {
             return false;
         }
@@ -170,23 +245,95 @@ impl Mixer {
                 ended: false,
             })),
         };
+        let muffled = request.muffled && matches!(source, VoiceSource::Buffered(_));
         self.voices.push(Voice {
             id: request.id,
             source,
             category: request.category,
-            gain: request.gain.max(0.0),
+            gain: if request.gain.is_finite() {
+                request.gain.max(0.0)
+            } else {
+                0.0
+            },
             fade: None,
             stop_after_fade: false,
             looping: request.looping,
             pos: 0.0,
             done: false,
+            spatial: request.spatial,
+            pitch: clamp_pitch(request.pitch),
+            muffled,
+            filters: [LowPass::muffle(self.rate); 2],
         });
         true
     }
 
     /// Stops a sound at once.
     pub fn stop(&mut self, id: VoiceId) {
+        let before = self.voices.len();
         self.voices.retain(|v| v.id != id);
+        if self.voices.len() != before {
+            self.ended.push(id);
+        }
+    }
+
+    /// Fade-out-and-dispose (`world-audio.md` §4.9): the gain falls by 0.1
+    /// per 10 ms and the voice stops at 0.
+    pub fn fade_out(&mut self, id: VoiceId) {
+        let delta = -DISPOSE_FADE_PER_SECOND / self.rate as f32;
+        for v in self.voices.iter_mut().filter(|v| v.id == id) {
+            v.fade = Some((0.0, delta));
+            v.stop_after_fade = true;
+        }
+    }
+
+    /// Places the listener (`world-audio.md` §3.1).
+    pub fn set_listener_position(&mut self, listener: Listener) {
+        if listener.position.iter().all(|c| c.is_finite()) && listener.z.is_finite() {
+            self.listener = listener;
+        }
+    }
+
+    /// Moves a positional voice.
+    pub fn set_voice_position(&mut self, id: VoiceId, position: [f32; 2]) {
+        if !position.iter().all(|c| c.is_finite()) {
+            return;
+        }
+        for v in self.voices.iter_mut().filter(|v| v.id == id) {
+            if let Some(s) = &mut v.spatial {
+                s.position = position;
+            }
+        }
+    }
+
+    /// Changes a positional voice's near and far distances.
+    pub fn set_voice_range(&mut self, id: VoiceId, near: f32, far: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.id == id) {
+            if let Some(s) = &mut v.spatial {
+                s.near = near;
+                s.far = far;
+            }
+        }
+    }
+
+    /// Switches a voice between its plain and low-passed signal at the
+    /// same position (streams are never muffled).
+    pub fn set_voice_muffled(&mut self, id: VoiceId, muffled: bool) {
+        for v in self.voices.iter_mut().filter(|v| v.id == id) {
+            v.muffled = muffled && matches!(v.source, VoiceSource::Buffered(_));
+        }
+    }
+
+    /// Changes a voice's frequency multiplier.
+    pub fn set_voice_pitch(&mut self, id: VoiceId, pitch: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.id == id) {
+            v.pitch = clamp_pitch(pitch);
+        }
+    }
+
+    /// Takes the voices that ended, were stopped or were refused.
+    pub fn take_ended(&mut self) -> Vec<VoiceId> {
+        std::mem::take(&mut self.ended)
     }
 
     /// Sets a sound's channel gain (NaN and infinity are ignored, §3.2).
@@ -245,10 +392,14 @@ impl Mixer {
         // Estimated amplitude for the compression: peaks × channel gain
         // before the category multiplier (§3.4).
         let mut amplitude = 0.0_f32;
+        let listener = self.listener;
         for v in &mut self.voices {
             let category = gains[v.category.index()];
-            let peak = mix_voice(v, out, channels, rate, category);
+            let peak = mix_voice(v, out, channels, rate, category, &listener);
             amplitude += peak;
+        }
+        for v in self.voices.iter().filter(|v| v.done) {
+            self.ended.push(v.id);
         }
         self.voices.retain(|v| !v.done);
         let frames = out.len() / channels.max(1);
@@ -278,21 +429,60 @@ impl Mixer {
     }
 }
 
-/// Adds one voice to `out`; returns its peak × channel gain for the
-/// compression estimate.
-fn mix_voice(v: &mut Voice, out: &mut [f32], channels: usize, rate: f64, category: f32) -> f32 {
+fn clamp_pitch(pitch: f32) -> f32 {
+    if pitch.is_finite() {
+        pitch.clamp(PITCH_RANGE.0, PITCH_RANGE.1)
+    } else {
+        1.0
+    }
+}
+
+/// Distance factor and per-side pan of a voice for this block
+/// (`world-audio.md` §4.3, §4.4): mono positional voices are attenuated and
+/// panned; stereo ones only attenuated; listener-relative ones neither.
+fn spatial_gains(v: &Voice, listener: &Listener) -> (f32, [f32; 2]) {
+    let Some(s) = v.spatial else {
+        return (1.0, [1.0; 2]);
+    };
+    let distance = distance_gain(listener.distance(s.position), s.near, s.far);
+    let mono = match &v.source {
+        VoiceSource::Buffered(sound) => sound.channels <= 1,
+        VoiceSource::Stream(state) => state.source.channels <= 1,
+    };
+    let pan = if mono {
+        listener.pan(s.position)
+    } else {
+        [1.0; 2]
+    };
+    (distance, pan)
+}
+
+/// Adds one voice to `out`; returns its peak × channel gain × distance
+/// factor for the compression estimate (`audio.md` §3.4).
+fn mix_voice(
+    v: &mut Voice,
+    out: &mut [f32],
+    channels: usize,
+    rate: f64,
+    category: f32,
+    listener: &Listener,
+) -> f32 {
     let mut peak = 0.0_f32;
+    let (distance, pan) = spatial_gains(v, listener);
     for frame in out.chunks_mut(channels) {
         let Some((sample, src_channels)) = next_frame(v, rate) else {
             v.done = true;
             break;
         };
-        // Gain chain: channel gain × category, clamped to [0, 1] (§3.2).
-        let gain = (v.gain * category).clamp(0.0, 1.0);
+        // Gain chain: channel gain × category, clamped to [0, 1] (§3.2),
+        // then the distance attenuation (world-audio.md §4.3).
+        let gain = (v.gain * category).clamp(0.0, 1.0) * distance;
         for (c, out) in frame.iter_mut().enumerate().take(2) {
-            let s = sample[c.min(src_channels - 1)];
-            peak = peak.max(s.abs() * v.gain);
-            *out += s * gain;
+            let raw = sample[c.min(src_channels - 1)];
+            let filtered = v.filters[c].process(raw);
+            let s = if v.muffled { filtered } else { raw };
+            peak = peak.max(s.abs() * v.gain * distance);
+            *out += s * gain * pan[c];
         }
         if let Some((target, delta)) = v.fade {
             v.gain = (v.gain + delta).max(0.0);
@@ -339,7 +529,7 @@ fn next_frame(v: &mut Voice, rate: f64) -> Option<([f32; 2], usize)> {
                 sound.samples[frame * src_channels + c.min(src_channels - 1)]
             };
             let s = [0, 1].map(|c| at(i, c) + (at(next, c) - at(i, c)) * t);
-            v.pos += f64::from(sound.rate) / rate;
+            v.pos += f64::from(sound.rate) / rate * f64::from(v.pitch);
             Some((s, src_channels.min(2)))
         }
         VoiceSource::Stream(state) => {
@@ -401,6 +591,9 @@ mod tests {
             category,
             gain: 1.0,
             looping,
+            spatial: None,
+            pitch: 1.0,
+            muffled: false,
         })
     }
 
@@ -426,6 +619,9 @@ mod tests {
             // volume 5 × musicvolume 0.3 = 1.5 → 1 (§3.2 example).
             gain: 5.0,
             looping: false,
+            spatial: None,
+            pitch: 1.0,
+            muffled: false,
         });
         let mut out = vec![0.0; 2];
         m.mix(&mut out);
@@ -506,10 +702,140 @@ mod tests {
             category: Category::Music,
             gain: 1.0,
             looping: false,
+            spatial: None,
+            pitch: 1.0,
+            muffled: false,
         });
         let mut out = vec![0.0; 10];
         m.mix(&mut out);
         assert_eq!(&out[..8], &[0.5, 0.5, 0.5, 0.5, 0.25, 0.25, 0.25, 0.25]);
         assert!(!m.is_playing(VoiceId(1)));
+    }
+
+    fn positional(
+        m: &mut Mixer,
+        id: u64,
+        sound: &Arc<SoundData>,
+        at: [f32; 2],
+        range: f32,
+    ) -> bool {
+        m.play(PlayRequest {
+            id: VoiceId(id),
+            source: Source::Buffered(Arc::clone(sound)),
+            category: Category::Default,
+            gain: 1.0,
+            looping: true,
+            spatial: Some(Spatial {
+                position: at,
+                near: 0.4 * range,
+                far: range,
+            }),
+            pitch: 1.0,
+            muffled: false,
+        })
+    }
+
+    #[test]
+    fn positional_voices_are_attenuated_and_panned() {
+        let mut m = Mixer::new(100, 2, 8);
+        let sound = tone(100, 1, 100, 0.5);
+        // world-audio.md §18 example 1: 600 px right, range 1000 → 0.653.
+        positional(&mut m, 1, &sound, [600.0, 0.0], 1000.0);
+        let mut out = vec![0.0; 2 * 4];
+        m.mix(&mut out);
+        let pan = Listener::default().pan([600.0, 0.0]);
+        let expected = 0.5 * 0.653;
+        assert!((out[1] - expected * pan[1]).abs() < 1e-3, "{out:?}");
+        assert!(out[0] < out[1]);
+        // Beyond the far distance: silent but still playing.
+        m.set_voice_position(VoiceId(1), [5000.0, 0.0]);
+        m.mix(&mut out);
+        assert_eq!(out[0], 0.0);
+        assert!(m.is_playing(VoiceId(1)));
+        // The listener moves next to it: full level, centred.
+        m.set_listener_position(Listener::new([5000.0, 0.0], 1.0));
+        m.mix(&mut out);
+        assert!((out[0] - 0.5).abs() < 1e-6 && (out[1] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ended_refused_and_stopped_voices_are_reported() {
+        let mut m = Mixer::new(100, 1, 1);
+        let a = tone(100, 1, 2, 0.1);
+        assert!(play(&mut m, 1, &a, Category::Ui, false));
+        assert!(!play(&mut m, 2, &a, Category::Ui, false));
+        assert_eq!(m.take_ended(), [VoiceId(2)]);
+        let mut out = vec![0.0; 10];
+        m.mix(&mut out);
+        assert_eq!(m.take_ended(), [VoiceId(1)]);
+        assert!(play(&mut m, 3, &tone(100, 1, 50, 0.1), Category::Ui, true));
+        m.stop(VoiceId(3));
+        assert_eq!(m.take_ended(), [VoiceId(3)]);
+    }
+
+    #[test]
+    fn dispose_fade_takes_a_tenth_of_a_second_per_unit_gain() {
+        let mut m = Mixer::new(1000, 1, 8);
+        play(&mut m, 1, &tone(1000, 1, 10, 0.5), Category::Default, true);
+        m.fade_out(VoiceId(1));
+        let mut out = vec![0.0; 90];
+        m.mix(&mut out);
+        assert!(m.is_playing(VoiceId(1)));
+        let mut out = vec![0.0; 20];
+        m.mix(&mut out);
+        assert!(!m.is_playing(VoiceId(1)));
+    }
+
+    #[test]
+    fn pitch_doubles_the_speed_and_is_clamped() {
+        let mut m = Mixer::new(100, 1, 8);
+        m.play(PlayRequest {
+            pitch: 2.0,
+            ..PlayRequest::plain(
+                VoiceId(1),
+                Source::Buffered(tone(100, 1, 20, 0.25)),
+                Category::Ui,
+                1.0,
+                false,
+            )
+        });
+        let mut out = vec![0.0; 12];
+        m.mix(&mut out);
+        assert_eq!(out[9], 0.25);
+        assert_eq!(out[10], 0.0);
+        assert_eq!(clamp_pitch(10.0), 4.0);
+        assert_eq!(clamp_pitch(0.0), 0.25);
+    }
+
+    #[test]
+    fn muffling_removes_high_frequencies_only() {
+        let rate = 8000;
+        let samples: Vec<f32> = (0..rate)
+            .map(|n| if n % 2 == 0 { 0.5 } else { -0.5 })
+            .collect();
+        let sound = Arc::new(SoundData {
+            channels: 1,
+            rate: rate as u32,
+            samples,
+        });
+        let mut m = Mixer::new(rate as u32, 1, 8);
+        m.play(PlayRequest {
+            muffled: true,
+            ..PlayRequest::plain(
+                VoiceId(1),
+                Source::Buffered(sound),
+                Category::Default,
+                1.0,
+                true,
+            )
+        });
+        let mut out = vec![0.0; 400];
+        m.mix(&mut out);
+        let peak = out[200..].iter().fold(0.0_f32, |a, s| a.max(s.abs()));
+        assert!(peak < 0.01, "{peak}");
+        m.set_voice_muffled(VoiceId(1), false);
+        m.mix(&mut out);
+        let peak = out.iter().fold(0.0_f32, |a, s| a.max(s.abs()));
+        assert!((peak - 0.5).abs() < 1e-6);
     }
 }

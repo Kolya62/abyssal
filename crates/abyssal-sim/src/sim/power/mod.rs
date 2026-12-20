@@ -212,6 +212,10 @@ pub struct PowerNet {
     pub signals: Vec<SignalOut>,
     /// Fires requested in this tick's item update.
     pub fires: Vec<FireRequest>,
+    /// Junction boxes that broke from overvoltage in this tick's item
+    /// update: the zap sound and sparks hook (single player only, §7.3
+    /// step 6). Drained by `sim::repair` into its events.
+    pub zaps: Vec<EntityId>,
     /// Content problems found while building.
     pub issues: Vec<String>,
 }

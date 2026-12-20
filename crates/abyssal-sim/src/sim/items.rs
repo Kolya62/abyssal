@@ -25,6 +25,7 @@ use bevy_ecs::schedule::Schedule;
 use bevy_ecs::system::SystemState;
 
 use super::doors::{self, DoorState};
+use super::effects;
 use super::machines::{
     self, DevicePart, MachineParams, MachinePart, OxygenGeneratorState, PumpState, VentState,
     devices,
@@ -52,7 +53,7 @@ pub enum Part {
     Vent,
     /// The oxygen generator ([`OxygenGeneratorState`]).
     OxygenGenerator,
-    /// `Repairable`: only its `condition_out` signal so far.
+    /// `Repairable` (`sim::repair`, `repair.md` §3).
     Repairable,
     /// A signal component (index in the item's [`LogicParts`]).
     Logic(usize),
@@ -75,15 +76,6 @@ pub struct Slot {
     pub ignore_signals: bool,
     /// How the component takes the generic inputs (§7.1).
     pub generic: GenericInputs,
-}
-
-/// `Repairable`'s `condition_out` state (`signal-components.md` §25.5).
-#[derive(Component, Debug, Clone, PartialEq)]
-pub struct RepairableOutput {
-    /// The item's `MaxRepairConditionMultiplier`.
-    pub multiplier: f32,
-    /// The last integer sent and its text (recreated only on change).
-    pub cache: Option<(i32, String)>,
 }
 
 /// An item's modelled components in prefab component order.
@@ -177,14 +169,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                     push(Part::Container(c));
                 }
                 let name = def.name.to_ascii_lowercase();
-                if name == "repairable"
-                    && power.is_some_and(|p| {
-                        world
-                            .resource::<PowerNet>()
-                            .item_connection_named(p, "condition_out")
-                            .is_some()
-                    })
-                {
+                if name == "repairable" {
                     push(Part::Repairable);
                 }
                 let saved = item.components.get(k).and_then(Option::as_ref);
@@ -220,14 +205,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
             if slots.is_empty() {
                 continue;
             }
-            let repairable = slots.iter().any(|s| s.part == Part::Repairable);
             let mut spawned = world.entity_mut(entity);
-            if repairable {
-                spawned.insert(RepairableOutput {
-                    multiplier: item.max_repair_condition_multiplier,
-                    cache: None,
-                });
-            }
             spawned.insert(ItemParts { power, slots });
             if !parts.0.is_empty() {
                 spawned.insert(parts);
@@ -265,43 +243,76 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
         if world.get::<Disabled>(e).is_some() {
             continue;
         }
-        let Some((power, count)) = world.get::<ItemParts>(e).map(|p| (p.power, p.slots.len()))
-        else {
+        let power = world.get::<ItemParts>(e).map(|p| p.power);
+        let has_fx = world.get::<effects::ItemFx>(e).is_some();
+        if power.is_none() && !has_fx {
             continue;
-        };
-        for k in 0..count {
-            let Some(slot) = world
-                .get::<ItemParts>(e)
-                .and_then(|p| p.slots.get(k).copied())
-            else {
-                break;
-            };
-            match slot.part {
-                Part::Device(d) => update_device(world, power, d, round_time),
-                Part::Door => {
-                    if let Some(open) = doors::update_door(world, e)
-                        && let Some(p) = power
-                    {
-                        let value = if open { "1" } else { "0" };
-                        signals::send_named(world, p, "state_out", Signal::new(value));
-                    }
-                }
-                Part::Pump => update_machine(world, machines, e, MachinePart::Pump),
-                Part::Vent => update_machine(world, machines, e, MachinePart::Vent),
-                Part::OxygenGenerator => {
-                    update_machine(world, machines, e, MachinePart::OxygenGenerator);
-                }
-                Part::Repairable => update_repairable(world, e, power),
-                Part::Logic(index) => {
-                    if let Some(p) = power {
-                        logic::update(world, p, e, index);
-                    }
-                }
-                Part::Machine(part) => devices::update(world, e, power, part),
-                Part::Container(index) => {
-                    super::inventory::update_container(world, e, power, index);
-                }
+        }
+        let power = power.flatten();
+        // Step 4: Always, OnContained / OnNotContained.
+        effects::item_pre_components(world, e);
+        // Step 5: components in component order; each component's
+        // OnActive effects run right after its update.
+        let components = effects::component_count(world, e);
+        let mut next = 0usize;
+        let mut k = 0usize;
+        while let Some(slot) = world
+            .get::<ItemParts>(e)
+            .and_then(|p| p.slots.get(k).copied())
+        {
+            while next < slot.component {
+                effects::run_component_on_active(world, e, next);
+                next += 1;
             }
+            update_slot(world, machines, e, power, slot, round_time);
+            k += 1;
+        }
+        while next < components {
+            effects::run_component_on_active(world, e, next);
+            next += 1;
+        }
+        // Step 8: InWater / NotInWater.
+        effects::item_post_components(world, e);
+    }
+}
+
+/// Runs one modelled component part of an item.
+fn update_slot(
+    world: &mut World,
+    machines: &mut SystemState<MachineParams<'static, 'static>>,
+    e: Entity,
+    power: Option<usize>,
+    slot: Slot,
+    round_time: f64,
+) {
+    match slot.part {
+        Part::Device(d) => update_device(world, power, d, round_time),
+        Part::Door => {
+            if let Some(open) = doors::update_door(world, e)
+                && let Some(p) = power
+            {
+                let value = if open { "1" } else { "0" };
+                signals::send_named(world, p, "state_out", Signal::new(value));
+            }
+        }
+        Part::Pump => update_machine(world, machines, e, MachinePart::Pump),
+        Part::Vent => update_machine(world, machines, e, MachinePart::Vent),
+        Part::OxygenGenerator => {
+            update_machine(world, machines, e, MachinePart::OxygenGenerator);
+        }
+        Part::Repairable => super::repair::update(world, e, slot.component, power),
+        Part::Logic(index) => {
+            if let Some(p) = power {
+                logic::update(world, p, e, index);
+            }
+            // A controller's user (`interaction.md` §9.4).
+            super::interaction::controller::item_update(world, e, index);
+        }
+        Part::Machine(part) => devices::update(world, e, power, part),
+        Part::Container(index) => {
+            super::inventory::update_container(world, e, power, index);
+            // Containable effects run at the container's position.
+            effects::process_inventory_hooks(world);
         }
     }
 }
@@ -341,31 +352,6 @@ fn update_device(world: &mut World, power: Option<usize>, d: usize, round_time: 
     for (connection, value) in sends {
         signals::send_named(world, item, &connection, Signal::new(value));
     }
-}
-
-/// `Repairable`'s `condition_out` (`signal-components.md` §25.5): every
-/// tick, also while broken, the condition as a truncated percentage of
-/// the max condition without the repair multiplier m, i.e. condition ÷
-/// (max ÷ m) × 100 (above 100 after a boosted repair).
-fn update_repairable(world: &mut World, e: Entity, power: Option<usize>) {
-    let (Some(item), Some(c)) = (power, world.get::<ItemCondition>(e).copied()) else {
-        return;
-    };
-    let Some(mut out) = world.get_mut::<RepairableOutput>(e) else {
-        return;
-    };
-    let base = c.max / out.multiplier;
-    // A float-to-integer conversion that saturates (NaN → 0).
-    let percent = (c.value / base * 100.0) as i32;
-    let text = match &out.cache {
-        Some((v, text)) if *v == percent => text.clone(),
-        _ => {
-            let text = percent.to_string();
-            out.cache = Some((percent, text.clone()));
-            text
-        }
-    };
-    signals::send_named(world, item, "condition_out", Signal::new(text));
 }
 
 /// Delivers `signal` into connection `conn` of item `item` (`signals.md` §7):
@@ -428,8 +414,11 @@ pub(crate) fn deliver(
             Part::Machine(part) => devices::signal(world, entity, part, &name, signal),
         }
     }
-    // Receiver-side connection effects (§7 step 3) need status effects,
-    // which do not exist yet.
+    // Receiver-side connection effects (§7 step 3): an empty value
+    // triggers them too.
+    if signal.value != "0" {
+        effects::connection_effects(world, item, conn, false);
+    }
 }
 
 /// A generic input (§7.1) on the active flag of the component whose first

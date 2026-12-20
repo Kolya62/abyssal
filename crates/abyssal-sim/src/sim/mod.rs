@@ -4,15 +4,19 @@
 //! The simulation: an ECS world filled from loaded records and a tick
 //! schedule in the original's order (ADR 0011, ADR 0013).
 
+pub mod audio;
 pub mod characters;
 pub mod clock;
 pub mod components;
 pub mod doors;
+pub mod effects;
 pub mod fire;
+pub mod interaction;
 pub mod inventory;
 pub mod items;
 pub mod machines;
 pub mod power;
+pub mod repair;
 pub mod schedule;
 pub mod signals;
 pub mod walls;
@@ -113,6 +117,9 @@ pub struct SimSnapshot {
     /// Container and character inventory contents (`inventory.md`,
     /// `item-containers.md`); shared until the contents change.
     pub inventories: std::sync::Arc<inventory::InventorySnapshot>,
+    /// Items with a `Repairable` in item list order: condition, broken
+    /// state, repair progress and fixer (`repair.md` §8–§9 hooks).
+    pub repairs: Vec<repair::RepairSnapshot>,
 }
 
 /// Read-only state of one door after a tick.
@@ -177,14 +184,18 @@ impl Simulation {
                         order.structures.push(spawned.id());
                     }
                     EntityKind::Item(i) => {
-                        // The max condition includes the repair multiplier
-                        // (`signal-components.md` §25.5); health, campaign
-                        // and quality multipliers are 1 until they exist.
-                        let max = prefabs
-                            .items
-                            .get(i.prefab)
-                            .map_or(100.0, |p| p.max_condition)
-                            * i.max_repair_condition_multiplier;
+                        // Max condition (`repair.md` §1.1): prefab health
+                        // × health multiplier × repair multiplier; the
+                        // campaign and quality factors are 1 until they
+                        // exist.
+                        let max = repair::max_condition(
+                            prefabs
+                                .items
+                                .get(i.prefab)
+                                .map_or(100.0, |p| p.max_condition),
+                            i.health_multiplier,
+                            i.max_repair_condition_multiplier,
+                        );
                         spawned.insert((
                             ItemRef { prefab: i.prefab },
                             ItemCondition {
@@ -242,6 +253,9 @@ impl Simulation {
         fire::build(&mut world);
         items::build(&mut world, records, prefabs);
         inventory::build(&mut world, records, prefabs);
+        interaction::build(&mut world, records, prefabs);
+        repair::build(&mut world, records, prefabs);
+        effects::build(&mut world, prefabs);
 
         let mut schedule = tick_schedule();
         water::add_systems(&mut schedule);
@@ -249,10 +263,13 @@ impl Simulation {
         machines::add_systems(&mut schedule);
         items::add_systems(&mut schedule);
         inventory::add_systems(&mut schedule);
+        effects::add_systems(&mut schedule);
+        repair::add_systems(&mut schedule);
         signals::add_systems(&mut schedule);
         walls::add_systems(&mut schedule);
         fire::add_systems(&mut schedule);
         characters::add_systems(&mut schedule);
+        schedule.add_systems(water::follow_submarine_bodies.in_set(TickSet::PostPhysics));
         schedule.add_systems(count_tick.in_set(TickSet::Deferred));
         Self {
             world,
@@ -312,22 +329,17 @@ impl Simulation {
     }
 
     /// Sets an item's condition through the condition setter
-    /// (`game-loop.md` §3.4) and lets the power net flag its connections
-    /// when it crosses 0. Returns false for unknown items.
+    /// (`repair.md` §1.2: indestructible and invulnerable items, the power
+    /// net's flags and OnBroken at a crossing of 0). Returns false for
+    /// unknown items.
     pub fn set_item_condition(&mut self, id: EntityId, value: f32) -> bool {
         let Some(entity) = self.world.resource::<EntityIndex>().get(id) else {
             return false;
         };
-        let Some(mut c) = self.world.get_mut::<ItemCondition>(entity) else {
+        if self.world.get::<ItemCondition>(entity).is_none() {
             return false;
-        };
-        let crossed = c.set(value);
-        let now = c.value;
-        if crossed {
-            self.world
-                .resource_mut::<PowerNet>()
-                .condition_changed(id, now);
         }
+        repair::set_condition(&mut self.world, entity, value);
         true
     }
 
@@ -528,6 +540,7 @@ impl Simulation {
             engines: machines::devices::engine_snapshots(&self.world),
             steering: machines::devices::steering_snapshots(&self.world),
             inventories: inventory::ecs_snapshot(&self.world),
+            repairs: repair::snapshot(&self.world),
         }
     }
 }

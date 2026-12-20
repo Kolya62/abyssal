@@ -1610,9 +1610,15 @@ fn walking_over_the_top_of_humpback_stairs() {
     let end = pos(&sim);
     eprintln!("standing at {start:?}; walking left: {track:?}");
     // The collider rides about 110 px above the floor (y −72).
-    assert!(start[1] > -72.0 && start[1] < 100.0, "not on the upper floor: {start:?}");
+    assert!(
+        start[1] > -72.0 && start[1] < 100.0,
+        "not on the upper floor: {start:?}"
+    );
     assert!(end[0] < -640.0, "stuck at the stairs: {start:?} → {end:?}");
-    assert!((end[1] - start[1]).abs() < 15.0, "left the floor: {start:?} → {end:?}");
+    assert!(
+        (end[1] - start[1]).abs() < 15.0,
+        "left the floor: {start:?} → {end:?}"
+    );
     let right = MovementInput {
         right: true,
         ..MovementInput::default()
@@ -1621,5 +1627,69 @@ fn walking_over_the_top_of_humpback_stairs() {
     let back = pos(&sim);
     eprintln!("back at {back:?}");
     assert!(back[0] > -400.0, "stuck walking back: {end:?} → {back:?}");
-    assert!((back[1] - start[1]).abs() < 15.0, "left the floor: {back:?}");
+    assert!(
+        (back[1] - start[1]).abs() < 15.0,
+        "left the floor: {back:?}"
+    );
+}
+
+/// Humpback's door 1012 is driven by motion detector 1013 (`set_state`,
+/// `signal-components.md` §21). With the level-less sub forces the sub
+/// drifts (`physics.md` §6.4.1); the sensor must follow the moving sub and
+/// still open the door when a human walks past.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn motion_door_opens_on_a_drifting_humpback() {
+    use abyssal_sim::sim::characters::MovementInput;
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let characters = vanilla_characters(&install);
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut options = SimOptions::default();
+    options.physics.submarine_forces = true;
+    let mut sim = Simulation::new(&world, &prefabs, options);
+    sim.neutralize_ballast(0);
+    for _ in 0..600 {
+        sim.tick();
+    }
+    let drift = sim.physics().submarine_world_position(0).expect("sub body");
+    eprintln!("sub drifted to {drift:?}");
+    assert!(drift[1].abs() > 50.0, "the sub should drift: {drift:?}");
+    let door = |sim: &Simulation| {
+        sim.snapshot()
+            .doors
+            .iter()
+            .find(|d| d.id == EntityId(1012))
+            .map(|d| d.open)
+            .expect("door 1012")
+    };
+    assert!(!door(&sim));
+    // On the upper floor left of the door (x −300 local; further left is
+    // the stairwell, which would take the human down the stairs).
+    let human = sim
+        .spawn_character(&characters, "Human", [drift[0] - 300.0, drift[1]])
+        .expect("human");
+    for _ in 0..60 {
+        sim.tick();
+    }
+    sim.set_character_input(
+        human,
+        Some(MovementInput {
+            right: true,
+            ..MovementInput::default()
+        }),
+    );
+    let mut opened = false;
+    for _ in 0..600 {
+        sim.tick();
+        opened |= door(&sim);
+    }
+    assert!(opened, "door 1012 never opened");
 }

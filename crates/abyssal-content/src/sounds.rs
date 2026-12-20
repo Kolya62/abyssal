@@ -1,10 +1,11 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! `Sounds` content files: UI sounds and music clips with identifiers and
-//! overrides and `<Clear>`. Other kinds (damage sounds, ambience, …) come
-//! with the game screen.
-//! Rules: `docs/specs/audio.md` §2, `docs/specs/content-packages.md` §5.2.
+//! `Sounds` content files: UI sounds, music clips and every world kind
+//! (damage sounds, flow, splash, water ambience, generic tags) with
+//! identifiers, overrides and `<Clear>`.
+//! Rules: `docs/specs/audio.md` §2, `docs/specs/world-audio.md` §2,
+//! `docs/specs/content-packages.md` §5.2.
 
 use std::collections::HashMap;
 
@@ -63,6 +64,38 @@ pub struct MusicClip {
     pub continue_previous: bool,
     /// `minimumplayduration` in seconds.
     pub minimum_play: f32,
+    /// `muteintensitytracks`: no intensity layers while this is the main
+    /// track (`world-audio.md` §14.3).
+    pub mute_intensity: bool,
+    /// `forceintensitytrack`: layers are chosen at this intensity.
+    pub force_intensity: Option<f32>,
+}
+
+/// Any other sound element: damage sounds, flow, splash, water ambience,
+/// fire and every generic tag looked up by element name
+/// (`world-audio.md` §2.1–§2.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldSound {
+    /// Prefab identifier.
+    pub identifier: String,
+    /// Element name, lower case (the tag).
+    pub kind: String,
+    /// `file` as written (a content path).
+    pub file: String,
+    /// `volume` (default 1).
+    pub volume: f32,
+    /// `range` (default 1000).
+    pub range: f32,
+    /// `sourcepool="Voice"` (default `Default`).
+    pub voice_pool: bool,
+    /// `damagesoundtype`, lower case (default `none`).
+    pub damage_type: String,
+    /// `damagerange` (default (0, 0) = any damage).
+    pub damage_range: [f32; 2],
+    /// `requiredtag`, lower case (empty = none).
+    pub required_tag: String,
+    /// `ignoremuffling`.
+    pub ignore_muffling: bool,
 }
 
 /// One sound element read from a file.
@@ -72,6 +105,8 @@ pub enum SoundEntry {
     Gui(GuiSound),
     /// `music`.
     Music(MusicClip),
+    /// Every other element name.
+    World(WorldSound),
 }
 
 impl SoundEntry {
@@ -79,9 +114,14 @@ impl SoundEntry {
         match self {
             Self::Gui(g) => &g.identifier,
             Self::Music(m) => &m.identifier,
+            Self::World(w) => &w.identifier,
         }
     }
 }
+
+/// Default `range` of sounds-file entries (`audio.md` §2.3).
+// Matches original behaviour: range 1000 unless given.
+pub const DEFAULT_RANGE: f32 = 1000.0;
 
 /// A problem the original reports (and then refuses the package for).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,10 +224,60 @@ fn entry(element: &Element, errors: &mut Vec<SoundError>) -> Option<SoundEntry> 
             random_start: boolean(element, "startfromrandomtime"),
             continue_previous: boolean(element, "continuefromprevioustime"),
             minimum_play: float(element, "minimumplayduration", 0.0, errors),
+            mute_intensity: boolean(element, "muteintensitytracks"),
+            force_intensity: element
+                .attr("forceintensitytrack")
+                .map(|_| float(element, "forceintensitytrack", 0.0, errors)),
         }))
     } else {
-        // Other kinds come with the game screen.
-        None
+        let pool = element
+            .attr("sourcepool")
+            .map(str::trim)
+            .unwrap_or("Default");
+        let voice_pool = if pool.eq_ignore_ascii_case("voice") {
+            true
+        } else if pool.eq_ignore_ascii_case("default") {
+            false
+        } else {
+            errors.push(SoundError(format!(
+                "{}: invalid sourcepool {pool:?}",
+                element.name
+            )));
+            false
+        };
+        let damage_range = element
+            .attr("damagerange")
+            .map(|v| {
+                values::parse_vec2(v).unwrap_or_else(|_| {
+                    errors.push(SoundError(format!(
+                        "{}: invalid damagerange {v:?}",
+                        element.name
+                    )));
+                    [0.0, 0.0]
+                })
+            })
+            .unwrap_or([0.0, 0.0]);
+        Some(SoundEntry::World(WorldSound {
+            identifier,
+            kind: element.name.to_lowercase(),
+            file,
+            volume,
+            range: float(element, "range", DEFAULT_RANGE, errors),
+            voice_pool,
+            damage_type: element
+                .attr("damagesoundtype")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or("None")
+                .to_lowercase(),
+            damage_range,
+            required_tag: element
+                .attr("requiredtag")
+                .unwrap_or("")
+                .trim()
+                .to_lowercase(),
+            ignore_muffling: boolean(element, "ignoremuffling"),
+        }))
     }
 }
 
@@ -228,6 +318,9 @@ pub struct SoundSet {
     pub gui: Vec<(GuiSound, usize)>,
     /// Music clips with the index of their package.
     pub music: Vec<(MusicClip, usize)>,
+    /// Every other kind with the index of its package, in first-definition
+    /// order (package order of the files given, then document order).
+    pub world: Vec<(WorldSound, usize)>,
 }
 
 impl SoundSet {
@@ -287,9 +380,27 @@ impl SoundSet {
             match entry {
                 SoundEntry::Gui(g) => set.gui.push((g, package)),
                 SoundEntry::Music(m) => set.music.push((m, package)),
+                SoundEntry::World(w) => set.world.push((w, package)),
             }
         }
         set
+    }
+
+    /// The world entries of an element name (a tag, `world-audio.md` §2.1).
+    pub fn world_of(&self, kind: &str) -> Vec<&(WorldSound, usize)> {
+        self.world
+            .iter()
+            .filter(|(w, _)| w.kind.eq_ignore_ascii_case(kind))
+            .collect()
+    }
+
+    /// The ordered list of `flow` or `splash` entries (`world-audio.md`
+    /// §2.4): by package index, then document order; the position is the
+    /// strength level.
+    pub fn ordered(&self, kind: &str) -> Vec<&(WorldSound, usize)> {
+        let mut list = self.world_of(kind);
+        list.sort_by_key(|(_, package)| *package);
+        list
     }
 
     /// The UI sounds of a type.
@@ -401,5 +512,60 @@ mod tests {
         let set = SoundSet::build(&[(0, vanilla), (1, top), (2, clearing)], &mut errors);
         let files: Vec<&str> = set.gui.iter().map(|(g, _)| g.file.as_str()).collect();
         assert_eq!(files, ["mine.ogg"]);
+    }
+
+    #[test]
+    fn world_kinds_and_their_attributes() {
+        let e = entries(
+            r#"<sounds>
+                 <damagesound file="d/a.ogg" damagesoundtype="StructureBlunt" damagerange="3,30"
+                   requiredtag="Glass" ignoremuffling="true"/>
+                 <footstep_metal file="f.ogg" volume="0.5" range="500"/>
+                 <radiostatic file="r.ogg" sourcepool="Voice"/>
+                 <Flow file="flow.ogg"/>
+               </sounds>"#,
+        );
+        let world: Vec<&WorldSound> = e
+            .iter()
+            .filter_map(|(e, _)| match e {
+                SoundEntry::World(w) => Some(w),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(world.len(), 4);
+        assert_eq!(world[0].kind, "damagesound");
+        assert_eq!(world[0].damage_type, "structureblunt");
+        assert_eq!(world[0].damage_range, [3.0, 30.0]);
+        assert_eq!(world[0].required_tag, "glass");
+        assert!(world[0].ignore_muffling);
+        assert_eq!(world[0].identifier, "damagesound_a_StructureBlunt");
+        assert_eq!((world[1].volume, world[1].range), (0.5, 500.0));
+        assert!(world[2].voice_pool);
+        assert_eq!(world[3].kind, "flow");
+        assert_eq!(world[3].range, DEFAULT_RANGE);
+        assert_eq!(world[3].damage_type, "none");
+    }
+
+    #[test]
+    fn ordered_lists_follow_package_then_document_order() {
+        let core = file(r#"<sounds><splash file="s0.ogg"/><splash file="s1.ogg"/></sounds>"#);
+        let modded = file(r#"<sounds><splash file="m0.ogg"/></sounds>"#);
+        let mut errors = Vec::new();
+        let set = SoundSet::build(&[(1, modded), (0, core)], &mut errors);
+        let files: Vec<&str> = set
+            .ordered("splash")
+            .iter()
+            .map(|(w, _)| w.file.as_str())
+            .collect();
+        assert_eq!(files, ["s0.ogg", "s1.ogg", "m0.ogg"]);
+    }
+
+    #[test]
+    fn bad_source_pool_is_an_error() {
+        let doc =
+            Document::parse(r#"<sounds><zap file="z.ogg" sourcepool="Nope"/></sounds>"#).unwrap();
+        let mut errors = Vec::new();
+        parse_sounds(&doc.root, &mut errors);
+        assert_eq!(errors.len(), 1);
     }
 }

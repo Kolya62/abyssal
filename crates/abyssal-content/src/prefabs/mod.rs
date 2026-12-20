@@ -8,9 +8,11 @@
 
 mod attrs;
 pub mod decorative;
+pub mod interaction;
 pub mod inventory;
 pub mod item;
 pub mod particles;
+pub mod repairable;
 pub mod sprite;
 pub mod structure;
 

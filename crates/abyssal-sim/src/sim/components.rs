@@ -51,21 +51,35 @@ pub struct ItemCondition {
 }
 
 impl ItemCondition {
-    /// The condition setter: clamps to [0, max] and ignores changes below
-    /// 10⁻⁶ (and NaN). Returns true when the value crossed 0 (reached 0
-    /// from above, or rose above 0 from 0), which flags the item's power
-    /// connections (`power.md` §3.5).
+    /// The condition setter (`repair.md` §1.2 steps 2, 5–8): a non-finite
+    /// value is ignored; otherwise the value is stored clamped to
+    /// [0, max]. When the unclamped value is nearly equal to the previous
+    /// condition (relative tolerance 10⁻⁶, absolute when one side is 0)
+    /// the bookkeeping is skipped. Returns true when the value crossed 0
+    /// (reached 0 from above, or rose above 0 from 0), which flags the
+    /// item's power connections (`power.md` §3.5) and runs OnBroken.
+    ///
+    /// The original compares with the last *recorded* condition, which a
+    /// skipped write does not advance; this compares with the previous
+    /// stored value (the same for every write that is not itself below the
+    /// tolerance).
     pub fn set(&mut self, value: f32) -> bool {
-        if value.is_nan() {
+        if !value.is_finite() {
             return false;
         }
+        let old = self.value;
         let v = value.clamp(0.0, self.max.max(0.0));
-        if (v - self.value).abs() < 1e-6 {
+        self.value = v;
+        if nearly_equal(value, old, CONDITION_TOLERANCE) {
             return false;
         }
-        let was_broken = self.value <= 0.0;
-        self.value = v;
-        was_broken != (v <= 0.0)
+        (old <= 0.0) != (v <= 0.0)
+    }
+
+    /// Full condition (`repair.md` §1.1): nearly equal to the max with a
+    /// relative tolerance of 10⁻⁴.
+    pub fn is_full(&self) -> bool {
+        nearly_equal(self.value, self.max, FULL_TOLERANCE)
     }
 
     /// Condition ÷ max condition (0 when the max is not positive).
@@ -76,6 +90,25 @@ impl ItemCondition {
             0.0
         }
     }
+}
+
+// Matches original behaviour: condition setter and full-condition
+// tolerances (`repair.md` §1.1, §1.2, §14).
+const CONDITION_TOLERANCE: f32 = 1e-6;
+const FULL_TOLERANCE: f32 = 1e-4;
+
+/// Relative float comparison (`repair.md` §1.1): exact equality, or both
+/// sides near 0, or |a − b| ÷ (|a| + |b|) below `epsilon`; absolute when one
+/// side is 0.
+pub fn nearly_equal(a: f32, b: f32, epsilon: f32) -> bool {
+    if a == b {
+        return true;
+    }
+    let diff = (a - b).abs();
+    if a == 0.0 || b == 0.0 || (a.abs() + b.abs()) < f32::MIN_POSITIVE {
+        return diff < epsilon;
+    }
+    diff / (a.abs() + b.abs()) < epsilon
 }
 
 /// Maps game ids to ECS entities.

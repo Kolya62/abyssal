@@ -7,16 +7,16 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/StatusEffects/DelayedEffect.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Delay list processed before the duration list, last to first. (spec: docs/specs/game-loop.md §3.6)"
+notes = "Delay list processed before the duration list, last to first. (spec: docs/specs/game-loop.md §3.6) Abyssal: implemented in abyssal-content/src/status_effects and abyssal-sim/src/sim/effects (status-effects.md, conditionals.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/StatusEffects/PropertyConditional.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/StatusEffects/StatusEffect.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Per-tick types and timing; duration list processed after characters and before map entities; entity-id seeded initial interval. (spec: docs/specs/game-loop.md §3.6) `<Fire size>` (default 10) creates a fire at the effect position in the entity's hull, size set centred. (spec: docs/specs/fire.md §3.2) Explosion and Fire children trigger points. (spec: docs/specs/attacks-and-explosions.md §8)"
+notes = "Per-tick types and timing; duration list processed after characters and before map entities; entity-id seeded initial interval. (spec: docs/specs/game-loop.md §3.6) `<Fire size>` (default 10) creates a fire at the effect position in the entity's hull, size set centred. (spec: docs/specs/fire.md §3.2) Explosion and Fire children trigger points. (spec: docs/specs/attacks-and-explosions.md §8) Abyssal: implemented in abyssal-content/src/status_effects and abyssal-sim/src/sim/effects (status-effects.md, conditionals.md status)."

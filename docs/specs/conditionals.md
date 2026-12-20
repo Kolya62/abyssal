@@ -474,6 +474,32 @@ implementation.
 
 Decisions for the user: none.
 
+## Implementation status (Abyssal)
+
+`crates/abyssal-content/src/status_effects/conditional.rs`: §2 element parsing (settings,
+`itemcomponentcomparison` also a comparison, `skillrequirement`, kinds by name ignoring
+case, empty values reported and skipped, tag lists split without trimming, .NET-style
+world hostility parsing), §3 operator words, §4 one comparison against one target over a
+`ConditionalEnv` (property-or-affliction order, contained items, HasTag/HasStatusTag
+asymmetry, equality-only kinds, EntityType, LimbType, WorldHostility, LevelDifficulty), §5
+number and property comparison (`NearlyEqual`, bool text, `null`, ordering errors), §6
+`check_conditionals`, §7 item matching (`item_matches`, `item_matches_all`), and the
+status-effect combination of `status-effects.md` §5.7 (`effect_conditions_pass`). Unit
+tests: `status_effects/tests.rs` (§12 tests 1–10 and 12). Install test: every conditional
+element of `Content/` and `DLC/` parses without errors
+(`crates/abyssal-content/tests/status_effects_install.rs`).
+
+The ECS environment is `crates/abyssal-sim/src/sim/effects/env.rs`; status effects use it.
+Its current limits: skill levels are 0 (no jobs/talents), head-preset specifier tags are
+absent (no character info), no campaign (WorldHostility → false) and no level
+(LevelDifficulty → false), item display names are the prefab `name` attribute, and the
+ragdoll fallback knows `onground` and `inwater` only.
+
+Not wired yet: component active-state conditionals (§8.1; the parsed lists are in
+`ComponentEffects::active_conditionals` and `item_matches_all` evaluates them), wearable and
+decorative sprites, attacks and AI target params (§8.3), triggers (§1 quirk), events
+(§8.2), talents.
+
 ## Ledger notes (to apply)
 
 Ledger `ledger/statuseffects.toml`:

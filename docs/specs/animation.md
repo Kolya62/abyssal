@@ -623,9 +623,13 @@ stop climbing, stop. Set onGround = false and ignore platforms.
    smoothed toward the clamped target with factor 0.3 (both axes).
 3. Limbs by type (secondary type preferred when several exist); missing hands fall
    back to the upper arms.
-4. Ladder: anchor = (ladder rect centre x, rect top y), size = rect size. If another
-   interactable ladder lies within 16 px horizontally whose top is within 16 px of this
-   ladder's bottom, the height extends down to the lowest such ladder's bottom.
+4. Ladder: anchor = (ladder rect centre x, rect top y), size = rect size. **Stacked
+   ladders**: the first ladder in the global ladder list (creation order, not the lowest)
+   that is interactable by the character, is not this one, has its centre x within 16 px
+   of this ladder's centre x, has its centre not above this ladder's centre, and whose top
+   is at most 16 px below this ladder's bottom (an overlap counts) extends the height to
+   "this top − that ladder's bottom". Only one level is joined per tick (that ladder's own
+   neighbour is not followed; `interaction.md` §8.4).
    Coordinates are converted between the character's and the ladder's submarine spaces.
 5. step = `climbstepheight`/100 m (**not** jointscale-scaled: walk 0.30, run 0.60);
    bottom = collider y − ColliderHeightFromFloor − radius − height/2 (feet level);
@@ -1366,8 +1370,10 @@ positions, handcuffs, pose-controlling controllers), CPR (§14.1), dragging (§1
 §16.8), eating, ropes, the editor test pose (§12.4), temporary animation swaps (§3.9),
 health penalties (limp, leg and hand penalties, space herpes: healthy values), status-
 effect speed multipliers (1), network movement override, aim wobble, AI flags (reverse,
-flip permission, aiming), ladder stacking, triggers and the sub-velocity term (§10 steps
-4, 9, 11), blinking (visual), stuck limbs (none exist).
+flip permission, aiming), the sub-velocity term (§10 step 9), blinking (visual), stuck
+limbs (none exist). Ladder stacking (§10 step 4) and the release of ladders without
+triggers (step 11) come from the selected ladder (`interaction.md` §8, implementation
+status there); `set_character_ladder` stays as a debug path.
 
 Assumptions (verify with the probe):
 1. "≈ 0" (moving horizontally, horizontal input at the surface) is |x| < 1e−4.

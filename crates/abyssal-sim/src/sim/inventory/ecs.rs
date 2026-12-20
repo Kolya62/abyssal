@@ -131,7 +131,8 @@ pub struct EcsFacts<'w> {
 }
 
 impl<'w> EcsFacts<'w> {
-    fn new(world: &'w World) -> Option<Self> {
+    /// Facts of `world` (`None` before the inventories are built).
+    pub(crate) fn new(world: &'w World) -> Option<Self> {
         Some(Self {
             world,
             defs: world.get_resource::<InventoryDefs>()?,
@@ -1065,6 +1066,24 @@ pub(crate) fn update_snapshot_cache(world: &mut World) {
     }
     let snap = Arc::new(build_snapshot(world, world.resource::<Inventories>()));
     world.insert_resource(SnapshotCache(revision, snap));
+}
+
+/// Runs an inventory operation on `world` with its facts, then applies the
+/// events (for systems that act on inventories, e.g. interaction). `None`
+/// when the inventories are not built.
+pub(crate) fn with_world_inventories<R>(
+    world: &mut World,
+    op: impl FnOnce(&mut Inventories, &EcsFacts<'_>) -> R,
+) -> Option<R> {
+    if !world.contains_resource::<Inventories>() {
+        return None;
+    }
+    let result = world.resource_scope(|world, mut store: bevy_ecs::world::Mut<Inventories>| {
+        let f = EcsFacts::new(world)?;
+        Some(op(&mut store, &f))
+    });
+    flush_events(world);
+    result
 }
 
 impl Simulation {

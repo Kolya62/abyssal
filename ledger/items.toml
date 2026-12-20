@@ -566,7 +566,7 @@ notes = "Throw states, angles, release impulse with downward reduction, flight c
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemComponent.cs"
 status = "studying"
 source = "reference"
-notes = "Component element matching (exact prefab element name, in order), attribute loading, version upgrades. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawable component interface, texture folder for component sprites. (spec: docs/specs/map-entity-prefabs.md §2.5, §4.8) Game loop: Default update applies OnActive; broken update when condition is 0. (spec: docs/specs/game-loop.md §3.3) DegreeOfSuccess (unclamped). (spec: docs/specs/turrets.md §5.1) Signals: generic inputs activate/use/trigger_in, toggle, set_active/set_state; IgnoreSignals; handlers run regardless of active/broken; UpdateWhenBroken; component construction errors. (spec: docs/specs/signals.md §7.1, §13; docs/specs/signal-components.md §1.2) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop)."
+notes = "Component element matching (exact prefab element name, in order), attribute loading, version upgrades. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawable component interface, texture folder for component sprites. (spec: docs/specs/map-entity-prefabs.md §2.5, §4.8) Game loop: Default update applies OnActive; broken update when condition is 0. (spec: docs/specs/game-loop.md §3.3) DegreeOfSuccess (unclamped). (spec: docs/specs/turrets.md §5.1) Signals: generic inputs activate/use/trigger_in, toggle, set_active/set_state; IgnoreSignals; handlers run regardless of active/broken; UpdateWhenBroken; component construction errors. (spec: docs/specs/signals.md §7.1, §13; docs/specs/signal-components.md §1.2) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: status effect parts implemented (sim/effects). Abyssal: interaction parts implemented (interaction.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemContainer.cs"
@@ -580,7 +580,7 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Ladder.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/LinkedControllerCharacterComponent.cs"
@@ -588,9 +588,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Controller.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Periscope aim: cursor angle from the turret barrel pivot, position_out/trigger_out, deselect signal without sender. (spec: docs/specs/turrets.md §4.1) Signals: signal outputs: toggle switch continuous signal_out/trigger_out, momentary press/use/select, position_out. (spec: docs/specs/signal-components.md §25.4) Abyssal: partly implemented in sim/signals/ (see signal-components.md status)."
+notes = "Periscope aim: cursor angle from the turret barrel pivot, position_out/trigger_out, deselect signal without sender. (spec: docs/specs/turrets.md §4.1) Signals: signal outputs: toggle switch continuous signal_out/trigger_out, momentary press/use/select, position_out. (spec: docs/specs/signal-components.md §25.4) Abyssal: partly implemented in sim/signals/ (see signal-components.md status). Abyssal: interaction implemented (docs/specs/interaction.md status, sim/interaction)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Deconstructor.cs"
@@ -1024,7 +1024,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Items/Item.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); water forces, sub transitions, impacts not yet. Weld absorbs damage before condition (door). (spec: docs/specs/doors.md §6.1) Water drag ×0.1 for bullet bodies, launched drag coefficient 0.1. (spec: docs/specs/projectiles.md §7) AddDamage for items with ItemDamageMultiplier and OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2) Generic Use: aim requirement, broken items, required contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2) Signals: connection name lookup (first name wins, case-sensitive), send by name/connection, step count, duplicate guard (>5 steps, >2 trail hits), chain limit (>10 → deferred coroutine), recipient trail, sender-side connection effects. (spec: docs/specs/signals.md §3.2, §5, §8) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: inventory parts implemented (inventory.md §21); the rest not yet."
+notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); water forces, sub transitions, impacts not yet. Weld absorbs damage before condition (door). (spec: docs/specs/doors.md §6.1) Water drag ×0.1 for bullet bodies, launched drag coefficient 0.1. (spec: docs/specs/projectiles.md §7) AddDamage for items with ItemDamageMultiplier and OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2) Generic Use: aim requirement, broken items, required contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2) Signals: connection name lookup (first name wins, case-sensitive), send by name/connection, step count, duplicate guard (>5 steps, >2 trail hits), chain limit (>10 → deferred coroutine), recipient trail, sender-side connection effects. (spec: docs/specs/signals.md §3.2, §5, §8) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: inventory parts implemented (inventory.md §21); the rest not yet. Abyssal: status effect parts implemented (sim/effects). Abyssal: interaction parts implemented (interaction.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemEventData.cs"
@@ -1043,7 +1043,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemPrefab.cs"
 status = "studying"
 rust = "crates/abyssal-content/src/prefabs/item.rs"
 source = "reference"
-notes = "Find: legacyitem_ identifier, alias fallbacks. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Identifiers (legacyitem_), variants (own texture paths, parent folder), sprite children, size, canflipx/canflipy defaults, tags. (spec: docs/specs/map-entity-prefabs.md §1.3, §1.5, §4.1-4.3) Item <Body>/<StaticBody> data and damagedby* flags parsed (physics.md §3.2). levelresource parsing, commonness inheritance, fixed quantity, Size = unscaled sprite size. (spec: docs/specs/level-resources.md §2.1–§2.3) Abyssal: inventory parts implemented (inventory.md §21); the rest not yet."
+notes = "Find: legacyitem_ identifier, alias fallbacks. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Identifiers (legacyitem_), variants (own texture paths, parent folder), sprite children, size, canflipx/canflipy defaults, tags. (spec: docs/specs/map-entity-prefabs.md §1.3, §1.5, §4.1-4.3) Item <Body>/<StaticBody> data and damagedby* flags parsed (physics.md §3.2). levelresource parsing, commonness inheritance, fixed quantity, Size = unscaled sprite size. (spec: docs/specs/level-resources.md §2.1–§2.3) Abyssal: inventory parts implemented (inventory.md §21); the rest not yet. Abyssal: interaction parts implemented (interaction.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemStatManager.cs"
@@ -1053,7 +1053,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/RelatedItem.cs"
 status = "implemented"
 source = "reference"
-notes = "Containable hide, itempos, rotation. (spec: docs/specs/map-entity-prefabs.md §4.8) Abyssal: implemented in sim/inventory (inventory.md §21, item-containers.md §19 status)."
+notes = "Containable hide, itempos, rotation. (spec: docs/specs/map-entity-prefabs.md §4.8) Abyssal: implemented in sim/inventory (inventory.md §21, item-containers.md §19 status). Abyssal: status effect parts implemented (sim/effects)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/StartItemSet.cs"

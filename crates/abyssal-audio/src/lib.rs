@@ -9,8 +9,14 @@ mod capture;
 mod decode;
 mod engine;
 mod mixer;
+pub mod spatial;
 
 pub use capture::{Capture, SILENCE_DB, peak_db};
 pub use decode::{DecodeError, SoundData, decode_ogg, ogg_length_frames, spawn_stream};
-pub use engine::{AudioEngine, AudioError, device_matches, input_devices, output_devices};
-pub use mixer::{Category, MAX_PER_SOUND, Mixer, PlayRequest, Source, StreamSource, VoiceId};
+pub use engine::{
+    AudioEngine, AudioError, PlayOptions, device_matches, input_devices, output_devices,
+};
+pub use mixer::{
+    Category, DISPOSE_FADE_PER_SECOND, MAX_PER_SOUND, Mixer, PITCH_RANGE, PlayRequest, Source,
+    Spatial, StreamSource, VoiceId,
+};

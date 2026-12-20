@@ -560,6 +560,8 @@ impl<'a> Loader<'a> {
             condition,
             max_repair_condition_multiplier: attr_f32(el, "maxrepairconditionmultiplier", 1.0)
                 .max(0.0),
+            health_multiplier: attr_f32(el, "healthmultiplier", 1.0).max(0.0),
+            invulnerable_to_damage: attr_bool(el, "invulnerabletodamage", false),
             components,
             contained: Vec::new(),
             containers: Vec::new(),
@@ -572,6 +574,9 @@ impl<'a> Loader<'a> {
             door_open,
             attached,
             rotation_limits,
+            non_interactable: attr_bool(el, "noninteractable", false),
+            non_player_team_interactable: attr_bool(el, "nonplayerteaminteractable", false),
+            display_side_by_side: attr_bool(el, "displaysidebysidewhenlinked", false),
         };
         self.push(
             MapEntity {

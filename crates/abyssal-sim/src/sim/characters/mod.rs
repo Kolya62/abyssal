@@ -320,7 +320,17 @@ pub struct CharacterSnapshot {
 
 /// Registers the character systems.
 pub fn add_systems(schedule: &mut Schedule) {
-    schedule.add_systems(update_characters.in_set(TickSet::Characters));
+    // The interaction stage runs around the body update (`interaction.md`
+    // §15).
+    schedule.add_systems(
+        (
+            crate::sim::interaction::before_characters,
+            update_characters,
+            crate::sim::interaction::after_characters,
+        )
+            .chain()
+            .in_set(TickSet::Characters),
+    );
     schedule.add_systems(capture_previous.in_set(TickSet::CapturePrevious));
     schedule.add_systems((controllers, ragdolls).chain().in_set(TickSet::Animation));
     schedule.add_systems(
@@ -675,6 +685,7 @@ pub fn spawn(
     let e = world.spawn((GameId(id), ch, rd)).id();
     world.resource_mut::<EntityOrder>().characters.push(e);
     world.resource_mut::<EntityIndex>().0.insert(id, e);
+    crate::sim::interaction::on_spawn(world, e, &prefab.params);
     if let Some(m) = health::on_spawn(world, prefabs, prefab, id)
         && let Some(mut ch) = world.get_mut::<Character>(e)
     {
@@ -686,6 +697,7 @@ pub fn spawn(
         update::find_hull(cx, ch, rd, None, true);
         ch.hull = rd.hull;
     });
+    crate::sim::effects::on_character_spawned(world, prefabs, prefab, e);
     Ok(id)
 }
 
@@ -893,8 +905,8 @@ impl Simulation {
         .is_some()
     }
 
-    /// Grabs (or with `None` lets go of) a ladder (`animation.md` §10). A
-    /// hook until ladder items can be selected.
+    /// Grabs (or with `None` lets go of) a ladder (`animation.md` §10): a
+    /// debug path beside selecting ladder items (`interaction.md` §8).
     pub fn set_character_ladder(&mut self, id: EntityId, ladder: Option<LadderGrip>) -> bool {
         self.with_character(id, |_, _, rd| match ladder {
             Some(l) => anim::start_climbing(&mut rd.anim, l),

@@ -4,9 +4,11 @@
 //! The submarine view (phase 3): a loaded submarine drawn with lighting and
 //! water, looked at with the free camera.
 
+pub mod audio;
 pub mod camera;
 pub mod characters;
 pub mod deform;
+pub mod interaction;
 pub mod particles;
 pub mod scene;
 pub mod tiling;

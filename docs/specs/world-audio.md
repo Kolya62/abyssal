@@ -1385,3 +1385,121 @@ flow at several distances; standing next to a fire growing past 100 and 200 px.
   §9)".
 - `ledger/characters.toml`, `C/Characters/Health/AfflictionPsychosis.cs`: add "(fake flood
   and impact sounds: docs/specs/world-audio.md §9, §11)".
+
+## 24. Implementation status (Abyssal)
+
+Implemented (2026-12-20) for the submarine view (`play --sub`), which acts as the game
+screen with a main submarine and no level:
+
+- **Engine** (`crates/abyssal-audio`): `spatial.rs` — listener (z = −100/zoom), linear
+  clamped attenuation with near 0.4 R applied after the [0, 1] clamp (§4.3), Abyssal's pan
+  law (§19.2; documented on `pan_gains`), the muffle low-pass as a live 600 Hz 2nd-order
+  Butterworth biquad that runs on every frame so switching keeps the position (§4.6,
+  §19.2). Mixer: positional voices (position, near/far changeable while playing), pitch
+  0.25…4 (§5.3), fade-out-and-dispose at 0.1 gain per 10 ms (§4.9), ended/refused voices
+  reported to the client so driven loops retry on the next frame (§4.7), compression
+  estimate including the distance factor (`audio.md` §3.4). Limits unchanged: 32 voices,
+  5 per file (sounds are shared per file path), no stealing.
+- **Content** (`crates/abyssal-content`): `sounds.rs` reads every world kind (§2.2:
+  `volume`, `range`, `sourcepool`, damage attributes) with overrides; flow/splash order
+  by package then document order (§2.4). `round_sound.rs`: round sound attributes and
+  pitch parsing (§5.1, §5.3), item component sounds with `ActionType` / selection modes
+  and their load errors (§6.1), `poweronsound`, `manuallyselectedsound`,
+  `impactsoundtag`, character sounds and `soundinterval` (§8.1), limb sound tags (§8.4).
+  Item prefabs carry them (`ItemPrefab::sounds`, files resolved through the owning
+  package).
+- **Simulation accessors** (`crates/abyssal-sim/src/sim/audio.rs`, read-only): item world
+  position and condition, component `IsActive`, power state, door state with its gap,
+  and component properties for `volumeproperty` (`CurrFlow`, `CurrentVolume`,
+  `CurrentBrokenVolume` of engines and pumps, `FissionRate`, `Charge`,
+  `PowerConsumption`, `SmoothedTotalOxygenFlow`, a few more).
+- **Client** (`crates/abyssal/src/view/audio/`): forms A–E (§4.1) with the 2-D range
+  gate and muffling; the muffle decision with hull lookup and the Dijkstra path rule
+  through doors and gaps (§4.5); damage selection (§2.3) and splash index (§13); the
+  item machinery (§6.2–§6.5: single loop per component, `Manual` count-clamp quirk,
+  `OnActive` after 0.02 s, loop fade-in 0.1 per update, muffle re-check every 0.2 s,
+  one-shots follow the item, `OnUse`/`OnSecondaryUse` stop when unused, `OnBroken` +
+  `OnActive` stop on reaching condition 0, `onlyinsamesub`); door sounds on state changes
+  (`OnOpen`/`OnClose`/else `OnUse`); sonar `OnUse` per ping (`MachineEvent::SonarPing`);
+  power-on sounds (§6.7); water ambience, random ambience, hull creaks (§10), flow
+  (§11), fire loops (§12, `fire.md` §14.3); footsteps and ladder steps from
+  `CharacterEvent::Step` with the water rule (§8.4); `LimbBlunt` on impact damage and
+  joint-break sounds on severing (§8.5); limb splashes (§8.5); `Die` on death and
+  `implode` (§8.6); the character sound gate (§8.2). The view's debug explosion (key B)
+  plays `StructureBlunt` damage sounds with the walls' tags.
+- **Music** (`crates/abyssal/src/play/sound.rs`): six slots; game-screen type from the
+  view (`flooded` when the controlled character's sub is > 25 % flooded, else
+  `default`, §14.1 rules 7 and 9), intensity 0, the `default` memory quirk (§14.5),
+  slot 1 cleared without a level (§14.2), intensity layers in slots 3–5 with
+  `muteintensitytracks` / `forceintensitytrack` (§14.3), muting by
+  `mutebackgroundmusic` channels (§14.4).
+
+Not yet (documented hooks; each needs a system that does not exist yet):
+
+- Status-effect sounds (§7, `status-effects.md` §12.1), attack sounds, explosion
+  sounds and tinnitus; level object sounds (§7.2).
+- Item use and its triggers: `OnUse` of weapons/tools/controllers, `OnSecondaryUse`,
+  `OnPicked`, `OnFailure`/`OnSuccess`, `OnImpact`, `OnWearing`,
+  `OnEquippedAsProsthetic`; door `OnFailure` and crowbar `OnPicked`; turret, ranged
+  weapon, rope, connection panel, repairable, light zap, junction box zap, swappable
+  prosthetic and reactor boost channels (§6.7); item impact sounds and item splashes
+  (§6.8: no item collision or water-entry events).
+- Character sounds that need AI, attacks or info: idle/attack/happy/unhappy triggers
+  (§8.3; the timer runs, nothing is played), `Damage` from attacks, tagged sounds (no
+  character info, so humans' `Male`/`Female` damage sounds never match), limb hit sounds
+  of ragdoll impacts > 3 (no impact event per limb), wearable step sounds, door pushes.
+- Level-dependent parts: hull creak depth (volume stays 0.4), `waterambiencevolume`,
+  depth/pressure damage sounds, submarine collision sounds (§9), the pressure timer of
+  the water ambience, biome noise loop, monster/deep/ruins/wreck/outpost/level-end/start
+  music and mission/round-end override types (§14.1), psychosis fake flood/impact sounds.
+- The low-pass multiplier is always 1 (no status effects set it; diving suits will).
+- Streams are decoded whole (`stream="true"` round sounds play buffered; one vanilla
+  element).
+
+Assumptions (Abyssal choices, not spec facts):
+
+- Stereo positional sources are attenuated by distance but not panned (§4.4 says they
+  are not spatialised; whether OpenAL Soft attenuates them is UNVERIFIED).
+- The listener follows the controlled character's collider, else the camera centre;
+  positions are in simulation world space (the view draws shifted by the sub's drift).
+- `LimbBlunt` damage on impact uses D = max(the character's strongest impact after the
+  tick, impact damage ÷ 10); the per-limb hit sound is not available (no event).
+- Limb splash detection is client-side: a limb that enters water this tick, while the
+  character's hull is unchanged, moving down faster than 5 m/s.
+- The footstep water rule uses the limb's body position as its bottom and
+  max(width, height, 2 × radius) × scale × limb scale as its extent.
+- Joint-break sounds play at the severing midpoint (not limb A's draw position).
+- Sounds are decoded in the background on first request (everything the loaded items and
+  sounds files use is requested at start); until then a request plays nothing (§4.7).
+- Character and item sound files resolve through their owning package (`%ModDir%`;
+  the Home & Harbor cyborgs need it).
+- The output stream uses ≈ 20 ms periods (ADR 0009); the original's OpenAL latency is
+  not reproduced beyond "starts promptly".
+- The view is always the game screen with a main submarine, so the §10 fade-outs for
+  "no main sub / other screen" never run there.
+
+Observed in the view (follows from the spec, not a bug): an item loop whose 2-D distance
+is within its range but whose 3-D distance (listener z = −100/zoom) is not starts by
+§6.3.1 and is stopped by the next §6.3 step 4, every other update; zoomed out the ring
+where this happens widens (zoom 0.3: 2-D distance between 0.55 R and R for R = 400).
+
+Spec questions:
+
+1. §6.1 says the 20 empty `<sound />` of the DLC door file hit the "no file path" error.
+   Those doors are variants (`variantof="door"`), and the variant merge
+   (`abyssal-xml` `merge_variant`) fills each empty child from the parent's element at the
+   same position, so after merging they are the parent's sounds and Abyssal reports no
+   error (the install test finds 0 item sound errors; the two vent sounds "without type"
+   were not found either). Please confirm against the original's variant merge whether
+   the errors (and dropped sounds) really happen, and correct the survey in §2.6.4 / §6.1.
+
+Tests: unit tests in `crates/abyssal-audio/src/spatial.rs` and `mixer.rs` (examples 1–2,
+distance edges, pan law, low-pass response, positional mixing, refusal reporting,
+dispose fade, pitch, muffling), `crates/abyssal-content/src/sounds.rs` and
+`round_sound.rs` (world kinds, ordering, pitch parsing, item and character sounds),
+`crates/abyssal/src/view/audio/` (`muffle.rs`: example 8, gaps/broken doors,
+inside/outside, low-pass recovery; `bank.rs`: example 3, splash index; `items.rs`:
+example 7, single loop, range stop, selection modes, volume property, `onlyinsamesub`;
+`ambience.rs`: examples 4–6, water slope/pitch, fire contributions, random ambience;
+`characters.rs`: example 9, water footsteps, ladder and splash intervals). Ignored
+install test `view::audio::install_tests::every_world_sound_loads_and_decodes`.

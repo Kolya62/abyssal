@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The client's sound: the output device, volumes from the settings, UI
-//! sounds and the menu music player.
+//! sounds and the music player.
 //! Rules: `docs/specs/audio.md` §3 (volumes), §4 (UI sounds), §5 (music),
-//! §6 (devices). Only the menu music types are chosen so far (no game
-//! screen yet); slots 1 and 3–5 come with the game screen.
+//! §6 (devices); `docs/specs/world-audio.md` §14 (game screen music: the
+//! type chosen by the caller, `default` memory, slot 1 without a level,
+//! intensity layers in slots 3–5, muting by world sounds).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -43,6 +44,18 @@ pub struct SoundContent {
     pub gui: Vec<UiSoundEntry>,
     /// Music clips.
     pub music: Vec<MusicEntry>,
+    /// Every other sounds-file entry with its file, in package then
+    /// document order (decoded when the world needs them).
+    pub world: Vec<crate::view::audio::bank::WorldEntry>,
+}
+
+/// The game screen's music state (`world-audio.md` §14.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameMusic {
+    /// Music type chosen by the in-game rules.
+    pub kind: String,
+    /// Intensity 0…100.
+    pub intensity: f32,
 }
 
 /// Re-evaluation period of the music choice (§5.3).
@@ -64,46 +77,60 @@ struct Slot {
     gain: f32,
 }
 
-/// Slot 0 plays the main track, slot 2 the type ambience (§5.1); slots 1
-/// and 3–5 belong to the game screen.
+/// Slot 0 plays the main track, 1 the biome noise loop, 2 the type
+/// ambience, 3–5 the intensity layers (§5.1).
 const MAIN: usize = 0;
-const AMBIENCE: usize = 1;
+const NOISE: usize = 1;
+const AMBIENCE: usize = 2;
+const LAYERS: std::ops::Range<usize> = 3..6;
 
-/// The music player (§5).
+/// The music player (§5, `world-audio.md` §14).
 #[derive(Debug, Default)]
 struct MusicPlayer {
     clips: Vec<MusicEntry>,
     bytes: HashMap<PathBuf, Arc<[u8]>>,
-    slots: [Slot; 2],
+    slots: [Slot; 6],
     timer: f32,
     /// Remembered decode positions for `continuefromprevioustime` (§5.7).
     positions: HashMap<String, u64>,
+    /// The game screen's state; `None` on menu screens.
+    game: Option<GameMusic>,
+    /// The remembered `default` clip (`world-audio.md` §14.5).
+    previous_default: Option<usize>,
+    /// A world sound mutes the music (`world-audio.md` §14.4).
+    muted: bool,
 }
 
 impl MusicPlayer {
-    /// The music type of the menu screens (§5.2 rules 2–4; no game screen,
-    /// editor or lobby exists yet, so always `menu`).
-    fn music_type(&self) -> &'static str {
-        "menu"
+    /// The music type and intensity: the game screen's, else the menus'
+    /// (§5.2 rules 2–4; no editor or lobby exists yet, so `menu`).
+    fn music_type(&self) -> (String, f32) {
+        match &self.game {
+            Some(g) => (g.kind.clone(), g.intensity),
+            None => ("menu".to_owned(), 0.0),
+        }
     }
 
-    /// Clips of a type whose intensity range contains the current
-    /// intensity (0 in menus, §5.2).
-    fn suitable(&self, kind: &str) -> Vec<usize> {
+    /// Clips of a type whose intensity range contains `intensity`.
+    fn suitable(&self, kind: &str, intensity: f32) -> Vec<usize> {
         self.clips
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                c.clip.kind == kind && c.clip.intensity[0] <= 0.0 && 0.0 <= c.clip.intensity[1]
+                c.clip.kind == kind
+                    && c.clip.intensity[0] <= intensity
+                    && intensity <= c.clip.intensity[1]
             })
             .map(|(i, _)| i)
             .collect()
     }
 
-    /// Picks a slot's target (§5.4): keep a playing suitable clip, else a
-    /// random other one (any one if there is no other).
-    fn choose(&mut self, slot: usize, kind: &str) {
-        let suitable = self.suitable(kind);
+    /// Picks a slot's target (§5.4): keep a playing suitable clip, else
+    /// (type `default` in the main slot) the remembered clip without a
+    /// suitability check, else a random other one (any one if there is no
+    /// other).
+    fn choose(&mut self, slot: usize, kind: &str, intensity: f32) {
+        let suitable = self.suitable(kind, intensity);
         let s = &self.slots[slot];
         if suitable.is_empty() {
             self.slots[slot].target = None;
@@ -113,6 +140,18 @@ impl MusicPlayer {
             && s.voice.is_some()
             && s.current.is_some_and(|c| suitable.contains(&c));
         if keep {
+            return;
+        }
+        if slot == MAIN && kind == "default" {
+            let pick = match self.previous_default {
+                Some(p) => p,
+                None => {
+                    let p = suitable[fastrand::usize(..suitable.len())];
+                    self.previous_default = Some(p);
+                    p
+                }
+            };
+            self.slots[slot].target = Some(pick);
             return;
         }
         let others: Vec<usize> = suitable
@@ -128,11 +167,48 @@ impl MusicPlayer {
         self.slots[slot].target = Some(pool[fastrand::usize(..pool.len())]);
     }
 
+    /// Slots 3–5 (`world-audio.md` §14.3): intensity layers at the current
+    /// intensity (or the main track's forced one) unless it mutes them.
+    fn choose_layers(&mut self, intensity: f32) {
+        let main = self.slots[MAIN].target.and_then(|t| self.clips.get(t));
+        let suitable = match (&self.game, main) {
+            (None, _) => Vec::new(),
+            (Some(_), Some(m)) if m.clip.mute_intensity => Vec::new(),
+            (Some(_), m) => {
+                let at = m.and_then(|m| m.clip.force_intensity).unwrap_or(intensity);
+                self.suitable("intensity", at)
+            }
+        };
+        for slot in LAYERS {
+            if self.slots[slot]
+                .target
+                .is_some_and(|t| !suitable.contains(&t))
+            {
+                self.slots[slot].target = None;
+            }
+        }
+        for clip in suitable {
+            if self.slots.iter().any(|s| s.target == Some(clip)) {
+                continue;
+            }
+            if let Some(slot) = LAYERS.clone().find(|&k| self.slots[k].target.is_none()) {
+                self.slots[slot].target = Some(clip);
+            }
+        }
+    }
+
     /// Re-evaluates the targets and restarts the timer (§5.3, §5.4).
     fn evaluate(&mut self) {
-        let kind = self.music_type();
-        self.choose(MAIN, kind);
-        self.choose(AMBIENCE, &format!("{kind}ambience"));
+        let (kind, intensity) = self.music_type();
+        if self.game.is_none() {
+            // Menus forget the remembered clip at every evaluation (§5.4).
+            self.previous_default = None;
+        }
+        self.choose(MAIN, &kind, intensity);
+        self.choose(AMBIENCE, &format!("{kind}ambience"), intensity);
+        // Slot 1 needs a level (biome noise loop, §14.2): none yet.
+        self.slots[NOISE].target = None;
+        self.choose_layers(intensity);
         let extra = self.slots[MAIN]
             .target
             .and_then(|t| self.clips.get(t))
@@ -198,18 +274,28 @@ impl MusicPlayer {
             entry.clip.identifier,
             entry.path.display()
         );
+        // Slot 1 plays in the `default` category (§5.1).
+        let category = if slot == NOISE {
+            Category::Default
+        } else {
+            Category::Music
+        };
         let s = &mut self.slots[slot];
-        s.voice = engine.play_stream(bytes, Category::Music, 0.0, looping, start);
+        s.voice = engine.play_stream(bytes, category, 0.0, looping, start);
         s.current = Some(index);
         s.gain = 0.0;
     }
 
     /// Target gain of a slot (§5.8): the clip's `volume`, ducked by
-    /// sqrt(1 / slots with a target) with `duckvolume`.
+    /// sqrt(1 / slots with a target) with `duckvolume`; 0 while a world
+    /// sound mutes the music.
     fn target_gain(&self, index: usize) -> f32 {
         let Some(c) = self.clips.get(index) else {
             return 0.0;
         };
+        if self.muted {
+            return 0.0;
+        }
         let active = self
             .slots
             .iter()
@@ -230,7 +316,7 @@ impl MusicPlayer {
             self.evaluate();
         }
         let Some(engine) = engine else { return };
-        for slot in [MAIN, AMBIENCE] {
+        for slot in 0..self.slots.len() {
             self.step_slot(engine, slot);
         }
     }
@@ -309,6 +395,8 @@ impl MusicPlayer {
             self.slots[slot].current = new_current;
             self.slots[slot].target = find(&target);
         }
+        let previous = id_of(&self.clips, self.previous_default);
+        self.previous_default = find(&previous);
         self.clips = clips;
         self.timer = 0.0;
     }
@@ -462,6 +550,23 @@ impl SoundSystem {
             self.accumulator -= STEP;
             self.music.step(self.engine.as_ref());
         }
+    }
+
+    /// The audio engine, if a device is open (world sounds share it).
+    pub fn engine(&self) -> Option<&AudioEngine> {
+        self.engine.as_ref()
+    }
+
+    /// The game screen's music state, `None` on menu screens
+    /// (`world-audio.md` §14.1). A change of type is noticed at the next
+    /// re-evaluation (§5.3).
+    pub fn set_game_music(&mut self, game: Option<GameMusic>) {
+        self.music.game = game;
+    }
+
+    /// Whether a playing world sound mutes the music (§14.4).
+    pub fn set_music_muted(&mut self, muted: bool) {
+        self.music.muted = muted;
     }
 
     /// The content changed (mods applied).

@@ -5,11 +5,12 @@
 //!
 //! Rules: docs/specs/animation.md §10.
 //!
-//! The ladder comes from [`super::anim::LadderGrip`] (set through the
-//! simulation API) because ladder items cannot be selected yet; stacking
-//! ladders (§10 step 4) is the caller's job (pass the extended height),
-//! the "ladder without triggers releases" rule (step 11) and the
-//! submarine-velocity term of step 9 are hooks.
+//! The ladder comes from [`super::anim::LadderGrip`]: the selected ladder
+//! item's grip, refreshed every tick by the interaction stage with the
+//! stacked-ladder height of step 4 (`interaction.md` §8.4), or a debug grip
+//! set through [`crate::Simulation::set_character_ladder`]. The release of
+//! ladders without triggers (step 11) is the interaction stage's; the
+//! submarine-velocity term of step 9 is a hook.
 
 use std::f32::consts::{FRAC_PI_4, PI};
 

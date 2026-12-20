@@ -36,6 +36,16 @@ mixer.
 - Device names are `cpal`'s; an empty or unknown name opens the system default
   device, whose name then replaces the setting in memory (spec §6.2; the
   default comes first in Abyssal's list).
+- Output period (added 2026-12-20): the stream asks for a fixed period of
+  sample rate ÷ 50 frames (≈ 20 ms) whenever the device reports a buffer-size
+  range, and falls back to the default buffer if that is refused. With
+  `BufferSize::Default` the PulseAudio host leaves the buffer to the server,
+  whose default target length is up to 2 s: every sound started that late.
+  Commands are applied once per period, so this bounds the start latency.
+- Positional voices (added 2026-12-20, `world-audio.md` §24): the mixer holds the
+  listener and per-voice position, near/far, pitch and a muffle flag; the muffle
+  low-pass is a live biquad instead of a second decoded copy; ended and refused
+  voices are reported back through a bounded channel.
 
 ## Consequences
 

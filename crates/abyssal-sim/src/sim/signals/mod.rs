@@ -267,8 +267,10 @@ pub fn send(world: &mut World, item: usize, conn: ConnId, mut signal: Signal) {
             signal.created = bus.time;
         }
     }
-    // Sender-side connection effects (§5.2 step 6) need status effects,
-    // which do not exist yet.
+    // Sender-side connection effects (§5.2 step 6).
+    if !signal.value.is_empty() && signal.value != "0" {
+        crate::sim::effects::connection_effects(world, item, conn, true);
+    }
     if signal.source.is_none() {
         signal.source = Some(item);
     }

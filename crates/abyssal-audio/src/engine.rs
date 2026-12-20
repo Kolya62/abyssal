@@ -15,7 +15,43 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::decode::{SoundData, spawn_stream};
-use crate::mixer::{Category, Mixer, PlayRequest, Source, VoiceId};
+use crate::mixer::{Category, Mixer, PlayRequest, Source, Spatial, VoiceId};
+use crate::spatial::Listener;
+
+/// Ended-voice reports kept for the client at most; older ones are dropped
+/// when nobody reads them (menus).
+const ENDED_CAPACITY: usize = 4096;
+
+/// How to play a buffered sound ([`AudioEngine::play_with`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayOptions {
+    /// Category.
+    pub category: Category,
+    /// Channel gain.
+    pub gain: f32,
+    /// Start over at the end.
+    pub looping: bool,
+    /// Position and distances; `None` = listener-relative.
+    pub spatial: Option<Spatial>,
+    /// Frequency multiplier (clamped to 0.25…4).
+    pub pitch: f32,
+    /// Low-passed (`world-audio.md` §4.6).
+    pub muffled: bool,
+}
+
+impl PlayOptions {
+    /// Non-positional, pitch 1, not muffled.
+    pub fn plain(category: Category, gain: f32, looping: bool) -> Self {
+        Self {
+            category,
+            gain,
+            looping,
+            spatial: None,
+            pitch: 1.0,
+            muffled: false,
+        }
+    }
+}
 
 /// Sources of the `Default` pool (`audio.md` §7.1).
 const MAX_VOICES: usize = 32;
@@ -38,6 +74,12 @@ enum Command {
     VoiceGain(VoiceId, f32),
     Gain(Category, f32),
     Listener(bool, bool),
+    FadeOut(VoiceId),
+    ListenerPosition(Listener),
+    Position(VoiceId, [f32; 2]),
+    Range(VoiceId, f32, f32),
+    Muffled(VoiceId, bool),
+    Pitch(VoiceId, f32),
 }
 
 enum Control {
@@ -102,6 +144,8 @@ pub struct AudioEngine {
     current: Arc<Mutex<String>>,
     /// Decode positions of streams (frames).
     positions: Mutex<HashMap<VoiceId, StreamProgress>>,
+    /// Voices that ended, were stopped or were refused.
+    ended: Receiver<VoiceId>,
 }
 
 impl std::fmt::Debug for AudioEngine {
@@ -143,17 +187,48 @@ fn build_stream(
     device: &cpal::Device,
     commands: Receiver<Command>,
     control: Sender<Control>,
+    ended: Sender<VoiceId>,
 ) -> Result<cpal::Stream, AudioError> {
-    let config = device
+    let supported = device
         .default_output_config()
         .map_err(|e| AudioError::Stream(e.to_string()))?;
-    let format = config.sample_format();
-    let config: cpal::StreamConfig = config.into();
+    let format = supported.sample_format();
+    let mut config: cpal::StreamConfig = supported.into();
+    // A short fixed period: with `BufferSize::Default` the PulseAudio host
+    // leaves the buffer to the server, whose default target length is up
+    // to 2 s, so every sound would start that late.
+    if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+        let frames = (config.sample_rate / PERIODS_PER_SECOND).clamp(*min, *max);
+        let mut fixed = config;
+        fixed.buffer_size = cpal::BufferSize::Fixed(frames);
+        match open(device, format, fixed, &commands, &control, &ended) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => {
+                tracing::warn!("audio output with {frames}-frame periods: {e}; using the default")
+            }
+        }
+    }
+    config.buffer_size = cpal::BufferSize::Default;
+    open(device, format, config, &commands, &control, &ended)
+}
+
+/// Output periods per second requested from the device (≈ 20 ms each).
+const PERIODS_PER_SECOND: u32 = 50;
+
+fn open(
+    device: &cpal::Device,
+    format: SampleFormat,
+    config: cpal::StreamConfig,
+    commands: &Receiver<Command>,
+    control: &Sender<Control>,
+    ended: &Sender<VoiceId>,
+) -> Result<cpal::Stream, AudioError> {
+    let (commands, control, ended) = (commands.clone(), control.clone(), ended.clone());
     match format {
-        SampleFormat::F32 => run::<f32>(device, config, commands, control),
-        SampleFormat::I16 => run::<i16>(device, config, commands, control),
-        SampleFormat::U16 => run::<u16>(device, config, commands, control),
-        SampleFormat::I32 => run::<i32>(device, config, commands, control),
+        SampleFormat::F32 => run::<f32>(device, config, commands, control, ended),
+        SampleFormat::I16 => run::<i16>(device, config, commands, control, ended),
+        SampleFormat::U16 => run::<u16>(device, config, commands, control, ended),
+        SampleFormat::I32 => run::<i32>(device, config, commands, control, ended),
         other => Err(AudioError::Stream(format!(
             "unsupported sample format {other}"
         ))),
@@ -165,6 +240,7 @@ fn run<T>(
     config: cpal::StreamConfig,
     commands: Receiver<Command>,
     control: Sender<Control>,
+    ended: Sender<VoiceId>,
 ) -> Result<cpal::Stream, AudioError>
 where
     T: SizedSample + FromSample<f32>,
@@ -172,10 +248,11 @@ where
     let mut mixer = Mixer::new(config.sample_rate, config.channels, MAX_VOICES);
     let mut scratch: Vec<f32> = Vec::new();
     tracing::info!(
-        "audio output: {} ({} Hz, {} channels)",
+        "audio output: {} ({} Hz, {} channels, buffer {:?})",
         device,
         config.sample_rate,
-        config.channels
+        config.channels,
+        config.buffer_size
     );
     let stream = device
         .build_output_stream(
@@ -193,10 +270,20 @@ where
                         Command::Listener(mute, compression) => {
                             mixer.set_listener(mute, compression);
                         }
+                        Command::FadeOut(id) => mixer.fade_out(id),
+                        Command::ListenerPosition(l) => mixer.set_listener_position(l),
+                        Command::Position(id, p) => mixer.set_voice_position(id, p),
+                        Command::Range(id, near, far) => mixer.set_voice_range(id, near, far),
+                        Command::Muffled(id, m) => mixer.set_voice_muffled(id, m),
+                        Command::Pitch(id, p) => mixer.set_voice_pitch(id, p),
                     }
                 }
                 scratch.resize(data.len(), 0.0);
                 mixer.mix(&mut scratch);
+                for id in mixer.take_ended() {
+                    // A full queue means nobody reads it; dropping is fine.
+                    let _ = ended.try_send(id);
+                }
                 for (out, s) in data.iter_mut().zip(&scratch) {
                     *out = T::from_sample(*s);
                 }
@@ -223,6 +310,7 @@ impl AudioEngine {
         let (commands_tx, commands_rx) = crossbeam_channel::unbounded();
         let (control_tx, control_rx) = crossbeam_channel::unbounded();
         let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
+        let (ended_tx, ended_rx) = crossbeam_channel::bounded(ENDED_CAPACITY);
         let wanted = device.map(str::to_owned);
         let lost_tx = control_tx.clone();
         let current = Arc::new(Mutex::new(String::new()));
@@ -235,7 +323,12 @@ impl AudioEngine {
                     let _ = ready_tx.send(Err(AudioError::NoDevice));
                     return;
                 };
-                let mut stream = match build_stream(&device, commands_rx.clone(), lost_tx.clone()) {
+                let mut stream = match build_stream(
+                    &device,
+                    commands_rx.clone(),
+                    lost_tx.clone(),
+                    ended_tx.clone(),
+                ) {
                     Ok(s) => {
                         let _ = ready_tx.send(Ok(device.to_string()));
                         s
@@ -255,7 +348,12 @@ impl AudioEngine {
                                 tracing::error!("no audio output device left");
                                 break;
                             };
-                            match build_stream(&device, commands_rx.clone(), lost_tx.clone()) {
+                            match build_stream(
+                                &device,
+                                commands_rx.clone(),
+                                lost_tx.clone(),
+                                ended_tx.clone(),
+                            ) {
                                 Ok(s) => {
                                     stream = s;
                                     if let Ok(mut c) = current_thread.lock() {
@@ -288,6 +386,7 @@ impl AudioEngine {
             device,
             thread: Some(thread),
             positions: Mutex::new(HashMap::new()),
+            ended: ended_rx,
         })
     }
 
@@ -313,15 +412,59 @@ impl AudioEngine {
         gain: f32,
         looping: bool,
     ) -> VoiceId {
+        self.play_with(sound, PlayOptions::plain(category, gain, looping))
+    }
+
+    /// Plays a buffered sound with a position, pitch or muffling; returns
+    /// its handle (a refused play is reported by [`AudioEngine::take_ended`]).
+    pub fn play_with(&self, sound: Arc<SoundData>, options: PlayOptions) -> VoiceId {
         let id = VoiceId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let _ = self.commands.send(Command::Play(PlayRequest {
             id,
             source: Source::Buffered(sound),
-            category,
-            gain,
-            looping,
+            category: options.category,
+            gain: options.gain,
+            looping: options.looping,
+            spatial: options.spatial,
+            pitch: options.pitch,
+            muffled: options.muffled,
         }));
         id
+    }
+
+    /// Voices that ended, were stopped or were refused since the last call.
+    pub fn take_ended(&self) -> Vec<VoiceId> {
+        self.ended.try_iter().collect()
+    }
+
+    /// Fade-out-and-dispose (`world-audio.md` §4.9).
+    pub fn fade_out(&self, id: VoiceId) {
+        let _ = self.commands.send(Command::FadeOut(id));
+    }
+
+    /// Places the listener (`world-audio.md` §3.1).
+    pub fn set_listener_position(&self, listener: Listener) {
+        let _ = self.commands.send(Command::ListenerPosition(listener));
+    }
+
+    /// Moves a positional voice.
+    pub fn set_voice_position(&self, id: VoiceId, position: [f32; 2]) {
+        let _ = self.commands.send(Command::Position(id, position));
+    }
+
+    /// Sets a positional voice's near and far distances.
+    pub fn set_voice_range(&self, id: VoiceId, near: f32, far: f32) {
+        let _ = self.commands.send(Command::Range(id, near, far));
+    }
+
+    /// Switches a voice to or from its low-passed signal.
+    pub fn set_voice_muffled(&self, id: VoiceId, muffled: bool) {
+        let _ = self.commands.send(Command::Muffled(id, muffled));
+    }
+
+    /// Sets a voice's frequency multiplier.
+    pub fn set_voice_pitch(&self, id: VoiceId, pitch: f32) {
+        let _ = self.commands.send(Command::Pitch(id, pitch));
     }
 
     /// Streams an OGG file (music) from `start_frame`; `None` if it cannot
@@ -341,13 +484,13 @@ impl AudioEngine {
         if let Ok(mut map) = self.positions.lock() {
             map.insert(id, (position, finished));
         }
-        let _ = self.commands.send(Command::Play(PlayRequest {
+        let _ = self.commands.send(Command::Play(PlayRequest::plain(
             id,
-            source: Source::Stream(source),
+            Source::Stream(source),
             category,
             gain,
-            looping: false,
-        }));
+            false,
+        )));
         Some(id)
     }
 

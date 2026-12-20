@@ -1316,6 +1316,29 @@ pub fn flow_view(world: &bevy_ecs::world::World) -> FlowView {
     }
 }
 
+/// Moves each submarine's world frame to where its body is after the
+/// physics step (`physics.md` §6.5: a sub's world position is its body's
+/// position), so world-space readers (sensors, fires, walls, flow) follow a
+/// moving sub. Subs without a body keep their loaded position.
+pub(crate) fn follow_submarine_bodies(world: &mut bevy_ecs::world::World) {
+    let positions: Vec<Option<[f32; 2]>> = match world.get_resource::<super::components::Physics>()
+    {
+        Some(p) => (0..p.0.submarine_count())
+            .map(|i| p.0.submarine_world_position(i))
+            .collect(),
+        None => return,
+    };
+    if let Some(mut frames) = world.get_resource_mut::<SubFrames>() {
+        for (i, p) in positions.into_iter().enumerate() {
+            if let (Some(p), Some(slot)) = (p, frames.world.get_mut(i))
+                && *slot != p
+            {
+                *slot = p;
+            }
+        }
+    }
+}
+
 /// Feeds each submarine body's buoyancy with its hulls' current water
 /// (`physics.md` §6.4.1: the water as the water simulation leaves it). Runs
 /// right before the submarine update of the physics stage.

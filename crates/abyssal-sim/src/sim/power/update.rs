@@ -347,6 +347,10 @@ impl PowerNet {
                     position: item.position,
                 });
             }
+            // Then, in single player only (Abyssal has no multiplayer
+            // client yet), the zap sound and the sparks.
+            let id = self.items[i].id;
+            self.zaps.push(id);
         }
     }
 
@@ -470,6 +474,7 @@ impl PowerNet {
     pub(crate) fn begin_item_stage(&mut self, mut disabled: impl FnMut(Entity) -> bool) {
         self.signals.clear();
         self.fires.clear();
+        self.zaps.clear();
         for item in &mut self.items {
             item.disabled = disabled(item.entity);
         }

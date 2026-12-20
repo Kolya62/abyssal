@@ -387,7 +387,11 @@ code performs directly, which are bugs in the original.
 
 ### 3.4 Conditions
 
-The condition setter clamps to [0, max] and ignores changes below 10⁻⁶. On reaching 0
+The condition setter stores the value clamped to [0, max]. When the unclamped new value
+is nearly equal to the last recorded condition (relative tolerance 10⁻⁶, absolute when
+one side is 0) the value stays stored but the bookkeeping below is skipped (no broken
+transition, no network message, the recorded value is not advanced), so many tiny writes
+still accumulate (`repair.md` §1.2 step 6). On reaching 0
 from above it flags the item's power connections (and their recipients) as changed
 (§6.2), plays the broken sound **[client]**, runs every component's broken handler and
 applies **OnBroken** effects once. Rising above 0 again also flags the connections.

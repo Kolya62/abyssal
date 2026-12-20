@@ -24,7 +24,9 @@ mod package;
 mod path;
 pub mod prefabs;
 pub mod presets;
+pub mod round_sound;
 pub mod sounds;
+pub mod status_effects;
 
 pub use apply::{
     AppliedList, EnablingAttempt, RefusedPackage, apply_mod_list, dependency_display_name,

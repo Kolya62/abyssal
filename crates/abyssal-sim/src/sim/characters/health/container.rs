@@ -114,6 +114,31 @@ pub enum HealthEffect {
     /// The character imploded (`character-health.md` §12.3): each
     /// non-severed limb gets an impulse 50 × (centre of mass − limb).
     Implode,
+    /// An affliction's status effects are due (`afflictions.md` §5.4):
+    /// the active effect's (OnActive with dt) or a periodic effect's
+    /// (OnActive with delta time 1).
+    StatusEffects(AfflictionEffectRequest),
+}
+
+/// Which affliction status effects to apply (`afflictions.md` §5.4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AfflictionEffectRequest {
+    /// Affliction registry index.
+    pub affliction: usize,
+    /// Index of the `<Effect>` (`Some`) or `<PeriodicEffect>` (`None`
+    /// with `periodic`).
+    pub effect: Option<usize>,
+    /// Index of the periodic effect.
+    pub periodic: Option<usize>,
+    /// Index of the status effect within a periodic effect (each one is
+    /// applied when the timer fires).
+    pub status_effect: Option<usize>,
+    /// The affliction's limb (body limb index).
+    pub limb: Option<usize>,
+    /// The affliction's source.
+    pub source: Option<EntityId>,
+    /// Delta time.
+    pub dt: f32,
 }
 
 /// What a health call asks of the character and body.

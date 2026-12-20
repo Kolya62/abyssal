@@ -141,7 +141,7 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/RoundSound.cs"
-status = "todo"
+status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Structure.cs"
@@ -468,7 +468,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Map/Submarine.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5. NeutralizeBallast: dynamic subs only, last steering's neutral level, ballast hulls from ballast pumps with connection panels, (n − dry-water fraction)·0.9. (spec: docs/specs/pumps-vents-oxygen.md §8) Outpost indestructibility rule (multiplayer, server setting, missions, generation params, IndestructibleInOutposts), god mode, ray casts skipping hole sections. (spec: docs/specs/wall-damage.md §2, §7.3) PickBody nearest-hit ray with start-inside query, used by launches. (spec: docs/specs/projectiles.md §4.1, §8.2; turrets.md §8) AbsRect and the outpost rule that leaves level resources detachable. (spec: docs/specs/level-resources.md §4, §11) Abyssal: NeutralizeBallast implemented (Simulation::neutralize_ballast)."
+notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5. NeutralizeBallast: dynamic subs only, last steering's neutral level, ballast hulls from ballast pumps with connection panels, (n − dry-water fraction)·0.9. (spec: docs/specs/pumps-vents-oxygen.md §8) Outpost indestructibility rule (multiplayer, server setting, missions, generation params, IndestructibleInOutposts), god mode, ray casts skipping hole sections. (spec: docs/specs/wall-damage.md §2, §7.3) PickBody nearest-hit ray with start-inside query, used by launches. (spec: docs/specs/projectiles.md §4.1, §8.2; turrets.md §8) AbsRect and the outpost rule that leaves level resources detachable. (spec: docs/specs/level-resources.md §4, §11) Abyssal: NeutralizeBallast implemented (Simulation::neutralize_ballast). Abyssal: interaction parts implemented (interaction.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineBody.cs"

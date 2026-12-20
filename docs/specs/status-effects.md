@@ -1709,6 +1709,100 @@ points.
   `wontfix`). **Decided by the user (2026-12-20): (b) for now**; forward to Steamworks once
   the Steam layer exists.
 
+## Implementation status (Abyssal)
+
+Content side: `crates/abyssal-content/src/status_effects/` — `action.rs` (§3.1 action types
+with the `OnDeath` alias and the 33-name network range, §4.0 target flags), `value.rs` (§6.1
+value typing, `NearlyEqual`), `effect.rs` (§2.2–§2.11: every attribute and child, the §2.4
+classification with the public-field list, afflictions/reductions resolved through an
+`EffectLoadContext`, required items, spawns, D1 load warning, D2 warning, D3 ignored),
+`item.rs` (§2.1 per-component lists with `inheritstatuseffectsfrom` and the merged lists,
+connection-panel effects, §2.12 overrides, `<IsActive>` lists), `conditional.rs`
+(`conditionals.md`, plus the §5.7 effect combination). `<Containable>` rules keep their
+loaded effects (`ContainableDef::effect_defs`); `ItemPrefab` keeps `fireproof` and its root
+attributes. Ignored install test `crates/abyssal-content/tests/status_effects_install.rs`:
+all 3 640 `<StatusEffect>` elements of `Content/` and `DLC/` (2 908 in `Content/`, the §1
+survey figure) and 2 127 conditional elements load; the only error is the one the original
+reports too (`coilgun.xml` line 587, a `<RequiredItem>` without `type`, §4.10); 11 effects
+without targets in `Content/` (§15.1) plus 7 in the DLC are "safe errors".
+
+Simulation side: `crates/abyssal-sim/src/sim/effects/` — `mod.rs` (state keys and
+`EffectStates` §1.2, `EffectLists` §8–§9, `EffectHooks`, `EffectLibrary`, build, systems,
+connection effects), `target.rs` (targets, positions, hulls, property objects §4.11, nearby
+search §4.9), `props.rs` (§6.2–§6.5 property registry), `env.rs` (conditionals over the
+ECS world), `apply.rs` (§4.1–§4.2 item owners, §4.8 validity, §4.10 required items, §5.1–§5.7
+entries and core apply, §5.5 intervals with f32 counting and `MT(id)` initial draws, §5.6,
+§6.4 writes, §6.6, §6.7, §7.1–§7.4 afflictions and reductions through the health container,
+§9.1–§9.2 enqueue, §10 draws with D1 abort, §11.2 fire, §11.7 tags), `lists.rs` (§8.2,
+§9.3), `triggers.rs` (call sites). Tests: unit tests in `effects/tests.rs` (interval counts
+13/30/61, randomised first interval, `modified`, speed stack, f32 duration counts),
+`crates/abyssal-sim/tests/status_effects.rs` (OnActive, interval in the item loop,
+Contained with identifiers and This-with-identifiers, §16.3 burning tank with the delayed
+explosion and `HasStatusTag`, OnBroken once on the crossing, InWater/NotInWater, D1 abort
+keeps the one-shot armed, tags, bag properties, hull oxygen, And conditionals, stacked
+character speed multipliers) and the ignored install tests
+`crates/abyssal-sim/tests/status_effects_install.rs` (all 301 install subs for 300 ticks:
+conditions and hull values finite and in range; Humpback with six vanilla species and
+afflictions for 600 ticks). The reactor's `AvailableFuel` special case is replaced by the
+containable rules' own OnContaining effects (the fallback stays for worlds without
+inventories); the reactor tests are unchanged and pass.
+
+Trigger points wired (§3.2): items — Always and OnContained/OnNotContained before the
+components, each component's OnActive right after its update (powered: the device's
+`on_active`; pumps and vents: their flags; signal components: their active flag; containers
+when updating; unmodelled components: their `isactive` property), OnWearing from a worn
+wearable's position, InWater/NotInWater after the components, OnBroken on the crossing,
+OnSpawn at map load, OnFire from the fire areas (`TickSet::Structures`), OnPicked from
+inventory events, connection effects (`signals.md` §5.2 step 6, §7 step 3) as OnUse;
+containers — OnActive, OnContaining, OnWearing, OnInserted, OnRemoved at the container's
+position in the item loop; characters — OnSpawn, Always (also dead), InWater/NotInWater,
+OnActive, OnDeath (from the health events) with the affliction cascade (delta time 1);
+afflictions — active effects (OnActive with dt) and periodic effects (delta time 1)
+requested by the health update. Public entry points for systems that come later:
+`effects::apply_item_effects`, `apply_component_effects` (§4.2 with user, attack
+multiplier, character, limb, use target), `apply_effect_list`, `apply_effect_single`.
+
+Reported as hooks (`EffectHooks`, one tick, in order; `HookKind`): explosions (§11.1),
+`<Use>` (§11.3), drop / drop contained / remove items / remove characters (§11.4),
+severing and hiding limbs (§11.5), AI triggers, talent triggers, trigger animations,
+force-say, authority actions (experience, skills, talent refunds, talents, event targets,
+§11.6, §11.8), recipe unlocks (§11.9), triggered events (§11.8), item spawns with the drawn
+count and character spawns (§10), client presentation (sounds and particle emitters, §12).
+
+Not wired yet (need systems that do not exist): OnUse/OnSecondaryUse from item use (the
+interaction work reports these as trigger points), OnSuccess/OnFailure, OnTreatment,
+OnImpact, OnDamaged (attacks; with `requiredafflictions` or `onlyplayertriggered` it never
+passes because the last attack result and players are not tracked), OnEating, OnSevered,
+OnOpen/OnClose (doors), OnProduceSpawned, OnDeconstructing/OnDeconstructed,
+OnEquippedAsProsthetic, OnLatched, OnAbility, limb effects (§4.5), attack effects (§4.7),
+scripted event and level trigger effects, characters' OnFire, the §14 network event, §7.5
+treatment registration and severing by damage.
+
+Assumptions and deviations (to check against the original with the §18 probes):
+1. Affliction effects and character per-tick effects run at the start of
+   `TickSet::StatusEffects` (after every character's update) instead of inside each
+   character's update; the order per character is kept.
+2. Condition writers outside effects (power, reactor meltdown, inventory combine) fire
+   OnBroken when the item loop next checks the item (before and after its components);
+   writes by effects fire it immediately.
+3. Item positions: the contained pose or the rect centre; loose bodies are not read yet.
+4. NearbyItems walks the item list also for the powered fast path (order may differ
+   between powered items); structures match only the `structure` keyword (prefab names are
+   not kept); limbs match by limb type name; item `Name` conditionals use the prefab `name`
+   attribute (not localised).
+5. Damage calls do not pass "no stacking" for `setvalue` afflictions (the health container
+   has no such parameter yet); the `poisoned` tag rule of §7.1 needs talents.
+6. Overrides are resolved per application (a copy of the override with the original's
+   type, targets and filters), not enabled and kept on the override object.
+7. The coroutine delta time of §8.2 is the fixed step (the simulation has no frame time).
+8. Properties the simulation does not model are kept in a property bag per target
+   (initial value: the prefab element's attribute, else the original's default); names
+   outside the vanilla set are "not found" (§6.2).
+9. `<RequiredItem>` reads `items`/`identifiers`/`identifier`/`item` and
+   `excludeditems`/`excludedidentifiers` (vanilla usage; the attribute set belongs to the
+   future items spec).
+10. Particle-emitter targets (§4.1 step 10, §12.3) are skipped (no emitter properties).
+
 ## Ledger notes (to apply)
 
 Ledger `ledger/statuseffects.toml`, status `studying`, `source = "reference"`:

@@ -15,8 +15,8 @@ use abyssal_content::characters::LimbType;
 use abyssal_core::random::{MtRandom, range_f32, value, vector};
 
 use super::container::{
-    AttackAffliction, BodyView, CauseOfDeath, CauseOfDeathType, CharacterHealth, HealthEffect,
-    HealthOut, names,
+    AfflictionEffectRequest, AttackAffliction, BodyView, CauseOfDeath, CauseOfDeathType,
+    CharacterHealth, HealthEffect, HealthOut, names,
 };
 use super::instance::HuskStage;
 
@@ -340,6 +340,7 @@ impl CharacterHealth {
         let limb_type = target.and_then(|t| body.limbs.get(t)).map(|l| l.limb_type);
         // 1. Periodic effects.
         if let Some(aff) = self.aff_mut(slot) {
+            let source = aff.source;
             for (i, pe) in p.periodic_effects.iter().enumerate() {
                 if !pe.runs_at(aff.strength) {
                     continue;
@@ -349,9 +350,20 @@ impl CharacterHealth {
                 };
                 *timer -= dt;
                 if *timer <= 0.0 {
-                    // Status effect hook (OnActive, delta time 1.0); the timer
-                    // is re-rolled once per status effect.
-                    for _ in &pe.status_effects {
+                    // Each status effect is applied (OnActive, delta time
+                    // 1.0, by the status-effect system after this update)
+                    // and the timer is re-rolled once per status effect.
+                    for k in 0..pe.status_effects.len() {
+                        out.effects
+                            .push(HealthEffect::StatusEffects(AfflictionEffectRequest {
+                                affliction: prefab,
+                                effect: None,
+                                periodic: Some(i),
+                                status_effect: Some(k),
+                                limb: target,
+                                source,
+                                dt: 1.0,
+                            }));
                         *timer = range_f32(rng, pe.min_interval, pe.max_interval);
                     }
                 }
@@ -384,7 +396,25 @@ impl CharacterHealth {
                 }
                 aff.strength = new;
             }
-            // 5. Status effects of the active effect: hooks.
+            // 5. Status effects of the active effect (OnActive with dt),
+            // applied by the status-effect system after this update.
+            if let Some((Some(effect), source)) =
+                self.entry(slot).map(|x| (x.aff.effect, x.aff.source))
+                && p.effects
+                    .get(effect)
+                    .is_some_and(|x| !x.status_effects.is_empty())
+            {
+                out.effects
+                    .push(HealthEffect::StatusEffects(AfflictionEffectRequest {
+                        affliction: prefab,
+                        effect: Some(effect),
+                        periodic: None,
+                        status_effect: None,
+                        limb: target,
+                        source,
+                        dt,
+                    }));
+            }
             // 6. Convulsions.
             if e.convulse_amount > 0.0 {
                 for (i, l) in body.limbs.iter().enumerate() {

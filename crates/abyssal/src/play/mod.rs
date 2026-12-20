@@ -10,7 +10,7 @@
 mod client;
 mod mods;
 pub(crate) mod render;
-mod sound;
+pub(crate) mod sound;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -156,8 +156,31 @@ fn load_sounds(
             })
         })
         .collect::<Vec<_>>();
-    tracing::info!("{} UI sounds, {} music clips", gui.len(), music.len());
-    sound::SoundContent { gui, music }
+    // World kinds keep their files only; the view decodes what it plays
+    // (`world-audio.md` §2). Flow and splash lists are ordered by package,
+    // then document order (§2.4).
+    let mut world: Vec<(usize, crate::view::audio::bank::WorldEntry)> = set
+        .world
+        .iter()
+        .filter_map(|(w, i)| {
+            Some((
+                *i,
+                crate::view::audio::bank::WorldEntry {
+                    sound: w.clone(),
+                    path: resolve(*i, &w.file)?,
+                },
+            ))
+        })
+        .collect();
+    world.sort_by_key(|(package, _)| *package);
+    let world: Vec<_> = world.into_iter().map(|(_, e)| e).collect();
+    tracing::info!(
+        "{} UI sounds, {} music clips, {} world sounds",
+        gui.len(),
+        music.len(),
+        world.len()
+    );
+    sound::SoundContent { gui, music, world }
 }
 
 /// Discovers the installed packages and resolves the enabled set

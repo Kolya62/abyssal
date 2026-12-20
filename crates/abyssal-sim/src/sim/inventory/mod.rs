@@ -32,6 +32,7 @@ use bevy_ecs::prelude::Resource;
 use crate::EntityId;
 
 pub use container::{ActiveEffect, ContainedEntry, ContainerState, EffectKind, SlotRule};
+pub(crate) use ecs::with_world_inventories;
 pub use ecs::{
     CharacterInventorySnapshot, ContainedPose, ContainedPoses, ContainerSnapshot, InventoryDefs,
     InventoryHooks, InventorySnapshot, Placement, Placements, SlotSnapshot, TakeAmount, build,

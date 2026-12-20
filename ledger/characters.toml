@@ -63,7 +63,7 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/CharacterSound.cs"
-status = "todo"
+status = "studying"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/HUDProgressBar.cs"
@@ -405,7 +405,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/AnimController.cs"
 status = "implemented"
 source = "reference"
-notes = "Shared state, param selection, moving-fast thresholds, speeds, use/hold item, hand IK, ladders, temporary swaps, constant torque. (spec: docs/specs/animation.md §3–§4, §7.2, §10, §12) Abyssal: implemented in sim/characters/anim.rs (animation.md status)."
+notes = "Shared state, param selection, moving-fast thresholds, speeds, use/hold item, hand IK, ladders, temporary swaps, constant torque. (spec: docs/specs/animation.md §3–§4, §7.2, §10, §12) Abyssal: implemented in sim/characters/anim.rs (animation.md status). Abyssal: stacked ladders per interaction.md §8.4 (animation.md §10 fixed)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/FishAnimController.cs"
@@ -441,7 +441,7 @@ notes = "Cause types. (spec: docs/specs/character-health.md §11.1) Abyssal: imp
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Character.cs"
 status = "studying"
 source = "reference"
-notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5) Health parts: pressure timer and implosion, oxygen available, stun, damage entry points, kill, revive, health multiplier. (spec: docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12) Body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13) Input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4) ApplyAttack entry: impulse from target impulse + target force × dt, world impulses, severance attempt. (spec: docs/specs/attacks-and-explosions.md §6.1) Abyssal: ragdoll.md §13 body steps, stun/can-move predicates, ragdolling decision, spawn and teleport implemented (sim/characters/control.rs, mod.rs). Signals: single-player bot radio lines transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: input to target movement, movement limits, can-run, cursor facing implemented (animation.md §4)."
+notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5) Health parts: pressure timer and implosion, oxygen available, stun, damage entry points, kill, revive, health multiplier. (spec: docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12) Body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13) Input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4) ApplyAttack entry: impulse from target impulse + target force × dt, world impulses, severance attempt. (spec: docs/specs/attacks-and-explosions.md §6.1) Abyssal: ragdoll.md §13 body steps, stun/can-move predicates, ragdolling decision, spawn and teleport implemented (sim/characters/control.rs, mod.rs). Signals: single-player bot radio lines transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: input to target movement, movement limits, can-run, cursor facing implemented (animation.md §4). Abyssal: status effect owner and affliction cascade implemented; limb owner not. Abyssal: interaction parts implemented (interaction.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterEventData.cs"

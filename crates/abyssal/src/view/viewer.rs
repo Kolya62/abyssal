@@ -193,7 +193,7 @@ fn particle_env(sim: &Simulation, view: [f32; 4]) -> Env {
 
 /// Runs until the window closes or Escape is pressed.
 pub fn run(
-    content: Content,
+    mut content: Content,
     setup: ViewSetup,
     input: Receiver<InputEvent>,
     mut frames: triple_buffer::Input<Frame>,
@@ -212,6 +212,32 @@ pub fn run(
             particles: (particle_prefabs, particle_table),
             light_texture,
         } = load_scene(&content, &setup.sub)?;
+        // World sounds (`world-audio.md`): the view is the game screen; the
+        // music follows the in-game type rules (§14.1).
+        let mut sound_content = std::mem::take(&mut content.sounds);
+        let world_sounds = std::mem::take(&mut sound_content.world);
+        let mut audio_settings = setup.settings.audio.clone();
+        let mut sound = crate::play::sound::SoundSystem::start(&mut audio_settings, sound_content);
+        sound.set_game_music(Some(crate::play::sound::GameMusic {
+            kind: "default".to_owned(),
+            intensity: 0.0,
+        }));
+        let mut world_audio = {
+            let root = content.install_root.clone();
+            let packages = content.mods.packages.clone();
+            let resolver = CaseInsensitiveResolver::new();
+            // Character sound paths resolve through the character file's
+            // package (`%ModDir%`).
+            let resolve = move |package: &str, raw: &str| {
+                let owner = packages.iter().find(|p| p.name == package)?;
+                let wanted = abyssal_content::ContentPath::new(raw)
+                    .resolve(owner, &root, &packages)
+                    .ok()?;
+                resolver.resolve(&wanted).map(|r| r.path)
+            };
+            super::audio::WorldAudio::new(world_sounds, &sim, &content.prefabs, Box::new(resolve))
+        };
+        let mut last_sound = Instant::now();
         let mut size = setup.size;
         let mut camera = FreeCamera::new(origin, size);
         if let Some([x, y, z]) = setup.camera {
@@ -231,6 +257,11 @@ pub fn run(
         let mut controlled: Option<EntityId> = None;
         let mut cycle_control = false;
         let mut held: Vec<String> = Vec::new();
+        // Interaction (`interaction.md` §2): bindings hit since the last
+        // tick, and the controlled character's last interaction state.
+        let interaction_keys = super::interaction::InteractionKeys::new(controls);
+        let mut hits: Vec<String> = Vec::new();
+        let mut last_view = abyssal_sim::sim::interaction::InteractionView::default();
         let mut cursor = [size.0 as f32 / 2.0, size.1 as f32 / 2.0];
         let mut middle = false;
         let mut lighting = true;
@@ -291,10 +322,21 @@ pub fn run(
                         }
                         cursor = p;
                     }
-                    Ok(InputEvent::Button {
-                        button: MouseButton::Middle,
-                        pressed,
-                    }) => middle = pressed,
+                    Ok(InputEvent::Button { button, pressed }) => {
+                        if button == MouseButton::Middle {
+                            middle = pressed;
+                        }
+                        // Mouse buttons as binding names; a click is hit on
+                        // release (`key-bindings.md` §3.2).
+                        if let Some(code) = super::interaction::mouse_code(button) {
+                            held.retain(|k| k != code);
+                            if pressed {
+                                held.push(code.to_owned());
+                            } else {
+                                hits.push(code.to_owned());
+                            }
+                        }
+                    }
                     Ok(InputEvent::Wheel(lines)) => wheel += lines,
                     Ok(InputEvent::Key {
                         key,
@@ -311,7 +353,9 @@ pub fn run(
                                 "L" => lighting = !lighting,
                                 "C" => aberration = !aberration,
                                 "V" => place_eye = true,
-                                "E" => toggle_door = true,
+                                // Debug door toggle only with the free
+                                // camera (E is `Use` while controlling).
+                                "E" if controlled.is_none() => toggle_door = true,
                                 "B" => break_walls += 1,
                                 "N" => fix_walls = true,
                                 "H" => spawns.push(("human", cursor)),
@@ -321,11 +365,17 @@ pub fn run(
                                 _ => {}
                             }
                         }
+                        if pressed && !repeat {
+                            hits.push(code.clone());
+                        }
                         held.retain(|k| *k != code);
                         if pressed {
                             held.push(code);
                         }
                     }
+                    // A scripted step ends this frame's input (`--step
+                    // wait:N` then spans N frames).
+                    Ok(InputEvent::Barrier) => break,
                     Ok(_) => {}
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ok(()),
@@ -355,7 +405,11 @@ pub fn run(
                     sim.set_character_input(id, Some(movement));
                     let aim = sim_point(camera.camera.screen_to_world(cursor, size), drift);
                     sim.set_character_cursor(id, Some(aim));
+                    let input = interaction_keys.input(&is, &hits);
+                    sim.set_interaction_input(id, input);
                 }
+                // Hits count for one tick.
+                hits.clear();
                 let input = CameraInput {
                     direction: if controlled.is_some() {
                         [0.0; 2]
@@ -379,6 +433,8 @@ pub fn run(
                         at, 80.0, 60.0,
                     ));
                     tracing::info!("wall damage at {at:?}: {} walls hit", hit.len());
+                    let tags_of = |id: EntityId| structure_tags(&sim, &content.prefabs, id);
+                    world_audio.wall_hits(&hit, at, &tags_of, sound.engine());
                 }
                 if std::mem::take(&mut fix_walls) {
                     sim.fix_all_walls();
@@ -400,7 +456,9 @@ pub fn run(
                     }
                 }
                 let edit = f32::from(u8::from(is("F"))) - f32::from(u8::from(is("G")));
-                if edit != 0.0 {
+                // G is `Grab` while controlling: water edits need the free
+                // camera.
+                if edit != 0.0 && controlled.is_none() {
                     let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
                     sim.edit_water(at, edit * 100_000.0 * step);
                 }
@@ -411,6 +469,7 @@ pub fn run(
                             tracing::info!("spawned {species} {} at {at:?}", id.0);
                             spawned.push(id);
                             if species == "human" {
+                                super::interaction::equip_human(&mut sim, &content.characters, id);
                                 if let Some(old) = controlled.replace(id) {
                                     sim.set_character_input(old, None);
                                     sim.set_character_cursor(old, None);
@@ -439,6 +498,16 @@ pub fn run(
                 particles.update(&env, step, particle_limit);
                 sim.tick();
                 drift = sub_drift(&sim, &sub_positions);
+                world_audio.tick(
+                    &mut sim,
+                    &super::audio::TickInputs {
+                        controlled,
+                        view_centre: sim_point(camera.camera.position, drift),
+                        prefabs: &content.prefabs,
+                        characters: &content.characters,
+                    },
+                    sound.engine(),
+                );
                 env = particle_env(&sim, sim_rect(view_rect(&camera.camera, size), drift));
                 gap_particles.emit(&mut particles, &env);
                 let fires = sim.fires();
@@ -452,13 +521,50 @@ pub fn run(
                 }
             }
             particles.interpolate(clock.alpha());
+            // The listener (`world-audio.md` §3.1): the controlled
+            // character, else the camera centre; in simulation space.
+            {
+                let listener_at = controlled
+                    .and_then(|id| {
+                        abyssal_sim::sim::characters::snapshot(sim.world())
+                            .into_iter()
+                            .find(|s| s.id == id)
+                    })
+                    .map_or_else(
+                        || sim_point(camera.camera.position, drift),
+                        |c| c.collider.position,
+                    );
+                let mutes = world_audio.frame(
+                    abyssal_audio::spatial::Listener::new(listener_at, camera.camera.zoom),
+                    sound.engine(),
+                );
+                sound.set_music_muted(mutes);
+                sound.set_game_music(Some(crate::play::sound::GameMusic {
+                    kind: world_audio.music_type().to_owned(),
+                    intensity: 0.0,
+                }));
+                let now = Instant::now();
+                sound.update(now.duration_since(last_sound).as_secs_f32());
+                last_sound = now;
+            }
             let characters = {
                 let snapshot = sim.snapshot();
                 // The camera follows the controlled character.
+                let view = controlled.and_then(|id| sim.interaction(id));
+                if let Some(v) = &view {
+                    super::interaction::log_changes(&last_view, v);
+                    last_view = v.clone();
+                }
                 if let Some(c) =
                     controlled.and_then(|id| snapshot.characters.iter().find(|c| c.id == id))
                 {
-                    let target = draw_point(c.collider.position, drift);
+                    // A controller's focus target (periscope → turret,
+                    // `interaction.md` §9.5) takes the camera.
+                    let followed = view
+                        .as_ref()
+                        .and_then(|v| v.camera)
+                        .map_or(c.collider.position, |(p, _)| p);
+                    let target = draw_point(followed, drift);
                     let p = &mut camera.camera.position;
                     p[0] += (target[0] - p[0]) * 0.15;
                     p[1] += (target[1] - p[1]) * 0.15;
@@ -550,6 +656,15 @@ pub fn run(
             };
             let mut ui = UiDrawList::new(size);
             ui.clear = [0.0, 0.0, 0.0, 0.0];
+            // The focused item's highlight (`interaction.md` §4.7).
+            if let Some(rect) = controlled
+                .and_then(|id| sim.interaction(id))
+                .and_then(|v| v.focused_rect)
+            {
+                let to_screen =
+                    |p: [f32; 2]| camera.camera.world_to_screen(draw_point(p, drift), size);
+                super::interaction::highlight(&mut ui, rect, &to_screen);
+            }
             frames.write(Frame {
                 ui,
                 world: Some(WorldFrame {
@@ -581,6 +696,22 @@ pub fn run(
         }
     })();
     let _ = proxy.send_event(UserEvent::Exit(result.err().map(|e| format!("{e:#}"))));
+}
+
+/// Tags of a structure's prefab (damage sound `requiredtag`, §2.3).
+fn structure_tags(
+    sim: &Simulation,
+    prefabs: &abyssal_content::prefabs::MapPrefabs,
+    id: EntityId,
+) -> Vec<String> {
+    let world = sim.world();
+    world
+        .get_resource::<abyssal_sim::sim::EntityIndex>()
+        .and_then(|index| index.get(id))
+        .and_then(|e| world.get::<abyssal_sim::sim::StructureRef>(e))
+        .and_then(|s| prefabs.structures.get(s.prefab))
+        .map(|p| p.tags.iter().map(|t| t.to_lowercase()).collect())
+        .unwrap_or_default()
 }
 
 /// World water of every scene hull from the simulation.

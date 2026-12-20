@@ -87,9 +87,10 @@ impl AnimState {
     }
 }
 
-/// A ladder the character holds (§10 inputs), in world px. Ladder items
-/// and the selection that would supply this do not exist yet: callers set
-/// it through [`crate::Simulation::set_character_ladder`].
+/// A ladder the character holds (§10 inputs), in world px: the selected
+/// ladder item's grip (`interaction.md` §8.4, set by the interaction stage
+/// every tick) or a debug grip from
+/// [`crate::Simulation::set_character_ladder`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LadderGrip {
     /// Left edge (world px).
@@ -98,7 +99,7 @@ pub struct LadderGrip {
     pub top: f32,
     /// Width (px).
     pub width: f32,
-    /// Height (px), already extended over stacked ladders (§10 step 4).
+    /// Height (px), already extended over a stacked ladder (§10 step 4).
     pub height: f32,
 }
 

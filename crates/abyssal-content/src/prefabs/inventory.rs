@@ -210,6 +210,9 @@ pub struct ContainableDef {
     /// Types (`type` attribute, lowercase) of the `<StatusEffect>` children,
     /// in order.
     pub effects: Vec<String>,
+    /// The `<StatusEffect>` children, loaded (`status-effects.md` §4.3);
+    /// names are not checked against registries here.
+    pub effect_defs: Vec<std::sync::Arc<crate::status_effects::StatusEffectDef>>,
 }
 
 impl ContainableDef {
@@ -508,6 +511,17 @@ fn parse_containable(el: &Element, errors: &mut Vec<String>) -> Option<Containab
         effects: el
             .children_named("statuseffect")
             .map(|s| str_or(s, "type").trim().to_ascii_lowercase())
+            .collect(),
+        effect_defs: el
+            .children_named("statuseffect")
+            .map(|s| {
+                let (def, _) = crate::status_effects::parse_status_effect(
+                    s,
+                    &crate::status_effects::AcceptAll,
+                    false,
+                );
+                std::sync::Arc::new(def)
+            })
             .collect(),
     })
 }

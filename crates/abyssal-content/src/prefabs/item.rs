@@ -351,6 +351,15 @@ pub struct ItemPrefab {
     /// Inventory data: stack sizes, pickable slots, item containers
     /// (`inventory.md`, `item-containers.md`).
     pub inventory: super::inventory::InventoryDef,
+    /// Interaction data (`interaction.md` §1.2, §1.3).
+    pub interaction: super::interaction::InteractionDef,
+    /// Component sounds and the impact sound tag (`world-audio.md` §6).
+    pub sounds: crate::round_sound::ItemSoundDefs,
+    /// `fireproof`: fires do not reach it (`fire.md` §9.2).
+    pub fireproof: bool,
+    /// Root element attributes as written (initial values of item
+    /// properties status effects read, `status-effects.md` §6.2).
+    pub attributes: Vec<(String, String)>,
 }
 
 /// Child elements of an item that are not components.
@@ -484,6 +493,8 @@ fn insert_broken(list: &mut Vec<BrokenSprite>, sprite: BrokenSprite) {
 /// already merged).
 pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> ItemPrefab {
     let mut prefab = ItemPrefab {
+        fireproof: bool_or(el, "fireproof", false),
+        attributes: el.attributes.clone(),
         name: str_or(el, "name").to_owned(),
         aliases: Vec::new(),
         tags: abyssal_xml::values::identifier_list(str_or(el, "tags"))
@@ -530,6 +541,8 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         upgrades: Vec::new(),
         conditions: Vec::new(),
         inventory: super::inventory::InventoryDef::default(),
+        interaction: super::interaction::InteractionDef::default(),
+        sounds: crate::round_sound::ItemSoundDefs::default(),
     };
     prefab.aliases = abyssal_xml::values::string_list(str_or(el, "aliases"))
         .filter(|a| !a.is_empty())
@@ -644,6 +657,14 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         .collect();
     prefab.inventory =
         super::inventory::parse_inventory(el, &prefab.identifier, &prefab.tags, &prefab.components);
+    let containers: Vec<usize> = prefab
+        .inventory
+        .containers
+        .iter()
+        .map(|c| c.component)
+        .collect();
+    prefab.interaction = super::interaction::parse_interaction(el, &prefab.components, &containers);
+    prefab.sounds = crate::round_sound::ItemSoundDefs::parse(el, &prefab.components, ctx.resolve);
     prefab
 }
 

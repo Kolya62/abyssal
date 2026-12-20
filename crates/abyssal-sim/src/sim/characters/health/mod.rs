@@ -50,8 +50,8 @@ use crate::sim::water::HullState;
 use crate::sim::{STEP, Simulation};
 
 pub use container::{
-    AttackAffliction, AttackResult, BodyView, CauseOfDeath, CauseOfDeathType, CharacterHealth,
-    HealthEffect, HealthOut, LimbView, MissingAffliction,
+    AfflictionEffectRequest, AttackAffliction, AttackResult, BodyView, CauseOfDeath,
+    CauseOfDeathType, CharacterHealth, HealthEffect, HealthOut, LimbView, MissingAffliction,
 };
 pub use instance::{Affliction, HuskStage};
 pub use tick::{DEPTH_WITHOUT_LEVEL, HullAir};
@@ -103,6 +103,14 @@ pub enum HealthEvent {
         character: EntityId,
         /// The husk affliction.
         affliction: String,
+    },
+    /// Affliction status effects are due; consumed by the status-effect
+    /// system in the same tick (`afflictions.md` §5.4).
+    AfflictionEffects {
+        /// The character.
+        character: EntityId,
+        /// What to apply.
+        request: AfflictionEffectRequest,
     },
 }
 
@@ -369,6 +377,12 @@ fn apply_out(
                     affliction: reg.prefabs[affliction].identifier.clone(),
                 });
             }
+            HealthEffect::StatusEffects(request) => {
+                events.push(HealthEvent::AfflictionEffects {
+                    character: ch.id,
+                    request,
+                });
+            }
         }
     }
     if let Some(cause) = out.killed {
@@ -526,7 +540,7 @@ pub struct HealthCx<'a> {
 
 /// Runs `f` on characters' health containers with a full context and
 /// applies the results. `f` gets each character's context in list order.
-fn with_healths(
+pub(crate) fn with_healths(
     world: &mut World,
     entities: &[Entity],
     mut f: impl FnMut(&mut HealthCx<'_>, &Character, &Ragdoll, &Env, &Solver),

@@ -1,0 +1,1098 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Properties by original name: the readable and writable properties of
+//! every target kind, with the original's types and setter semantics.
+//! Rules: `docs/specs/status-effects.md` §6.2–§6.5, §16.9;
+//! `docs/specs/conditionals.md` §5.2, §11.
+//!
+//! Two layers:
+//! - **modelled** properties read and write the simulation's state through
+//!   its setters (item condition, power, doors, pumps, reactors, steering,
+//!   sonar, character health and oxygen, hull oxygen …);
+//! - **bag** properties: names the original has on that target kind but the
+//!   simulation does not model yet (`indestructible`, `hideface`,
+//!   `holdpos`, …). They keep the value an effect wrote and start from the
+//!   prefab element's attribute, else the original's default.
+//!
+//! Anything else is "not found" (no change; conditionals give their neutral
+//! answer), never an error (§6.2).
+
+use abyssal_content::status_effects::PropRead;
+use abyssal_xml::{color, values};
+use bevy_ecs::prelude::{Entity, World};
+
+use super::target::{self, Target};
+use super::{PropBags, SpeedStack};
+use crate::sim::characters::health::{CauseOfDeath, CauseOfDeathType, Healths};
+use crate::sim::characters::{Character, Ragdoll};
+use crate::sim::components::{GameId, ItemCondition, ItemRef, SubIndex};
+use crate::sim::doors::DoorState;
+use crate::sim::inventory::{Inventories, Placements};
+use crate::sim::items::{ItemParts, Part};
+use crate::sim::machines::{
+    PumpState, ReactorState, SonarState, SteeringState, VentState, devices::DevicePart,
+};
+use crate::sim::power::{PowerNet, Role};
+use crate::sim::signals::logic::LogicParts;
+use crate::sim::water::HullState;
+
+/// A property value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    /// `float`.
+    Float(f32),
+    /// `int`.
+    Int(i32),
+    /// `bool`.
+    Bool(bool),
+    /// Strings, identifiers and enum member names.
+    Text(String),
+    /// `Vector2`.
+    Vec2([f32; 2]),
+    /// `Color` (RGBA bytes).
+    Color([u8; 4]),
+    /// A reference property holding nothing (else [`Value::Text`] with the
+    /// referenced object's text form).
+    Null,
+}
+
+/// A property's type (§6.4 conversions).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropType {
+    /// `float`.
+    Float,
+    /// `int`.
+    Int,
+    /// `bool`.
+    Bool,
+    /// `string` (also identifiers).
+    Text,
+    /// `Vector2`.
+    Vec2,
+    /// `Color`.
+    Color,
+    /// An enum with these member names.
+    Enum(&'static [&'static str]),
+    /// A reference (read-only).
+    Reference,
+}
+
+impl Value {
+    /// The value as conditionals read it.
+    pub fn to_read(&self) -> PropRead {
+        match self {
+            Self::Float(f) => PropRead::Float(*f),
+            Self::Int(i) => PropRead::Int(*i),
+            Self::Bool(b) => PropRead::Bool(*b),
+            Self::Text(s) => PropRead::Text(s.clone()),
+            Self::Vec2([x, y]) => PropRead::Text(format!("{{X:{x} Y:{y}}}")),
+            Self::Color([r, g, b, a]) => PropRead::Text(format!("{{R:{r} G:{g} B:{b} A:{a}}}")),
+            Self::Null => PropRead::Null,
+        }
+    }
+
+    /// Float view (int properties converted).
+    pub fn as_f32(&self) -> Option<f32> {
+        match self {
+            Self::Float(f) => Some(*f),
+            Self::Int(i) => Some(*i as f32),
+            _ => None,
+        }
+    }
+}
+
+const TEAMS: &[&str] = &["None", "Team1", "Team2", "FriendlyNPC"];
+
+/// A bag property: name, type, default.
+type Bag = (&'static str, PropType, BagDefault);
+
+/// Defaults of bag properties.
+#[derive(Debug, Clone, Copy)]
+enum BagDefault {
+    F(f32),
+    I(i32),
+    B(bool),
+    S(&'static str),
+    V([f32; 2]),
+    C([u8; 4]),
+}
+
+impl BagDefault {
+    fn value(self) -> Value {
+        match self {
+            Self::F(f) => Value::Float(f),
+            Self::I(i) => Value::Int(i),
+            Self::B(b) => Value::Bool(b),
+            Self::S(s) => Value::Text(s.to_owned()),
+            Self::V(v) => Value::Vec2(v),
+            Self::C(c) => Value::Color(c),
+        }
+    }
+}
+
+use BagDefault::{B, C, F, I, S, V};
+use PropType as T;
+
+/// Item properties not modelled yet (`Item` class, §16.9).
+const ITEM_BAG: &[Bag] = &[
+    ("indestructible", T::Bool, B(false)),
+    ("noninteractable", T::Bool, B(false)),
+    ("isdangerous", T::Bool, B(false)),
+    ("descriptiontag", T::Text, S("")),
+    ("dontcleanup", T::Bool, B(false)),
+    ("spawnedincurrentoutpost", T::Bool, B(false)),
+    ("allowstealing", T::Bool, B(true)),
+    ("sightrange", T::Float, F(0.0)),
+    ("soundrange", T::Float, F(0.0)),
+    ("spritedepth", T::Float, F(0.0)),
+    ("spritecolor", T::Color, C([255; 4])),
+    ("indetectable", T::Bool, B(false)),
+    ("quality", T::Int, I(0)),
+    ("invulnerabletodamage", T::Bool, B(false)),
+    ("speed", T::Float, F(0.0)),
+];
+
+/// Component properties not modelled yet, with the component element names
+/// that own them (empty = every component).
+const COMPONENT_BAG: &[(&[&str], Bag)] = &[
+    (&[], ("canbepicked", T::Bool, B(false))),
+    (&[], ("speed", T::Float, F(0.0))),
+    (
+        &[
+            "holdable",
+            "meleeweapon",
+            "rangedweapon",
+            "repairtool",
+            "throwable",
+            "pickable",
+            "wearable",
+        ],
+        ("holdpos", T::Vec2, V([0.0; 2])),
+    ),
+    (
+        &[
+            "holdable",
+            "meleeweapon",
+            "rangedweapon",
+            "repairtool",
+            "throwable",
+        ],
+        ("handle1", T::Vec2, V([0.0; 2])),
+    ),
+    (
+        &[
+            "holdable",
+            "meleeweapon",
+            "rangedweapon",
+            "repairtool",
+            "throwable",
+        ],
+        ("handle2", T::Vec2, V([0.0; 2])),
+    ),
+    (
+        &[
+            "holdable",
+            "meleeweapon",
+            "rangedweapon",
+            "repairtool",
+            "throwable",
+        ],
+        ("holdangle", T::Float, F(0.0)),
+    ),
+    (
+        &[
+            "holdable",
+            "meleeweapon",
+            "rangedweapon",
+            "repairtool",
+            "throwable",
+        ],
+        ("cameraaimoffset", T::Vec2, V([0.0; 2])),
+    ),
+    (
+        &[
+            "holdable",
+            "meleeweapon",
+            "rangedweapon",
+            "repairtool",
+            "throwable",
+        ],
+        ("attached", T::Bool, B(false)),
+    ),
+    (
+        &[
+            "rangedweapon",
+            "meleeweapon",
+            "turret",
+            "electricaldischarger",
+        ],
+        ("reload", T::Float, F(1.0)),
+    ),
+    (&["lightcomponent"], ("blinkfrequency", T::Float, F(0.0))),
+    (&["terminal"], ("showmessage", T::Text, S(""))),
+    (&["nametag"], ("writtenname", T::Text, S(""))),
+    (&["itemlabel"], ("text", T::Text, S(""))),
+    (&["controller"], ("state", T::Bool, B(false))),
+    (
+        &["controller"],
+        ("allowselectingwhenselectedbybot", T::Bool, B(true)),
+    ),
+    (
+        &["controller", "propulsion", "repairtool"],
+        ("usablein", T::Enum(&["Air", "Water", "Both"]), S("Both")),
+    ),
+    (
+        &["fabricator", "repairable"],
+        ("skillrequirementmultiplier", T::Float, F(1.0)),
+    ),
+    (&["fabricator"], ("fabricationspeed", T::Float, F(1.0))),
+    (
+        &["itemcontainer"],
+        ("keepopenwhenequipped", T::Bool, B(false)),
+    ),
+    (
+        &["itemcontainer", "connectionpanel"],
+        ("locked", T::Bool, B(false)),
+    ),
+    (&["door"], ("isjammed", T::Bool, B(false))),
+    (&["door"], ("shouldbeopen", T::Bool, B(false))),
+    (&["wificomponent"], ("jamtimer", T::Float, F(0.0))),
+    (
+        &["powertransfer", "junctionbox"],
+        ("extraload", T::Float, F(0.0)),
+    ),
+    (
+        &["powertransfer", "junctionbox", "repairtool"],
+        ("fireprobability", T::Float, F(0.0)),
+    ),
+    (&["repairtool"], ("firedamage", T::Float, F(0.0))),
+    (&["rope"], ("snapped", T::Bool, B(false))),
+    (&["projectile"], ("isstucktotarget", T::Bool, B(false))),
+    (&["motionsensor"], ("motiondetected", T::Bool, B(false))),
+    (
+        &["repairable"],
+        ("stressdeteriorationmultiplier", T::Float, F(1.0)),
+    ),
+    (&["reactor"], ("triggerinfographic", T::Bool, B(false))),
+    (&["scanner"], ("scantimer", T::Float, F(0.0))),
+];
+
+/// Character properties not modelled yet (`Character` class, §16.9,
+/// `conditionals.md` §11).
+const CHARACTER_BAG: &[Bag] = &[
+    ("hideface", T::Bool, B(false)),
+    ("lowpassmultiplier", T::Float, F(1.0)),
+    ("obstructvisionamount", T::Float, F(0.0)),
+    ("obstructvision", T::Bool, B(false)),
+    ("invisibletimer", T::Float, F(0.0)),
+    ("disablefocusingonentities", T::Bool, B(false)),
+    ("ignoremeleeweapons", T::Bool, B(false)),
+    ("camerashake", T::Float, F(0.0)),
+    ("aiturretpriority", T::Float, F(1.0)),
+    ("maxperceptiondistance", T::Float, F(0.0)),
+    ("noise", T::Float, F(0.0)),
+    ("doesbleed", T::Bool, B(true)),
+    ("disablecreaturesaving", T::Bool, B(false)),
+    ("usehealthwindow", T::Bool, B(true)),
+    ("enabledespawn", T::Bool, B(true)),
+    ("collapseeffectstrength", T::Float, F(0.0)),
+    ("lockhands", T::Bool, B(false)),
+    ("disablerunning", T::Bool, B(false)),
+    ("indetectable", T::Bool, B(false)),
+    ("istraitor", T::Bool, B(false)),
+    ("isbot", T::Bool, B(false)),
+    ("islocalplayer", T::Bool, B(false)),
+    ("isplayer", T::Bool, B(false)),
+    ("ispet", T::Bool, B(false)),
+    ("islatched", T::Bool, B(false)),
+    ("ishusk", T::Bool, B(false)),
+    ("jobidentifier", T::Text, S("")),
+    ("teamid", T::Enum(TEAMS), S("None")),
+    ("currentspeed", T::Float, F(0.0)),
+    ("disablecontrols", T::Bool, B(false)),
+];
+
+/// Limb properties not modelled yet.
+const LIMB_BAG: &[Bag] = &[
+    ("alpha", T::Float, F(1.0)),
+    ("blinktimer", T::Float, F(0.0)),
+];
+
+fn find_bag(list: &'static [Bag], name: &str) -> Option<&'static Bag> {
+    list.iter().find(|b| b.0 == name)
+}
+
+/// The bag entry for a target, if the original has such a property there.
+fn bag_of(world: &World, t: Target, name: &str) -> Option<&'static Bag> {
+    match t {
+        Target::Item(_) => find_bag(ITEM_BAG, name),
+        Target::Component(e, k) => {
+            let comp = target::component_name(world, e, k)?.to_ascii_lowercase();
+            COMPONENT_BAG
+                .iter()
+                .find(|(owners, b)| {
+                    b.0 == name && (owners.is_empty() || owners.contains(&comp.as_str()))
+                })
+                .map(|(_, b)| b)
+        }
+        Target::Character(_) => find_bag(CHARACTER_BAG, name),
+        Target::Limb(..) => find_bag(LIMB_BAG, name),
+        Target::Hull(_) | Target::Structure(_) => None,
+    }
+    .or_else(|| (name == "indetectable" && t.is_entity()).then_some(&ENTITY_INDETECTABLE))
+}
+
+const ENTITY_INDETECTABLE: Bag = ("indetectable", T::Bool, B(false));
+
+/// Parses `text` as a value of type `ty` (generic writes, §6.4 step 4, and
+/// bag initial values).
+pub(crate) fn parse_as(ty: PropType, text: &str) -> Option<Value> {
+    Some(match ty {
+        PropType::Text => Value::Text(text.to_owned()),
+        PropType::Vec2 => Value::Vec2(values::parse_vec2(text).ok()?),
+        PropType::Color => Value::Color(color::parse_color_or_white(text)),
+        PropType::Enum(names) => {
+            let t = text.trim();
+            if let Some(n) = names.iter().find(|n| n.eq_ignore_ascii_case(t)) {
+                Value::Text((*n).to_owned())
+            } else {
+                let i: usize = t.parse().ok()?;
+                Value::Text((*names.get(i)?).to_owned())
+            }
+        }
+        PropType::Float => Value::Float(values::parse_f32(text).ok()?),
+        PropType::Int => Value::Int(values::parse_i32(text).ok()?),
+        PropType::Bool => Value::Bool(values::parse_bool(text).ok()?),
+        PropType::Reference => return None,
+    })
+}
+
+/// The initial value of a bag property: the prefab element's attribute,
+/// else the default.
+fn bag_initial(world: &World, t: Target, bag: &Bag) -> Value {
+    let attr = match t {
+        Target::Item(e) => item_attr(world, e, bag.0),
+        Target::Component(e, k) => component_attr(world, e, k, bag.0),
+        _ => None,
+    };
+    attr.and_then(|a| parse_as(bag.1, &a))
+        .unwrap_or_else(|| bag.2.value())
+}
+
+fn item_attr(world: &World, e: Entity, name: &str) -> Option<String> {
+    let prefab = world.get::<ItemRef>(e)?.prefab;
+    world
+        .get_resource::<PrefabAttributes>()?
+        .items
+        .get(prefab)?
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
+
+fn component_attr(world: &World, e: Entity, k: u16, name: &str) -> Option<String> {
+    let prefab = world.get::<ItemRef>(e)?.prefab;
+    world
+        .get_resource::<PrefabAttributes>()?
+        .components
+        .get(prefab)?
+        .get(k as usize)?
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
+
+/// Root and component element attributes of every item prefab (bag
+/// initial values).
+#[derive(bevy_ecs::prelude::Resource, Debug, Default)]
+pub struct PrefabAttributes {
+    /// Root attributes by prefab.
+    pub items: Vec<Vec<(String, String)>>,
+    /// Component attributes by prefab and component.
+    pub components: Vec<Vec<Vec<(String, String)>>>,
+}
+
+/// The parts of item component `k`.
+fn parts(world: &World, e: Entity, k: u16) -> Vec<Part> {
+    world
+        .get::<ItemParts>(e)
+        .map(|p| {
+            p.slots
+                .iter()
+                .filter(|s| s.component == k as usize)
+                .map(|s| s.part)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn device(world: &World, e: Entity, k: u16) -> Option<usize> {
+    parts(world, e, k).into_iter().find_map(|p| match p {
+        Part::Device(d) => Some(d),
+        _ => None,
+    })
+}
+
+fn logic(world: &World, e: Entity, k: u16) -> Option<usize> {
+    parts(world, e, k).into_iter().find_map(|p| match p {
+        Part::Logic(i) => Some(i),
+        _ => None,
+    })
+}
+
+fn has_part(world: &World, e: Entity, k: u16, part: Part) -> bool {
+    parts(world, e, k).contains(&part)
+}
+
+fn char_id(world: &World, e: Entity) -> Option<crate::EntityId> {
+    world.get::<Character>(e).map(|c| c.id)
+}
+
+/// Reads a property (`None` = the target has no such property).
+pub(crate) fn read(world: &World, t: Target, name: &str) -> Option<Value> {
+    read_typed(world, t, name).map(|(_, v)| v)
+}
+
+/// Reads a property with its type.
+pub(crate) fn read_typed(world: &World, t: Target, name: &str) -> Option<(PropType, Value)> {
+    if let Some(v) = read_modelled(world, t, name) {
+        return Some(v);
+    }
+    let bag = bag_of(world, t, name)?;
+    let v = world
+        .get_resource::<PropBags>()
+        .and_then(|b| b.0.get(&(t, name.to_owned())).cloned())
+        .unwrap_or_else(|| bag_initial(world, t, bag));
+    Some((bag.1, v))
+}
+
+fn f(v: f32) -> Option<(PropType, Value)> {
+    Some((PropType::Float, Value::Float(v)))
+}
+
+fn b(v: bool) -> Option<(PropType, Value)> {
+    Some((PropType::Bool, Value::Bool(v)))
+}
+
+fn read_modelled(world: &World, t: Target, name: &str) -> Option<(PropType, Value)> {
+    match t {
+        Target::Item(e) => read_item(world, e, name),
+        Target::Component(e, k) => read_component(world, e, k, name),
+        Target::Character(e) => read_character(world, e, name),
+        Target::Limb(e, k) => {
+            let rd = world.get::<Ragdoll>(e)?;
+            let l = rd.limbs.get(k as usize)?;
+            match name {
+                "issevered" => b(l.severed),
+                "removed" => b(false),
+                "scale" => f(l.scale),
+                "hidden" => b(l.hidden),
+                "mass" => f(l.mass),
+                _ => None,
+            }
+        }
+        Target::Hull(e) => {
+            let h = world.get::<HullState>(e)?;
+            let volume = h.volume();
+            match name {
+                "oxygen" => f(h.oxygen),
+                "oxygenpercentage" => f(if volume > 0.0 {
+                    h.oxygen / volume * 100.0
+                } else {
+                    0.0
+                }),
+                "watervolume" => f(h.water),
+                "waterpercentage" => f(if volume > 0.0 {
+                    h.water / volume * 100.0
+                } else {
+                    0.0
+                }),
+                "volume" => f(volume),
+                _ => None,
+            }
+        }
+        Target::Structure(_) => None,
+    }
+}
+
+fn read_item(world: &World, e: Entity, name: &str) -> Option<(PropType, Value)> {
+    let cond = world.get::<ItemCondition>(e).copied();
+    match name {
+        "condition" | "health" => f(cond?.value),
+        "maxcondition" => f(cond?.max),
+        "conditionpercentage" => f(cond?.ratio() * 100.0),
+        "tags" => {
+            let id = world.get::<GameId>(e)?.0;
+            let tags = world
+                .get_resource::<Placements>()
+                .and_then(|p| p.0.get(&id))
+                .map(|p| p.tags.join(","))
+                .unwrap_or_default();
+            Some((PropType::Text, Value::Text(tags)))
+        }
+        "scale" => {
+            let id = world.get::<GameId>(e)?.0;
+            f(world
+                .get_resource::<Placements>()
+                .and_then(|p| p.0.get(&id))
+                .map_or(1.0, |p| p.scale))
+        }
+        "iscontained" | "parentinventory" => {
+            let id = world.get::<GameId>(e)?.0;
+            let store = world.get_resource::<Inventories>();
+            let parent = store.and_then(|s| s.parent(id));
+            if name == "iscontained" {
+                return b(parent.is_some());
+            }
+            let v = match parent.and_then(|p| store?.get(p)) {
+                None => Value::Null,
+                Some(i) if i.owner_character().is_some() => {
+                    Value::Text("Barotrauma.CharacterInventory".into())
+                }
+                Some(_) => Value::Text("Barotrauma.ItemInventory".into()),
+            };
+            Some((PropType::Reference, v))
+        }
+        "inwater" => b(super::triggers::item_in_water(world, e)),
+        "hulloxygenpercentage" => {
+            let h = target::item_hull(world, e).and_then(|h| world.get::<HullState>(h));
+            f(h.map_or(0.0, |h| {
+                let v = h.volume();
+                if v > 0.0 { h.oxygen / v * 100.0 } else { 0.0 }
+            }))
+        }
+        "inplayersubmarine" => b(world.get::<SubIndex>(e).is_some_and(|s| s.0 == 0)),
+        "removed" => b(false),
+        "physicsbodyactive" => {
+            let id = world.get::<GameId>(e)?.0;
+            b(world
+                .get_resource::<crate::sim::Physics>()
+                .and_then(|p| p.0.body(id).map(|h| (p, h)))
+                .is_some_and(|(p, h)| p.0.solver().body(h).is_some_and(|b| b.is_enabled())))
+        }
+        _ => None,
+    }
+}
+
+fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropType, Value)> {
+    let comp = target::component_name(world, e, k)?.to_ascii_lowercase();
+    if let Some(d) = device(world, e, k) {
+        let net = world.get_resource::<PowerNet>()?;
+        let dev = net.devices().get(d)?;
+        match name {
+            "voltage" => return f(net.voltage(dev)),
+            "powerconsumption" => return f(dev.power_consumption),
+            "currpowerconsumption" => return f(dev.curr_consumption),
+            "minvoltage" => return f(dev.min_voltage()),
+            "isactive" => return b(dev.is_active()),
+            _ => {}
+        }
+        match &dev.role {
+            Role::Battery(bat) => match name {
+                "charge" => return f(bat.charge()),
+                "chargepercentage" => {
+                    let cap = bat.effective_capacity();
+                    return f(if cap > 0.0 {
+                        bat.charge() / cap * 100.0
+                    } else {
+                        0.0
+                    });
+                }
+                "capacity" => return f(bat.effective_capacity()),
+                "rechargespeed" => return f(bat.recharge_speed()),
+                "maxrechargespeed" => return f(bat.max_recharge_speed()),
+                _ => {}
+            },
+            Role::Relay(_, r) if name == "ison" => return b(r.is_on),
+            Role::Consumer(_) if name == "ison" && (comp == "lightcomponent" || comp == "pump") => {
+                return b(dev.is_active());
+            }
+            _ => {}
+        }
+    }
+    if let Some(i) = logic(world, e, k)
+        && name == "isactive"
+    {
+        let parts = world.get::<LogicParts>(e)?;
+        return b(parts.0.get(i)?.active);
+    }
+    if has_part(world, e, k, Part::Pump)
+        && let Some(p) = world.get::<PumpState>(e)
+    {
+        match name {
+            "flowpercentage" => return f(p.flow_percentage),
+            "maxflow" => return f(p.max_flow),
+            "disabled" => return b(p.disabled),
+            "currflow" => return f(p.current_flow),
+            _ => {}
+        }
+    }
+    if has_part(world, e, k, Part::Vent)
+        && let Some(v) = world.get::<VentState>(e)
+        && name == "oxygenflow"
+    {
+        return f(v.oxygen_flow);
+    }
+    if has_part(world, e, k, Part::Door)
+        && let Some(d) = world.get::<DoorState>(e)
+    {
+        match name {
+            "isopen" => return b(d.open),
+            "stuck" => return f(d.stuck),
+            "isstuck" => return b(d.is_stuck),
+            "openingspeed" => return f(d.opening_speed),
+            "closingspeed" => return f(d.closing_speed),
+            "openstate" => return f(d.amount),
+            _ => {}
+        }
+    }
+    if has_part(world, e, k, Part::Machine(DevicePart::Reactor))
+        && let Some(r) = world.get::<ReactorState>(e)
+    {
+        match name {
+            "temperature" => return f(r.temperature()),
+            "fissionrate" => return f(r.fission_rate()),
+            "turbineoutput" => return f(r.turbine_output()),
+            "availablefuel" => return f(r.available_fuel),
+            "autotemp" => return b(r.auto_temp),
+            "poweron" => return b(r.power_on),
+            "targetfissionrate" => return f(r.target_fission_rate),
+            "targetturbineoutput" => return f(r.target_turbine_output),
+            "fuelconsumptionrate" => return f(r.fuel_consumption_rate()),
+            _ => {}
+        }
+    }
+    if has_part(world, e, k, Part::Machine(DevicePart::Steering))
+        && let Some(s) = world.get::<SteeringState>(e)
+    {
+        match name {
+            "autopilot" => return b(s.autopilot()),
+            "maintainpos" => return b(s.maintain_pos),
+            _ => {}
+        }
+    }
+    if has_part(world, e, k, Part::Machine(DevicePart::Sonar))
+        && let Some(s) = world.get::<SonarState>(e)
+        && name == "zoom"
+    {
+        return f(s.zoom());
+    }
+    match name {
+        "isactive" => {
+            let v = world
+                .get_resource::<PropBags>()
+                .and_then(|bags| bags.0.get(&(Target::Component(e, k), name.to_owned())))
+                .and_then(|v| match v {
+                    Value::Bool(b) => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    component_attr(world, e, k, "isactive")
+                        .is_some_and(|v| values::parse_serialized_bool(v.trim()))
+                });
+            b(v)
+        }
+        "ignoresignals" => b(world
+            .get::<ItemParts>(e)
+            .and_then(|p| p.slots.iter().find(|s| s.component == k as usize))
+            .map_or_else(
+                || {
+                    component_attr(world, e, k, "ignoresignals")
+                        .is_some_and(|v| values::parse_serialized_bool(&v))
+                },
+                |s| s.ignore_signals,
+            )),
+        _ => None,
+    }
+}
+
+fn read_character(world: &World, e: Entity, name: &str) -> Option<(PropType, Value)> {
+    let ch = world.get::<Character>(e)?;
+    let rd = world.get::<Ragdoll>(e);
+    let h = world
+        .get_resource::<Healths>()
+        .and_then(|h| h.0.get(&ch.id));
+    let reg = world
+        .get_resource::<crate::sim::characters::health::AfflictionRegistry>()
+        .map(|r| r.0.clone());
+    let in_water = rd.is_some_and(|r| r.in_water);
+    match name {
+        "isdead" => b(!ch.alive),
+        "inwater" => b(in_water),
+        "stun" => f(ch.stun_value()),
+        "ishuman" => b(ch.species.eq_ignore_ascii_case("human")),
+        "isincapacitated" => b(ch.incapacitated || !ch.alive),
+        "speciesname" => Some((PropType::Text, Value::Text(ch.species.clone()))),
+        "speedmultiplier" => f(world.get::<SpeedStack>(e).map_or(1.0, |s| s.current)),
+        "removed" => b(ch.removed),
+        "isunconscious" => b(h.zip(reg.as_deref()).is_some_and(|(h, r)| h.unconscious(r))),
+        "health" => f(h?.vitality),
+        "maxhealth" | "maxvitality" => f(h?.max_vitality),
+        "healthpercentage" => {
+            let h = h?;
+            f(if h.max_vitality > 0.0 {
+                h.vitality / h.max_vitality * 100.0
+            } else {
+                0.0
+            })
+        }
+        "oxygen" => f(h?.oxygen(in_water)),
+        "oxygenavailable" => f(h?.oxygen_available),
+        "usehulloxygen" => b(h?.use_hull_oxygen),
+        "pressureprotection" => f(h?.pressure_protection),
+        "healthmultiplier" => f(h?.health_multiplier),
+        "needsair" => b(h?.needs_air),
+        "needswater" => b(h?.needs_water),
+        "needsoxygen" => b(h?.needs_oxygen(in_water)),
+        "unkillable" => b(h?.unkillable),
+        "godmode" => b(h?.god_mode),
+        "ismachine" => b(h?.is_machine),
+        "hulloxygenpercentage" => {
+            let hull = rd
+                .and_then(|r| r.hull)
+                .and_then(|h| world.get::<HullState>(h));
+            f(hull.map_or(0.0, |h| {
+                let v = h.volume();
+                if v > 0.0 { h.oxygen / v * 100.0 } else { 0.0 }
+            }))
+        }
+        "inplayersubmarine" => b(rd.and_then(|r| r.sub) == Some(0)),
+        _ => None,
+    }
+}
+
+/// What a write did that the caller must follow up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteOutcome {
+    /// Nothing more.
+    Done,
+    /// The item's condition crossed 0 (power flags, OnBroken).
+    ConditionCrossed,
+}
+
+/// Writes a typed value through the property's setter.
+pub(crate) fn write(
+    world: &mut World,
+    t: Target,
+    name: &str,
+    v: Value,
+) -> Result<WriteOutcome, String> {
+    match write_modelled(world, t, name, &v) {
+        Some(r) => r,
+        None => {
+            if bag_of(world, t, name).is_some() {
+                if let Some(mut bags) = world.get_resource_mut::<PropBags>() {
+                    bags.0.insert((t, name.to_owned()), v);
+                }
+                Ok(WriteOutcome::Done)
+            } else {
+                Err(format!("property \"{name}\" cannot be written"))
+            }
+        }
+    }
+}
+
+fn want_f32(v: &Value) -> Result<f32, String> {
+    v.as_f32().ok_or_else(|| "expected a number".to_owned())
+}
+
+fn want_bool(v: &Value) -> Result<bool, String> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        _ => Err("expected a bool".to_owned()),
+    }
+}
+
+fn bool_text(b: bool) -> &'static str {
+    if b { "true" } else { "false" }
+}
+
+type WriteResult = Option<Result<WriteOutcome, String>>;
+
+fn done(r: Result<(), String>) -> WriteResult {
+    Some(r.map(|()| WriteOutcome::Done))
+}
+
+fn write_modelled(world: &mut World, t: Target, name: &str, v: &Value) -> WriteResult {
+    match t {
+        Target::Item(e) => write_item(world, e, name, v),
+        Target::Component(e, k) => write_component(world, e, k, name, v),
+        Target::Character(e) => write_character(world, e, name, v),
+        Target::Hull(e) => {
+            if name != "oxygen" {
+                return None;
+            }
+            let x = match want_f32(v) {
+                Ok(x) => x,
+                Err(m) => return Some(Err(m)),
+            };
+            let mut h = world.get_mut::<HullState>(e)?;
+            let volume = h.volume();
+            h.oxygen = x.clamp(0.0, volume.max(0.0));
+            done(Ok(()))
+        }
+        Target::Limb(..) | Target::Structure(_) => None,
+    }
+}
+
+fn write_item(world: &mut World, e: Entity, name: &str, v: &Value) -> WriteResult {
+    match name {
+        "condition" => {
+            let x = match want_f32(v) {
+                Ok(x) => x,
+                Err(m) => return Some(Err(m)),
+            };
+            let id = world.get::<GameId>(e)?.0;
+            let mut c = world.get_mut::<ItemCondition>(e)?;
+            let crossed = c.set(x);
+            let now = c.value;
+            if crossed {
+                if let Some(mut net) = world.get_resource_mut::<PowerNet>() {
+                    net.condition_changed(id, now);
+                }
+                return Some(Ok(WriteOutcome::ConditionCrossed));
+            }
+            done(Ok(()))
+        }
+        "tags" => {
+            let Value::Text(text) = v else {
+                return Some(Err("expected a string".into()));
+            };
+            let id = world.get::<GameId>(e)?.0;
+            let prefab_tags = prefab_tags(world, e);
+            let mut placements = world.get_resource_mut::<Placements>()?;
+            let p = placements.0.get_mut(&id)?;
+            let mut tags = prefab_tags;
+            for t in values::identifier_list(text) {
+                if !tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                    tags.push(t.to_owned());
+                }
+            }
+            p.tags = tags;
+            done(Ok(()))
+        }
+        "scale" => {
+            let x = match want_f32(v) {
+                Ok(x) => x,
+                Err(m) => return Some(Err(m)),
+            };
+            let id = world.get::<GameId>(e)?.0;
+            let mut placements = world.get_resource_mut::<Placements>()?;
+            placements.0.get_mut(&id)?.scale = x;
+            done(Ok(()))
+        }
+        _ => None,
+    }
+}
+
+/// An item prefab's tags.
+pub(crate) fn prefab_tags(world: &World, e: Entity) -> Vec<String> {
+    world
+        .get::<ItemRef>(e)
+        .and_then(|r| {
+            world
+                .get_resource::<crate::sim::inventory::InventoryDefs>()?
+                .0
+                .get(r.prefab)
+                .map(|d| d.tags.clone())
+        })
+        .unwrap_or_default()
+}
+
+fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) -> WriteResult {
+    let comp = target::component_name(world, e, k)?.to_ascii_lowercase();
+    if let Some(d) = device(world, e, k) {
+        let text = match v {
+            Value::Float(x) => x.to_string(),
+            Value::Int(i) => i.to_string(),
+            Value::Bool(b) => bool_text(*b).to_owned(),
+            _ => String::new(),
+        };
+        let mut net = world.get_resource_mut::<PowerNet>()?;
+        let dev = net.devices_mut().get_mut(d)?;
+        let known = matches!(
+            name,
+            "voltage" | "powerconsumption" | "currpowerconsumption" | "minvoltage" | "isactive"
+        ) || matches!(
+            (&dev.role, name),
+            (
+                Role::Battery(_),
+                "charge" | "capacity" | "rechargespeed" | "maxrechargespeed"
+            ) | (Role::Relay(..), "ison")
+        ) || (name == "ison" && (comp == "lightcomponent" || comp == "pump"));
+        if known {
+            dev.apply_attribute(name, &text);
+            return done(Ok(()));
+        }
+    }
+    if let Some(i) = logic(world, e, k)
+        && name == "isactive"
+    {
+        let on = match want_bool(v) {
+            Ok(b) => b,
+            Err(m) => return Some(Err(m)),
+        };
+        let mut parts = world.get_mut::<LogicParts>(e)?;
+        parts.0.get_mut(i)?.active = on;
+        return done(Ok(()));
+    }
+    if has_part(world, e, k, Part::Pump) {
+        let mut p = world.get_mut::<PumpState>(e)?;
+        match name {
+            "flowpercentage" => {
+                return done(want_f32(v).map(|x| p.set_flow(x)));
+            }
+            "maxflow" => return done(want_f32(v).map(|x| p.max_flow = x)),
+            "disabled" => return done(want_bool(v).map(|x| p.disabled = x)),
+            _ => {}
+        }
+    }
+    if has_part(world, e, k, Part::Door) {
+        let mut d = world.get_mut::<DoorState>(e)?;
+        match name {
+            "isopen" => {
+                return done(want_bool(v).map(|x| {
+                    d.set_state(x);
+                }));
+            }
+            "stuck" => return done(want_f32(v).map(|x| d.set_stuck(x))),
+            "openingspeed" => return done(want_f32(v).map(|x| d.opening_speed = x)),
+            "closingspeed" => return done(want_f32(v).map(|x| d.closing_speed = x)),
+            _ => {}
+        }
+    }
+    if has_part(world, e, k, Part::Machine(DevicePart::Reactor)) {
+        let mut r = world.get_mut::<ReactorState>(e)?;
+        let text = match v {
+            Value::Float(x) => x.to_string(),
+            Value::Int(i) => i.to_string(),
+            Value::Bool(b) => bool_text(*b).to_owned(),
+            _ => String::new(),
+        };
+        if matches!(
+            name,
+            "temperature"
+                | "fissionrate"
+                | "turbineoutput"
+                | "availablefuel"
+                | "autotemp"
+                | "poweron"
+                | "targetfissionrate"
+                | "targetturbineoutput"
+                | "fuelconsumptionrate"
+        ) {
+            r.apply_attribute(name, &text);
+            return done(Ok(()));
+        }
+    }
+    if has_part(world, e, k, Part::Machine(DevicePart::Steering)) {
+        let mut s = world.get_mut::<SteeringState>(e)?;
+        match name {
+            "autopilot" => return done(want_bool(v).map(|x| s.set_autopilot(x))),
+            "maintainpos" => return done(want_bool(v).map(|x| s.maintain_pos = x)),
+            _ => {}
+        }
+    }
+    if has_part(world, e, k, Part::Machine(DevicePart::Sonar)) && name == "zoom" {
+        let mut s = world.get_mut::<SonarState>(e)?;
+        return done(want_f32(v).map(|x| s.set_zoom(x)));
+    }
+    match name {
+        "isactive" => {
+            let on = match want_bool(v) {
+                Ok(b) => b,
+                Err(m) => return Some(Err(m)),
+            };
+            let mut bags = world.get_resource_mut::<PropBags>()?;
+            bags.0
+                .insert((Target::Component(e, k), name.to_owned()), Value::Bool(on));
+            done(Ok(()))
+        }
+        "ignoresignals" => {
+            let on = match want_bool(v) {
+                Ok(b) => b,
+                Err(m) => return Some(Err(m)),
+            };
+            let mut parts = world.get_mut::<ItemParts>(e)?;
+            for s in parts.slots.iter_mut().filter(|s| s.component == k as usize) {
+                s.ignore_signals = on;
+            }
+            done(Ok(()))
+        }
+        _ => None,
+    }
+}
+
+fn write_character(world: &mut World, e: Entity, name: &str, v: &Value) -> WriteResult {
+    let id = char_id(world, e)?;
+    match name {
+        "speedmultiplier" => {
+            let x = match want_f32(v) {
+                Ok(x) => x,
+                Err(m) => return Some(Err(m)),
+            };
+            let mut ent = world.get_entity_mut(e).ok()?;
+            if let Some(mut s) = ent.get_mut::<SpeedStack>() {
+                s.push(x);
+            } else {
+                let mut s = SpeedStack::default();
+                s.push(x);
+                ent.insert(s);
+            }
+            done(Ok(()))
+        }
+        "healthmultiplier" | "oxygenavailable" | "usehulloxygen" | "unkillable" | "needsair" => {
+            let mut healths = world.get_resource_mut::<Healths>()?;
+            let h = healths.0.get_mut(&id)?;
+            done(match name {
+                "healthmultiplier" => want_f32(v).map(|x| h.stack_health_multiplier(x)),
+                "oxygenavailable" => want_f32(v).map(|x| h.oxygen_available = x),
+                "usehulloxygen" => want_bool(v).map(|x| h.use_hull_oxygen = x),
+                "unkillable" => want_bool(v).map(|x| h.unkillable = x),
+                _ => want_bool(v).map(|x| h.needs_air = x),
+            })
+        }
+        "pressureprotection" => {
+            let x = match want_f32(v) {
+                Ok(x) => x,
+                Err(m) => return Some(Err(m)),
+            };
+            let time = (world
+                .get_resource::<crate::sim::TickCount>()
+                .map_or(0, |t| t.0)) as f64
+                * crate::sim::clock::STEP;
+            let mut healths = world.get_resource_mut::<Healths>()?;
+            healths.0.get_mut(&id)?.set_pressure_protection(x, time);
+            done(Ok(()))
+        }
+        "oxygen" => {
+            let x = match want_f32(v) {
+                Ok(x) => x,
+                Err(m) => return Some(Err(m)),
+            };
+            crate::sim::characters::health::with_healths(world, &[e], |hc, _, rd, _, _| {
+                hc.health.set_oxygen(hc.reg, x, rd.in_water);
+            });
+            done(Ok(()))
+        }
+        "isdead" => {
+            let dead = match want_bool(v) {
+                Ok(b) => b,
+                Err(m) => return Some(Err(m)),
+            };
+            if dead {
+                crate::sim::characters::health::with_healths(world, &[e], |hc, _, _, _, _| {
+                    let cause = CauseOfDeath {
+                        kind: CauseOfDeathType::Unknown,
+                        affliction: None,
+                        killer: None,
+                    };
+                    hc.health.kill(hc.reg, cause, hc.out);
+                });
+            }
+            done(Ok(()))
+        }
+        _ => None,
+    }
+}

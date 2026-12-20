@@ -160,6 +160,11 @@ pub struct Item {
     /// `MaxRepairConditionMultiplier` (item attribute, ≥ 0, default 1):
     /// part of the max condition (`signal-components.md` §25.5).
     pub max_repair_condition_multiplier: f32,
+    /// `HealthMultiplier` (item attribute, ≥ 0, default 1): part of the max
+    /// condition (`repair.md` §1.1).
+    pub health_multiplier: f32,
+    /// `InvulnerableToDamage` (`repair.md` §1.1).
+    pub invulnerable_to_damage: bool,
     /// Component elements from the file, aligned with the prefab's
     /// components (`None` = prefab values).
     pub components: Vec<Option<Element>>,
@@ -187,6 +192,12 @@ pub struct Item {
     pub attached: bool,
     /// Turret rotation limits in degrees.
     pub rotation_limits: Option<[f32; 2]>,
+    /// `NonInteractable` (`interaction.md` §1.2).
+    pub non_interactable: bool,
+    /// `NonPlayerTeamInteractable`.
+    pub non_player_team_interactable: bool,
+    /// `DisplaySideBySideWhenLinked` (`interaction.md` §3.4 step 7).
+    pub display_side_by_side: bool,
 }
 
 /// A hull (§3.4).
