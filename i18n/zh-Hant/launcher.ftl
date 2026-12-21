@@ -103,7 +103,7 @@ diag-settings-file = 設定檔
 # review
 about-version = 版本 { $version }
 # review
-about-licence = 授權：GNU GPL 3.0 或更新版本，附帶 Steamworks SDK 的額外許可。
+about-licence = 授權：GNU GPL 3.0 或更新版本，附帶 Steamworks SDK 以及模組（Barotrauma 模組和 Abyssal 模組）的額外許可。
 # review
 about-disclaimer = Abyssal 是非官方的粉絲專案，並非由 FakeFish、Undertow Games 或 Daedalic Entertainment 製作、認可或支援。它不包含原版遊戲檔案，需要你自己的遊戲副本。
 # review
@@ -150,3 +150,5 @@ gfx-frame-limit = 關閉垂直同步時的影格率上限（0 = 不限制）
 gfx-abyssal-extras = Abyssal 額外設定
 # review
 settings-need-install = 這些是遊戲本身的設定，使用遊戲內建的文字。請先選擇遊戲安裝資料夾。
+# review
+play-intro-videos = 啟動時播放片頭影片

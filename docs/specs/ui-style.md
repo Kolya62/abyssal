@@ -322,6 +322,11 @@ Fallbacks in any language (e.g. CJK player names in an English UI):
 - x scale = UI width/1920 × `hudscale`; y scale = H/1080 × `hudscale`. Integer helpers
   truncate, floor or ceil the scaled value.
 - Sliced-sprite scale = 1 when |1 − GUI scale| < 0.1, else GUI scale.
+- **Aspect-ratio adjustment** j = 1 − (1.4 − W/H) when W/H < 1.4, else 1 (uses W, the
+  back-buffer width). Some layouts multiply a relative width by it so narrow screens
+  (4:3, 5:4) get narrower boxes: the sub editor's colour picker
+  (`sub-editor/03-properties.md` §3.7) and the upgrade store's detail column
+  (`campaign-ui/03-upgrades-shipyard.md`). 1280×1024: j = 0.85.
 - **Inventory scale** = (W/1920 + H/1080) / 2.5 × `inventoryscale` (uses W, not the
   ultrawide-limited width; 0.8 at 1920×1080).
 - Text: font pixel sizes come from §2.3 (resolution table + `textscale`); some layouts

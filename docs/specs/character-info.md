@@ -909,16 +909,22 @@ skills are rolled (unsynced). The variant is not saved here (worn items keep the
 
 ---
 
-## 14. Talents, experience and campaign (phase 5 hooks only)
+## 14. Talents, experience and campaign
 
-- Experience: per level L the requirement is 450 + 500·L; the current level is the largest
-  n with Σ_{i<n}(450 + 500·i) = 450n + 250n(n−1) ≤ experience. Talent points = level +
-  additional points (≤ 100). Experience gains are × (1 + `ExperienceGainMultiplier`) and
-  truncated; negative gains are ignored.
-- Talents (unlock, refund, reset count, migrations), saved stat values, ability flags
-  (`GainSkillPastMaximum`), ability effects on skill gain, skill loss on death/respawn
-  (resistance multipliers stored on the info), hiring cost, reserve bench, renaming rules,
-  disembark perks, NPC prefabs, outpost crew spawns, job assignment in multiplayer.
+Experience, levels, talent points, talents (unlock, refund, reset count, migrations),
+saved stat values, ability flags (`GainSkillPastMaximum`), ability effects on skill gain
+and the multiplayer boundary are specified in **`talents/`** (`talents/README.md`; experience
+and levels: `01-experience.md`; unlocking, refund, reset, migrations:
+`02-trees-and-unlocking.md`; saved stats: `05-stats-and-effects.md` §2). The constants
+"Experience per level" and "Max additional talent points" of §15 stay here. (Applied
+2026-12-21 from the talents findings; the earlier hook list is replaced.)
+
+Remaining campaign hooks owned by other specs: hiring, firing and renaming rules
+(`round-flow.md` §16.1–§16.3, crew tab `campaign-ui/02-crew-hiring.md`; rename effects
+§12 here), disembark perks (`campaign-ui/06-disembark-perks.md`), NPC prefabs and outpost
+crew spawns (`outpost-generation.md` §18); still unspecified (multiplayer): skill loss on
+death/respawn (resistance multipliers stored on the info), the reserve bench (single player
+has none), job assignment in multiplayer.
 
 ---
 
@@ -1248,3 +1254,9 @@ Assumptions: spawn type "exactly `Human`" is checked on the written flag names o
 (numeric spawn values are not mapped); tags are sorted for the seed text with a
 lower-case ordinal comparison (equal to the invariant culture order for ASCII letters and
 digits); a head without a `female` tag drowns with the male set.
+
+Campaign records (2026-12-21): `crates/abyssal-world/src/round/crew.rs` reads saved
+`<Character>` records into infos (§12.1–§12.2: head by tag set, saved skills, unknown job →
+random job, personality by identifier; §5.4 name generation for an empty name is not done)
+and writes records for new crew (§12.1); the campaign crew spawn follows §10.3–§10.4 with
+saved inventories restored partially (`round-flow.md` §28 item 3).

@@ -4,11 +4,13 @@
 //! Shared foundations for every Abyssal crate: version handling, logging setup
 //! and small utilities that have no better home.
 
+pub mod dotnet_sort;
 pub mod logging;
 pub mod perlin;
 pub mod random;
 pub mod sha256;
 pub mod version;
+pub mod voronoi;
 
 pub use version::{GameVersion, SUPPORTED_GAME_VERSIONS};
 

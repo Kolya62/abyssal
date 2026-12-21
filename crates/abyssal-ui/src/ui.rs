@@ -1531,6 +1531,23 @@ impl Ui {
         }
     }
 
+    /// Sets a button's normal, hover and pressed colours (its frame's);
+    /// selected and disabled keep the style's (`pause-menu.md` §6.3).
+    pub fn set_button_colors(&mut self, id: NodeId, normal: Color, hover: Color, pressed: Color) {
+        let target = match self.node(id).map(|n| &n.kind) {
+            Some(Kind::Button { frame, .. }) => *frame,
+            _ => id,
+        };
+        if let Some(n) = self.node_mut(target) {
+            n.colors[0] = normal;
+            n.colors[1] = hover;
+            n.colors[3] = pressed;
+            if n.state == State::None {
+                n.blended = normal;
+            }
+        }
+    }
+
     /// Draws a line through a text block's text (`campaign-setup.md` §4.4).
     pub fn set_strikethrough(&mut self, id: NodeId, strike: Option<(f32, f32)>) {
         let label = self.label_of(id);
@@ -2406,6 +2423,11 @@ impl Ui {
         }
     }
 
+    /// A flash of the component is still running (`gui-layout.md` §4.5).
+    pub fn is_flashing(&self, id: NodeId) -> bool {
+        self.node(id).is_some_and(|n| n.flash > 0.0)
+    }
+
     /// Mirrors a component's non-sliced style sprites horizontally.
     pub fn set_flip_horizontal(&mut self, id: NodeId, flip: bool) {
         if let Some(n) = self.node_mut(id) {
@@ -2606,6 +2628,19 @@ impl Ui {
         color: Color,
     ) -> Option<Arc<[[f32; 4]]>> {
         self.rich_colors(&block.params.text, &block.rich, wrapped, color)
+    }
+
+    /// Per-glyph colours of a wrapped rich text for immediate-mode draws
+    /// (HUD widgets): `plain` and `rich` from [`text::parse_rich`],
+    /// `wrapped` the wrapped plain text, `color` the block colour.
+    pub fn rich_text_colors(
+        &self,
+        plain: &str,
+        rich: &[text::RichRange],
+        wrapped: &str,
+        color: Color,
+    ) -> Option<Arc<[[f32; 4]]>> {
+        self.rich_colors(plain, rich, wrapped, color)
     }
 
     /// Per-glyph colours of a wrapped rich text whose plain text is

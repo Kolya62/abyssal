@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-written test fixture (Abyssal): a zero-weight horizontal hallway. -->
+<Submarine name="FixHallwayH" type="OutpostModule" flags="hallwayhorizontal" commonness="0" gappositions="Left, Right" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-50,40,100,100"/>
+  <Structure ID="2" name="w" identifier="wall" rect="-50,56,100,16"/>
+  <Item ID="3" name="" identifier="lamp" rect="-8,30,16,16"/>
+</Submarine>

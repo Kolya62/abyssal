@@ -629,8 +629,10 @@ Inside `TickSet::Characters` (characters in list order, `game-loop.md` §4.2,
 `crates/abyssal-sim/src/sim/schedule.rs`). The health-relevant steps of one character's
 update, in order:
 
-1. Stop if the character is disabled. Below the level's max entity depth (character or
-   its submarine) → disable and **kill (cause Pressure)**.
+1. Stop if the character is disabled. Below the level's max entity depth (world y
+   < −1 000 000 of the character or of its submarine, level loaded) → disable, then
+   **kill (cause Pressure)**, stop. The submarine's own depth kill later in the tick
+   kills and disables characters that skipped this (`physics.md` §6.8.4).
 2. Character **Always** status effects (also affliction Always effects, delta 1.0,
    `afflictions.md` §5.4). Current hull lookup.
 3. … talents … **stop if dead**.
@@ -1344,6 +1346,13 @@ Ledger `ledger/characters.toml`, status `studying`, `source = "reference"`:
 
 ## Implementation status (Abyssal)
 
+2026-12-21: with a level loaded, §12.1 protection compares with the real-world depth at the
+character's world y (collider, else first limb; `level-generation.md` §25), also for the AI's
+pressure check and the camera's pressure effect; below the level's maximum entity depth
+(world y < −1 000 000) the character is killed with cause Pressure (§7.1 step 1; Abyssal
+does not disable it — must, and the sub's kill loop of `physics.md` §6.8.4 is missing, §6.8.9
+item 8).
+
 Implemented from this spec only (no reference source read):
 
 - `crates/abyssal-content/src/characters/health.rs`: `<Health>` parameters (§2.1,
@@ -1549,3 +1558,6 @@ Code that no longer matches the corrected specs (not changed here):
 - the explosion f32 order of operations;
 - explosion item damage not using `itemdamagemultiplier`;
 - the impact-damage path, to be checked against rd §8.3 (OnImpact status effects and clearing the last damage source are missing in `characters/update.rs`).
+
+Saved health (§17, 2026-12-21): `crates/abyssal-sim/src/sim/characters/health/saved.rs`
+(`Simulation::load_saved_health`), used by the campaign crew spawn.

@@ -3,7 +3,7 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-21 (phases 0–4 done; phase 5 started: specs for level generation, campaign map, saves, outposts, missions, events, level objects, ruins/wrecks, round flow, Perlin noise written, no phase 5 code yet)._
+_Last updated: 2026-12-21 (phases 0–4 done and pushed; phase 5: all batch 1–2 specs written, save format and outpost generation implemented; bot, name-tag and turret-effect fixes from play-testing)._
 
 ---
 
@@ -352,7 +352,7 @@ Phase 2 so far:
 | Saves | original saves must work **both ways** (Abyssal reads and writes the original format) |
 | Multiplayer | must work **with original clients** and original servers, same game version (original protocol: Lidgren UDP + Steam P2P, Steam auth) |
 | Physics | as close to the original as possible: own Farseer/Box2D-2.x-style solver, parallel by island |
-| Repository | local git for now; will be pushed to a git host later |
+| Repository | public: https://github.com/Kolya62/abyssal (`origin`) |
 | Wine / Proton | available on the user's machine (for running the original in parity tests) |
 | Languages | all UI languages of the original (13, `i18n/languages.toml`) |
 | UI | same as the original |
@@ -534,10 +534,281 @@ Phase 2 so far:
    original guarantees. Diving gear: suit vs mask per §7.1, gap-to-outside, split `brain.protected`, §14.2 priorities,
    retries, tank step, unequip (§7.4), gear for the path (§15.2 step 9). Typhon2's coil fires nothing because its
    supercapacitors are saved empty and the reactor is off (original behaviour).
-P4. **Phase 4 commit + push:** the repo github.com/Kolya62/abyssal does not exist yet (gh is logged in as Kolya62).
-   Before the first push, local paths in history (the home folder and the install's download folder name, since
-   commit b8274d5) need the user's decision: rewrite history (git filter-repo) or push as is. The working tree is
-   scrubbed at commit time.
+P4. **DONE 2026-12-21:** phase 4 committed (ec53ab8) and pushed as is (user decision: no history rewrite) to the
+   public repo https://github.com/Kolya62/abyssal (`origin`, `main` tracks `origin/main`). CI runs on push.
+P6. **Play-testing fixes 2026-12-21 (uncommitted):**
+   - **Phase 5 code:** single-player save format (`abyssal-formats/src/save/`, byte-exact XML in
+     `abyssal-xml/src/lossless.rs`; user saves round-trip, U1/U2 pass; not wired into the game loop: needs the
+     campaign model, save-format §12.11) and outpost generation (`abyssal-content/src/outposts/`,
+     `abyssal-sim/src/outpost/`; 72 vanilla outposts generate; `abyssal outpost --seed 3 --location-type City`,
+     `abyssal play --sub Humpback --outpost 3 --location-type City`; level placement and NPC spawning not done,
+     outpost-generation §26).
+   - **Bots:** idle arrival and go-to arrival now ignore the path's dirty flag and the go-to "arrived in hull" only
+     applies to hull targets (fixes bots turning back and forth at a hull centre, the user's "circling bot");
+     indoor wander measures wall distances every update from the bodies found every 1 s; spacing between standing
+     idle bots (§13.5 steps 2–3); climbing close-enough rules for hatches and static items. Abyssal deviation, user
+     decision: `AiTweaks::crew_seeks_safe_hull` (on by default; `Simulation::set_crew_seeks_safe_hull`) lets crew
+     bots inside use the best-hull search and walk to a safe hull (the original only escapes in-room, ai-human
+     §23 item 1). Specs updated (ai-human §13.2, §14.4, §15.2–§15.3, §23 item 1, implementation status;
+     ai-pathfinding §7.6) and ledger notes added.
+   - **Diving gear return** (Abyssal deviation, user decision): `AiTweaks::return_diving_gear` (on by default;
+     `Simulation::set_return_diving_gear`): gear goes back to the container it was taken from
+     (`GearOrigins`, recorded in `items::take_and_equip`), is never dropped while the bot is busy or no container
+     is reachable (only when suffocating in a suit); ai-human §7.4. Test `bot_returns_a_suit_to_its_locker`.
+   - **Pump water** now skips auto-controlled pumps (signal lock timers, ai-objectives §6, was missing): all
+     Humpback pumps are signal-driven, a bot kept switching pump 406 against its circuit. Test
+     `bots_leave_auto_controlled_pumps_alone`. Doors with buttons: `follower_opens_a_door_with_buttons` passes
+     (no bug found).
+   - **Repair targets** now apply "repaired by another" when the loop picks targets (ai-objectives §4.1, was
+     only in the repair-item priority): two repair orders no longer send two bots to one box
+     (`two_repair_orders_do_not_share_one_box`). Gear origin is recorded when a bot takes the item
+     (`items::remember_origin`, also from get-item); `fetched_masks_go_back_to_their_cabinets`.
+   - **Idle in forbidden rooms** (Abyssal deviation, user decision): `AiTweaks::leave_forbidden_rooms` (on by
+     default) shortens the idle target timer to 1 s in a forbidden room without a path (ai-human §13.2 step 9).
+     The install test `idle_bot_leaves_the_ballast_tank_soon` does not tell it apart from the original (both
+     leave at once after a teleport); the user's case (Lola after a fix-leak in the ballast) is not reproduced.
+   - **Reactor:** an independent re-derivation from the reference reproduced reactor.md §17.1–§17.3; fixed the
+     near-zero power epsilon (1e-4) and the f32 form of the failure-timer step (spec §4.2, §8.1, code).
+   - **Texts:** duplicate translation keys pick one variant per language load (`TextStore::get_pinned`,
+     texts.md §3.2): the diving suit locker's two Russian names no longer alternate.
+   - **FPS counter** (`fpscounter`) sits right of the top-left crew/command/tab buttons in game and has the
+     original's physics line (simulation ticks in the last second, red below 60, shown once the round ran > 1 s;
+     `console-overlay-physics`).
+   - **Equipment tooltip lines** (inventory-hud §9.4): damage protection per affliction and skill bonuses of
+     wearables, as the original shows them (`abyssal-ui/src/hud/inventory/equipment.rs`; install test
+     `equipment_lines_install`).
+   - **Wear vs hold** (inventory.md §16.2 c/d): slot rules already matched the spec (a suit dragged to the hotbar
+     is worn, as in the original; pick it up with the Use key or double-click a worn suit to hold it). Real bug
+     fixed: `OnWearing` effects ran while a suit was merely held (now `Inventories::is_worn`).
+   - **Crosshair**: placed from this frame's camera, pose and mouse (`CharHud::place_for_frame`; was one frame
+     stale). A settled aim still shows the cross 3–10 px off the ring (barrel line vs cursor, character-hud §13.3,
+     UNVERIFIED against the original: check there). Side finding to check: `equip_item` returns true for
+     grenadelauncher, hmg, scrapcannon, autoshotgun, assaultrifle, nucleargun, arcemitter but they end up in no hand.
+   - **Voronoi** (user decision 2026-12-21, level-generation §31 item 1 (b)): third-party Fortune solver ported to
+     `abyssal-core/src/voronoi/` (compared with the public Joukhadar C# upstream; all notices kept, in
+     `THIRD_PARTY_NOTICES.md`); the game's additions (VoronoiCell, GraphEdge flags, f32 rounding, area wrapper) are
+     specified in level-generation §10 and still to implement. Spec §10.1 fixed (queue ties, .NET x64 int
+     conversion, empty input, zero-length border edges, site identity).
+   - **Round flow:** ADR 0021 (state machine in `abyssal-world`, background round builds on a staging World
+     handed over by move, error rule for every build, menu animates during map generation); `AGENTS.md` §4
+     reworded with the user's OK.
+   - **User requests 2026-12-21 (in progress):** pause menu on Escape (agent: spec `pause-menu.md` + code for the
+     test mode); New Game / Load Game from the main menu (after level generation + campaign map agents finish:
+     implement ADR 0021 round flow, campaign session from saves, outpost round start); tutorials (after events
+     and the round flow; tutorials.md covers only the menu list, running them needs a spec); sub editor and
+     character editor (roadmap phase 8 pulled forward: spec agents writing `sub-editor.md`,
+     `character-editor.md`; code after the phase 5 core). Tutorial runtime spec DONE (`tutorial-runtime.md`:
+     Basics 38 events, Roles 110; all 33 action types already in event-actions.md; no videos in vanilla,
+     D1 (a) no decoder; ADR 0021 addendum adds the Tutorial mode); its ledger notes are still to apply. Events
+     engine code agent running. Video player: user decided to build it now (D1 (b)); ADR 0022 + spec
+     `video-playback.md` agent running (libvpx/libopus packaging to settle). Further phase 5 spec agents
+     running: `npc-interactions.md` (markers, NPC interaction types, dialogue UI), `store.md`, `talents.md`,
+     `level-creatures.md`, `campaign-ui/` (map screen, hiring, upgrades/shipyard, medical clinic, round
+     summary, disembark perks, campaign settings).
+   - **Pause menu** DONE (`pause-menu.md`, `abyssal-ui/src/screens/pause_menu.rs`, `view/pause.rs`): Escape
+     opens/closes it, game pauses, Settings overlay, Main Menu; Abyssal "Quit Game" entry (user decision).
+     PulseAudio "Client disconnected" errors no longer open the console (`logging.rs`).
+   - **Editor specs** DONE: `sub-editor/` (7 parts, phases E0–E10) and `character-editor/` (6 parts + fields);
+     D1 (user): own folder + explicit export to LocalMods; other decisions: recommendations. ADR "editor
+     sessions" needed before code.
+   - **Level generation** stages 1–13 DONE (`abyssal-world/src/level/`, 108 vanilla levels generate; dump:
+     `cargo run --release -p abyssal-world --example level_dump -- --seed s --params coldcavernsbasic --out l.svg`);
+     stage 14+ (ruins, solid edges, bodies, meshes, spires, barriers) to do. **Campaign map** DONE
+     (`abyssal-world/src/map/`; 299/299 `initialdepth` of the user's save match; save round trip byte-identical);
+     spec issues §16 items 9–11 (border sites vs the 1.13.4.0 save). Duplicate param/level-data code in
+     `level/` and `map/` to merge.
+   - **Video** DONE (ADR 0022, `crates/abyssal-video`): rusty_vp9 + vp8-decoder + opus-pure + matroska-demuxer
+     (all pass the real-time gate; frames bit-exact with FFmpeg; GPU YUV→RGB = CPU reference). Intros UTG → FF →
+     Daedalic before the menu (skip after 0.5 s; `--skip-intro`; launcher Play-tab switch), H&H ending video API
+     (`screens/dlc_ending.rs`, not called yet). Audio not checked by ear. Follow-up DONE: tutorial video panel
+     (`abyssal-ui/src/hud/events/video_panel.rs`; `abyssal play --video-panel <file> [--video-panel-text]`),
+     `abyssal play --dlc-ending-test [FILE]`, `abyssal video-frame --frame N --out DIR [FILE…]` for parity frames.
+     Not done: the tutorial info box (`tutorial-runtime.md` §4.6) that opens the panel (`EventUi::InfoBox` is
+     logged "not drawn yet"); campaign-end call (round-flow §15). Intro skip by Space fixed by coordinator
+     (winit reports Space as a named key; now matched by its physical code).
+   - **NPC interactions** spec DONE (`npc-interactions.md`: markers, service NPCs, dialogue box, mission givers;
+     decisions: vanilla markers; switches on by default to keep services after event speakers and return
+     merchants to their counters).
+   - **Level creatures** spec DONE (`level-creatures.md`: event-set scaling, population layout, intensity gating,
+     abyss monsters, background creatures complete); its four `events.md` corrections handed to the events agent;
+     other cross-spec pointers (level-generation §23/§28, level-objects §6.4, save-format §5.8, game-loop §2.2)
+     and ledger notes still to apply.
+   - **Store** spec DONE (`store.md`: stock, price formulas incl. reputation/specials/requested goods,
+     buy/sell, cargo delivery, world steps, store screen, worked price table); no user decisions.
+   - **Talents** spec DONE (`talents/`, 9 files: XP/levels, trees, 45 triggers, 53 abilities, 46 conditions,
+     84 stats, UI, examples; vanilla uses 38 abilities / 31 conditions / 27 triggers); an ADR for the trigger
+     dispatcher is needed before code; ledger notes and cross-spec findings still to apply.
+   - **Campaign UI** specs DONE (`campaign-ui/`: map screen, crew hiring, upgrades/shipyard/maintenance,
+     medical clinic, round summary, disembark perks (multiplayer only in 1.15.40.0), settings table). With
+     this, every phase 5 spec is written; open work is code plus the cross-spec findings and ledger notes the
+     spec agents listed (not applied yet: upgrades.md §13.1/§13.2, round-flow §16.1, gui-layout carousel,
+     events.md (given to the events agent), level-generation/level-objects/save-format/game-loop pointers from
+     level-creatures, talents findings, sub/character editor findings).
+   - **Events engine** DONE (`abyssal-content/src/events/`, `abyssal-sim/src/sim/events/`): content, runner,
+     manager, most actions/checks; UI actions go out as `EventUi` (`take_event_ui()`), not drawn yet;
+     `abyssal run-event --event tutorial_basic_1 --sub Selkie --sub Content/Tutorials/BasicsTutorial.sub --auto`
+     runs the first tutorial step headless; 122/148 tutorial events fully supported (gaps: property registry).
+     Not done: campaign/level actions, set selection, saves, network. ARCHITECTURE §4 updated (engine in sim).
+     The `abyssal` bin tests did not compile at that moment (`PauseView::new` signature, round-flow agent WIP).
+   - **Cross-spec findings + ledger notes APPLIED** (all phase 5 spec agents' lists; 391 ledger entries
+     updated, 180 todo→studying, 4 new in utils.toml). Rejected: `DropOnConnect` is not written by 1.15.40.0
+     (old vanilla subs carry it from ≤1.15.12.0); `editsubs` uses the plain loader. Still to write: specs for
+     the file browser (`FileSelection.cs`) and growables. **Code fix pending:** `abyssal-ui/src/screens/new_game.rs`
+     sorts ties lowercase-first; `campaign-setup.md` §10.2 now says ordinal (do it after the round-flow agent,
+     which touches the main menu). The events agent's `events.toml` got 9 notes appended: re-read before editing.
+   - **Round flow / New Game / Load** DONE (ADR 0021; `abyssal-world/src/flow/`, `session/`, `round/`;
+     client `crates/abyssal/src/play/flow.rs`; `abyssal play --save <file>` new). New Game builds a session,
+     writes the on-load save (original's folder, numbered name, no backup), generates the start outpost and
+     docks; Load restores crew, skills, health, items (prefab/condition/slot only). Pause: Retry, Save and Quit
+     (friendly outpost only; **writes the save as loaded, not round progress** until the sub/item writers exist;
+     `.bk` backup first), Main Menu. Stubs: `round/level.rs` (until the level agent lands: level-less rounds),
+     missions, events at round start, outpost NPCs, purchases, transitions, summary, game over (round-flow
+     §28). Loading a save with a destination selected starts in the connection level: confirmed by the
+     reference (§28 settled). Not done: docking refusal (LocationType lacks the attributes); crew list slides
+     open on a loaded round (unchecked). `new_game.rs` tie sort now UTF-16 ordinal (fixed by coordinator).
+   - **Specs `file-browser.md` and `growables.md`** DONE (all "spec not written yet" pointers replaced; fixes
+     applied to item-containers §5.3, character-hud §10.4, status-effects OnPicked, character-editor 06 §5).
+     Decisions (coordinator): ignore rename events of unlisted entries; growables D1 report+skip broken parts,
+     D2 clamp flowers. **Ballast flora** spec DONE (`ballast-flora.md`: infection, growth, targets, power
+     drain, damage, defence, toxins, rendering, saves, RNG; many original quirks to reproduce, e.g. stored power
+     never drops so it always grows fast; cross-spec fixes in pumps §10, decals §9.1, item-sprites, fire, power).
+     Not applied: ai-objectives §17 cleanup skips. **Code DONE** (`abyssal-content/src/prefabs/ballast_flora.rs`,
+     `abyssal-sim/src/sim/ballast_flora/`, `crates/abyssal/src/view/ballast_flora.rs`): see it with `play --sub
+     Humpback --reactor-on --dev`, F3, `ballastflora infect`, `ballastflora growthwarp 60`. All listed quirks
+     reproduced; `water::update_hulls` became an exclusive system (flora runs inside the root hull's update);
+     `DoorState::jammed`. Left: network/karma/hints, talents multiplier (0), level spore triggers (hook ready),
+     `showballastflorasprite` command, no sub/save writer yet (element kept in memory only).
+   - **Level generation stages 14–23** DONE (ruins, walls/bodies, meshes, ice, spires, outposts, barriers,
+     level objects, runtime walls; `abyssal_world::level::build_level(&RoundContent, &RoundRequest, …)`;
+     108 levels × mirror, 0/105 outposts unreachable). level/map duplicates merged (`level/params.rs`, `data.rs`).
+     Missing: wrecks/Thalamus/corpses/beacon, resources, crush depths, outpost power-up, background creatures,
+     ruin component flip, level-object grid/triggers. Spec questions in level-generation §33. Suspicious:
+     `tormsdale` 156 000 px wide for seed 1537834231 with no location (outpost picks, check in abyssal-sim outpost).
+   - **Event UI + tutorial properties** DONE (`abyssal-ui/src/hud/events/`, `crates/abyssal/src/view/events.rs`):
+     tutorial message boxes, conversation dialog with options (input → sim verified), objective list sync,
+     item/inventory/UI highlights, markers and Talk bubbles, reactor infographic. 148/148 tutorial events have
+     no known gap. See: `abyssal play --sub "$ABYSSAL_GAME_DIR/Content/Tutorials/BasicsTutorial.sub" --event
+     tutorial_basic_1`. Choices made (unspecified): `UseAutoDocking` stored bool; key-name colour gui.Orange.
+     Left: tutorial mode itself (loader with Selkie + outpost, end/death flows), FadeToBlack, info/video panel,
+     structure tint, item pulse, some UI highlights. The "hang" the user saw was a slow debug-build window.
+     Crew-list shaking (user saw it in an agent window): not reproduced in the tutorial scene; open.
+   - **Level in rounds** DONE: campaign rounds and `play --sub X --level SEED [--level-params ID]` run inside a
+     generated level (`round/level.rs`, `sim/level.rs` `install_level` + `LevelInfo` depth, runtime walls hook,
+     `abyssal-render/src/level/` pass, `view/level.rs`). User's save → coldcavernsbasic, mirrored, 1417 m.
+     **`level-rendering.md` DONE** (spec; §20 lists 16 differences of our level renderer: batch grouping,
+     destructible wall textures/overlay/fade, 0.8 edge factor, ambient byte truncation + flash + previous-frame
+     ambient, backdrop tiling/texel steps, water particle wrap, level objects/background creatures/Background
+     particles not drawn, WavePos, top/bottom barriers, aberration share, collapse). Decision (coordinator):
+     invisible solid extra walls reproduced. **Queued: level rendering fix agent** (spec §20).
+     Left: level objects not drawn, walls not light/LOS occluders, DestructibleWall sprites, body creation order
+     (contact-order parity), level impacts/out-of-bounds/depth kill/depth damage, AI on level waypoints, sonar
+     level lines (`sonar-level-content.md` §4), docking refusal. Tormsdale 156 000 px = `endoutpostmid` picked
+     with unknown locations (§3.2 step 4), not a bug. Side note: some tormsdale outposts lack TurretModuleBottom.
+   - **Licence: Barotrauma mods exception** added (user decision 2026-12-21, ADR 0025): `LICENSE-EXCEPTIONS.md`
+     now holds two permissions (Steamworks SDK; mods made for the original game, any licence, client or server,
+     content/C#/Lua; not Abyssal's own code, not the game's files, not Rust/Wasm mods). SPDX id unchanged.
+     README, AGENTS §2.3, ARCHITECTURE §7.4 and the launcher About line (13 languages) updated.
+   - **Rust mods in the roadmap**: phase 7 row now lists them (ADR 0007, ARCHITECTURE §7.5). Licence: third
+     permission "Abyssal mods exception" (user 2026-12-21, ADR 0025 addendum): any licence; SDK/bindings built
+     into a mod do not make it GPL. Multithreaded Rust mods (user 2026-12-21, ADR 0007
+     addendum): declared-access mod systems scheduled with engine systems, parallel queries on per-worker
+     instances, command buffers merged in list order, pure jobs; no mod-created threads. Core budget for code
+     mods: ARCHITECTURE §7.4.
+   - **User play-test 2026-12-21 (run7)**: (a) campaign settings window: number rows' "+" clipped ~11 px under
+     the list's scrollbar. Cause: the input container is fixed size (spec §5.2, original `IsFixedSize = true`),
+     laid out before the scrollbar appears; the description shrinks, the container doesn't. The original seems to
+     do the same — ask the user to compare with the original before changing anything. (b) New Game crew page:
+     portraits + appearance menu are stubs (`new_game.rs` header) — queued (`campaign-setup.md` §6.3–§6.6; HUD
+     portrait drawing exists now). (c) High-pressure warning in the docking passage: FIXED — docking hulls had no
+     `GameId`, so snapshots reported "no hull"; now they take a freed id (docking-port §8.1 step 7, same scheme
+     as the gap); tests `a_new_campaign_docking_corridor_is_inside_hulls`, `a_test_round_..._is_inside_hulls`,
+     `docking_hulls_carry_a_freed_id`. Port centres are 86 px apart = spec (172 × 0.5); the visible "gap" is
+     drawing: docking hulls not drawn, no client occluders (§8.2 step 10), hatch red light static (scene lights
+     ignore sim IsActive) — goes with the light/scene fix. Also: HUD "in pressure" ignores hull lethal
+     pressure; `hull_oxygen_fraction` misses docking hulls (id index). (d) Possible: menu music starts during the intros.
+   - **Items audit** DONE (`docs/audits/2026-12-21-items.md`, read-only): flashlight crooked = held item drawn at
+     the latest tick while arms are interpolated (+ no real-ragdoll pose test); no light = item lights baked
+     static at load (no held/moving lights), static lamps ignore sim power/IsOn; holdable never "active" (OnActive
+     never runs: battery never drains, 21 items); handheld sonar: no equipped-item HUD pass, wrong display
+     centre; head-worn holdables not drawn; LevelResource wrongly in NOT_COMPONENTS (shifts component indices
+     for 35 items); missing components list. Specs DONE: `light-component.md` (new; worn lights DO shine — world-rendering
+     §4.1 corrected), `holdable.md` §4.1 active rule, `character-hud.md` §13.8 equipped-item HUD, `sonar.md` §13
+     handheld sonar, `item-sprites.md` §6.10 held drawing (position AND rotation interpolated). **Queued: items/
+     lights code agent** (audit top-10 items 1–6 + docking hull drawing/occluders, hatch lights following sim,
+     HUD lethal pressure, `hull_oxygen_fraction` for docking hulls). Decision pending (user): 14 H&H component types have
+     no behaviour (spec would need decompiling the DLC).
+   - **Fixed by coordinator (2026-12-21)**: vsync/frame-limit change applies at once (shared `GuiRate` read by
+     every client loop; was fixed at window creation); Escape releases a focus-on-selected item (periscope/
+     turret) before the pause menu (`pause-menu.md` §1). Harpoon boxes on the Dugong's ammo shelf: ORIGINAL
+     BEHAVIOUR — hidden `coilgunharpoonbox_strong` declares `primary="ammoboxcontainer" amount="2"` (probability 1)
+     and the placer skips no hidden prefabs; tests `dugong_shelf_gets_the_strong_harpoon_quirk`,
+     `no_harpoon_boxes_in_player_subs`; initial-supplies §7 note (UNVERIFIED in game). Russian disclaimer is now
+     "неофициальная замена движка игры" and the launcher tagline "Замена движка Barotrauma" (user's wording).
+     GitHub repo topics added (13: rust, game-engine, gamedev, 2d-game, barotrauma, reimplementation,
+     engine-reimplementation, wgpu, vulkan, bevy-ecs, linux, windows, gpl3). Intro skip by Space fixed.
+   - **Queued (user yes 2026-12-21): cargo scooter test** with the items/lights code agent: `cargoscooter`
+     propulsion (force 150, water only, battery drain 0.2/s), containment (mobilebattery slot; small/medium items,
+     excluded toolbelt/toolbox/bandolier/cargoscooter/largemobilecontainer), its light once item lights are drawn.
+   - **Queued: image quality options** (user yes 2026-12-21, ADR 0026): SMAA/FXAA post-process, supersampling
+     ×1.5/×2, mipmaps; all off by default; no TAA/DLAA/MSAA/anisotropic.
+   - **Level runtime** DONE (`sim/sub_level.rs`, `level_forces.rs`, `level/sonar.rs`, AI `graph.rs`): depth damage
+     to walls (wall-damage §4.5/§14.8; Humpback at 4500 m: 0 → 19 486 in 20 s), `DamageDepth` for hull water,
+     character pressure vs real depth, `ai/gear.rs::depth` real, depth kill, nav terminal depth warning; level
+     impacts (closing speed ≥ 3, ApplyImpact, sounds, shake, first-10-s rule); body creation order (§26); sonar
+     level lines on active pings; level waypoints in the AI graph. **Approximations** (spec had no formulas):
+     out-of-bounds forces + dislodge check, depth-kill coordinate — now settled in `physics.md` §6.8 (new:
+     impact, out-of-bounds current, dislodge, depth kill, depth damage, one impact queue, sounds); **code fix
+     queued: physics.md §6.8.9 list** (OOB F = 0.5·d N from the 30 000 px margin, raw A→B normals for dislodge,
+     ApplyImpact with −n (crew is thrown the wrong way now), one record-ordered impact queue, Blunt/Slash sound
+     split + unclamped range, depth kill also disables characters and keeps depth damage running, two depth
+     timers starting at 10 with grace gating only the wall pass, ranged damage per call). Not done: sub–sub/crushing impacts, pinned limbs, items in ApplyImpact, passive sonar/other
+     subs, AI §8.2/§8.3/§3.3 level node rules, waterambiencevolume. l10n test args extended (coordinator).
+   - **Queued: level contents agent** (after level part 2): ruins, wrecks + Thalamus (`level-ruins-wrecks.md`
+     §5), beacon stations, corpses, level creatures (`level-creatures.md`), resources; ledger WreckAI is todo.
+   - **Store** DONE (`abyssal-content/src/prefabs/price.rs`, `abyssal-world/src/store/`, `sim/supplies/cargo.rs`,
+     `sim/trade.rs`, `abyssal-ui/src/screens/store/`, `view/store.rs`): records, prices (§14.2 table exact),
+     specials/requested goods, buy/sell, cargo delivery at round start, `cargo` save element (round trip), screen
+     matched to the user's original screenshot within a few px; layout test keeps every price inside its row.
+     Open it: load a save, F3, `abyssal.store [key]` (stand-in until outpost merchants exist). Left: merchant NPCs,
+     world steps/transitions (functions ready), talents, money messages text, tooltips' wearable lines.
+     UNVERIFIED §17: `merchantoutpost` 129 items vs spec 131; row pitch 80 vs ~76 px; 10 category buttons shown
+     by the original vs 11 in the spec. Seen on the final screenshot: "БОЕПРИПАСЫ ДЛЯ" cut without "…" — check.
+   - **Queued: artifacts install test** (user question): every artifact outside the case, in the case with a
+     battery, with a dead battery, in/out of water; suspect: the case's Voltage may stay 1 after the battery dies.
+   - **Queued: campaign mechanics agent** (after level part 2 + round flow): depth damage to walls
+     (`wall-damage.md` depth row + §14.8; crush depth already computed with upgrades; ranged damage exists;
+     needs the level's real-world depth), reputation changes (missions Appendix B, stealing, kills, recovery per
+     world step: campaign-map §10, ai-human), money/mission rewards, then store hookup. Faction/reputation
+     loading, saving and the tab-menu display already exist.
+   - **Performance pass pulled forward** (user 2026-12-21: "add all the optimizations we discussed"; list in the
+     Decisions table row "Performance pass"). Order: (1) texture pipeline DONE (ADR 0023): lazy + streamed
+     loading, CPU copies freed, BC7 cache `~/.cache/abyssal/textures/` (1 GiB LRU, background encoder, setting =
+     the original's `compresstextures`; dep `texture-compressor` MIT/Apache). Humpback: first frame 4.4 s → ~1.9 s,
+     GPU 1055 → 543 MiB, RSS 2.0 → 1.4 GiB, frame 1.6 → 1.1 ms; image identical with BC7 off, 61 dB with it.
+     Atlases not done (would change bilinear rounding; bindless arrays later). No PipelineCache (unsafe fn; driver
+     cache suffices). Tools: `ABYSSAL_TEXTURES=reference`, `ABYSSAL_RENDER_CHECK=1`, frame stats in screenshot runs; (2) build: DONE (ADR 0024): mimalloc and
+     LTO profiles were already there; added `cargo xtask pgo` (instrumented build → scripted Humpback
+     training run → llvm-profdata → `dist` with profile-use; own target folders under `target/pgo/`; flags via
+     CARGO_ENCODED_RUSTFLAGS because of the space in the repo path). **User 2026-12-21: do not run PGO until
+     phase 9 (release)** and the `tracy` feature
+     (`--features abyssal/tracy`); baseline x86-64 kept; (3) incremental light/shadow updates
+     and deterministic parallel sim + no per-frame allocations — after the level and round-flow agents finish
+     (they touch the same code). Measure before/after (AGENTS §4).
+   - **Two-handed guns:** `Simulation::hold_item` (player-style equip into both hands); `equip_item` wears guns
+     with a `Bag` Wearable (spec §6.10, as in the original). `gloopshotgun` still does not fire (not checked).
+   - **LOS darkness** (user: hidden areas darker in the original): measured a Humpback frame with
+     `--biome greatseatransition`: hidden pixels 1–5/255, as world-rendering §5.4 gives (background × ambient).
+     Waiting for an original screenshot of the same spot to compare; nothing changed.
+   - **Find safety** forgets go-to / gear-search handles whose subobjective was dropped while another
+     objective was current (a bot hung on the ballast ladder after welding a leak under it);
+     `leak_under_the_ballast_ladder_is_fixed_and_the_bot_gets_out`. Wearing a helmet under a diving suit is
+     allowed by the data (suit `slots="OuterClothes"` only), as in the original.
+   - **Bot trace:** `RUST_LOG=info,ai_trace=debug abyssal play …` logs every bot's position, facing and
+     objective chain once per second (`viewer.rs` `trace_bots`).
+   - **Name tags** now use this frame's camera and interpolated positions (`CharHud::place_for_frame`).
+   - **Turret shots:** `Fired` events re-anchored to the end-of-tick barrel (`turret::anchor_shots`); launch
+     particles follow the barrel (Abyssal deviation, user decision; turrets.md §13).
+   - Checks: `cargo test --workspace` 1649 passed / 0 failed; clippy, fmt, license-check, i18n-check clean.
 P5. **Phase 5 started 2026-12-21** (user: "Этап 5 начинай без меня"). Specs written (not yet implemented):
    `level-generation.md`, `campaign-map.md`, `save-format.md`, `outpost-generation.md` (session notes in the shared
    notes folder). Decided by the coordinator: save-format §16 (legacy in-install saves go to the save folder; unresolved
@@ -546,8 +817,8 @@ P5. **Phase 5 started 2026-12-21** (user: "Этап 5 начинай без ме
    dedicated-server probe (level-generation §31.2: running an install executable; not with the local install, see `LOCAL.md`).
    Level generation and the campaign map are blocked on the Voronoi decision; save format and outpost generation can
    be implemented. Code agents start after the phase 4 commit and push. Second batch: `round-flow.md` DONE (needs an ADR for the round-flow state machine and the background next-round
-   build before code; §25 decided: error → main menu); `level-objects.md` and `level-ruins-wrecks.md` DONE (Perlin rules in the new `perlin-noise.md`: `perlin.rs` must truncate toward zero and build
-   the noise map in f32 as its §5 says, code not changed yet; outpost placement now in `outpost-generation.md` §16,
+   build before code; §25 decided: error → main menu); `level-objects.md` and `level-ruins-wrecks.md` DONE (Perlin rules in the new `perlin-noise.md`: `perlin.rs` now truncates toward zero and builds
+   the noise map in f32 (DONE 2026-12-21, spec §6 vectors match bit for bit); outpost placement now in `outpost-generation.md` §16,
    whole-sub flip in `submarine-format.md` §7.2);
    `missions.md` DONE (D1: mission mode only as a dev command; D2: keep missing-prefab missions);
    `events.md` + `event-actions.md` DONE (event set order follows content load order, U1;
@@ -654,8 +925,6 @@ P5. **Phase 5 started 2026-12-21** (user: "Этап 5 начинай без ме
 - `save-list.md` §5: de-duplicate save paths by canonical path? Accept both
   `/` and `\` in legacy `selectedcontentpackages`?
 
-- **Push (decided: GitHub, public)**: before the first push, rewrite history to drop local paths, or push as is
-  (Next steps P4)?
 - **Voronoi solver source** (`level-generation.md` §31.1): (a) public upstream Fortune port with attribution
   (recommended), (b) port the third-party parts of the game's files, (c) clean-room. Blocks level generation and
   the campaign map.

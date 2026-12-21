@@ -141,6 +141,8 @@ console-clipboard-failed = Pano kullanılamadı: { $error }
 # review
 console-overlay-fps = FPS: { $fps }
 # review
+console-overlay-physics = Fizik: { $rate }
+# review
 console-debug-wall-damage = Hasar: %{ $percent }
 # review
 console-overlay-frame = Kare: { $avg } ms (en fazla { $max } ms)
@@ -188,3 +190,39 @@ console-enemyai-disabled = Canavar yapay zekâsı kapalı
 console-monster-restrictions = Canavar hedefleme kısıtlamaları: { $set }
 # review
 console-monster-restrictions-bad = "{ $value }" bir hedefleme kısıtlaması değil (None, PlayerCharacters, PlayerSubmarines değerlerini virgülle ayırarak kullanın).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+# review
+video-open-failed = { $path } videosu oynatılamadı: { $reason }
+# review
+video-intro-failed = { $path } giriş videosu oynatılamadı; giriş videoları bu oturum için kapatıldı.
+# review
+video-dlc-ending-failed = Home & Harbor bitiş videosu { $path } yüklenemedi.
+# review
+video-not-found = Şu konumda video bulunamadı: { $path }
+# review
+video-decode-error = { $path } videosu: { $frame }. kare çözülemedi; sonraki anahtar kare bekleniyor.
+# review
+video-reason-not-found = dosya bulunamadı
+# review
+video-reason-container = WebM/Matroska dosyası değil
+# review
+video-reason-no-video = video izi yok
+# review
+video-reason-codec = desteklenmeyen video kodeği { $codec }
+# review
+video-reason-file-too-large = dosya çok büyük
+# review
+video-reason-picture-too-large = görüntü çok büyük
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = { $pump } pompası { $hull } bölmesinde { $prefab } ile enfekte edildi.
+# review
+console-ballastflora-no-pump = Enfekte edilecek, balast florası olmayan balast pompası yok.
+# review
+console-ballastflora-unknown = "{ $name }" adında bir balast florası yok.
+# review
+console-ballastflora-growthwarp = Balast florası büyüme hızlandırması: sonraki { $amount } dal ardışık tiklerde büyür.
+# review
+console-ballastflora-usage = Kullanım: ballastflora infect [tanımlayıcı] | ballastflora growthwarp [miktar]

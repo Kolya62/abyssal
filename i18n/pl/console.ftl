@@ -141,6 +141,8 @@ console-clipboard-failed = Schowek niedostępny: { $error }
 # review
 console-overlay-fps = FPS: { $fps }
 # review
+console-overlay-physics = Fizyka: { $rate }
+# review
 console-debug-wall-damage = Uszkodzenie: { $percent }%
 # review
 console-overlay-frame = Klatka: { $avg } ms (maks. { $max } ms)
@@ -188,3 +190,28 @@ console-enemyai-disabled = SI potworów wyłączona
 console-monster-restrictions = Ograniczenia celów potworów: { $set }
 # review
 console-monster-restrictions-bad = „{ $value }” nie jest ograniczeniem celów (użyj None, PlayerCharacters, PlayerSubmarines rozdzielonych przecinkami).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+video-open-failed = Nie udało się odtworzyć filmu { $path }: { $reason }
+video-intro-failed = Nie udało się odtworzyć filmu wprowadzającego { $path }; filmy wprowadzające są wyłączone do końca tej sesji.
+video-dlc-ending-failed = Nie udało się wczytać filmu końcowego Home & Harbor { $path }.
+video-not-found = Nie znaleziono filmu: { $path }
+video-decode-error = Film { $path }: nie udało się zdekodować klatki { $frame }; oczekiwanie na następną klatkę kluczową.
+video-reason-not-found = nie znaleziono pliku
+video-reason-container = to nie jest plik WebM/Matroska
+video-reason-no-video = brak ścieżki wideo
+video-reason-codec = nieobsługiwany kodek wideo { $codec }
+video-reason-file-too-large = plik jest za duży
+video-reason-picture-too-large = obraz jest za duży
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = Pompa { $pump } zainfekowana przez { $prefab } w pomieszczeniu { $hull }.
+# review
+console-ballastflora-no-pump = Brak pompy balastowej bez flory balastowej do zainfekowania.
+# review
+console-ballastflora-unknown = Nie ma flory balastowej „{ $name }”.
+# review
+console-ballastflora-growthwarp = Przyspieszony wzrost flory balastowej: następne { $amount } gałęzi wyrośnie w kolejnych tikach.
+# review
+console-ballastflora-usage = Użycie: ballastflora infect [identyfikator] | ballastflora growthwarp [liczba]

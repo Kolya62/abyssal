@@ -514,9 +514,12 @@ from `doors.md` §2.3–2.4, §5.6, §7.5; the rules needed for fire):
   hulls connected to its hull (depth 10, closed gaps ignored) whose range box (§6.3)
   with margin `max(2 R, 500)` contains the detector's world position.
 - **Growables** (planters): every 10 s, health −= fire vulnerability for each real fire of
-  their hull whose range box with margin `R` contains them.
-- **Ballast flora**: branches inside a real fire's range box (margin `R`) of their hull
-  are marked vulnerable to fire.
+  their hull whose range box with margin `R` contains them (`growables.md` §11; no vanilla
+  plant has a fire vulnerability).
+- **Ballast flora** (`ballast-flora.md` §10.4): only after the flora has broken through,
+  every 10 s, branches inside a real fire's range box (margin `R`) of their hull are listed
+  as vulnerable — once per such fire — and take the flora's fire vulnerability × dt per
+  listing every tick until the next refresh.
 - **Event manager** intensity: sum of real fire widths in player-team submarines;
   `CheckFireAction`: sum of widths in its hulls.
 - **AI**: fire severity = clamp(sum of real widths / 500, 0, 1); path penalty 10 × w per fire

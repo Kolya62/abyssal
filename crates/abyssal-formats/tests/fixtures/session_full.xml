@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Gamesession savetime="1766300000" currentlocation="LocationName.test.1" currentlocationnameformatindex="2" locationtype="outpost" nextleveltype="LocationConnection" ismultiplayer="false" version="1.15.40.0" submarine="Tug" mapseed="seed1" selectedcontentpackagenames="Vanilla|Pipe\|Mod" respawnmode="None">
+  <ownedsubmarines>
+    <sub name="Tug" />
+  </ownedsubmarines>
+  <permadeaths />
+  <SinglePlayerCampaign purchasedlostshuttles="false" purchasedhullrepairs="true" purchaseditemrepairs="false" cheatsenabled="false">
+    <campaignsettings PresetName="" TutorialEnabled="False" RadiationEnabled="True" MaxMissionCount="3" WorldHostility="High" StartItemSet="hard" StartingBalanceAmount="Low" CrewVitalityMultiplier="1.1" NonCrewVitalityMultiplier="1" OxygenMultiplier="0.4" FuelMultiplier="1" MissionRewardMultiplier="1" ExperienceRewardMultiplier="1" ShopPriceMultiplier="1.5" ShipyardPriceMultiplier="1" RepairFailMultiplier="2" ShowHuskWarning="True" PatdownProbability="Off" />
+    <stats totalplaytime="123.5" totalpassedlevels="4" divingsuitwarningshown="true" />
+    <eventmanager QueuedEventsForNextRound="setone,settwo" />
+    <eventlog>
+      <Event identifier="eventa" state="Completed">
+        <Entry identifier="entrya" text="Done &amp; dusted" />
+      </Event>
+    </eventlog>
+    <unlockedrecipe identifier="widget" team="Team1" />
+    <creatures>
+      <creature speciesname="petling" seed="77" team="FriendlyNPC" saveposition="10.5,-3" savesubmarine="Tug" ownerhash="42">
+        <petbehavior hunger="20" happiness="80.25" />
+        <health severedjoints="">
+          <LimbHealth i="0" />
+        </health>
+      </creature>
+    </creatures>
+    <crew>
+      <Character name="Ann Test" originalname="Ann Test" speciesname="human" salary="1500" experiencepoints="250" additionaltalentpoints="1" talentResetCount="0" startitemsgiven="true" personality="calm" refundpoints="2" lastrewarddistribution="-1" permanentlydead="false" IsOnReserveBench="false" renamingenabled="false" tags="female,head2" hairindex="3" beardindex="-1" moustacheindex="-1" faceattachmentindex="1" skincolor="200,150,120,255" haircolor="40,30,20,255" facialhaircolor="0,0,0,0" missionscompletedsincedeath="1" hull="12" crewlistindex="0" lastcontrolled="true">
+        <job name="Mechanic" identifier="mechanic">
+          <skill identifier="mechanical" level="55.5" />
+          <skill identifier="electrical" level="1E-05" />
+        </job>
+        <savedstatvalues>
+          <savedstatvalue stattype="MaximumHealthMultiplier" statidentifier="talent.a" statvalue="0.1" removeondeath="false" />
+        </savedstatvalues>
+        <Talents version="1.15.40.0">
+          <Talent identifier="talenta" resettable="true" />
+        </Talents>
+        <inventory>
+          <Item name="" identifier="toolbelt" ID="20" rect="0,0,16,16" i="7">
+            <ItemContainer contained="21" />
+            <inventory>
+              <Item name="" identifier="wrench" ID="21" rect="0,0,16,16" i="0" />
+            </inventory>
+          </Item>
+          <Item name="" identifier="suit" ID="22" rect="0,0,16,16" i="3,4" />
+        </inventory>
+        <health severedjoints="2,5">
+          <Affliction identifier="psychosis" strength="12.5" />
+          <LimbHealth i="0">
+            <Affliction identifier="burn" strength="3" />
+          </LimbHealth>
+          <LimbHealth i="1" />
+        </health>
+        <orders>
+          <order id="fixleaks" priority="3" targettype="1" ordergiver="42" onmainsub="true">
+            <ordertarget hullid="12" position="1.5,2" />
+          </order>
+        </orders>
+      </Character>
+    </crew>
+    <Metadata>
+      <Data key="flag.one" value="True" type="System.Boolean" />
+      <Data key="count" value="7" type="System.Int32" />
+      <Data key="reputation.faction.x" value="12.75" type="System.Single" />
+      <Data key="note" value="hello" type="System.String" />
+      <Data key="last.event" value="eventa" type="Barotrauma.Identifier" />
+      <Data key="upgrade.a.b" value="2" type="System.Int32" />
+    </Metadata>
+    <map version="1.15.40.0" currentlocation="0" worldstepcount="1" width="100" height="50" selectedlocation="-1" startlocation="0" endlocations="0" seed="seed1">
+      <location i="0" />
+    </map>
+    <cargo>
+      <item id="widget" qty="2" storeid="merchant" deliverimmediately="false" buyer="42" />
+    </cargo>
+    <upgrademanager>
+      <PendingUpgrades>
+        <PendingUpgrade category="hull" prefab="armor" level="1" />
+      </PendingUpgrades>
+    </upgrademanager>
+    <Wallet balance="5000" rewarddistribution="0" />
+  </SinglePlayerCampaign>
+</Gamesession>

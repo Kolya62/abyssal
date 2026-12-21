@@ -5,6 +5,7 @@
 //! water, looked at with the free camera.
 
 pub mod audio;
+pub mod ballast_flora;
 pub mod biome;
 pub mod blueprint;
 pub mod camera;
@@ -15,19 +16,23 @@ pub mod crew;
 pub mod debug_draw;
 pub mod decals;
 pub mod deform;
+pub mod events;
 pub mod glow;
 pub mod hud;
 pub mod interaction;
 pub mod inventory;
 pub mod items;
 pub mod labels;
+pub mod level;
 pub mod machines;
 pub mod misc_items;
 pub mod particles;
+pub mod pause;
 pub mod repair_tools;
 pub mod repair_visuals;
 pub mod scene;
 pub mod screen_effects;
+pub mod store;
 pub mod sub_frames;
 pub mod tab_menu;
 pub mod tiling;

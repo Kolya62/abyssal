@@ -115,6 +115,11 @@ positions (step = (max−min)/(N−1)), see §6.
 | `textscale` | float | `1` | Gameplay tab, slider "TextScale": 0.75–1.25, 51 positions; label percent | none | Font pixel sizes = round(size × textscale); fonts rebuilt when the change exceeds 2⁻⁷ |
 | `radialdistortion` | bool | `true` | Tickbox "RadialDistortion" | – | Whether affliction-driven radial distortion is added to the post-process |
 
+Abyssal deviation (`docs/adr/0023-texture-pipeline.md` §4, user decision 2026-12-20):
+`compresstextures` selects **BC7** (visually lossless, encoded once into Abyssal's
+cache folder) instead of DXT5, under the same rules (sides multiples of 4, applies to
+textures loaded afterwards); GUI textures stay uncompressed.
+
 Note on the default grid: `visiblelightlimit` 100 is not one of the slider positions;
 the slider shows the nearest position (110) while the label still says 100 until the
 slider is moved (§6).
@@ -157,7 +162,7 @@ Enums: `EnemyHealthBarMode` = `ShowAll`, `BossHealthBarsOnly`, `HideAll`.
 | `maxautosaves` | int | `8` | – | Sub editor autosaves kept |
 | `autosaveintervalseconds` | int | `300` | – | Sub editor autosave interval |
 | `subeditorbackground` | colour | `#0D2545` (13, 37, 69, 255) | (sub editor) | Editor background colour; written as `#RRGGBB`, plus `AA` only if alpha < 255 |
-| `enablesplashscreen` | bool | `true` | – | Intro videos (also skipped by `-skipintro`) |
+| `enablesplashscreen` | bool | `true` | – (Abyssal: launcher Play tab switch "Play intro videos at startup", `video-playback.md` D3) | Intro videos (also skipped by `-skipintro`) |
 | `pauseonfocuslost` | bool | `true` | Gameplay tickbox "PauseOnFocusLost" | Open pause menu when the window loses focus; single player only, not in menus, lobby or editors, release builds only |
 | `aimassistamount` | float | `0.05` | Controls tab slider "AimAssist": 0–1, 101 positions; label percent. The key-binding "reset to defaults" button moves this slider and its label to 5 % but does not call the slider's change handler, so the pending value appears not to change (UNVERIFIED in game) | Aim assist strength (×1.5 in water) |
 | `enablemouselook` | bool | `true` | Controls tickbox "EnableMouseLook" | Camera follows cursor (default zoom 1.3 vs 1.0) |

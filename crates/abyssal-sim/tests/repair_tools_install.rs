@@ -381,3 +381,53 @@ fn humpback_unskilled_cutter_hits_its_holder() {
     });
     assert!(burn > 0.0, "no self-burn");
 }
+
+/// The wrong tank in a tool (`repair-tool.md` welder/plasma cutter rows): one
+/// second after use starts, the tank's condition is set to 0 and an explosion
+/// at the tool burns its holder.
+fn wrong_tank_explodes(tool: &str, tank: &str) {
+    let mut h = humpback::load();
+    let (ch, t) = h.human_with([-16.0, -380.0], tool, None, 100.0);
+    let fuel = h.sim.spawn_item_in_container(t, 0, tank).expect("tank");
+    for _ in 0..30 {
+        h.sim.tick();
+    }
+    let burn = |h: &humpback::Hb| {
+        let index = h
+            .sim
+            .affliction_prefabs()
+            .and_then(|r| r.index("burn"))
+            .expect("burn");
+        h.sim.character_health(ch).map_or(0.0, |hc| {
+            hc.afflictions()
+                .filter(|(a, _)| a.prefab == index)
+                .map(|(a, _)| a.strength)
+                .sum::<f32>()
+        })
+    };
+    let before = burn(&h);
+    // Aim at open space so the tool hits nothing.
+    run(&mut h, ch, [-16.0, -300.0], 120);
+    let condition = h.condition(fuel.0);
+    assert!(
+        condition <= 0.0,
+        "{tool} with {tank}: tank condition {condition}"
+    );
+    let after = burn(&h);
+    assert!(
+        after > before,
+        "{tool} with {tank}: the explosion should burn the holder ({before} → {after})"
+    );
+}
+
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn welder_with_an_oxygen_tank_explodes() {
+    wrong_tank_explodes("weldingtool", "oxygentank");
+}
+
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn plasma_cutter_with_a_welding_fuel_tank_explodes() {
+    wrong_tank_explodes("plasmacutter", "weldingfueltank");
+}

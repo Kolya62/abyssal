@@ -432,7 +432,9 @@ repair-tool component (burning removal on characters hit).
 - **Candidates**: all items with at least one `Repairable` (global list).
 - **Base validity** (`valid(i)`, also used by other objectives): not ignored by AI; can be
   interacted with by the bot (`interaction.md`); not at full condition; item and bot in
-  submarines; not claimed by ballast flora; the item's submarine is of the bot's team or
+  submarines; not claimed by ballast flora (the item is in the claimed set of the flora
+  rooted in the item's **current** hull, `ballast-flora.md` §14; a claim by a flora rooted
+  elsewhere is not seen); the item's submarine is of the bot's team or
   original team (any sub when "any sub" is requested); on the bot's submarine or a
   connected one (any team, any type); has a repairable.
 - **Viable for repair**: `valid(i)`; and if the item is in a hull: the hull has no fire

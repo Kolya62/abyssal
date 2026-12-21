@@ -354,6 +354,14 @@ contains the container **item's** prefab identifier or any of the item's **curre
 (instance tags: a `.sub` may override the prefab's tags; vanilla subs do, e.g. one
 `steelcabinet` is `armcab,secarmcab`, another `storagecab,mineralcab`).
 
+**Worked quirk (vanilla data, confirmed from the reference 2026-12-21):** the hidden variant
+`coilgunharpoonbox_strong` (meant for NPC subs) clears its base's elements and declares
+`primary="coilgunammoloader" amount="2"` and `primary="ammoboxcontainer" amount="2"` with no
+probability → probability 1 (§6.1). The placer does not skip hidden (`hideinmenus`) prefabs or
+variants, so a campaign start puts two of them into each player sub's coilgun loaders/ammo
+shelves that have room (Dugong: shelf 149 gets two). Reproduce; UNVERIFIED in the running game
+(start a campaign with the Dugong and open its ammo shelf).
+
 ## 7. Placement pass
 
 Inputs: a set of submarines (*subs*), optionally one *regenerated container*, a *skip

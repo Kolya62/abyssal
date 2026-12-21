@@ -53,7 +53,7 @@ pub fn parse_submarine_bytes(
 ) -> Result<Document, SubFileError> {
     let xml = if compressed {
         inflate(bytes).map_err(|e| match e {
-            SaveError::Inflate(m) | SaveError::Corrupt(m) => {
+            SaveError::Inflate(m) | SaveError::Corrupt(m) | SaveError::NameTooLong(m) => {
                 SubFileError::Decompress(path.to_path_buf(), m)
             }
             SaveError::Io(p, e) => SubFileError::Io(p, e),

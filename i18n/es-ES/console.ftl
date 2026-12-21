@@ -141,6 +141,8 @@ console-clipboard-failed = No se pudo usar el portapapeles: { $error }
 # review
 console-overlay-fps = FPS: { $fps }
 # review
+console-overlay-physics = Física: { $rate }
+# review
 console-debug-wall-damage = Daño: { $percent }%
 # review
 console-overlay-frame = Fotograma: { $avg } ms (máx. { $max } ms)
@@ -188,3 +190,28 @@ console-enemyai-disabled = IA de los monstruos desactivada
 console-monster-restrictions = Restricciones de objetivos de los monstruos: { $set }
 # review
 console-monster-restrictions-bad = «{ $value }» no es una restricción de objetivos (usa None, PlayerCharacters, PlayerSubmarines separadas por comas).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+video-open-failed = No se pudo reproducir el vídeo { $path }: { $reason }
+video-intro-failed = No se pudo reproducir el vídeo de introducción { $path }; los vídeos de introducción quedan desactivados en esta sesión.
+video-dlc-ending-failed = No se pudo cargar el vídeo final de Home & Harbor { $path }.
+video-not-found = No se encontró ningún vídeo en: { $path }
+video-decode-error = Vídeo { $path }: no se pudo decodificar el fotograma { $frame }; esperando al siguiente fotograma clave.
+video-reason-not-found = no se encontró el archivo
+video-reason-container = no es un archivo WebM/Matroska
+video-reason-no-video = no hay pista de vídeo
+video-reason-codec = códec de vídeo no compatible { $codec }
+video-reason-file-too-large = archivo demasiado grande
+video-reason-picture-too-large = imagen demasiado grande
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = Bomba { $pump } infectada con { $prefab } en el compartimento { $hull }.
+# review
+console-ballastflora-no-pump = No hay ninguna bomba de lastre sin flora de lastre que infectar.
+# review
+console-ballastflora-unknown = No existe la flora de lastre «{ $name }».
+# review
+console-ballastflora-growthwarp = Crecimiento acelerado de la flora de lastre: las próximas { $amount } ramas crecen en ticks consecutivos.
+# review
+console-ballastflora-usage = Uso: ballastflora infect [identificador] | ballastflora growthwarp [cantidad]

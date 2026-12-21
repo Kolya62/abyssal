@@ -55,11 +55,13 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/TextureLoader.cs"
 status = "studying"
 source = "reference"
-notes = "No premultiplication, no mipmaps, optional DXT5 for multiple-of-4 sizes. (spec: docs/specs/map-entity-prefabs.md §2.6)"
+notes = "No premultiplication, no mipmaps, optional DXT5 for multiple-of-4 sizes. (spec: docs/specs/map-entity-prefabs.md §2.6) Sub editor: preview image decoding/encoding. (spec: docs/specs/sub-editor/06-saving.md §4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/ToolBox.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: RGB to HSV for the colour picker. (spec: docs/specs/sub-editor/03-properties.md §3.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/WikiImage.cs"
@@ -159,7 +161,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/Rand.cs"
 status = "studying"
 source = "reference"
-notes = "Streams: unsynced, server-and-client, client-only; SetSyncedSeed replaces both MT instances; draw counts and double/float formulas of Range/Int/Value/Vector/Color; reseed table. (spec: docs/specs/random.md §3, §6; usage: docs/specs/game-loop.md §8) Random helpers as in random.md; overloads used by resource placement. (spec: docs/specs/level-resources.md §1, §7)"
+notes = "Streams: unsynced, server-and-client, client-only; SetSyncedSeed replaces both MT instances; draw counts and double/float formulas of Range/Int/Value/Vector/Color; reseed table. (spec: docs/specs/random.md §3, §6; usage: docs/specs/game-loop.md §8) Random helpers as in random.md; overloads used by resource placement. (spec: docs/specs/level-resources.md §1, §7) Abyssal: Randomize and list GetRandom implemented (abyssal-core random::randomize, random_index). .NET runtime ArraySortHelper (MIT): introsort reproduced for List.Sort parity (abyssal-core dotnet_sort.rs). (spec: outpost-generation.md §2.4.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/ReadOnlyListExtensions.cs"
@@ -175,14 +177,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SafeIO.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-xml/src/lossless.rs"
+source = "reference"
+notes = "Document saving form and invalid-character stripping: docs/specs/save-format.md §4.1. Abyssal: implemented for session documents (crates/abyssal-xml/src/lossless.rs). Sub editor: invalid file-name characters for assemblies. (spec: docs/specs/sub-editor/03-properties.md §9.7) Sub editor: XML file writer form, invalid file name characters. (spec: docs/specs/sub-editor/06-saving.md §2.2, §2.5.2) Character editor: write guard (no writes into `Content/`, executables). (spec: docs/specs/character-editor/05-files.md §7.1) File browser: enumeration options (Win32 wildcards, hidden/system skipped, inaccessible ignored). (spec: docs/specs/file-browser.md §6.6, §13.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SaveUtil.cs"
 status = "implemented"
 rust = "crates/abyssal-formats/src/save.rs"
 source = "reference"
-notes = "Reading: archive, session root fast path, save records, times, folders, backups, delete. Writing and full extraction todo. (spec: docs/specs/save-list.md)"
+notes = "Reading: archive, session root fast path, save records, times, folders, backups, delete. Writing and full extraction todo. (spec: docs/specs/save-list.md) Writer side, save sequence, backup index choice, temp folder: docs/specs/save-format.md §3, §8, §12.9. Abyssal: container writer, backups (§8.4), atomic replace, whole-save read/write implemented (crates/abyssal-formats/src/save/write.rs, archive.rs); the save sequence waits for the campaign hook (§12.10); Windows hidden attribute todo. Sub editor: user data folder (tooltips), downloaded-subs folder. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §10.1, §11.3) Sub editor: gzip string writer (create/truncate, default level). (spec: docs/specs/sub-editor/06-saving.md §5.1) Save points in the round flow. (spec: docs/specs/round-flow.md §10) Abyssal: on-load save and save-and-quit through the flow save writer (crates/abyssal-world/src/flow/save_writer.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SegmentTable.cs"
@@ -195,6 +200,8 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/Shapes/Quad2D.cs"
 status = "todo"
+source = "reference"
+notes = "Sub editor: rectangle overlap. (spec: docs/specs/sub-editor/02-entity-editing.md §3.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/Shapes/Triangle2D.cs"
@@ -209,7 +216,13 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Utils/ToolBox.cs"
 status = "studying"
 rust = "crates/abyssal-platform/src/paths.rs"
 source = "reference"
-notes = "case-insensitive path lookup done; rest of file not ported (spec: docs/specs/content-hash.md). StringToInt seed hash, IdentifierToInt, SelectWeightedRandom, RandomSeed, GetRandomLine studied (spec: docs/specs/random.md §3.4, §3.5, §4) Random helpers as in random.md; overloads used by resource placement. (spec: docs/specs/level-resources.md §1, §7)"
+notes = "case-insensitive path lookup done; rest of file not ported (spec: docs/specs/content-hash.md). StringToInt seed hash, IdentifierToInt, SelectWeightedRandom, RandomSeed, GetRandomLine studied (spec: docs/specs/random.md §3.4, §3.5, §4) Random helpers as in random.md; overloads used by resource placement. (spec: docs/specs/level-resources.md §1, §7) Sub editor: path clean-up for save paths. (spec: docs/specs/sub-editor/06-saving.md §2.3) Talents: stat identifier matching with `~`. (spec: docs/specs/talents/05-stats-and-effects.md §2.2)"
+
+[[entry]]
+original = "Libraries/BarotraumaLibs/BarotraumaCore/Extensions/RectangleExtensions.cs"
+status = "studying"
+source = "reference"
+notes = "Sub editor: y-up rectangle containment used by ruin waypoint removal. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §8.6)"
 
 [[entry]]
 original = "Libraries/BarotraumaLibs/BarotraumaCore/Extensions/RngExtensions.cs"
@@ -218,16 +231,34 @@ source = "reference"
 notes = "Float and double Range on any generator: NextDouble x (max - min) + min in double, one rounding to float. (spec: docs/specs/random.md §3.3)"
 
 [[entry]]
+original = "Libraries/BarotraumaLibs/BarotraumaCore/Extensions/StringFormatter.cs"
+status = "studying"
+source = "reference"
+notes = "Sub editor: undo value formatting. (spec: docs/specs/sub-editor/02-entity-editing.md §11.3) Sub editor: camel-case label fallback, undo value formats. (spec: docs/specs/sub-editor/03-properties.md §2, §3.5)"
+
+[[entry]]
 original = "Libraries/BarotraumaLibs/BarotraumaCore/Extensions/VectorExtensions.cs"
 status = "studying"
 source = "reference"
-notes = "NearlyEquals semantics for vectors. (spec: docs/specs/level-resources.md §1, §4)"
+notes = "NearlyEquals semantics for vectors. (spec: docs/specs/level-resources.md §1, §4) Used by the character editor. (spec: docs/specs/character-editor/)"
+
+[[entry]]
+original = "Libraries/BarotraumaLibs/BarotraumaCore/Utils/Identifier.cs"
+status = "studying"
+source = "reference"
+notes = "Sub editor: identifier list splitting (trimmed, empty entries kept). (spec: docs/specs/sub-editor/05-sub-info-and-load.md §5.7)"
 
 [[entry]]
 original = "Libraries/BarotraumaLibs/BarotraumaCore/Utils/MathUtils.cs"
 status = "studying"
 source = "reference"
-notes = "InverseLerp, NearlyEqual, rect/line intersection, WrapAnglePi semantics. (spec: docs/specs/level-resources.md §1, §4) Signals: NearlyEqual in signal equality, divide and tan guards; PositiveModulo in oscillator and selectors; IsValid in arithmetic. (spec: docs/specs/signal-components.md §4, §8, §13, §18)"
+notes = "InverseLerp, NearlyEqual, rect/line intersection, WrapAnglePi semantics. (spec: docs/specs/level-resources.md §1, §4) Signals: NearlyEqual in signal equality, divide and tan guards; PositiveModulo in oscillator and selectors; IsValid in arithmetic. (spec: docs/specs/signal-components.md §4, §8, §13, §18) Sub editor: rotation helpers, ties-to-even rounding, angle wrapping. (spec: docs/specs/sub-editor/02-entity-editing.md §5, §8) Sub editor: assembly rounding. (spec: docs/specs/sub-editor/03-properties.md §9.7) Sub editor: rectangle splitting for autohull, alignment flags, inverse lerp. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §6.2, §8.8) Used by the character editor. (spec: docs/specs/character-editor/) Round, segment/line/rectangle intersections, TriangulateConvexHull, GiftWrap, GenerateJaggedLine, CompareCW/CCW, LineSegmentToPointDistanceSquared. (spec: docs/specs/level-generation.md §5.4, §8.3, §10.6, §18.6)"
+
+[[entry]]
+original = "Libraries/XNATypes/Color.cs"
+status = "studying"
+source = "reference"
+notes = "Sub editor: colour debug text form `{R:… G:… B:… A:…}`. (spec: docs/specs/sub-editor/06-saving.md §5.2)"
 
 [[entry]]
 original = "Libraries/XNATypes/MathHelper.cs"
@@ -245,4 +276,4 @@ notes = "MIT. Arithmetic semantics only. (spec: docs/specs/level-resources.md §
 original = "Libraries/XNATypes/Vector2.cs"
 status = "studying"
 source = "reference"
-notes = "MIT. Arithmetic semantics only. (spec: docs/specs/level-resources.md §1)"
+notes = "MIT. Arithmetic semantics only. (spec: docs/specs/level-resources.md §1) Sub editor: `{X:… Y:…}` debug text written for `ItemPos`. (spec: docs/specs/sub-editor/06-saving.md §5.2)"

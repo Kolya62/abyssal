@@ -31,3 +31,14 @@ view-biome-unknown = Unbekanntes Biom „{ $biome }“. Gültige Bezeichner der 
 
 # review
 circuitbox-filter = Filter
+
+# review
+pause-menu-quit-game = Spiel beenden
+# review
+pause-menu-quit-game-verification = Spiel beenden? Nicht gespeicherter Fortschritt geht verloren.
+# review
+round-start-failed =
+    Die Runde konnte nicht gestartet werden:
+    { $error }
+
+    Deine Spielstände wurden nicht verändert.

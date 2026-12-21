@@ -419,8 +419,11 @@ For each character in the character list:
      (f32 order: the factor is divided first, then multiplied into the strength). The
      divisor counts every kept limb, including limbs where the copy later fails its
      probability roll;
-   - talent afflictions are appended **unscaled**; if the attack has afflictions or stun
-     (and the human rule passes): damage the character at a point 0.01 px from the limb
+   - if the attack has afflictions or stun (and the human rule passes), the attack data
+     is built **for this limb**: building it runs the attacker's `OnAttack` and the
+     target's `OnAttacked` talents (`talents/03-abilities.md` §5), so an explosion fires
+     those talents **once per damaged (kept) limb**, not once per character; the talent
+     afflictions it collects are appended **unscaled**; then damage the character at a point 0.01 px from the limb
      towards the centre (random unit direction when the squared distance ≤ 0.001 px²) — the
      closest-limb rule then normally picks this limb — with no attack impulse, stun ×
      factor, damage sound only on the closest limb when enabled, damage multiplier :=
@@ -563,7 +566,8 @@ strict): factor := 1 − distance ÷ range (or 1) × obstacle multiplier (both p
 the flora's sub space; no ignored-cover list) × (1 if the flora has broken through, else
 1 − its explosion resistance); damage the branch by ballast flora damage × that (not
 scaled by the damage multiplier, §9.2) with the explosives attack type and the attacker
-(ballast flora spec). Worked example: frag grenade (ballast flora damage 100), branch
+(`ballast-flora.md` §10.1–§10.2; the flora's branches are visited over a snapshot, so a
+branch removed earlier in the same pass is still damaged). Worked example: frag grenade (ballast flora damage 100), branch
 375 px away, no cover, vanilla flora (explosion resistance 0.8, not broken through) →
 100 × 0.5 × 0.2 = 9.999999 (f32: 1 − 0.8 = 0.19999999).
 

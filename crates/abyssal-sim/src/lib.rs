@@ -11,6 +11,9 @@
 
 pub mod entities;
 pub mod ids;
+pub mod level_bodies;
+pub mod level_forces;
+pub mod outpost;
 pub mod physics;
 pub mod sim;
 pub mod submarine;

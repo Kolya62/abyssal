@@ -103,7 +103,7 @@ diag-settings-file = Ayarlar dosyası
 # review
 about-version = Sürüm { $version }
 # review
-about-licence = Lisans: GNU GPL 3.0 veya sonrası, Steamworks SDK için ek izinle.
+about-licence = Lisans: GNU GPL 3.0 veya sonrası, Steamworks SDK ve modlar (Barotrauma modları ve Abyssal modları) için ek izinlerle.
 # review
 about-disclaimer = Abyssal resmi olmayan bir hayran projesidir. FakeFish, Undertow Games veya Daedalic Entertainment tarafından yapılmamış, onaylanmamış ve desteklenmemektedir. Orijinal oyun dosyası içermez ve kendi oyun kopyanızı gerektirir.
 # review
@@ -150,3 +150,5 @@ gfx-frame-limit = Dikey senkronizasyon kapalıyken kare hızı sınırı (0 = s�
 gfx-abyssal-extras = Abyssal ekstraları
 # review
 settings-need-install = Bunlar oyunun kendi ayarlarıdır ve oyunun metinlerini kullanır. Önce oyun kurulumunu seçin.
+# review
+play-intro-videos = Başlangıçta giriş videolarını oynat

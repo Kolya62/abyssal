@@ -476,6 +476,15 @@ previous position = position; previous rotation = rotation. If no parent entity:
 delete; else position = the parent's **world** position (hook for effects that attach
 particles; the coordinate frame is not converted even when the particle is in a sub).
 
+**Abyssal (client visual, user decision 2026-12-21)**: a particle may also carry an
+**attachment** to a moving frame (used only for turret launch particles,
+`turrets.md` §13). It does not change this update: the particle moves as above in the
+frame it was emitted in, and its sub-emitters' particles inherit the attachment. Only
+the drawing (§8.1) maps it: after interpolation, its position relative to the frame's
+origin at emission is turned by the frame's rotation since emission and placed at the
+frame's current origin; the draw rotation gets the same turn. Creation culling (§4.4),
+the draw filter (§8.4) and collision (§7) are unchanged.
+
 ### 6.3 Rotation
 
 - `rotatetodirection`: only if the air acceleration is non-zero or the angular velocity is
@@ -917,6 +926,10 @@ Implemented (ADR 0014: CPU simulation on the client thread, instanced drawing):
   in-hull water particles into `final` after the front entities, and the two light-map
   groups (after the background lights; after the light volumes).
 - `play --sub`: the update runs before every simulation tick, gap emission after it.
+- §6.2 Abyssal attachment (`view/particles/attach.rs`): `Spawn`/`EmitCall::attach`,
+  origin stored in the particle's frame, inherited by sub-emitted particles, mapped in
+  `ParticleSystem::placed` (used by the draw lists); frame poses set by their owner
+  (turrets: `view/weapons.rs`) and forgotten when no live particle uses them.
 
 Not yet: the level-background call (no level), status-effect/item emitters and every
 other particle source of §9 except gaps, `copyentity*` caller flags, parent entities,

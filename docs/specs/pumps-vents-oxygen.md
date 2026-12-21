@@ -726,11 +726,11 @@ belongs to the game-session spec.
 - **AI** (`AIObjectivePumpWater`, crew orders): operates pumps with the options
   `pumpout` (active, flow % −100), `pumpin` (active, +100), `stoppumping` (inactive,
   0), creating server events when the state changes (AI spec). Clients never run it.
-- **Ballast flora** (creature spec): infection picks a random pump of the sub (unsynced
+- **Ballast flora** (`ballast-flora.md` §3, §11): infection picks a random pump of the sub (unsynced
   stream; only pumps tagged `ballast` if any exist) once per second with a probability,
-  and infects only if it is on, has power, flow % > 0 and condition > 0. Its defence
-  state hijacks the pumps in its hull and every update sets them to target level 100 if
-  they have a target level, else flow % 100.
+  and infects only if it is on, has power, flow % > 0 and condition > 0. Its defence state hijacks the pumps among its **claimed** items whose hull is the damaged
+  branch's hull, and every update sets them to target level 100 if they have a target level,
+  else flow % 100 (on/off untouched); exit clears the hijack.
 - **Status effects** may write any serialisable property (`FlowPercentage`, `IsOn`,
   `Disabled`, `GeneratedAmount`, …) and the vent's blocked time; conditionals read
   `CurrFlow`, `FlowPercentage`, `IsHullFull`, `CurrentBrokenVolume`, `OxygenFlow`,
@@ -958,7 +958,7 @@ console; sub editor **test mode**):
   files: compare the §14 parity runs.
 - Steering's `velocity_y_out` values and the ballast trim loop: steering spec.
 - Tinkering strength, repair thresholds, stress deterioration: repair spec.
-- Ballast flora infection and defence: creature spec.
+- Ballast flora infection and defence: `ballast-flora.md`.
 - Wire encoding of ranged integers and floats: networking spec.
 
 Corrections for other specs (not applied here): `game-loop.md` §3.5 attributes the

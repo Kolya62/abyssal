@@ -223,12 +223,32 @@ pub fn world_pos(world: &World, item: Entity) -> Option<[f32; 2]> {
     crate::sim::interaction::reach::item_geo(world, root, &spaces).map(|g| g.rect.center())
 }
 
+/// Remembers the container (an item, not a character) the item lies in,
+/// before a bot takes it (Abyssal: diving gear goes back there,
+/// `ai-human.md` §7.4).
+pub fn remember_origin(world: &mut World, item: Entity) {
+    let Some(iid) = id_of(world, item) else {
+        return;
+    };
+    let origin = world
+        .get_resource::<Inventories>()
+        .and_then(|s| s.container_of(iid))
+        .and_then(|c| entity_of(world, c))
+        .filter(|&c| world.get::<crate::sim::characters::Character>(c).is_none());
+    if let Some(c) = origin
+        && let Some(mut o) = world.get_resource_mut::<super::GearOrigins>()
+    {
+        o.0.insert(item, c);
+    }
+}
+
 /// Takes an item into the hands (or the wearable's slots with `wear`),
 /// moving occupants to free slots or dropping them (`ai-core.md` §3.9).
 pub fn take_and_equip(world: &mut World, character: Entity, item: Entity, wear: bool) -> bool {
     let (Some(cid), Some(iid)) = (id_of(world, character), id_of(world, item)) else {
         return false;
     };
+    remember_origin(world, item);
     with_world_inventories(world, |s, f| {
         let Some(inv) = s.character_inventory(cid) else {
             return false;

@@ -4,25 +4,35 @@
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/DisembarkPerkPrefab.cs"
 status = "todo"
+source = "reference"
+notes = "Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/GiveTalentPointPerk.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Adds additional talent points to each team character at round start. (spec: docs/specs/talents/07-multiplayer.md §6) Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/PerkBase.cs"
 status = "todo"
+source = "reference"
+notes = "Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/SpawnItemPerk.cs"
 status = "studying"
 source = "reference"
-notes = "Abyssal: spawn_in_suitable_containers API exists (sim/supplies/)."
+notes = "Abyssal: spawn_in_suitable_containers API exists (sim/supplies/). Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/SubItemSwapPerk.cs"
 status = "todo"
+source = "reference"
+notes = "Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/UpgradeSubmarinePerk.cs"
 status = "todo"
+source = "reference"
+notes = "Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"

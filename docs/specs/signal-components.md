@@ -667,7 +667,8 @@ Update outputs (`power.md` §8.5): `state_out` `"1"`/`"0"`, `power_value_out`,
 
 ## 20. Light component (signal inputs)
 
-The lighting behaviour (range, colour, flicker, blink, power) belongs to the lights spec.
+The lighting behaviour (range, colour, flicker, blink, power, placement, inherited active
+state) is `light-component.md`.
 Vanilla `lightcomponent` items (`toggle`, `set_state`, `set_color`), lamps (power plus
 the same inputs), alarm buzzer / emergency siren (`toggle`, `set_state`).
 

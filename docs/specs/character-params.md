@@ -96,8 +96,13 @@ All three families use the same mechanism:
    and assigned, in document order. Attributes without a matching field are ignored
    silently — vanilla files carry many (ragdoll root `type`, `group`; limb `mass`,
    `bodytype`; animation `footrotatestrength`, `crouchingfootmoveoffset`,
-   `multiplybydir`, legacy husk attributes …). Abyssal ignores them too (and keeps no
-   copy: these files are never written).
+   `multiplybydir`, legacy husk attributes …). Abyssal ignores them for the parameters,
+   but these files **are** written by the character editor, which updates the loaded XML
+   element in place, so unknown attributes and elements survive a save
+   (`character-editor/fields.md` §B, `05-files.md`). The loader must therefore keep a
+   lossless document per file (or be able to re-open the file losslessly before writing);
+   the parsed parameters alone are not enough (applied 2026-12-21 from the character
+   editor findings).
 3. Fields marked "not saved" are still read (ragdoll `texturescale`, `sourcerectscale`,
    joint `weldjoint`, character `canspeak`).
 4. Editor ranges are **not** enforced on load; only explicit setter clamps are (ragdoll

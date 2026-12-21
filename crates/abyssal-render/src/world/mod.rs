@@ -10,22 +10,25 @@
 
 mod character_pass;
 pub mod characters;
+mod check;
 mod light_volume;
 mod overlay;
 mod placement;
 mod renderer;
 mod screen_fx;
+mod texture_slots;
 mod wall_damage;
 
 use std::path::Path;
 use std::sync::Arc;
 
 pub use characters::{CharacterFrame, HighlightFrame};
+pub use check::{ImageDiff, render_offscreen};
 pub use overlay::{DebugLine, DebugShapes};
 pub use placement::{
     SubTags, place_sprite, placed_lights, placed_los_segments, placed_occluders, sub_offset,
 };
-pub use renderer::{WorldRenderer, los_segments_now};
+pub use renderer::{TextureOptions, WorldRenderer, los_segments_now};
 
 /// Texture index meaning "solid white" (filled rectangles).
 pub const WHITE_TEXTURE: u32 = u32::MAX;
@@ -487,6 +490,8 @@ pub struct WorldFrame {
     /// where the scene placed it (`world-rendering.md` §1.1: each sub's
     /// entities follow its own position); missing entries are zero.
     pub sub_offsets: Vec<[f32; 2]>,
+    /// The level walls (`crate::level`); `None` = a level-less view.
+    pub level: Option<crate::level::LevelFrame>,
 }
 
 /// Health-driven screen effects of one frame (`character-hud.md` §8,

@@ -141,6 +141,8 @@ console-clipboard-failed = Zwischenablage nicht verfügbar: { $error }
 # review
 console-overlay-fps = FPS: { $fps }
 # review
+console-overlay-physics = Physik: { $rate }
+# review
 console-debug-wall-damage = Schaden: { $percent } %
 # review
 console-overlay-frame = Frame: { $avg } ms (max. { $max } ms)
@@ -188,3 +190,28 @@ console-enemyai-disabled = Monster-KI deaktiviert
 console-monster-restrictions = Zielbeschränkungen der Monster: { $set }
 # review
 console-monster-restrictions-bad = „{ $value }“ ist keine Zielbeschränkung (None, PlayerCharacters, PlayerSubmarines, durch Kommas getrennt).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+video-open-failed = Das Video { $path } konnte nicht abgespielt werden: { $reason }
+video-intro-failed = Das Intro-Video { $path } konnte nicht abgespielt werden; Intro-Videos sind für diese Sitzung ausgeschaltet.
+video-dlc-ending-failed = Das Abschlussvideo von Home & Harbor { $path } konnte nicht geladen werden.
+video-not-found = Kein Video gefunden unter: { $path }
+video-decode-error = Video { $path }: Bild { $frame } konnte nicht dekodiert werden; warte auf das nächste Schlüsselbild.
+video-reason-not-found = Datei nicht gefunden
+video-reason-container = keine WebM/Matroska-Datei
+video-reason-no-video = keine Videospur
+video-reason-codec = nicht unterstützter Videocodec { $codec }
+video-reason-file-too-large = Datei zu groß
+video-reason-picture-too-large = Bild zu groß
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = Pumpe { $pump } mit { $prefab } in Raum { $hull } infiziert.
+# review
+console-ballastflora-no-pump = Keine Ballastpumpe ohne Ballastflora zum Infizieren.
+# review
+console-ballastflora-unknown = Es gibt keine Ballastflora „{ $name }“.
+# review
+console-ballastflora-growthwarp = Wachstumsbeschleunigung der Ballastflora: Die nächsten { $amount } Zweige wachsen in aufeinanderfolgenden Ticks.
+# review
+console-ballastflora-usage = Verwendung: ballastflora infect [Kennung] | ballastflora growthwarp [Anzahl]

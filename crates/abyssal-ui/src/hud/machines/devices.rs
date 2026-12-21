@@ -73,6 +73,16 @@ pub struct PumpUi {
 }
 
 impl PumpUi {
+    /// The component a `UIHighlightAction` element id names
+    /// (`event-actions.md` §11.6; `id` lower-cased).
+    pub(crate) fn element(&self, id: &str) -> Option<NodeId> {
+        match id {
+            "pumpspeedslider" => Some(self.slider),
+            "powerbutton" => Some(self.button),
+            _ => None,
+        }
+    }
+
     /// Builds the contents (§3.2).
     pub fn build(ui: &mut Ui, frame: NodeId, m: &PumpModel, texts: &dyn HudTexts) -> Self {
         let padded = plain(
@@ -550,6 +560,12 @@ pub struct BatteryUi {
 }
 
 impl BatteryUi {
+    /// The component a `UIHighlightAction` element id names
+    /// (`event-actions.md` §11.6; `id` lower-cased).
+    pub(crate) fn element(&self, id: &str) -> Option<NodeId> {
+        (id == "rechargespeedslider").then_some(self.slider)
+    }
+
     /// Builds the contents (§9.2).
     pub fn build(ui: &mut Ui, frame: NodeId, m: &BatteryModel, texts: &dyn HudTexts) -> Self {
         let padded = plain(ui, frame, rel(0.75, 0.75, Anchor::Center));

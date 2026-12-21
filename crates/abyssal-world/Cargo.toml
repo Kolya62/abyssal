@@ -1,0 +1,27 @@
+[package]
+name = "abyssal-world"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+abyssal-config = { version = "0.1.0", path = "../abyssal-config" }
+abyssal-content = { version = "0.1.0", path = "../abyssal-content" }
+abyssal-core = { version = "0.1.0", path = "../abyssal-core" }
+abyssal-formats = { version = "0.1.0", path = "../abyssal-formats" }
+abyssal-l10n = { version = "0.1.0", path = "../abyssal-l10n" }
+abyssal-physics = { version = "0.1.0", path = "../abyssal-physics" }
+abyssal-sim = { version = "0.1.0", path = "../abyssal-sim" }
+abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
+thiserror = "2.0.21"
+tracing = "0.1.45"
+
+[dev-dependencies]
+abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
+
+[lints]
+workspace = true

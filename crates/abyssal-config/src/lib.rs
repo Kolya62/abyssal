@@ -539,8 +539,8 @@ pub struct DiagnosticsSettings {
     pub save_debug_console_logs: bool,
     /// `<debugconsolemapping>`: key → console command bindings (§9).
     pub debug_console_mapping: Vec<ConsoleBinding>,
-    /// `enablesplashscreen`: kept for the round trip; Abyssal plays no
-    /// intro videos (`loading-screen.md` §10).
+    /// `enablesplashscreen`: play the intro videos at startup
+    /// (`video-playback.md` §7; the launcher's Play tab switch).
     pub enable_splash_screen: bool,
 }
 

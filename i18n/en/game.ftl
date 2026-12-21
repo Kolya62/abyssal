@@ -21,3 +21,11 @@ view-biome-unknown = Unknown biome "{ $biome }". Valid level generation identifi
 # The label of the circuit box component menu's search box (the original
 # shows the English word in every language; circuit-box.md §17).
 circuitbox-filter = Filter
+
+pause-menu-quit-game = Quit Game
+pause-menu-quit-game-verification = Quit the game? Unsaved progress will be lost.
+round-start-failed =
+    The round could not be started:
+    { $error }
+
+    Your saves were not changed.

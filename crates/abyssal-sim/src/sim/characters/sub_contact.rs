@@ -306,9 +306,10 @@ pub(crate) fn submarine_impacts(world: &mut World) {
     }
 }
 
-/// §6.7.7 steps 1–4 on submarine `sub`.
+/// §6.7.7 steps 1–4 on submarine `sub` (step 6, the ranged structure
+/// damage, is the caller's: `crate::sim::sub_level`).
 #[allow(clippy::too_many_arguments)]
-fn apply_impact(
+pub(crate) fn apply_impact(
     world: &mut World,
     solver: &mut Solver,
     order: &[Entity],

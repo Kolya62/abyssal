@@ -212,6 +212,17 @@ pub fn slot_icon(ui: &mut Ui, name: &str) -> Option<Icon> {
     })
 }
 
+/// Resolves a style's sprite as an icon.
+pub fn slot_icon_of(ui: &mut Ui, sprite: &UiSprite) -> Option<Icon> {
+    let language = ui.resources().language.clone();
+    let r = paint::resolve(&sprite.sprite, &language, ui.textures())?;
+    Some(Icon {
+        texture: r.texture,
+        source: r.source.to_f32(),
+        origin: [0.5, 0.5],
+    })
+}
+
 /// Resolves a sprite-sheet slot: the whole sheet as an icon, columns, rows.
 pub fn sheet_icon(ui: &mut Ui, name: &str) -> Option<(Icon, u32, u32)> {
     let sheet = ui.resources().styles.sprite_sheet(name)?.clone();

@@ -534,7 +534,7 @@ signs `f` (−1 on a flipped axis):
 | `<DecorativeSprite>` | §4.7 |
 | `<ContainedSprite>` | sprite used while contained (§4.5); attributes `usewhenattached` (false), `decorativespritebehavior` (`None`/`HideWhenVisible`/`HideWhenNotVisible`), `allowedcontaineridentifiers`, `allowedcontainertags` |
 | `<InventoryIcon>`, `<MinimapIcon>`, `<UpgradePreviewSprite>` (`scale`) | not drawn in the world |
-| `<InfectedSprite>`, `<DamagedInfectedSprite>` | ballast flora only; not in phase 3 |
+| `<InfectedSprite>`, `<DamagedInfectedSprite>` | ballast flora only (`ballast-flora.md` §9.2); not in phase 3 |
 | `<UpgradeOverride identifier="…">` with `<DecorativeSprite>` children | extra decorative sprites drawn when the instance has that upgrade (no texture folder) |
 
 Broken sprite list order (quirk): each new broken sprite is inserted at index *i* where
@@ -705,7 +705,9 @@ sprite alpha), `<DeformableSprite>`, `<LightTexture>` (light map texture; defaul
 - The light itself goes to the light map (`world-rendering.md` §4; not a sprite pass).
 - The light sprite is drawn in the sprite pass when `alphablend` is true and a light
   sprite exists, and only if the item's body is absent or enabled, brightness > 0, `ison`
-  and the light is enabled: simple draw at item position + transformed `lightoffset`,
+  and the light is enabled: simple draw at the item body's draw position when the item has
+  a body (no offset then), else at item position + transformed `lightoffset`
+  (`light-component.md` §9.4),
   colour = light colour × brightness (alpha replaced by the sprite `alpha` if given),
   origin mirrored by the light sprite effects, rotation = minus the light rotation, scale =
   item scale × `lightspritescale`, effects = item sprite flips, depth `d − 0.0001`.
@@ -713,7 +715,8 @@ sprite alpha), `<DeformableSprite>`, `<LightTexture>` (light map texture; defaul
   effects, a body or a turret stay at brightness 0 until simulated, so their light sprite
   is **not drawn** in the editor; simple unpowered always-on lights get brightness 1 at
   load. (Derived; UNVERIFIED: compare with an editor screenshot.)
-- Lights inside containers that hide items, or belonging to wearables, are off.
+- Lights inside containers that hide items, or belonging to wearables that are not worn
+  (always the case in a resting sub), are off. Runtime rules: `light-component.md` §5.3.
 
 #### Wire
 
@@ -818,6 +821,9 @@ scale, rect height), texture scale = item scale, colour = item colour, depth = i
   animated or debug only.
 - `MotionSensor`, `WifiComponent`, `TriggerComponent`: editor overlays for selected items
   only.
+- `Planter`: the plants in its slots (vine, decay overlay, flower and leaf sprites at
+  depths `d` + 0.01…0.04 with a per-vine bias) and a draw size from the vine grid:
+  `growables.md` §14. Saved plants appear in the static picture.
 
 ## 5. Draw order and depth
 
@@ -886,7 +892,9 @@ editor does not cull: every entity of the map entity list is offered to each pas
 4. Batch C: damage pass for walls (front-pass call, no damage shader in the editor), i.e.
    the main and decorative sprites of walls with depth ≤ 0.5.
 5. Batch D: front-pass draw of front entities; then editor overlays (placement preview,
-   selection, grid at depth 0.6 — not part of the picture).
+   selection, the editor grid lines at depth 0, i.e. front-most within batch D — not
+   part of the picture; the 0.6-depth grid is the small attach/wire placement grid of
+   holdables and wires, not the editor grid; `sub-editor/01-screen.md`).
 6. If editor lighting is on: the light map multiplied over the screen
    (`world-rendering.md` §3.6, §4.5; editor ambient light 3,3,3,3 or the level's ambient
    colour).

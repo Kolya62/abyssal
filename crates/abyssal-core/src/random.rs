@@ -298,6 +298,26 @@ pub fn shuffle<T>(rng: &mut impl GameRng, list: &mut [T]) {
     }
 }
 
+/// `Randomize` (§3.4): one `Value()` per element in source order, all drawn
+/// before sorting; returns the source indices stably sorted by key.
+pub fn randomize(rng: &mut impl GameRng, len: usize) -> Vec<usize> {
+    let keys: Vec<f32> = (0..len).map(|_| value(rng)).collect();
+    let mut order: Vec<usize> = (0..len).collect();
+    // A stable sort; the keys are never NaN.
+    order.sort_by(|a, b| keys[*a].total_cmp(&keys[*b]));
+    order
+}
+
+/// `GetRandom` on an indexable list (§3.4): `None` without a draw for an
+/// empty list, else `Range(0, len)` (one draw).
+pub fn random_index(rng: &mut impl GameRng, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let n = i32::try_from(len).unwrap_or(i32::MAX);
+    usize::try_from(range_i32(rng, 0, n)).ok()
+}
+
 /// `SelectWeightedRandom` (§3.5): index of the chosen entry, `None` for an
 /// empty list (no draw).
 pub fn weighted_index(rng: &mut impl GameRng, weights: &[f32]) -> Option<usize> {

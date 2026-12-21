@@ -12,7 +12,7 @@
 use bevy_ecs::prelude::{Entity, Resource};
 
 use crate::EntityId;
-use crate::sim::characters::health::{AfflictionRegistry, DEPTH_WITHOUT_LEVEL, Healths};
+use crate::sim::characters::health::{AfflictionRegistry, Healths};
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::effects::{Target, Value};
 use crate::sim::interaction::Interactor;
@@ -121,7 +121,9 @@ impl Simulation {
             (Some(h), Some(r)) => {
                 // Matches original behaviour: the affliction flag name.
                 let immune = h.has_flag(&r.0, "immunetopressure") || h.god_mode || !h.needs_air;
-                let protected = immune || h.pressure_protection >= DEPTH_WITHOUT_LEVEL;
+                // `character-health.md` §12.1: the depth at the character.
+                let depth = crate::sim::level::depth_at(world, position[1]);
+                let protected = immune || h.pressure_protection >= depth;
                 let lethal = match ch.hull {
                     None => Some(100.0),
                     Some(hull) => world

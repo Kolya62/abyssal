@@ -42,6 +42,8 @@ pub enum Kind {
     Character,
     /// A submarine body.
     Submarine,
+    /// A ballast flora branch (`ballast-flora.md` §10.3).
+    FloraBranch,
 }
 
 /// The owner of a body.
@@ -57,6 +59,8 @@ pub enum Owner {
     Character(Entity),
     /// A submarine body.
     Submarine,
+    /// A ballast flora branch body (its user data).
+    FloraBranch(u64),
     /// No known owner (level geometry, unknown bodies).
     Unknown,
 }
@@ -70,6 +74,7 @@ impl Owner {
             Self::Limb(..) => Kind::Limb,
             Self::Character(_) => Kind::Character,
             Self::Submarine => Kind::Submarine,
+            Self::FloraBranch(_) => Kind::FloraBranch,
             Self::Unknown => return None,
         })
     }
@@ -81,6 +86,11 @@ pub fn owner_of(world: &World, solver: &Solver, body: BodyHandle) -> Owner {
         && (0..p.0.submarine_count()).any(|i| p.0.submarine_body(i) == Some(body))
     {
         return Owner::Submarine;
+    }
+    if let Some(data) = solver.body(body).map(|b| b.user_data)
+        && crate::sim::ballast_flora::decode_body(data).is_some()
+    {
+        return Owner::FloraBranch(data);
     }
     let Some(&fx) = solver.body(body).and_then(|b| b.fixtures().first()) else {
         return Owner::Unknown;
@@ -119,7 +129,17 @@ pub(crate) fn fix_body(
         Owner::Character(c) => fix_character(world, ctx, c, None, picked_world),
         Owner::Limb(c, i) => fix_character(world, ctx, c, Some(i), picked_world),
         Owner::Item(e) => fix_item(world, ctx, e, picked_world),
-        // §7.2 level walls and objects, §7.5 ballast flora: hooks.
+        // §7.5: fire damage × dt to the branch from the user.
+        Owner::FloraBranch(data) => {
+            crate::sim::ballast_flora::tool_hit(
+                world,
+                data,
+                ctx.def.fire_damage * ctx.dt,
+                ctx.user,
+            );
+            false
+        }
+        // §7.2 level walls and objects: hooks.
         Owner::Submarine | Owner::Unknown => false,
     }
 }

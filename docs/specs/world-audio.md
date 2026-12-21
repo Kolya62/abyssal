@@ -688,7 +688,7 @@ through the same pipeline (form A unless stated).
 | Powered (all powered components) | Child `poweronsound`: in the active-effects update, when consumption or required power > 0: voltage > minimum voltage (strict) and not yet played → play once (form A at the item) and set "played"; voltage < 0.1 → clear "played"; in between nothing. "Played" is set even when the play was refused (out of range): that power-up is silent. Items with no consumption never play it. (`power.md` §5.2.) |
 | Fabricator, deconstructor | `OnActive` loop (`RelativeVoltage` on some); active while fabricating / deconstructing (generic, also when unpowered unless the volume property is 0); power-on sound. |
 | Power container | `OnActive` loop `Charge`. |
-| Light component | `OnActive` loops on some lights (alarms). Zap: each update with probability 0.05, if voltage < uniform(0, min voltage) or the flicker timer runs, the light blanks and, if voltage > 0.1, the tag `ZapSoundTag` (default `zap`; vanilla lamps `zap_buzz`) plays at the item (per update, so frame-rate dependent). |
+| Light component | `OnActive` loops on some lights (alarms). Zap: each update with probability 0.05, if voltage < uniform(0, min voltage) or the flicker timer runs, the light blanks and, if voltage > 0.1, the tag `ZapSoundTag` (default `zap`; only the two `powerdistributor` lights use `zap_buzz`; `light-component.md` §13) plays at the item (per update, so frame-rate dependent). |
 | Junction box / power transfer | Overload zap: `power.md` §7.3 (tag from `zapsoundtag`). |
 | Door | §6.6 and `doors.md` §5: interaction sound on a state change (not when broken): crowbar-forced → `OnPicked`; opening with `OnOpen` sounds → `OnOpen`; closing with `OnClose` sounds → `OnClose`; else `OnUse`. A multiplayer client plays it when it predicts the change and does not play it again when the server confirms that state. Failure: `OnFailure` when the door fails to open and it is not already shaking; shake 1 s (so at most once per second). Signal-driven toggles of stuck or jammed doors are silent (the signal is ignored before the failure branch). |
 | Turret | Every launch plays `OnUse` (launch hook). When the launch comes through the item's use (a `trigger_in` signal without a character sender, e.g. from a circuit, or a `characterusable` turret) the generic `OnUse` of §6.6 plays as well: **two** `OnUse` one-shots per shot (derived; a periscope trigger from a character plays one; same as the status-effect count in `turrets.md` §8). Dedicated `startmovesound`, `movesound`, `endmovesound` (one channel, fixed at the start position, hull guess current hull): rotating speed |ω| > 0.1 rad/s → start sound if no channel and one exists, else (channel missing or finished) fade out and start the looping move sound; |ω| < 0.05 → if an end sound exists and is not the one playing, fade out and play it once, else release the finished channel; between 0.05 and 0.1 nothing changes. Gain while playing = clamp(|ω|, 0.5, 1) × the playing sound's `volume`. `chargesound` (attribute `loop`, default true) only while winding up: start if no channel; pitch = lerp(x, y, charge ratio) of `ChargeSoundWindupPitchSlide` (default `0.5,1.5`; x raised to ≥ 0.25, y lowered to ≤ 4); follows the item; stopped (fade) when charged, winding down or inactive. With `loop="false"` a finished charge clip restarts while still winding up. The move channel is released at once when the item is removed. |
@@ -896,13 +896,13 @@ water.
 |---|---|---|---|---|---|
 | Structure damage (`wall-damage.md` §4.2 step 4) | prefab `damagesound`, else the attack's `structuresoundtype` | amount applied | hit point | 2000 | structure tags |
 | Wall impact (`wall-damage.md` §12) | `StructureBlunt` | impact | section | 2000 | structure tags |
-| Submarine collision with a wall or level (`physics.md`) | `StructureBlunt` (level/sub) or `StructureSlash` (touching a damaging level wall) | impact × 10 | impact point | lerp(2000, 10000, (impact − 3) / 2) | the most-damaged structure's tags; impact < 3 → nothing |
-| Depth: approaching crush depth | `Pressure` (`ignoremuffling`) | lerp(0, 100, c) | sub centre + random vector of length uniform(0, min(width, height)) | 20000 | gain 1 + 2c; every uniform(5, 10) s |
-| Depth: walls past crush depth | `StructureBlunt` | uniform(0, 100) | the wall | 2000 | — |
+| Submarine collision with a wall or level (`physics.md` §6.8.7) | `StructureBlunt` after every `ApplyImpact` ranged-damage call (level, sub and limb impacts; once per affected sub, docked subs included); `StructureSlash` once after the range-500 touch damage of a damaging level wall | impact × 10 | impact point | lerp(2000, 10000, (impact − 3) / 2), **unclamped** (impact 9 → 26 000, 12 → 38 000) | tags of the structure chosen from that call's ranged-damage result (first entry in wall-list order, replaced only by a strictly larger total; 0-damage entries count); impact < 3 or an empty result → nothing |
+| Depth: approaching crush depth | `Pressure` (`ignoremuffling`) | lerp(0, 100, c) | sub centre + random vector of length uniform(0, min(width, height)) | 20000 | gain 1 + 2c; own timer: first after 10 s at cosmetic depth, then every uniform(5, 10) s; not gated by the 60 s rule of the wall damage (`physics.md` §6.8.5) |
+| Depth: walls past crush depth | `StructureBlunt` | uniform(0, 100) (drawn after the wall's damage) | the wall | 2000 | no tags |
 | Psychosis fake impacts (`afflictions.md` §7.3) | `StructureBlunt` | uniform(10, 1000) | character + random vector of length 500 | 2000 | interval lerp(240, 60, strength / 100) s |
 | Explosion with `PlayDamageSounds` | §6.7 / `attacks-and-explosions.md` | | closest limb | | |
 | Limbs, joints, doors, ragdoll | §8.5 | | | | |
-| Ballast flora burst | `burstsound` (`ArmorBreak`) | 1 or breakthrough | flower / root | 800 | — |
+| Ballast flora burst (`ballast-flora.md` §17.2) | `burstsound` (`ArmorBreak`) | 1 (flower grown before breakthrough) or `BreakthroughPoint` (32, on breakthrough) | flower / flora origin | 800 | — |
 
 c (depth) = clamp((sub depth − (sub crush depth − 500)) / 500, 0, 1): 0 at 500 m above
 crush depth, 1 at crush depth. The depth checks run only below the "cosmetic" depth (both
@@ -1069,7 +1069,7 @@ counts down every music update and clears the override at 0:
 | single-player campaign round end | `endround` on success, else `crewdead` | 18 s |
 | multiplayer campaign round end | `endround` if any crew member alive, else `crewdead` | 18 s |
 | campaign end screen | `ending` (no duration; cleared by the screen) | — |
-| entering the character or submarine editor | cleared | — |
+| **leaving** the character or submarine editor (their leave-time step; entering does not touch it) | cleared | — |
 
 End missions force an immediate re-evaluation when their state changes.
 
@@ -1387,6 +1387,17 @@ flow at several distances; standing next to a fire growing past 100 and 200 px.
   and impact sounds: docs/specs/world-audio.md §9, §11)".
 
 ## 24. Implementation status (Abyssal)
+
+2026-12-21: §9 level and depth sounds: submarine collisions with the level
+(`StructureBlunt`, `StructureSlash` against damage-on-touch walls; damage impact × 10; range
+lerp(2000, 10 000, (impact − 3) ÷ 2) with the factor clamped to [0, 1] — Abyssal reading,
+**wrong**: the original does not clamp, and the Slash/Blunt split, empty-result rule and
+structure choice differ too, `physics.md` §6.8.7, §6.8.9 item 6;
+tags of the structure that took the most damage), the depth `Pressure` sound (gain 1 + 2c,
+range 20 000, at the sub's position + a random offset of length U(0, min(w, h))) and the
+wall strain `StructureBlunt` U(0, 100) at each wall hit by depth damage, and `icebreak` when
+a destructible level wall breaks. Queued by `sim/sub_level.rs` (`LevelSound`), played in
+`crates/abyssal/src/view/audio/mod.rs`.
 
 Implemented (2026-12-20) for the submarine view (`play --sub`), which acts as the game
 screen with a main submarine and no level:

@@ -435,6 +435,8 @@ pub struct ItemPrefab {
     pub categories: u32,
     /// Default price (`<Price baseprice>`).
     pub default_price: Option<i32>,
+    /// Store price data (`store.md` §2.1).
+    pub prices: super::price::ItemPrices,
     /// Has a `<Quality>` component.
     pub has_quality: bool,
     /// The `<Quality>` component's `Condition` stat value per quality level
@@ -442,6 +444,12 @@ pub struct ItemPrefab {
     pub quality_condition: f32,
     /// `<UpgradePreviewSprite>` (status monitor electrical view).
     pub upgrade_preview: Option<SpriteDef>,
+    /// `<InfectedSprite>`: drawn while a broken-through ballast flora
+    /// claims the item (`ballast-flora.md` §9.2, `item-sprites.md` §1).
+    pub infected_sprite: Option<SpriteDef>,
+    /// `<DamagedInfectedSprite>` (same rule, tinted by the claiming
+    /// branch's health colour).
+    pub damaged_infected_sprite: Option<SpriteDef>,
     /// `<UpgradeOverride identifier>` decorative sprites per upgrade
     /// module (`upgrades.md` §10): replace the module's own sprites.
     pub upgrade_overrides: Vec<(String, Vec<DecorativeSprite>)>,
@@ -729,6 +737,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         &identifier,
         abyssal_xml::variant::parent_identifier(el).is_some(),
     );
+    let prices = super::price::ItemPrices::parse(el, &identifier);
     let mut prefab = ItemPrefab {
         ai_target: super::ai_target::AiTargetDef::parse(el),
         fireproof: bool_or(el, "fireproof", false),
@@ -790,6 +799,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         deconstruct: None,
         categories: super::recipes::parse_categories(el),
         default_price: super::recipes::parse_default_price(el),
+        prices,
         has_quality: el.children.iter().any(|c| c.is("quality")),
         quality_condition: el
             .children
@@ -804,6 +814,8 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
             .filter_map(|v| abyssal_xml::values::parse_f32(v.trim()).ok())
             .sum(),
         upgrade_preview: None,
+        infected_sprite: None,
+        damaged_infected_sprite: None,
         upgrade_overrides: Vec::new(),
         recipe_errors: Vec::new(),
         recipe_warnings: Vec::new(),
@@ -872,6 +884,12 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
             )),
             "upgradepreviewsprite" => {
                 prefab.upgrade_preview = parse_sprite(child, ctx, true).ok();
+            }
+            "infectedsprite" => {
+                prefab.infected_sprite = parse_sprite(child, ctx, true).ok();
+            }
+            "damagedinfectedsprite" => {
+                prefab.damaged_infected_sprite = parse_sprite(child, ctx, true).ok();
             }
             _ if NOT_COMPONENTS.contains(&lower.as_str()) => {}
             _ => {

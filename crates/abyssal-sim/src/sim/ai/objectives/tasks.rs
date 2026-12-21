@@ -512,8 +512,33 @@ pub fn item_target_priority(cx: &Cx<'_>, item: Entity, req: f32) -> f32 {
     100.0 * (damage * succ).clamp(0.0, 1.0)
 }
 
-/// Validity of a repair target (§4.1, without "repaired by another");
-/// `threshold` = also the repair threshold and relevant skill tests.
+/// "Repaired by another" (`ai-objectives.md` §4.1): a player of the team is
+/// a current fixer, or another bot whose current repair-items objective's
+/// first child repairs the item does it at least as well.
+pub fn repaired_by_another(cx: &Cx<'_>, item: Entity) -> bool {
+    if let Some(r) = cx.world.get::<ItemRepair>(item) {
+        for u in &r.units {
+            if let Some(f) = u.fixer
+                && f != cx.me()
+                && cx.others.iter().any(|s| s.e == f && s.controlled)
+            {
+                return true;
+            }
+        }
+    }
+    let mine = repair_success(cx.world, cx.me(), item);
+    cx.others.iter().any(|s| {
+        s.e != cx.me()
+            && !s.controlled
+            && s.repair_item == Some(item)
+            && s.current_is(LoopTag::Repair)
+            && mine <= repair_success(cx.world, s.e, item)
+    })
+}
+
+/// Validity of a repair target (§4.1, without "repaired by another", which
+/// needs the other bots' summaries: [`repaired_by_another`]); `threshold` =
+/// also the repair threshold and relevant skill tests.
 pub fn repair_target_valid(
     world: &World,
     me: Entity,
@@ -523,6 +548,9 @@ pub fn repair_target_valid(
     threshold: bool,
 ) -> bool {
     if ignored_by_ai(world, item) || !interactable(world, me, item) {
+        return false;
+    }
+    if crate::sim::ballast_flora::claimed_by_flora(world, item) {
         return false;
     }
     let Some(c) = world.get::<ItemCondition>(item) else {
@@ -616,25 +644,7 @@ impl RepairItem {
     }
 
     fn by_another(&self, cx: &Cx<'_>) -> bool {
-        // A player fixer of the bot's team.
-        if let Some(r) = cx.world.get::<ItemRepair>(self.item) {
-            for u in &r.units {
-                if let Some(f) = u.fixer
-                    && f != cx.me()
-                    && cx.others.iter().any(|s| s.e == f && s.controlled)
-                {
-                    return true;
-                }
-            }
-        }
-        let mine = repair_success(cx.world, cx.me(), self.item);
-        cx.others.iter().any(|s| {
-            s.e != cx.me()
-                && !s.controlled
-                && s.repair_item == Some(self.item)
-                && s.current_is(LoopTag::Repair)
-                && mine <= repair_success(cx.world, s.e, self.item)
-        })
+        repaired_by_another(cx, self.item)
     }
 
     /// Priority (§4.2).
@@ -660,6 +670,9 @@ impl RepairItem {
         }
         if self.by_another(cx) {
             o.completed = true;
+            return 0.0;
+        }
+        if crate::sim::ballast_flora::claimed_by_flora(cx.world, self.item) {
             return 0.0;
         }
         let pos = items::world_pos(cx.world, self.item).unwrap_or(cx.body.world);

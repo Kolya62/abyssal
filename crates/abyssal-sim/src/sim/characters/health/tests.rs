@@ -1073,3 +1073,44 @@ fn bleeding_hits_note_blood_decals() {
     );
     assert!(h.take_blood().is_empty());
 }
+
+/// `character-health.md` §17 load: whole-body and limb afflictions in order,
+/// an irremovable one sets the existing instance (clamped by its setter),
+/// others keep their stored strength unclamped; a bad limb index and an
+/// unknown identifier are errors and skipped.
+#[test]
+fn saved_health_loads_in_order_with_its_errors() {
+    use super::saved::SavedAffliction;
+    let mut f = Fixture::new();
+    let mut h = f.human();
+    let saved = |limb: Option<i32>, id: &str, strength: f32| SavedAffliction {
+        limb,
+        identifier: id.to_owned(),
+        strength,
+    };
+    let errors = h.load_saved(
+        &f.reg,
+        &mut f.rng,
+        &mut f.out,
+        &[
+            saved(None, "organdamage", 250.0),
+            saved(None, "bloodloss", 500.0),
+            saved(Some(1), "blunttrauma", 12.5),
+            saved(Some(99), "blunttrauma", 1.0),
+            saved(None, "nosuchthing", 1.0),
+        ],
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let list: Vec<(&str, f32, Option<usize>)> = h
+        .afflictions()
+        .map(|(a, l)| (f.reg.prefabs[a.prefab].identifier.as_str(), a.strength, l))
+        .collect();
+    assert_eq!(list[0], ("bloodloss", 100.0, None), "setter clamps");
+    assert_eq!(
+        list[4],
+        ("organdamage", 250.0, None),
+        "stored strength unclamped"
+    );
+    assert_eq!(list[5], ("blunttrauma", 12.5, Some(1)));
+    assert_eq!(list.len(), 6);
+}

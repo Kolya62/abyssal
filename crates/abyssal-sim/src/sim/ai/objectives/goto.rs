@@ -151,8 +151,26 @@ impl GoTo {
     /// previous objective's finished path without ever planning, and an
     /// item go-to whose item is out of reach from there would stand still
     /// forever (neither completing nor abandoning).
+    ///
+    /// Only a hull target arrives this way; other targets are approached
+    /// straight once the path is done. A dirty path still counts (only the
+    /// path itself must be finished), or a pending re-plan would keep the
+    /// bot shuffling around the hull's centre.
     fn arrived(&self, cx: &Cx<'_>, hull: Option<Entity>) -> bool {
-        self.planned && hull.is_some() && hull == cx.body.hull && cx.brain.steering.path_finished()
+        let GoToTarget::Entity(target) = self.target else {
+            return false;
+        };
+        self.planned
+            && cx.world.get::<HullState>(target).is_some()
+            && hull == Some(target)
+            && cx.body.hull == Some(target)
+            && cx.brain.steering.indoor
+            && cx
+                .brain
+                .steering
+                .path
+                .as_ref()
+                .is_some_and(|p| p.finished())
     }
 
     /// Reset (§9.5).
@@ -228,13 +246,41 @@ impl GoTo {
         if self.arrived(cx, hull) {
             return true;
         }
+        // On a ladder node of an unfinished path: not there yet while the
+        // target is above, while passing a hatch, or for a static item
+        // (it is reached once off the ladder).
         if cx.body.climbing
+            && cx.brain.steering.indoor
             && let Some(path) = &cx.brain.steering.path
             && !path.finished()
             && !path.at_end()
-            && p[1] > cx.body.world[1]
+            && path
+                .current()
+                .and_then(|n| cx.graph.nodes.get(n))
+                .is_some_and(|n| n.ladder.is_some())
         {
-            return false;
+            if p[1] > cx.body.world[1] {
+                return false;
+            }
+            if (cx.body.bottom - cx.body.floor) / 100.0 <= -0.1 {
+                return false;
+            }
+            if let GoToTarget::Entity(e) = self.target
+                && cx.world.get::<crate::sim::ItemRef>(e).is_some()
+                && !cx
+                    .world
+                    .get::<crate::sim::interaction::ItemInteract>(e)
+                    .is_some_and(|i| {
+                        i.components.iter().any(|c| {
+                            matches!(
+                                c.role,
+                                abyssal_content::prefabs::interaction::ComponentRole::Pickable(_)
+                            )
+                        })
+                    })
+            {
+                return false;
+            }
         }
         let from = if self.from_aim {
             cx.body.aim

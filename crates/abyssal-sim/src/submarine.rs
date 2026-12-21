@@ -149,7 +149,7 @@ fn attr_color(el: &Element, name: &str, default: [u8; 4]) -> [u8; 4] {
         .unwrap_or(default)
 }
 
-fn file_id(el: &Element) -> Option<i64> {
+pub(crate) fn file_id(el: &Element) -> Option<i64> {
     el.attr("ID")
         .and_then(|v| values::parse_i32(v).ok())
         .map(i64::from)
@@ -278,6 +278,10 @@ struct Loader<'a> {
     upgrade_sub: crate::upgrades::SubContext,
     /// Saved decals per hull (`decals.md` §11.2).
     hull_decals: Vec<(EntityId, Vec<Element>)>,
+    /// Root child index of each created entity.
+    sources: Vec<usize>,
+    /// Root child index of the element being loaded.
+    current: usize,
 }
 
 impl<'a> Loader<'a> {
@@ -423,6 +427,7 @@ impl<'a> Loader<'a> {
     }
 
     fn push(&mut self, entity: MapEntity, links: Vec<i64>, contained: Vec<Vec<Vec<i64>>>) {
+        self.sources.push(self.current);
         self.entities.push(entity);
         self.links.push(links);
         self.contained.push(contained);
@@ -781,12 +786,41 @@ impl<'a> Loader<'a> {
                     is_wet_room,
                     room_name,
                     ambient_light: attr_color(el, "ambientlight", [0; 4]),
+                    ballast_flora: el
+                        .children
+                        .iter()
+                        .find(|c| c.is("ballastflorabehavior"))
+                        .map(|c| Box::new(self.saved_flora(c))),
                 }),
             },
             link_ids,
             Vec::new(),
         );
         Ok(Some(()))
+    }
+
+    /// A hull's flora element with the runtime ids of the item ids it
+    /// names (`ballast-flora.md` §18.3).
+    fn saved_flora(&self, el: &Element) -> crate::entities::SavedFlora {
+        let mut ids = Vec::new();
+        for c in &el.children {
+            let raw = if c.is("branch") {
+                c.attr("claimed")
+            } else if c.is("claimedtarget") {
+                c.attr("id")
+            } else {
+                None
+            };
+            if let Some(v) = raw.and_then(|v| v.trim().parse::<i64>().ok())
+                && !ids.iter().any(|(k, _)| *k == v)
+            {
+                ids.push((v, self.remap.get(v)));
+            }
+        }
+        crate::entities::SavedFlora {
+            element: el.clone(),
+            ids,
+        }
     }
 
     fn gap(&mut self, ids: &mut EntityIds, el: &Element) -> Result<Option<()>, LoadError> {
@@ -1062,60 +1096,16 @@ impl World {
                 return Err(e.into());
             }
         };
-        let mut loader = Loader {
-            prefabs,
-            version,
-            remap,
-            offset,
-            issues: Vec::new(),
-            entities: Vec::new(),
-            links: Vec::new(),
-            contained: Vec::new(),
-            container_report: ContainerLoadReport::default(),
-            wire_refs: Vec::new(),
-            raw_connections: Vec::new(),
-            raw_hanging: Vec::new(),
-            linked_elements: Vec::new(),
-            waypoint_refs: Vec::new(),
-            upgrade_sub: crate::upgrades::SubContext::from_root(root),
-            hull_decals: Vec::new(),
-        };
-        let name = root.attr("name").unwrap_or("").to_owned();
-        let sub_type = root.attr("type").unwrap_or("Player").to_owned();
-        // Vent conversion (§3.3.1): not needed for drawing; reported only.
-        for child in &root.children {
-            let result = match child.name.to_ascii_lowercase().as_str() {
-                "structure" => loader.structure(&mut self.ids, child),
-                "item" => loader.item(&mut self.ids, child),
-                "hull" => loader.hull(&mut self.ids, child),
-                "gap" => loader.gap(&mut self.ids, child),
-                "waypoint" => loader.waypoint(&mut self.ids, child),
-                "linkedsubmarine" => loader.linked_sub(&mut self.ids, child).map(|()| Some(())),
-                other => {
-                    loader
-                        .issues
-                        .push(format!("could not find a entity of the type \"{other}\""));
-                    Ok(None)
-                }
-            };
-            match result {
-                Ok(_) => {}
-                Err(LoadError::Ids(IdError::Taken(id))) => {
-                    loader
-                        .issues
-                        .push(format!("ID {id} is taken; element skipped"));
-                }
+        let mut loader =
+            match load_entity_list(&mut self.ids, root, prefabs, remap, offset, version, true) {
+                Ok(l) => l,
                 Err(e) => {
-                    for entity in &loader.entities {
-                        self.ids.free(entity.id);
-                    }
                     self.ids.free(sub_id);
                     return Err(e);
                 }
-            }
-        }
-        recenter(&mut loader.entities);
-        resolve_references(&mut loader);
+            };
+        let name = root.attr("name").unwrap_or("").to_owned();
+        let sub_type = root.attr("type").unwrap_or("Player").to_owned();
         hide_layers(root, &mut loader.entities);
         let index = self.submarines.len();
         let linked: Vec<(usize, Element)> = loader
@@ -1185,9 +1175,108 @@ impl World {
     }
 }
 
+/// Creates the entities of one entity list (a sub root, an outpost module
+/// or hallway) with `remap` at `offset`, then resolves the references
+/// among them (§1.3, §3, §6.1–§6.3). With `recenter`, the list is moved to
+/// its hull box centre first (§5 step 7). An error aborts the list after
+/// freeing the ids it took.
+pub(crate) fn load_entity_list<'a>(
+    ids: &mut EntityIds,
+    root: &'a Element,
+    prefabs: &'a MapPrefabs,
+    remap: IdRemap,
+    offset: u16,
+    version: Version,
+    recenter_list: bool,
+) -> Result<EntityList<'a>, LoadError> {
+    let mut loader = Loader {
+        prefabs,
+        version,
+        remap,
+        offset,
+        issues: Vec::new(),
+        entities: Vec::new(),
+        links: Vec::new(),
+        contained: Vec::new(),
+        container_report: ContainerLoadReport::default(),
+        wire_refs: Vec::new(),
+        raw_connections: Vec::new(),
+        raw_hanging: Vec::new(),
+        linked_elements: Vec::new(),
+        waypoint_refs: Vec::new(),
+        upgrade_sub: crate::upgrades::SubContext::from_root(root),
+        hull_decals: Vec::new(),
+        sources: Vec::new(),
+        current: 0,
+    };
+    // Vent conversion (§3.3.1): not needed for drawing; reported only.
+    for (index, child) in root.children.iter().enumerate() {
+        loader.current = index;
+        let result = match child.name.to_ascii_lowercase().as_str() {
+            "structure" => loader.structure(ids, child),
+            "item" => loader.item(ids, child),
+            "hull" => loader.hull(ids, child),
+            "gap" => loader.gap(ids, child),
+            "waypoint" => loader.waypoint(ids, child),
+            "linkedsubmarine" => loader.linked_sub(ids, child).map(|()| Some(())),
+            other => {
+                loader
+                    .issues
+                    .push(format!("could not find a entity of the type \"{other}\""));
+                Ok(None)
+            }
+        };
+        match result {
+            Ok(_) => {}
+            Err(LoadError::Ids(IdError::Taken(id))) => {
+                loader
+                    .issues
+                    .push(format!("ID {id} is taken; element skipped"));
+            }
+            Err(e) => {
+                for entity in &loader.entities {
+                    ids.free(entity.id);
+                }
+                return Err(e);
+            }
+        }
+    }
+    if recenter_list {
+        recenter(&mut loader.entities);
+    }
+    resolve_references(&mut loader);
+    Ok(EntityList {
+        entities: loader.entities,
+        issues: loader.issues,
+        container_report: loader.container_report,
+        hull_decals: loader.hull_decals,
+        linked_elements: loader.linked_elements,
+        remap: loader.remap,
+        sources: loader.sources,
+    })
+}
+
+/// The entities one entity list created ([`load_entity_list`]).
+pub(crate) struct EntityList<'a> {
+    /// Entities in creation order.
+    pub entities: Vec<MapEntity>,
+    /// Errors and warnings.
+    pub issues: Vec<String>,
+    /// What happened to the saved container contents.
+    pub container_report: ContainerLoadReport,
+    /// Saved decals per hull.
+    pub hull_decals: Vec<(EntityId, Vec<Element>)>,
+    /// Inline element of each linked sub placeholder, by entity index.
+    pub linked_elements: Vec<(usize, &'a Element)>,
+    /// The remap the list used.
+    pub remap: IdRemap,
+    /// Index of each entity's element among the root's children.
+    pub sources: Vec<usize>,
+}
+
 /// Moves every entity so the snapped centre of the hulls' bounding box is
 /// the origin (§5 step 7).
-fn recenter(entities: &mut [MapEntity]) {
+pub(crate) fn recenter(entities: &mut [MapEntity]) {
     let hulls: Vec<Rect> = entities
         .iter()
         .filter(|e| matches!(e.kind, EntityKind::Hull(_)))
@@ -1353,7 +1442,7 @@ fn resolve_references(loader: &mut Loader<'_>) {
 }
 
 /// Disables entities on layers hidden by default (§6.5).
-fn hide_layers(root: &Element, entities: &mut [MapEntity]) {
+pub(crate) fn hide_layers(root: &Element, entities: &mut [MapEntity]) {
     let Some(list) = root.attr("layerhiddenbydefault") else {
         return;
     };

@@ -98,14 +98,15 @@ impl FindDivingGear {
     /// The gear in the inventory: the kind's tag with suitable protection;
     /// a suitable suit counts for a mask request.
     fn inventory_target(&self, cx: &Cx<'_>) -> Option<Entity> {
+        let depth = gear::depth(cx.world, cx.me());
         items::inventory_items(cx.world, cx.me())
             .into_iter()
             .find(|&i| {
                 let w = &*cx.world;
-                (items::matches(w, i, self.kind.tag()) && gear::suitable(w, i, self.kind))
+                (items::matches(w, i, self.kind.tag()) && gear::suitable(w, i, self.kind, depth))
                     || (self.kind == GearKind::Mask
                         && items::matches(w, i, gear::SUIT_TAG)
-                        && gear::suitable(w, i, GearKind::Suit))
+                        && gear::suitable(w, i, GearKind::Suit, depth))
             })
     }
 
@@ -166,13 +167,14 @@ impl FindDivingGear {
         if self.search.is_some_and(|u| o.has_sub(u)) {
             return;
         }
+        let depth = gear::depth(cx.world, cx.me());
         self.more_protection = self.kind == GearKind::Suit
             && !cx.brain.failed_suit_depth
             && items::inventory_items(cx.world, cx.me())
                 .into_iter()
                 .any(|i| {
                     items::matches(cx.world, i, gear::SUIT_TAG)
-                        && !gear::suitable(cx.world, i, GearKind::Suit)
+                        && !gear::suitable(cx.world, i, GearKind::Suit, depth)
                 });
         if self.target.is_none() && Self::player_crew(cx) {
             cx.say("DialogGetDivingGear", &[], 0.0, GEAR_LINE_INTERVAL);
@@ -184,6 +186,7 @@ impl FindDivingGear {
         if self.kind == GearKind::Suit {
             g.item_priority = ItemPriority::Suit {
                 more_protection: self.more_protection,
+                depth,
             };
         }
         let uid = cx.uid();

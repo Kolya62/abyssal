@@ -409,6 +409,7 @@ fn idle_low_rule_never_holds_a_due_timer() {
         searching: false,
         candidates: Vec::new(),
         stay_hull: None,
+        too_close: None,
     };
     // A due timer (≤ the margin) is left alone: the search can start.
     i.apply_low();

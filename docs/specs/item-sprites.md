@@ -78,7 +78,7 @@ pass, `map-entity-prefabs.md` §5.3):
 |---|---|---|---|
 | 1 | active sprite (main, broken, or contained sprite) | §6.1; `map-entity-prefabs.md` §4.6 | skipped when the body is disabled |
 | 2 | fade-in broken sprite overlay | §6.1 | same branch as 1 |
-| 3 | infected sprites (ballast flora) | hook, ballast flora spec | static items only |
+| 3 | infected sprites (ballast flora) | `ballast-flora.md` §9.2 | static, non-resizable items with an infector whose flora has broken through |
 | 4 | decorative sprites of the prefab | §2–§6.3 | same branch as 1 |
 | 5 | upgrade decorative sprites | §6.4 | drawn even when 1 is skipped (quirk) |
 | 6 | drawable components, **reverse** component order | `map-entity-prefabs.md` §4.8; engine propeller §6.9 | light sprites, wires, doors, contained items, turret parts, … |
@@ -474,6 +474,53 @@ texture path without folder; no vanilla engine has one — hook for mods):
 
 ---
 
+### 6.10 Held and worn holdables
+
+An item whose body is enabled and whose `Holdable` has a picker (held in a hand, or worn by
+the holdable in a head/clothes slot, `holdable.md` §5.3) is drawn through the body path of
+§6.2 with these rules (derived):
+
+1. **Skipped** when any `Wearable` component of the item is active: the item is also worn,
+   so only its wearable sprites show (vanilla: `flashlighteyes`, `clownexosuit`). Drawn only
+   in the below-water pass, unless the item is forced over water.
+2. **Depth**: item in the character's first `RightHand` slot or first `LeftHand` slot → the
+   arm rule of `character-rendering.md` §4.4. Otherwise (worn by the holdable in a `Head`,
+   `Headset`, `HealthInterface` or clothes slot) → the item's ordinary draw depth (sprite
+   depth + drop depth offset + texture/ID tie-break, `map-entity-prefabs.md` §4.6), sorted
+   with the character's limbs in the shared back-to-front batch (`character-rendering.md`
+   §3). Example: a flashlight on the head has depth ≈ 0.55, behind every vanilla human limb
+   (0.01–0.16 plus the character's depth offset), so it shows only where it sticks out
+   from behind the head.
+3. **Position** = the body's draw position, i.e. the interpolation between the transform
+   stored at the start of the tick (`game-loop.md` §2 step 12) and the current one, plus
+   the network correction offset (`physics-body-net.md` §2):
+   - **in a hand**: the post-physics placement (`holdable.md` §6.2) moves the item
+     **without** resetting its previous transform, so the item glides between ticks exactly
+     like the limbs that hold it (the grip stays on the hand);
+   - **worn** (§5.3): the item update sets the transform **with** the previous transform
+     reset, before the physics step, so it is drawn at that pose for the whole tick (no
+     interpolation) while the head is drawn interpolated: it lags the head by up to one
+     tick of motion;
+   - equip (`holdable.md` §4: draw transform refreshed without interpolation), drops and
+     wall attach/detach also snap without gliding.
+4. **Rotation** of the main sprite = the body's **draw rotation** (interpolated like the
+   position, `physics-body-net.md` §2), negated for the Y-down screen. Decorative sprites use
+   the body's **current** rotation (§6.3 table); the alpha-blended light sprite uses the
+   light's rotation (`light-component.md` §9.4).
+5. **Mirroring**: flipped horizontally iff the body faces left (`Dir` = −1) at draw time;
+   the item's own flip effects are not combined into the body draw. A held item is mirrored
+   inside the holder's flip (`animation.md` §15 step 3), in the same tick as the limbs; its
+   position then glides from the pre-flip pose to the mirrored one over that tick
+   (interpolated), while the flipped limbs are re-placed by teleporting (`animation.md` §15
+   step 4). A worn holdable flips in its own next update (`holdable.md` §5.1 step 7), one
+   tick after the character.
+6. Drawable components (light sprites, §9.4 of `light-component.md`) are drawn after the
+   sprite with the same depth rule.
+
+Abyssal needs, per held item, the previous and current placed transforms (or the body's
+previous and current transform) in the render snapshot; per worn holdable only the current
+one.
+
 ## 7. Culling and visible extents
 
 - The visible set is rebuilt (game screen draw) when any edge of the view inflated by
@@ -740,6 +787,12 @@ Screenshot checks (parity, against the original game):
 - S3 Generator switched off: after 0.5 s (F ≈ 500) fans stop and stay at their angle.
 - S4 Pump at condition 50 and 0; engine at condition 5 % with thrust and at 0.
 - S5 Outpost: speakers pulsing; jovian hologram; washing machine drum.
+- S6 Held/worn holdables (§6.10): character holding a flashlight idle, facing right and
+  left; flashlight on the head; `flashlighteyes` worn (no holdable sprite drawn).
+- Unit tests for §6.10: draw position of a hand-held item = lerp(previous, current, α) of
+  the placed transform; of a head-worn item = current (previous reset); rotation
+  interpolated with the shortest-angle rule; mirror = body facing; skip when a wearable of
+  the item is active; depth by slot (arm rule vs item depth).
 - Random-dependent sprites (groups, random offsets/rotations/scales, noise) are masked in
   parity diffs.
 
@@ -768,6 +821,12 @@ Screenshot checks (parity, against the original game):
 8. No highlight of linked/wired items (§17.2). Check: place a plain `door` and a separate
    `button` linked and wired to it; focus the door, then the button, and see which items
    brighten.
+9. Held and worn holdables (§6.10): (a) frame-capture an idle and a walking character
+   holding a flashlight at a low tick/frame ratio (e.g. 144 Hz display): the grip must stay
+   on the hand between ticks; (b) the flashlight worn on the head (hold two items, quick
+   equip it): visible only around the head (behind it) and slightly jittering against the
+   head while walking; (c) turning around with a held revolver: item mirrored in the same
+   frame as the arms.
 
 ## 16. Decisions for the user
 

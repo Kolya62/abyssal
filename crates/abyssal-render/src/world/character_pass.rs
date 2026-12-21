@@ -75,6 +75,8 @@ pub(crate) struct CharacterPass {
     linear: wgpu::Sampler,
     wrap: wgpu::Sampler,
     white: FrameTexture,
+    /// Decoding and compression of texture files.
+    loader: crate::TextureLoader,
     loaded: HashMap<Arc<Path>, Option<FrameTexture>>,
     /// Versions of the uploaded generated textures.
     generated: HashMap<Arc<Path>, u64>,
@@ -120,6 +122,7 @@ impl CharacterPass {
         gpu: &GpuContext,
         camera_layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
+        loader: crate::TextureLoader,
     ) -> Self {
         let device = &gpu.device;
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -263,6 +266,7 @@ impl CharacterPass {
             linear,
             wrap,
             white,
+            loader,
             loaded: HashMap::new(),
             generated: HashMap::new(),
             current: Vec::new(),
@@ -300,6 +304,20 @@ impl CharacterPass {
         }
     }
 
+    /// Loads texture files with `loader` from now on.
+    pub(crate) fn set_loader(&mut self, loader: crate::TextureLoader) {
+        self.loader = loader;
+    }
+
+    /// The loaded textures' GPU memory.
+    pub(crate) fn texture_memory(&self) -> crate::TextureMemory {
+        let mut memory = crate::TextureMemory::default();
+        for t in self.loaded.values().flatten() {
+            memory.add(&t._texture);
+        }
+        memory
+    }
+
     /// Loads textures seen for the first time (decoded in parallel) and
     /// uploads this frame's instances.
     pub(crate) fn prepare(&mut self, gpu: &GpuContext, frame: &CharacterFrame) {
@@ -330,25 +348,18 @@ impl CharacterPass {
             .collect();
         if !missing.is_empty() {
             use rayon::prelude::*;
-            let decoded: Vec<Option<image::RgbaImage>> = missing
+            let decoded: Vec<Option<crate::Texels>> = missing
                 .par_iter()
                 .map(|path| {
-                    std::fs::read(path.as_ref())
-                        .map_err(|e| e.to_string())
-                        .and_then(|b| {
-                            image::load_from_memory(&b)
-                                .map(image::DynamicImage::into_rgba8)
-                                .map_err(|e| e.to_string())
-                        })
+                    self.loader
+                        .read(path.as_ref())
                         .map_err(|e| tracing::warn!("{}: {e}", path.display()))
                         .ok()
                 })
                 .collect();
-            for (path, img) in missing.into_iter().zip(decoded) {
-                let texture = img.map(|img| {
-                    let (w, h) = img.dimensions();
-                    let texture =
-                        Texture::from_rgba(gpu, w, h, img.as_raw(), &path.display().to_string());
+            for (path, texels) in missing.into_iter().zip(decoded) {
+                let texture = texels.map(|texels| {
+                    let texture = Texture::from_texels(gpu, &texels, &path.display().to_string());
                     Self::frame_texture(
                         gpu,
                         &self.texture_layout,

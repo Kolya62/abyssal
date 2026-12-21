@@ -277,6 +277,14 @@ mod tests {
             ("avg", "1"),
             ("set", "x"),
             ("percent", "1"),
+            ("rate", "60"),
+            ("amount", "1"),
+            ("codec", "x"),
+            ("frame", "1"),
+            ("hull", "1"),
+            ("prefab", "x"),
+            ("pump", "1"),
+            ("reason", "x"),
         ];
         for lang in languages() {
             let l = Localizer::new(Some(lang.original));

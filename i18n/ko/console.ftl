@@ -141,6 +141,8 @@ console-clipboard-failed = 클립보드를 사용할 수 없습니다: { $error 
 # review
 console-overlay-fps = FPS: { $fps }
 # review
+console-overlay-physics = 물리: { $rate }
+# review
 console-debug-wall-damage = 손상: { $percent }%
 # review
 console-overlay-frame = 프레임: { $avg } ms (최대 { $max } ms)
@@ -188,3 +190,39 @@ console-enemyai-disabled = 몬스터 AI 비활성화됨
 console-monster-restrictions = 몬스터 표적 제한: { $set }
 # review
 console-monster-restrictions-bad = "{ $value }"은(는) 표적 제한이 아닙니다 (None, PlayerCharacters, PlayerSubmarines를 쉼표로 구분해 사용).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+# review
+video-open-failed = 영상 { $path }을(를) 재생할 수 없습니다: { $reason }
+# review
+video-intro-failed = 인트로 영상 { $path } 재생에 실패했습니다. 이번 세션에서는 인트로 영상이 꺼집니다.
+# review
+video-dlc-ending-failed = Home & Harbor 엔딩 영상 { $path }을(를) 불러올 수 없습니다.
+# review
+video-not-found = 영상을 찾을 수 없습니다: { $path }
+# review
+video-decode-error = 영상 { $path }: 프레임 { $frame }을(를) 디코딩할 수 없습니다. 다음 키프레임을 기다립니다.
+# review
+video-reason-not-found = 파일을 찾을 수 없음
+# review
+video-reason-container = WebM/Matroska 파일이 아님
+# review
+video-reason-no-video = 영상 트랙 없음
+# review
+video-reason-codec = 지원하지 않는 영상 코덱 { $codec }
+# review
+video-reason-file-too-large = 파일이 너무 큼
+# review
+video-reason-picture-too-large = 화면이 너무 큼
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = 펌프 { $pump }이(가) 구역 { $hull }에서 { $prefab }에 감염되었습니다.
+# review
+console-ballastflora-no-pump = 감염시킬 밸러스트 플로라 없는 밸러스트 펌프가 없습니다.
+# review
+console-ballastflora-unknown = 밸러스트 플로라 "{ $name }"이(가) 없습니다.
+# review
+console-ballastflora-growthwarp = 밸러스트 플로라 성장 가속: 다음 { $amount }개의 가지가 연속된 틱에 자랍니다.
+# review
+console-ballastflora-usage = 사용법: ballastflora infect [식별자] | ballastflora growthwarp [수]

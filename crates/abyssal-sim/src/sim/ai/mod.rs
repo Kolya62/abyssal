@@ -75,6 +75,12 @@ pub struct HumanAis(pub HashMap<Entity, Controller>);
 #[derive(Resource, Debug, Default)]
 pub struct Reported(pub HashMap<(Entity, LoopTag), Vec<Entity>>);
 
+/// The container each item was last taken out of by a bot (item →
+/// container). Abyssal: bots return diving gear there (`ai-human.md` §7.4
+/// "Abyssal deviation", [`objectives::safety::AiTweaks::return_diving_gear`]).
+#[derive(Resource, Debug, Default)]
+pub struct GearOrigins(pub HashMap<Entity, Entity>);
+
 /// Attacks on characters for the human AI (`ai-human.md` §6.4), queued by
 /// the attack code.
 #[derive(Resource, Debug, Default)]
@@ -210,6 +216,8 @@ pub(crate) fn build(
     world.insert_resource(HullNames(names));
     world.insert_resource(HumanAis::default());
     world.insert_resource(Reported::default());
+    world.insert_resource(GearOrigins::default());
+    world.insert_resource(objectives::safety::AiTweaks::default());
     world.insert_resource(HumanAttacked::default());
     world.insert_resource(AiLines::default());
     world.insert_resource(AiSettings::default());
@@ -341,6 +349,42 @@ impl Simulation {
                 objective::Kind::Combat(k) => Some((items::id_of(world, k.enemy)?, k.mode)),
                 _ => None,
             })
+    }
+
+    /// Abyssal deviation switch: an idle bot in a room idle avoids, with no
+    /// path, picks a new room within about a second (on by default; off =
+    /// the original's 40–60 s target timer, `ai-human.md` §13.2).
+    pub fn set_leave_forbidden_rooms(&mut self, on: bool) {
+        if let Some(mut t) = self
+            .world_mut()
+            .get_resource_mut::<objectives::safety::AiTweaks>()
+        {
+            t.leave_forbidden_rooms = on;
+        }
+    }
+
+    /// Abyssal deviation switch: bots return diving gear they take off to
+    /// the container they took it from and never drop it while busy (on by
+    /// default; off = the original's rules, `ai-human.md` §7.4).
+    pub fn set_return_diving_gear(&mut self, on: bool) {
+        if let Some(mut t) = self
+            .world_mut()
+            .get_resource_mut::<objectives::safety::AiTweaks>()
+        {
+            t.return_diving_gear = on;
+        }
+    }
+
+    /// Abyssal deviation switch: crew bots inside search for a safe hull
+    /// and walk there (on by default; off = the original's in-room escape,
+    /// `ai-human.md` §14.4, §23 item 1).
+    pub fn set_crew_seeks_safe_hull(&mut self, on: bool) {
+        if let Some(mut t) = self
+            .world_mut()
+            .get_resource_mut::<objectives::safety::AiTweaks>()
+        {
+            t.crew_seeks_safe_hull = on;
+        }
     }
 
     /// A debug line: the active objective chain and the path state.

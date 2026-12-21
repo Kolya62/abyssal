@@ -330,7 +330,9 @@ ends after 16 ticks (0.25 rad per tick).
    character and limb, use target = the entity, the user, and the damage multiplier as
    the effects' attack multiplier (so afflictions in the weapon's own OnUse effects scale
    with melee talents and quality too). Penetration of melee hits is the attack's own only
-   (no ranged weapon to add from, `attacks-and-explosions.md` §5.2 step 3).
+   (no ranged weapon to add from, `attacks-and-explosions.md` §5.2 step 3). An
+   explosion in those effects runs the `OnAttack`/`OnAttacked` talents once per damaged
+   limb (`attacks-and-explosions.md` §9.3).
 6. Delete-on-use items are queued for removal.
 
 ### 4.7 End of a hit

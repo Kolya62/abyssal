@@ -62,6 +62,8 @@ pub(crate) struct ScreenFx {
     overlay: wgpu::RenderPipeline,
     /// Neutral normal map (0.5, 0.5): no displacement.
     flat_normals: FileTexture,
+    /// Decoding and compression of texture files.
+    loader: crate::TextureLoader,
     textures: HashMap<Arc<Path>, Option<FileTexture>>,
     instances: Option<wgpu::Buffer>,
     capacity: usize,
@@ -151,6 +153,7 @@ impl ScreenFx {
         texture_layout: &wgpu::BindGroupLayout,
         target: wgpu::TextureFormat,
         surface: wgpu::TextureFormat,
+        loader: crate::TextureLoader,
     ) -> Self {
         let device = &gpu.device;
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -261,6 +264,7 @@ impl ScreenFx {
             post,
             overlay,
             flat_normals,
+            loader,
             textures: HashMap::new(),
             instances: None,
             capacity: 0,
@@ -303,25 +307,32 @@ impl ScreenFx {
         }
     }
 
+    /// Loads texture files with `loader` from now on.
+    pub(crate) fn set_loader(&mut self, loader: crate::TextureLoader) {
+        self.loader = loader;
+    }
+
+    /// The loaded textures' GPU memory.
+    pub(crate) fn texture_memory(&self) -> crate::TextureMemory {
+        let mut memory = crate::TextureMemory::default();
+        for t in self.textures.values().flatten() {
+            memory.add(&t._texture);
+        }
+        memory
+    }
+
     /// Loads a texture file once; a file that fails to load is reported
     /// once and skipped afterwards.
     fn load(&mut self, gpu: &GpuContext, path: &Arc<Path>) {
         if self.textures.contains_key(path) {
             return;
         }
-        let texture = std::fs::read(path.as_ref())
-            .map_err(|e| e.to_string())
-            .and_then(|b| {
-                image::load_from_memory(&b)
-                    .map(image::DynamicImage::into_rgba8)
-                    .map_err(|e| e.to_string())
-            })
+        let texture = self
+            .loader
+            .load(gpu, path.as_ref())
             .map_err(|e| tracing::warn!("{}: {e}", path.display()))
             .ok()
-            .map(|img| {
-                let (w, h) = img.dimensions();
-                let texture =
-                    Texture::from_rgba(gpu, w, h, img.as_raw(), &path.display().to_string());
+            .map(|texture| {
                 Self::file_texture(gpu, &self.texture_layout, &self.linear, &self.wrap, texture)
             });
         self.textures.insert(Arc::clone(path), texture);

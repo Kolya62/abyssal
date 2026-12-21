@@ -636,7 +636,43 @@ ahead by at most 10 (unit as in the AI spec).
   (battery charge, not the wind-up charge of §6), the projectile limit not reached and at
   least one item in the turret's own or linked containers (`turret-hud.md` §9); the cursor
   is hidden.
-- **Particles/sound** on launch at the firing position, angle −firing rotation.
+- **Particles/sound** on launch at the firing position, angle −firing rotation. They are
+  not attached to the barrel: no parent entity (`particles.md` §6.2), so a muzzle flash
+  stays where it was emitted for its lifetime while the barrel turns on (vanilla
+  `muzzleflashcoilgun`: 0.35 s, 50–100 px/s along the shot).
+  - Timing in the original (derived from §1 and `game-loop.md` §2): a periscope shot runs
+    in the character stage, before the item stage turns the barrel, and the frame is
+    drawn after the whole tick. So the particles start at the barrel pose of the
+    previous tick: one tick's rotation (ω × 1/60 s) and one tick of submarine motion
+    behind the drawn barrel.
+  - **Abyssal (client visual, allowed by §17)**: the launch particles and the shot's
+    sound start at the firing pose of the **end of the tick** — the same shot geometry
+    (firing offset side, fixed firing position) moved rigidly with the barrel's pivot and
+    turned by the barrel's rotation since the shot (0 with a fixed firing position) —
+    which is exactly where the barrel is drawn. The projectile itself still spawns at the
+    launch-time firing position (§8 step 4, simulation, exact).
+  - **Abyssal deviation: launch particles follow the barrel** (user decision,
+    2026-12-21; client visual only, allowed by §17; no effect on the simulation, the
+    unsynced streams' draws or the network). Every particle created by a turret's launch
+    emitters (including the additive ones, which also draw the shot's flash into the
+    light map, and particles their sub-emitters create) is **attached** to the turret
+    (`particles.md` §6.2 Abyssal note). The attachment records the barrel frame at
+    emission: the pivot (§3.2, no offset) and the barrel rotation of the end-of-tick pose
+    the particles were emitted from. The particle is simulated as usual (§5–§7 of the
+    particle spec: its own velocity, accelerations, drag, size, colour, lifetime) in
+    that emission frame; when it is drawn, its position relative to the emission pivot
+    is turned clockwise (§3.1) by the barrel's rotation since the emission and placed at
+    the turret's **current drawn pivot**, and its draw rotation gets the same turn. So
+    its offset and direction stay fixed in the barrel's frame, its own motion runs along
+    the barrel as it turns, and it moves rigidly with the submarine. The drawn pose is
+    the one the barrel sprite uses (§13 first item: the end-of-tick pivot and rotation,
+    not interpolated, in the same drawn frame). With a fixed firing position (§3.3)
+    the shot does not turn with the barrel, so the turn is 0 and the particles only
+    follow the pivot. Consequences, accepted: world-space accelerations of an attached
+    particle (gravity, buoyancy) turn with the barrel too; hull membership and collision
+    use the emission frame (vanilla launch particles do not collide). If the turret
+    disappears, its particles keep the last pose they were drawn with. Handheld ranged
+    weapons are not affected (their particles stay unattached, as in the original).
 - **HUD** while operated (screen tint, battery charge bar, ammunition slots, low-power /
   no-ammo / broken-loader flashes and their sound, what the rest of the HUD does):
   `turret-hud.md`.
@@ -841,6 +877,21 @@ Client drawing (2026-12-20, from §3 and §13 only; `crates/abyssal/src/view/ite
 - Recoil attributes are read from the `.sub` instance when present (vanilla subs save
   `RecoilDistance`, `RecoilTime`, `RetractionDelay`, `RetractionDurationMultiplier`,
   `Reload`; correct per §2.1, which now says every saved turret attribute is read).
+- Launch particles at the drawn barrel (2026-12-21, user report: flashes lagged a turning
+  barrel): each shot records its barrel pivot and rotation (`TurretState::shots`); at the
+  end of the tick (`TickSet::Deferred`, after deferred signals) `turret::anchor_shots`
+  moves the turret's `Fired` events to the end-of-tick pose (§13 Abyssal timing note),
+  which the view emits the component's particle emitters from. Tests:
+  `tests/weapons.rs::rotating_turret_reports_its_shot_at_the_drawn_barrel`, the unit test
+  `shot_follows_the_barrel_and_its_submarine`, and the angle check in the install test
+  `humpback_coilgun_fires_from_its_periscope`.
+- Launch particles follow the barrel (§13 Abyssal deviation, 2026-12-21): the view
+  (`crates/abyssal/src/view/weapons.rs`) attaches a turret's launch-emitter particles to
+  the turret with the end-of-tick pivot and rotation (`sim.turret_view`), refreshes the
+  pose every tick, and the particle drawing maps them
+  (`crates/abyssal/src/view/particles/attach.rs`). Tests:
+  `particles::tests::attached_particle_turns_with_the_barrel`,
+  `attachment_frames_hulls_fixed_firing_and_children`.
 
 Not yet (client): spinning barrels (constants UNVERIFIED), the ammunition check of the
 crosshair dimming, HUD power/charge/ammo indicators and their flashes, `HudTint`, the

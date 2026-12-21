@@ -4,7 +4,7 @@
 # Abyssal launcher strings (ru).
 
 app-name = Abyssal
-app-tagline = Новая реализация движка Barotrauma
+app-tagline = Замена движка Barotrauma
 install-not-found = Установка игры не найдена
 tab-play = Играть
 tab-install = Установка игры
@@ -53,7 +53,7 @@ diag-copy-report = Скопировать отчёт о системе
 diag-copied = Скопировано в буфер обмена
 diag-settings-file = Файл настроек
 about-version = Версия { $version }
-about-licence = Лицензия: GNU GPL 3.0 или новее, с дополнительным разрешением для Steamworks SDK.
+about-licence = Лицензия: GNU GPL 3.0 или новее, с дополнительными разрешениями для Steamworks SDK и для модов (моды Barotrauma и моды Abyssal).
 about-disclaimer = Abyssal — неофициальный фанатский проект. Он не создан, не одобрен и не поддерживается FakeFish, Undertow Games или Daedalic Entertainment. Он не содержит файлов оригинальной игры и требует вашей копии игры.
 about-source = Исходный код
 settings-broken = Файл настроек был повреждён и сброшен: { $error }
@@ -77,3 +77,4 @@ lang-auto = Язык системы ({ $name })
 gfx-frame-limit = Ограничение FPS при выключенной вертикальной синхронизации (0 — без ограничения)
 gfx-abyssal-extras = Дополнительно (Abyssal)
 settings-need-install = Это настройки самой игры, и подписи у них из игры. Сначала выберите папку с игрой.
+play-intro-videos = Показывать вступительные ролики при запуске

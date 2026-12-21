@@ -38,7 +38,9 @@ const RAPID_STEP_TICKS: f32 = 10.0;
 const FISSION_WINDOW: f32 = 5.0;
 const BROKEN_TARGET_DECAY: f32 = 10.0;
 const BROKEN_TEMPERATURE_DECAY: f32 = 1000.0;
-const NEAR_ZERO_POWER: f32 = 1e-6;
+// Matches original behaviour: the default "nearly equal" epsilon; with one
+// side 0 the test is |P| < 1e-4 (reactor.md §4.2 step 3).
+const NEAR_ZERO_POWER: f32 = 1e-4;
 
 /// An open interval (low, high).
 pub type Interval = (f32, f32);
@@ -518,7 +520,7 @@ impl ReactorState {
             self.signal_turbine = None;
         }
         let p = self.effective_max_output();
-        if p.abs() > NEAR_ZERO_POWER {
+        if p.abs() >= NEAR_ZERO_POWER {
             let c = self.correct_turbine_output;
             self.correct_turbine_output = c + nclamp(
                 load / p * 100.0 - c,
@@ -544,10 +546,13 @@ impl ReactorState {
     /// The failure timers after the warning signal (§8.1). `k` is
     /// lerp(2, 1, condition ratio). Returns (meltdown, fire): meltdown
     /// skips the fire timer.
-    pub fn failure_timers(&mut self, dt: f32, k: f32, invulnerable: bool) -> (bool, bool) {
+    pub fn failure_timers(&mut self, dt: f32, cf: f32, invulnerable: bool) -> (bool, bool) {
+        // Matches original behaviour: the step is lerp(2·dt, dt, cf) in f32,
+        // not lerp(2, 1, cf) × dt (they differ by an ulp at some conditions).
+        let step = lerp(2.0 * dt, dt, cf);
         if self.temperature > self.ranges.allowed_temperature.1 {
             if !invulnerable {
-                self.meltdown_timer += k * dt;
+                self.meltdown_timer += step;
                 if self.meltdown_timer > self.meltdown_delay {
                     return (true, false);
                 }
@@ -557,7 +562,7 @@ impl ReactorState {
         }
         let mut fire = false;
         if self.temperature > self.ranges.optimal_temperature.1 {
-            self.fire_timer += k * dt;
+            self.fire_timer += step;
             // The karma hook after min(5, delay / 2) needs blame (network).
             if self.fire_timer >= self.fire_delay {
                 fire = true;
@@ -851,11 +856,10 @@ mod tests {
             r.apply_attribute("FireDelay", "20");
             r.ranges = Ranges::compute(0.0, 0.0, 0.0);
             r.temperature = 75.0;
-            let k = lerp(2.0, 1.0, ratio);
             let mut first_fire = None;
             let mut melt = None;
             for tick in 1..=10_000 {
-                let (m, f) = r.failure_timers(DT, k, false);
+                let (m, f) = r.failure_timers(DT, ratio, false);
                 if f && first_fire.is_none() {
                     first_fire = Some(tick);
                 }

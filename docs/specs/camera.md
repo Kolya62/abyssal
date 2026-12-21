@@ -164,8 +164,12 @@ Arguments: `allowMove`, `allowZoom`, `allowInput` (default true), `followSub`
 |---|---|---|
 | game screen tick (step 11) | true | cursor not over any UI element and not over an inventory |
 | game paused (pause menu, settings menu, debug console open; single player or before a multiplayer round starts) | only when paused from the debug console | same |
-| sub editor, Ctrl held (shortcuts) or a non-default mode | false | cursor not over UI |
-| sub editor, otherwise | true unless a circuit box is open | cursor not over UI |
+| sub editor, a text input has keyboard focus | false | cursor not over UI |
+| sub editor, Ctrl held while no entity drag is in progress (shortcuts) | false | cursor not over UI |
+| sub editor, otherwise (any mode; Ctrl held **during** an entity drag included) | true unless a circuit box is open | cursor not over UI |
+
+The editor mode (default, wiring, …) does not affect these arguments
+(`sub-editor/01-screen.md`; applied 2026-12-21).
 
 Order inside one update:
 1. `P_prev ← P`, `z_prev ← z`. `lock ← lock − dt`. Movement `m ← (0, 0)`.
@@ -523,8 +527,8 @@ All client-side; most only when the local controlled character is involved.
 |---|---|---|
 | explosion (`attacks-and-explosions.md` §10) | always (every machine computes it) | `s ←` shake × max((range − d) / range, 0), `d` = \|`P` − centre\| / 2 — an **assignment**, can lower a stronger shake |
 | submarine impact (`physics.md` §6.7.7) | controlled character in that sub, its knockback cooldown ≤ 0 | `s ← max(impact × 10, s)`; player sub not docked to a non-player sub: `ω ← clamp(0.1 × (Δx / (w/2) × Iy − Δy / (h/2) × Ix), −1, 1)` with Δ = impact point − body centre (sim), w, h = border size (sim), I = impulse |
-| level side bounds push | controlled character in that sub | `s ← max(s, min(force × 0.0001, 5))` |
-| crush-depth wall damage | controlled character in that sub, per damaged wall | `s ← max(s, lerp(10, 50, past-crush ratio))` |
+| level side bounds push (`physics.md` §6.8.2) | controlled character in that sub, sub more than 30 000 px beyond a side edge | `s ← max(s, min(F × 0.0001, 5))`, F = 0.5 × d newtons (d = distance past the margin, plus the quadratic term) |
+| crush-depth wall damage (`physics.md` §6.8.5) | controlled character in that sub, per wall that **passed the chance draw** of a depth-damage pass (also walls not past their crush depth, ratio 0 → 10) | `s ← max(s, lerp(10, 50, past-crush ratio))` |
 | limb impact (`ragdoll.md` §8.3) | controlled character | `s ← min(max(strongest impact, s), 3)` |
 | water flow on limbs (`ragdoll.md` §7.4) | controlled character in water | `s ← max(s, min(\|F\| / 10, 5) × fraction of limbs in water)` |
 | docking (`docking-port.md` §5 step 9) | controlled character in either sub | `s ←` \|velocity difference\| (assignment) |
@@ -702,6 +706,14 @@ Implemented (2026-12-20; `crates/abyssal/src/view/camera.rs` `GameCamera`,
   from the impact point, body centre and the hulls' bounding box as border size; events
   `CameraImpacts` from `sub_contact.rs`).
 
+Level sources (2026-12-21): the level side bounds push (`min(force × 0.0001, 5)`, force from
+Abyssal's approximated push — must become the exact F of `physics.md` §6.8.2) and the
+crush-depth wall damage (`lerp(10, 50, ratio)` per damaged wall — must be per wall that passed
+the draw, §6.8.5) reach the camera as
+`s ← max(s, …)` when the controlled character is in that sub (`sim/sub_level.rs`
+`LevelCameraShakes`, `view/camera_link.rs`); level impacts shake through the submarine
+impact row (`ApplyImpact`).
+
 Abyssal developer keys (decision 1): `play --dev` enables Q (cycle control through the
 crew and spawned characters and the free camera, like `freecam`) and middle-mouse panning
 of the free camera. Without `--dev` the view starts controlling the captain and the
@@ -710,8 +722,7 @@ as before (wheel zoom and WASD work there).
 
 Not yet: the spin rotation is computed but not applied to the drawn transform (the world
 shaders have no rotation); the item multiplier `offsetonselectedmultiplier` and the
-turret ammo factor (§8) count as 1; the other §11 sources (level bounds, crush depth,
-limb impacts, water flow, docking, level triggers, psychosis, status-effect `camerashake`
+turret ammo factor (§8) count as 1; the other §11 sources (limb impacts, water flow, docking, level triggers, psychosis, status-effect `camerashake`
 and `collapseeffectstrength`, end mission, console `shake`); camera transitions (§10);
 multiplayer death/spectating (§9.2); console commands (§13); sub editor (§3.6);
 `followSub` (the view draws in submarine 0's frame, so following the sub is implicit).

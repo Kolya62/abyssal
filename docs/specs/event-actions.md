@@ -4500,3 +4500,52 @@ Apply to `ledger/events.toml` (status → `studying`, note "spec: docs/specs/eve
   "Plugin action registration and lookup. (spec: event-actions.md §1.1, §12)"
 - Home & Harbor event files (if the DLC is tracked in a ledger) — "(spec: event-actions.md
   §12)"
+
+## 17. Implementation status (Abyssal, 2026-12-21)
+
+Code: `crates/abyssal-content/src/events/actions.rs` (building, §1), `crates/abyssal-sim/src/
+sim/events/` (protocol in `runner.rs`, §5 in `conversation.rs`, the rest in `actions.rs`).
+Single player only; no multiplayer messages (§5.7, `STATUSEFFECT`, struct messages).
+UI-facing actions emit `EventUi` messages for the client; the submarine view draws them
+(`crates/abyssal/src/view/events.rs`, widgets in `crates/abyssal-ui/src/hud/events/`; status in
+`tutorial-runtime.md` "Implementation status").
+
+Implemented: §2 protocol, groups, binary options, labels/jumps, frame timing (§4, tested);
+§3 flow; §5 `ConversationAction` (speaker talk interaction through
+`Simulation::event_interact`, responses through `event_conversation_response`; the speaker's
+follow order, facing and objective restore of §5.4.1/§5.4.2 step 3 and the AI's campaign
+interaction test are not modelled; force-say only when not "only to others"); §6
+`SpawnAction` (items by identifier/tag, into an inventory or at a position; creatures; NPCs
+from NPC sets with job items instead of the prefab's item sets; spawn point search without the
+level-dependent steps 8, 10, 11, module tags and airlock preference; NPCs are registered as
+outpost NPCs by prefab identifier); §7 `TriggerAction` (distance, rectangle and interaction
+modes; module mode never finds an outpost module because hull module tags are not loaded; "in
+combat" not modelled); §9.1–§9.5, §9.8, §9.9, §9.13, §9.14, §9.16, §9.21–§9.25 (TagAction:
+`persistenttag`, `structurespecialtag`, `RequiredModuleTag` and the outpost entrance hull
+need data not loaded yet; traitor criteria never match in single player); §10.2, §10.5,
+§10.6 (characters), §10.9, §10.13 (no dismissal order or ID card team), §10.14–§10.16 (resets
+abandon top-level objectives), §10.18, §10.21 (no `NearbyCharacters` path), §10.22, §10.28–
+§10.33; §11.1–§11.6 as client messages (objective list state is kept in the simulation;
+`CloseOn*` conditions are evaluated by the client).
+
+Decided without a campaign: §9.7, §9.11, §9.12, §9.15 evaluate as with no session (false, or
+the null-set rule of §9.11); `MoneyAction` does nothing.
+
+Not implemented (parsed, reported once at run time, finish at once; binary ones decide
+Failure): `MissionAction`, `MissionStateAction`, `ModifyLocationAction`, `UnlockPathAction`,
+`ReputationAction`, `SetPriceMultiplierAction`, `AddScoreAction`, `CombatAction`,
+`DamageBeaconStationAction`, `LayerAction`, `PersistentTagCharacterAction`,
+`UnhideSubmarineEncounterAction`, `WaitForItemFabricatedAction`, `WaitForItemUsedAction`,
+`GiveExpAction`, `GiveSkillExpAction`, `CheckReputationAction`, `CheckLocationAction`,
+`CheckTraitorEventStateAction`, `CheckTraitorVoteAction`, `CheckTalentAction`,
+`CheckVisibilityAction`, and every Home & Harbor action of §12.0's registration list.
+
+Property gaps found by the tutorial install test (resolved 2026-12-21; the report now gives 148
+of 148 tutorial events without a gap): character job tests `IsAssistant`, `IsCaptain`, `IsEngineer`, `IsMechanic`,
+`IsMedic`, `IsSecurity`, `Anim`; item `WorldPositionX`; DockingPort `AnotherPortInProximity`,
+`AtEndExit`; Sonar `CurrentMode`, `UseDirectionalPing`, `UseAutoDocking`; WaterDetector
+`WaterDetected`; Reactor `IsInfographicVisible`; Fabricator `SelectedItemIdentifier`.
+
+Spec findings: §12 does not say which of the undescribed DLC actions are binary options
+(Abyssal takes `CheckResourceAction` and `CheckWorkstationAction` as binary by name); E1 is
+handled as proposed (no write, error).

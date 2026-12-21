@@ -38,7 +38,8 @@ Game:
 - `C/GameMain.cs`, `SV/GameMain.cs` (world creation, gravity, solver settings, fixed-step loop)
 - `S/Timing.cs` (step length, accumulator)
 - `S/Screens/GameScreen.cs` (per-tick update order, the `World.Step` call)
-- `S/Map/SubmarineBody.cs` (submarine body, buoyancy, drag, impacts, character entry)
+- `S/Map/SubmarineBody.cs` (submarine body, buoyancy, drag, impacts, character entry, outside-bounds current, dislodge, depth damage), `C/Map/SubmarineBody.cs` (collision sounds, ice particles)
+- `S/Map/Explosion.cs` (`RangedStructureDamage` result used for sounds), `S/Map/Levels/Level.cs` (`MaxEntityDepth`, outside-bounds constants, real-world depth)
 - `S/Map/Hull.cs` (`FindHull`), `S/Map/Gap.cs` (`FindAdjacent`, room-to-room), `S/Map/MapEntity.cs` (world rect)
 - `S/CoroutineManager.cs` (deferred entry timing)
 - `S/Characters/Animation/Ragdoll.cs` (`FindHull`, limb handler, impact damage), `S/Characters/Character.cs` (`AddDamage` closest limb, knockback cooldown, `SetStun`), `S/Characters/AI/EnemyAIController.cs` (latched creatures cannot enter, active attack), `S/Characters/Attack.cs` (`SubmarineImpactMultiplier`)
@@ -62,6 +63,7 @@ Physics library:
 - `F/Fluids/2/FluidSystem2.cs` (only to confirm it has no effect)
 - `F/Farseer.NetStandard.csproj` (build symbols)
 - `X/Vector2.cs` (vector normalisation and length)
+- `X/MathHelper.cs` (`Lerp`, unclamped)
 
 ## 1. Units, world and stepping
 
@@ -943,9 +945,10 @@ overview.
 
 Processed in the sub's next update from the impact queue (§6.7.5):
 - **Level** (cave cell or other static structure): ignored in the first 10 s of the
-  round (§6.7.8); impact = relative velocity · (−normal); below 3 ignored; × 3;
-  applied to the sub and docked subs (`ApplyImpact`); destructible cells may damage
-  nearby walls.
+  round (§6.7.8); impact = relative velocity · (−normal) (normal from the level toward
+  the sub); below 3 ignored; × 3; `ApplyImpact` with direction **−normal** (from the
+  sub into the level) on the sub and each docked sub; destructible cells may damage
+  nearby walls. Exact: §6.8.1.
 - **Other sub**: impulse = (relative velocity · normal)/2 × other mass/(both
   masses, including docked subs); extra "crushing" impacts if this sub also touches
   the level.
@@ -976,9 +979,11 @@ only the position correction runs):
   `NeutralBallastPercentage`); if b > 0 it is doubled, else limited to ≥ −0.5; while
   the "force upwards" timer runs, b is blended toward 0.1. Force = (0, b × total
   connected mass × 10) × (this body's mass / total connected mass).
-- **Outside the level's horizontal bounds**: vertical velocity limited toward the
-  level top/bottom; a horizontal push grows with distance past the margin
-  (quadratic beyond a second margin); hard limit stops outward velocity.
+- **Outside the level's horizontal bounds** (exact: §6.8.2): vertical velocity
+  limited so that the sub's borders move back below the level top / above the level
+  bottom; a horizontal push of 0.5 N per px past a 30 000 px margin (not scaled by
+  mass), plus a quadratic term past a further 150 000 px; outward velocity stopped
+  past 200 000 px beyond the margin.
 - **Drag** (when speed² > 0.0001): per axis −sign(v)·v²·k·mass with k = 0.01
   horizontal, 0.05 vertical, each + attached-character mass/5000, capped at 0.1.
   "Attached-character mass" = over every joint on the sub body whose other body is a
@@ -986,35 +991,37 @@ only the position correction runs):
   joint; colliders are not limbs. A latched crawler (one limb weld + one collider weld)
   adds 23.1 / 5000 = 0.00462 (`ai-enemy.md` §15.8).
 - Total force applied through the game force helper (§6.6) at the body origin
-  (no torque matters: fixed rotation). If the sub is nearly still and touches the
-  level on opposite sides, ×100 extra force to dislodge it.
+  (no torque matters: fixed rotation). If the sub is nearly still and two of its
+  level contacts have opposite raw manifold normals, the total force × 100 is applied
+  once more to dislodge it (exact: §6.8.3).
 - Engines and other devices add forces through the same helper (later specs).
-- Depth damage (random wall damage below crush depth) — later spec; wall side in
-  `wall-damage.md` §4.5.
+- Depth kill below the maximum entity depth: §6.8.4. Depth damage (random wall damage
+  near and below crush depth, pressure sound): §6.8.5; wall side in `wall-damage.md`
+  §4.5.
 
 #### 6.4.1 Order inside the sub update, and what runs without a level
 
 Per loaded sub, in sub-list order, `Submarine.Update` (game loop §6.1 step 11) does:
 refresh the connected (docked) sub set; layer movers (not in editors); wreck/turret AI;
-return if the sub has no body; **with a level only**: if the sub is below the level's
-maximum entity depth and its body is enabled (and it is not the respawn shuttle), the
-body is stopped and disabled, everyone inside is killed (pressure) and disabled, and
-the update ends; the debug locks (`lockx`/`locky` console commands, reset to off at
+return if the sub has no body; **with a level only**: if the sub's world y is below the
+level's maximum entity depth (−1 000 000) and its body is enabled (and it is not a
+respawn shuttle), the body is stopped and disabled, everyone inside is killed (pressure)
+and disabled, and the update ends (exact: §6.8.4); the debug locks (`lockx`/`locky` console commands, reset to off at
 every round start) zero the matching velocity component; then the body update:
 
-1. Process the whole impact queue (§6.7.5).
+1. Process the whole impact queue (§6.7.5; one FIFO of all kinds, §6.8.6).
 2. Static body (outposts, ruins) → stop here. Multiplayer client → only the position
    correction (network spec), stop.
 3. total force = buoyancy (zero while `locky` is on).
-4. **Level loaded only**: outside-bounds rules (above).
+4. **Level loaded only**: outside-bounds rules (§6.8.2).
 5. Force-upwards bookkeeping (only when the total force points up and another sub of a
    different team without a capable crew sits on top; needs another sub).
 6. Drag, when speed² > 0.0001.
 7. Apply the total force through the capped force helper (§6.6: 64 m/s cap, forces
    with |F|² < 0.01 are dropped).
 8. If speed² < 0.01: dislodge check over the body's touching level contacts (needs
-   level cells).
-9. Depth damage: returns at once in the test game mode or without a level.
+   level cells; §6.8.3).
+9. Depth damage: returns at once in the test game mode or without a level (§6.8.5).
 10. Force-upwards timer −= dt × 0.1, clamped to [0, 30].
 
 So **without a level the original still applies buoyancy and drag** (steps 3, 6, 7);
@@ -1278,6 +1285,11 @@ check.
   first in first out, before the static-body return. Dispatch by target: fixture user
   data a level cell → level; body user data a structure → level; another sub's body →
   sub–sub; a **limb** → §6.7.6. Colliders are never queued.
+- Every other begin event of the sub body is queued the same way (one record per
+  contact that starts touching, same fields; for a level cell the normal points from
+  the level toward the sub) except docking-port fixtures; targets that match no branch
+  above (items, projectiles, the level barriers, level objects) are dropped when
+  processed. **All kinds share this one queue** (§6.8.6).
 
 #### 6.7.6 Limb impacts
 
@@ -1357,7 +1369,9 @@ body (the solver does that).
    get the capped impulse I itself (cap 10 m/s), not mass × I.
 6. Ranged structure damage (`wall-damage.md` §4.4) at p (display), range impact × 50,
    damage impact × 3 with the flag, else 0 (the per-section path still runs with 0).
-   Client: damage sounds.
+   Client: one collision sound from this call's result (§6.8.7; `StructureBlunt`, played
+   also for 0-damage results, never for an empty result). Each call does this, so a
+   level or sub impact applied to k docked subs damages the walls near p k + 1 times.
 
 #### 6.7.8 The first-10-seconds rule
 
@@ -1382,6 +1396,30 @@ in the deferred entry; diagonal gaps use the gap's horizontal flag only. Tests: 
 tests for examples A, B, C, F; `tests/characters.rs` doorway entry and collisions;
 install test `a_hammerhead_against_humpback_does_not_run_it_away` (terminal speed about
 1.7 m/s, ballast water 162 216 as in the §6.4.1 example).
+
+**Level contacts (2026-12-21)**, `crates/abyssal-sim/src/sim/sub_level.rs`,
+`level_forces.rs`, `physics.rs`:
+- §6.7.5 level branch: a listener layer around every other handler records each begin
+  event of a sub body with a level cell fixture (cave batches and extra walls; barriers
+  are not cells) with v = sub − level body velocity, the first manifold point and the
+  normal turned to point from the level toward the sub; processed at the start of the next
+  physics stage after the limb impacts (Abyssal keeps two queues, so limb and level
+  impacts of one step are not interleaved in event order — **wrong**, §6.8.6).
+- §6.3: closing speed v · (−n) ≥ 3, then × 3; `ApplyImpact` with dir = n (from the level
+  toward the sub — **wrong**: the original passes −n, §6.8.1) on this sub and each
+  docked sub (`DockedSubs` order), step 6 once per call (range impact × 50, damage
+  impact × 3, the same level-wall damage to destructible level walls), a damage-on-touch
+  wall adds `wall-damage.md` §4.5 touch damage (range 500); client sounds per
+  `world-audio.md` §9. §6.7.8: dropped while a session's round time < 10 s.
+- §6.4.1 step 4 and step 8 were implemented from the old summary (Abyssal approximation,
+  `level_forces.rs`); the exact rules are now §6.8.2–§6.8.3 and the differences are listed
+  in §6.8.9 (spec settled 2026-12-21; code not yet corrected).
+- Depth kill (§6.4.1): a sub body whose world y < −1 000 000 is stopped and disabled;
+  characters there die in their own update (`character-health.md` §7.1). Coordinate
+  confirmed (world display y); the remaining differences are in §6.8.9.
+- Tests: `crates/abyssal-sim/tests/sub_level.rs` (impact damage and sound, the 10 s rule,
+  body order), unit tests in `level_forces.rs` and `sub_level.rs`, install test
+  `abyssal-world/tests/sub_level_install.rs` (Humpback driven into a level wall).
 
 #### 6.7.9 Worked examples
 
@@ -1443,6 +1481,344 @@ G. **Reversed order.** A crawler's rectangle limb (polygon) touches a wall fixtu
 sub, probes a and b look outward (no hull), probe c follows the heading. The all-holes
 shortcut cannot apply (A is not a structure); a gap within 200 px still lets the limb
 through and, if probe c found a hull, schedules entry.
+
+### 6.8 Submarine and level (exact; settled 2026-12-21)
+
+Sources: `S/Map/SubmarineBody.cs` (`Update`, `HandleLevelCollision`, `ApplyImpact`,
+`GetLevelContacts`, `UpdateDepthDamage`), `C/Map/SubmarineBody.cs` (ice particles,
+`PlayDamageSounds`, `PlayDamageSound`), `S/Map/Submarine.cs` (`Update`, `WorldPosition`,
+`RealWorldDepth`, `RealWorldCrushDepth`, `AtCosmeticDamageDepth`, `IsRespawnShuttle`),
+`S/Map/Levels/Level.cs` (`MaxEntityDepth`, `OutsideBoundsCurrent*` constants, `Size`,
+`BottomPos`, `GetRealWorldDepth`), `S/Characters/Character.cs` (`Update` depth branch,
+`Kill`), `S/Items/Item.cs` (`Update` depth removal), `S/Map/Explosion.cs`
+(`RangedStructureDamage` result), `S/Map/Structure.cs` (wall list membership),
+`F/Dynamics/Body.cs` (`ResetDynamics`, `Enabled`), `F/Dynamics/Contacts/Contact.cs`
+(handler argument order), `X/MathHelper.cs` (`Lerp` is **unclamped**:
+`a + (b − a) × t`), `Libraries/BarotraumaLibs/BarotraumaCore/Utils/MathUtils.cs`
+(`ToPoint` truncates toward zero).
+
+Notation: P = the sub body position in display px (= the submarine's world position =
+body sim position × 100, f32); v = the body's linear velocity (m/s); M = body mass (kg);
+W = level width `Size.X`, H = level height `Size.Y` (ints, `level-generation.md` §25);
+B = `BottomPos` (int); dt = f32 1/60. **Borders** = the sub's border rectangle
+(`outpost-generation.md` §16.5.1: int left X, **top** Y, width, height, in the body's
+local frame, extents starting at the origin); **world borders** = Borders with its
+location moved by (trunc P.x, trunc P.y) in int arithmetic. Every handler below that
+"applies a force" uses the capped force helper (§6.6, cap 64 m/s).
+
+#### 6.8.1 Level impact
+
+Record (§6.7.5): at the begin event, with the sub's fixture as "own" (the library passes
+the subscriber's fixture first, D23): v_rel = sub body velocity − other body velocity (as
+at the collide phase), p = first world-manifold point (sim), n = the manifold normal
+(A → B) negated when the sub's fixture is A, so **n points from the level toward the sub**.
+One record per contact that starts touching (a sub fixture that starts touching three
+triangle fixtures of one cell records three impacts in one step).
+
+Processing (next tick, in queue order with every other record, §6.8.6), "level" =
+other fixture's user data is a level cell (cave batches, extra walls; the barriers are
+not cells), or other body's user data is a structure (then there is no cell):
+1. A game session exists and its round duration (f32, + dt per session update, which
+   runs before the submarines in the tick) is < 10 → drop (§6.7.8).
+2. w = v_rel · (−n) (closing speed); w < 3 → drop. w := w × 3.
+3. `ApplyImpact(w, dir = −n, p, damage on)` (§6.7.7) on this sub. **dir = −n points from
+   the sub into the level**: the crew and loose items are thrown toward the wall that was
+   hit, i.e. onward in the direction of travel.
+4. The same call (same w, −n, p) on each sub in this sub's docked list, in list order,
+   with that sub's crew, items and camera.
+5. Each `ApplyImpact` call of steps 3–4 ends with its **own** ranged structure damage
+   (`wall-damage.md` §4.4) at p (display), range w × 50, damage w × 3, level-wall damage
+   w × 3, no attacker, then its own client collision sound (§6.8.7). A sub with k docked
+   subs therefore runs k + 1 complete passes at the same point (walls of any sub in range,
+   destructible level walls, level objects), each applied before the next call starts.
+6. If there is a cell, it is **destructible** (a cell of a destructible level wall,
+   `level-generation.md` §24) and w > 0 (always true here): find the extra wall whose
+   cells contain it; if its damage on touch > 0 (vanilla: ice spires, 50): ranged
+   structure damage at p, range 500, damage = damage on touch, level-wall damage 0, no
+   attacker; client: one `StructureSlash` collision sound for w from **this** call's
+   result (§6.8.7). Once per impact, not per docked sub.
+7. Client: ice particles (§6.8.7).
+
+Example: a sub moving at v_rel = (3, −4) m/s touches a floor cell, n = (0, 1). w =
+(3, −4) · (0, −1) = 4 ≥ 3 → 12. dir = (0, −1): I = (0, −6) → clamped to (0, −5); every
+crew member (cooldown 0, not holding on) gets Δv (0, −5) on every limb and the collider
+(toward the floor), impact 12 ≥ 5 → damage and stun per §6.7.7. Ranged damage: range 600,
+damage 36, level-wall damage 36; docked to one shuttle → twice. Sound: `StructureBlunt`,
+D = 120, range lerp(2000, 10 000, 4.5) = 38 000.
+
+#### 6.8.2 Outside-bounds current (§6.4.1 step 4)
+
+Runs on the authority for a dynamic body, after buoyancy, only with a level, and only when
+**P.x < 0 or P.x > W** (strict). Inside 0 ≤ P.x ≤ W nothing here happens, also no vertical
+rule.
+1. Vertical (velocity writes, not forces). T = world-borders top (int), Bt = T − Borders
+   height (int):
+   - T > H → v.y := min(v.y, (H − T) × 0.01);
+   - else Bt < B → v.y := max(v.y, (B − Bt) × 0.01).
+   Written to the body at once (v.x kept). The sub is driven back at ≥ (distance)/100 m/s,
+   i.e. the overshoot decays with a 1 s time constant; it is not merely stopped.
+2. d = (P.x < −30 000) ? |P.x + 30 000| : P.x − (W + 30 000) (f32). For −30 000 ≤ P.x < 0
+   the second form applies and is negative. d ≤ 0 → nothing more.
+3. Hard limit, on the unmodified d: d > 200 000 → P.x < 0: v.x := max(0, v.x); else
+   v.x := min(0, v.x) (written to the body). The force below still applies.
+4. d > 150 000 → d := d + f32(((d − 150 000) × 0.01)²) (the product in f32, the square in
+   double, rounded to f32 by the add).
+5. F = 0.5 × d newtons (sim units), **independent of mass**; total force += (+F, 0) when
+   P.x < 0, else (−F, 0).
+6. Client: if the controlled character's submarine is this sub, camera shake
+   s := max(s, min(F × 0.0001, 5)) (`camera.md` §11).
+
+Measured from the level edge: the push starts 30 000 px out, the quadratic part
+180 000 px out, the hard stop 230 000 px out (constants `level-generation.md` §25).
+Drag (step 6) then uses the velocity as written here, and the total force goes through
+the capped helper. **No other body** gets this current: characters have the barrier
+clamps of `ragdoll.md` §5 step 11, enemy AI steers back (`ai-enemy.md`), items nothing.
+
+| P.x (W = 100 000) | d | d after step 4 | F (N) | a for M = 100 000 kg | shake |
+|---|---|---|---|---|---|
+| −20 000 | −150 000 | — | 0 (vertical rule only) | 0 | — |
+| −90 000 | 60 000 | 60 000 | 30 000 | 0.3 m/s² | 3 |
+| −180 000 | 150 000 | 150 000 (not > 150 000) | 75 000 | 0.75 m/s² | 5 |
+| −205 000 | 175 000 | 175 000 + 250² = 237 500 | 118 750 | 1.1875 m/s² | 5 |
+| −230 000 | 200 000 | 200 000 + 500² = 450 000 | 225 000 | 2.25 m/s² | 5 |
+| −240 000 | 210 000 (v.x := max(0, v.x)) | 210 000 + 600² = 570 000 | 285 000 | 2.85 m/s² | 5 |
+| 190 000 | 60 000 | 60 000 | −30 000 | −0.3 m/s² | 3 |
+
+At P.x = −90 000 a sub with no engine and v.y = 0 reaches the horizontal terminal speed
+√(30 000 / (0.01 × 100 000)) = √30 = 5.48 m/s toward the level (horizontal drag only).
+Vertical example: H = 50 000, Borders (X −1500, Y 600, W 3000, H 1200), P = (−1000.0,
+50 200.7): T = 600 + 50 200 = 50 800 > H → v.y := min(v.y, −8.0): v.y = 2 → −8, v.y = −10
+stays. Same sub at P.y = 49 300.0: T = 49 900 ≤ H, Bt = 48 700 ≥ B → no change.
+
+#### 6.8.3 Dislodge check (§6.4.1 step 8)
+
+After step 7 has applied the total force:
+1. |v|² ≥ 0.01 → skip. v = the body velocity now (after the impact queue and step 4's
+   writes; the force just applied is not integrated before the step).
+2. L = the body's contacts, in the body's contact-list order, that are **enabled**,
+   **touching**, and whose **other body** has a level cell as user data (cave wall batches
+   and extra level walls; not the top/bottom barriers, not level objects, not subs) — the
+   filter of §6.7.6 step 3.
+3. For each pair i < j of L, in order: n_i, n_j = each contact's world-manifold normal
+   **as stored** (A → B, *not* turned toward the sub). If n_i · n_j < 0: apply
+   **total force × 100** once more (total force = steps 3–6 before the cap: buoyancy +
+   outside-bounds push + drag), through the capped helper with the same current velocity,
+   and stop (at most once per update).
+
+No timers, counters or contact ages: "stuck" means only "slower than 0.1 m/s and two
+level contacts with opposite raw normals". Consequences, all reproduced literally:
+- the extra force is whatever the total force is: a sub resting on a floor that is
+  slightly heavy (b < 0) is pushed **down** 100× harder; a near-neutral sub gets almost
+  nothing; |100 F|² < 0.01 is dropped by the helper;
+- the raw normals depend on which fixture is A (proxy-id order, §4.2 D3, §4.5 D26). With
+  the sub on the same side in both contacts, "opposite" means floor + ceiling or left +
+  right wall. With mixed roles one sign flips: floor + ceiling then gives a positive dot
+  (no dislodge) and two floor contacts a negative one (dislodge). Abyssal's physics port
+  reproduces proxy ids, so use the raw normals.
+
+Example: v = 0, buoyancy b = 0.014 (§6.4.1 worked example), M = 100 000 kg, contact 1 =
+floor cell with the sub as A (n₁ = (0, −1)), contact 2 = ceiling cell with the sub as A
+(n₂ = (0, 1)): dot −1 → dislodge. Total force (0, 14 000) N (drag 0: v² ≤ 0.0001); step 7
+applies it, step 8 applies (0, 1 400 000) N: Δv = 1 400 000 / 100 000 / 60 = 0.2333 m/s
+< 64, not clamped; the step integrates (14 000 + 1 400 000) / M × dt = 0.2357 m/s upward.
+Same scene with the ceiling cell as A (n₂ = (0, −1)): dot +1 → nothing extra.
+
+#### 6.8.4 Depth kill (`Submarine.Update`, before the body update)
+
+Compared coordinate: the **submarine's world position y** = the body position y in display
+px (raw level/world coordinate; not the real-world depth, not relative to the level
+bottom). Order in `Submarine.Update` (§6.4.1): connected-sub refresh, layer modifiers,
+wreck/turret AI, return if no body, then:
+- Condition: a level is loaded, world y < **−1 000 000** (`MaxEntityDepth`, strict), the
+  sub body is **enabled**, and the sub is not a respawn shuttle (multiplayer only).
+- Effect, in this order: `ResetDynamics` on the body (linear and angular velocity, the
+  accumulated force and torque set to 0); body **disabled** (proxies and contacts destroyed,
+  separation events per §4.5 D24); for every character in character-list order whose
+  submarine is this sub: **kill** with cause Pressure and no affliction (no effect when
+  already dead, unkillable, in god mode, removed, or on a multiplayer client without a
+  network message), then **disable** it (always, even when the kill did nothing). Then the
+  sub update returns: no lock zeroing and no body update this tick.
+- Later ticks: the condition is false (body disabled) and the update runs normally: lock
+  zeroing and the whole body update on the disabled body. The queue is empty (no
+  contacts), forces have no effect (a disabled body is not integrated; forces are cleared
+  at the end of every step), v = 0 (no drag, no dislodge contacts), but **depth damage
+  (§6.8.5) keeps running**: the sub is far below crush depth, so its walls keep breaking
+  every 5–10 s and the pressure sound keeps playing (client).
+- Characters also check this themselves (`character-health.md` §7.1 step 1, `game-loop.md`
+  §4.2): characters update before the submarines in a tick, so an **enabled** character
+  whose own world y or whose submarine's world y is < −1 000 000 is first disabled, then
+  killed (Pressure), in its own update. The sub's loop matters for characters that skipped
+  their update (already disabled, a client's own unsynced character).
+- Items: in the item update, an item with an enabled body that moved (|v.x| > 0.01 or
+  |v.y| > 0.01, or transform dirty), is in no hull, with a level loaded and body sim y <
+  −10 000 (= display −1 000 000) is queued for removal (`game-loop.md` §3.3 step 7).
+  Items in the sub's hulls are not removed; the sub kill does nothing to items.
+- No level → none of this.
+
+Example: world y −1 000 000.5 → kill; exactly −1 000 000 → nothing. Outside a campaign
+with the parameter `Height` 50 000 the limit is the real-world depth (1 000 000 + 50 000 +
+80 000) × 0.01 = 11 300 m. The sea floor is clamped to ≥ −1 000 000 and the bottom barrier
+sits above it, so normal play never reaches the limit (only teleports, console commands,
+mods).
+
+#### 6.8.5 Depth damage (§6.4.1 step 9)
+
+State per sub body, set when the body is built (every sub load): pressure-sound timer
+τs = **10**, depth-damage timer τd = **10**. In each body update after step 8:
+1. Test game mode → return. No level → return.
+2. Not at **cosmetic damage depth** → return (both timers frozen). D = real-world depth of
+   the sub's world y (`level-generation.md` §25); Cs = the sub's crush depth = min
+   `CrushDepth` over its wall-list structures that **have a body** and are **not
+   indestructible** (cached; +∞ without any → never cosmetic); Cl = the level's real-world
+   crush depth. Cosmetic: D > Cl − 500 **and** D > Cs − 500.
+3. τs −= dt. If τs ≤ 0: c = clamp((D − (Cs − 500)) / 500, 0, 1) (uses the sub's Cs);
+   client: pressure sound (damage type `pressure`, D_s = lerp(0, 100, c), at P +
+   `Rand.Vector(len)` with len = U(0, min(Borders width, Borders height)), range 20 000,
+   gain 1 + 2c, `world-audio.md` §9); then τs := U(5, 10) (every build).
+4. τd −= dt. If τd ≤ 0 **and** (no game session, or round duration **> 60**): for each
+   structure in **wall-list order** (structures whose prefab has a body, including ones
+   whose collision is disabled and indestructible ones) whose submarine is this sub:
+   - past = D − the wall's `CrushDepth`; r = clamp(past / 500, 0, 1);
+   - one draw u = U(0, 1); u > lerp(0.1, 1, r) → next wall;
+   - if past > 0: ranged structure damage at the wall's world position (centre), range
+     100, damage lerp(50, 500, r), level-wall damage 0, no attacker (`wall-damage.md` §4.4,
+     applied at once); client: `StructureBlunt` with D_w = U(0, 100) at the wall's world
+     position, range 2000, no tags;
+   - client: if the controlled character's submarine is this sub, camera shake
+     s := max(s, lerp(10, 50, r)) — for **every wall that passed the draw**, also when
+     past ≤ 0 (then r = 0 → 10).
+   After the loop τd := U(5, 10).
+   If τd ≤ 0 but the round is not yet past 60 s, nothing is reset: τd keeps falling and
+   the wall pass runs in the first update in which the round duration is > 60.
+
+The 60 s grace therefore gates **only** the wall pass; the timers and the pressure sound
+run from the start. All draws are **unsynced**. Order within one update when both fire:
+(client) len, angle, the damage-sound selection draws (`world-audio.md` §2.3); τs; then per
+wall: u, and if past > 0: the ranged damage's own draws (client particles), D_w, the §2.3
+draws; finally τd. The unsynced stream is randomly seeded in the original (`random.md`
+§3.1), so values are never a parity target; the order only fixes Abyssal's seeded tests.
+
+Timeline example (campaign session, sub spawned at cosmetic depth): updates 1…600 lower both
+timers from 10; at update 600 τ = −1.95e-5 (f32) → the pressure sound plays, τs := U(5, 10);
+τd ≤ 0 but the round duration ≈ 10.0 → no wall pass, τd keeps falling. Update 3601: round
+duration 60.0159 (f32 sum of dt) > 60 → wall pass, τd := U(5, 10). From then on the two
+timers are independent.
+
+Wall example: `wall-damage.md` §14.8 (ratio 0.5 → chance 0.55, damage 275). A second wall
+of the same sub with crush depth 3600 m at D = 3250 m: past −350, r = 0 → passes when
+u ≤ 0.1, no damage, but the camera shakes 10.
+
+#### 6.8.6 One impact queue, in record order
+
+The original keeps **one FIFO per sub** for every queued kind (level cell, structure, other
+sub, limb), in the order the begin events fired during the step (contact update order of
+the collide phase; CCD is off, so no TOI events). The kind only selects the handler. The
+order is observable:
+- the crew's 5 s knockback cooldown (§6.7.7 step 4): only the first `ApplyImpact` of the
+  update that reaches a character moves, damages and stuns it; with a level impact and a
+  limb impact in the same step, the one recorded first decides the crew's Δv direction
+  (level: into the wall; limb: away from the limb) and whether there is damage;
+- the items' submarine-impact cooldown, likewise;
+- §6.7.6 step 5 reads the current sub velocity, which earlier limb records changed;
+- ranged structure damage (holes, gaps, broken level walls) is applied in queue order.
+Processing limb records and level records as two separate queues is therefore wrong.
+
+#### 6.8.7 Client effects of level impacts
+
+- **Collision sound** (after each ranged-damage call of §6.8.1 steps 5–6; `ApplyImpact`
+  of limb and sub impacts the same): nothing if impact < 3; nothing if the ranged-damage
+  result is **empty**. The result holds every structure that has a body, is not a
+  platform, has its centre within 3 × range and at least one section with factor > 0 —
+  also when the damage is 0 (limb impacts) and for indestructible walls. Chosen
+  structure: walk the result in insertion (wall-list) order; the first entry is taken,
+  a later entry replaces it only if its total is **strictly** larger. Sound type
+  `StructureBlunt` (`ApplyImpact`) or `StructureSlash` (touch damage), D = impact × 10, at
+  p (display), range = lerp(2000, 10 000, (impact − 3) / 2) **unclamped**, tags = the
+  chosen structure's tags; then `world-audio.md` §2.3. Level impacts have impact ≥ 9, so
+  their range is ≥ 26 000 (impact 12 → 38 000); limb impacts of 3–5 give 2000–10 000.
+- **Camera**: `ApplyImpact` step 3 (§6.7.7) per call.
+- **Ice particles** (after steps 1–6, i.e. only for impacts that were not dropped): w₀ =
+  v_rel · (−n) (before × 3), N = trunc(min(w₀, 10)), f = clamp(w₀ / 10, 0, 1), q = p in
+  display px; all draws unsynced, in this order per particle:
+  1. 5N × `iceshards`: position q + `Rand.Vector(U(1, 50))` (draws: length, angle),
+     velocity (`Rand.Vector(0.9)` + n) × U(100, 10 000) × f (draws: angle, speed);
+  2. N × `iceexplosion`: m = U(0, 1) first; position as above; velocity
+     (`Rand.Vector(0.5)` + n) × m × 500 × f; if the particle was created: its velocity
+     change multiplier := m × U(0, 1), its size × max(m, 0);
+  3. if w₀ > 5: N × `iceburst`: position as above; rotation = angle of (n with y negated
+     + `Rand.Vector(0.25)`), speed 0.
+  (`particles.md` covers what a created particle does with these.)
+  Example: w₀ = 4 → N = 4, f = 0.4: 20 shards, 4 explosions, no bursts.
+
+#### 6.8.8 Test plan
+
+Unit tests (no level generation needed; hand-built bodies):
+1. Outside bounds: the §6.8.2 table (F, hard-limit writes, shake), both sides, P.x exactly
+   0 / W (nothing), P.x = −30 000 (d = 0, nothing), the vertical examples (top and bottom,
+   `else if`), and a mass change that must not change F.
+2. Dislodge: the §6.8.3 example in both fixture-role variants; |v|² = 0.0101 → skipped;
+   a heavy sub (b < 0) gets a downward extra force; a non-level contact pair is ignored.
+3. Level impact: the §6.8.1 example — crew Δv (0, −5) toward the floor, two ranged
+   passes with one docked sub, the 10 s rule, w = 2.9 → nothing.
+4. Queue order: one step with a limb record before a level record and the reverse; the
+   crew's Δv follows the first one (cooldown).
+5. Depth kill: y = −1 000 000 (nothing) and −1 000 000.5 (body disabled, zero velocity,
+   every character in the sub dead (Pressure) and disabled; an unkillable one disabled
+   only); the next ticks still run depth damage on the disabled body.
+6. Depth damage: the §6.8.5 timeline with a seeded unsynced stream (sound at update 600,
+   first wall pass at update 3601), shake for a passing wall with past ≤ 0, no grace in
+   the test mode (nothing at all), timers frozen above cosmetic depth.
+7. Sounds: empty ranged result → no sound; a 0-damage result picks the first wall;
+   range for impact 12 = 38 000.
+Parity (needs the running game, UNVERIFIED until done): drive a sub past x < −30 000 in a
+non-campaign level (console `teleportsub`, then let it drift out) and log its
+velocity each second with no engine: it must approach 5.5 m/s for M = 100 000 kg at
+60 000 px past the margin (scale by the logged mass).
+
+#### 6.8.9 Abyssal implementation differences (code must change)
+
+Found 2026-12-21 against `crates/abyssal-sim/src/level_forces.rs`, `physics.rs`
+(`apply_submarine_forces`, `level_contact_normals`), `sim/sub_level.rs`:
+1. Outside-bounds force: Abyssal uses an acceleration × mass (1 m/s² linear to 150 000 px
+   from the edge, then + 10 m/s² × t²) measured from the **edge**. The original: F =
+   0.5 × d N, mass-independent, d measured from the **30 000 px margin**; quadratic term
+   ((d − 150 000) × 0.01)² added to d; hard limit at d > 200 000 (230 000 px from the edge).
+2. Vertical rule: Abyssal compares the sub **centre** with H / bottom and zeroes v.y moving
+   away. The original compares the **world borders'** top / bottom and writes
+   v.y = min(v.y, (H − top) × 0.01) / max(v.y, (B − bottom) × 0.01) (`else if`), which
+   drives the sub back.
+3. Dislodge normals: Abyssal turns each normal toward the sub; the original uses the raw
+   A → B normals. Filter by the other **body**'s user data being a level cell (Abyssal
+   filters the fixture tag; equal while every level-cell body carries only cell fixtures).
+4. Level impact direction: `sub_level.rs` passes `hit.normal` (level → sub) to
+   `apply_impact`; the original passes **−n**.
+5. Two queues (limb first, then level) → one queue in record order (§6.8.6), e.g. a
+   shared sequence number from the listener for limb and level records.
+6. Sounds: every `ApplyImpact` call plays `StructureBlunt` (Abyssal marks them `slash`
+   when the wall damages on touch); the touch damage plays its own `StructureSlash` from
+   its own range-500 result (Abyssal: `sound: None`); no sound when the result is empty
+   (Abyssal always queues one); first-entry/strictly-larger choice including 0-damage
+   entries; `collision_sound_range` must not clamp.
+7. Touch damage only when the touched cell is destructible (equivalent for vanilla walls).
+8. Depth kill: also zero force/torque (`ResetDynamics`); kill **and disable** every
+   character whose submarine is the sub in the same update (`character-health.md` §7.1:
+   Abyssal does not disable); respawn-shuttle exception (multiplayer); a disabled sub body
+   must still run the depth damage on later ticks (Abyssal `continue`s for every disabled
+   body).
+9. Depth damage: two timers (sound, damage), both starting at **10** (Abyssal: one timer
+   starting at 0); the 60 s grace gates only the wall pass, the damage timer is not reset
+   while gated (Abyssal skips the whole step, sound included, until 60 s); τs is redrawn
+   after the pressure sound and τd after the wall loop (Abyssal draws the next interval
+   first); the camera shake for every wall that passed the draw (Abyssal only for damaged
+   walls); the pressure-sound offset uses min(Borders width, height) (Abyssal: hull
+   bounds); walls = every wall-list structure of the sub (prefab with a body).
+10. Ranged damage is applied inside each `ApplyImpact` / wall step (before the next call
+    and before the next sub's update); Abyssal batches it after all subs. The order of the
+    damage calls is kept, so only reads between them differ (e.g. a destructible level wall
+    broken by sub 0's impact still has contacts for sub 1's dislodge and limb checks);
+    move it inline when the queue is merged.
+11. Not implemented: ice particles (§6.8.7), items in `ApplyImpact` (§6.7.7 step 5, already
+    listed in §6.7.8a).
 
 ## 7. Test plan
 
@@ -1562,6 +1938,8 @@ Game-level unit tests for §6.4.1 and §6.7 (hand-written fixtures, no install):
 7. Chain shapes unused (§3.9); ~~door outside-fixture mask toggling details (§3.5).~~
    Door part resolved: `doors.md` §3.3, §4.5, §7.
 8. Item velocity on sub transitions (§6.5).
+9. §6.8.2 out-of-bounds current: derived from the source only; the drift observation of
+   §6.8.8 (parity) is not done yet.
 
 ## Implementation status
 
@@ -1661,12 +2039,18 @@ Done:
   creation so the large hidden offset costs no precision.
 
 Characters (ragdolls, colliders, the §8-style contact listener through `PhysicsScene::step_with`) are implemented since in `crates/abyssal-sim/src/sim/characters/` (`ragdoll.md` status); the submarine body's own collision handler for characters (§6.3) is not.
-Not done: level bodies, items outside every hull living in world space
+Level bodies (2026-12-21): a round with a generated level creates every body of the level
+(`level-generation.md` §18.3, §22: wall batches, extra walls, barriers) through
+`PhysicsScene::with_level` interleaved with the submarines' bodies in the original's
+creation order (`level-generation.md` §26, §33 "Body creation order"), with the hidden
+positions computed from the level height; the extra walls' runtime (§3.6 moving walls) runs in
+the level stage (`abyssal-sim/src/sim/level.rs`, hook from `abyssal-world`). The sub body
+collides with them by its mask. The §6.3 level impacts, the §6.4 outside-bounds forces and
+dislodge check (approximations) and the §6.4.1 depth kill: see §6.7.8a "Level contacts".
+Not done: items outside every hull living in world space
 (all items are put in their sub's hidden space; one vanilla item starts outside the
 hulls: a railgun shell on top of `ClownSelkieHeavilyArmed`), item water forces, sub
-transitions, impacts and collision handlers (the step uses no listener), docking
-joints (linked subs are independent bodies), the out-of-bounds forces
-and the "force upwards" timer of §6.4.
+transitions, sub–sub impacts, the "force upwards" timer of §6.4.
 
 Findings: Humpback has 235 items with a `<Body>`, of which 56 are attached, 33
 contained and 144 connected wires, so only 2 get a free body (Dugong: 0 of 238). Over

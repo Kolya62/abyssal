@@ -486,7 +486,8 @@ holds a sprayer.
 ### 9.1 Pass and depth
 
 - A hull takes part in the back ("below water") entity pass only while it has at least
-  one decal or ballast flora. Culling: such a hull is visible when its rect intersects the
+  one decal or ballast flora. Culling: a hull with a ballast flora is **always** visible (never
+  culled, `ballast-flora.md` §16.1); otherwise it is visible when its rect intersects the
   view (decals never extend outside the hull rect, §4.4).
 - Decals are drawn in **step 6 of `world-rendering.md` §3.2** (main scene, one
   back-to-front non-premultiplied batch, camera transform) by the hull's back-pass draw

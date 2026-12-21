@@ -10,6 +10,8 @@ notes = "Transforms, world view, zoom limits, global zoom scale, free camera and
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/CameraTransition.cs"
 status = "todo"
+source = "reference"
+notes = "Tutorial end transition. (spec: docs/specs/tutorial-runtime.md §5.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/ChatManager.cs"
@@ -26,21 +28,25 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/DebugConsole.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: implemented (debug-console.md §20; abyssal-ui/src/console, play/console.rs, view/console.rs). Abyssal: debugdraw draws bodies, hulls/gaps, waypoints/paths, AI targets, wall damage texts (view/debug_draw.rs, sim/debug_view.rs)."
+notes = "Abyssal: implemented (debug-console.md §20; abyssal-ui/src/console, play/console.rs, view/console.rs). Abyssal: debugdraw draws bodies, hulls/gaps, waypoints/paths, AI targets, wall damage texts (view/debug_draw.rs, sim/debug_view.rs). Sub editor: autohull prompts. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §6.1) Sub editor: `editsubs` (plain submarine loader before entering) and `converttowreck` (editor load procedure) load paths. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §14) Character editor: editor quit verification text; `editcharacters`, `showmonsters`/`hidemonsters` reopen the editor. (spec: docs/specs/character-editor/01-screen.md §2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameMain.cs"
 status = "studying"
 source = "reference"
-notes = "Client frame loop: accumulator, 0.25 s limit with reset to one step, per-tick order, pause rules, loading-screen reset, alpha, frame limit, physics settings. (spec: docs/specs/game-loop.md §1.2-1.5) Physics side only: world with gravity -9.82, iterations 1/1, continuous physics off, sleep on, unit ratio 100, fixed-step loop. (spec: docs/specs/physics.md §1.2-§1.4)"
+notes = "Client frame loop: accumulator, 0.25 s limit with reset to one step, per-tick order, pause rules, loading-screen reset, alpha, frame limit, physics settings. (spec: docs/specs/game-loop.md §1.2-1.5) Physics side only: world with gravity -9.82, iterations 1/1, continuous physics off, sleep on, unit ratio 100, fixed-step loop. (spec: docs/specs/physics.md §1.2-§1.4) Global Escape chain, focus-loss pause, quit to main menu (spec: docs/specs/pause-menu.md §2, §3.2; round-flow.md §14.3); chain decision in abyssal-ui pause_menu.rs, view hook in crates/abyssal/src/view/pause.rs. Sub editor: Escape rule with an opened item, no auto-pause on focus loss. (spec: docs/specs/sub-editor/01-screen.md §2.2, §21) Sub editor: file drop dispatch, Escape order. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §2.2, §16) Character editor: editor quit verification text; `editcharacters`, `showmonsters`/`hidemonsters` reopen the editor. (spec: docs/specs/character-editor/01-screen.md §2) Pause rule with tutorial content, quit stops the tutorial. (spec: docs/specs/tutorial-runtime.md §3.2, §7.2) Global Escape chain, focus-loss pause, quit to main menu. (spec: docs/specs/pause-menu.md §2, §3.2; docs/specs/round-flow.md §14.3) Mode pause and quit to main menu. (spec: docs/specs/round-flow.md §7.1, §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/PlayerInput.cs"
 status = "todo"
+source = "reference"
+notes = "Sub editor: released = state, clicked = edge. (spec: docs/specs/sub-editor/02-entity-editing.md §3.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Program.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Working folder set to the executable folder at start-up (file browser initial folder). (spec: docs/specs/file-browser.md §2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/SpamServerFilter.cs"
@@ -48,7 +54,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/SubEditorCommands.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: transform, add/delete, inventory place/move, property, transform-tool commands. (spec: docs/specs/sub-editor/02-entity-editing.md §11) Sub editor: property command contents. (spec: docs/specs/sub-editor/03-properties.md §3.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Camera.cs"
@@ -92,11 +100,13 @@ notes = "Coroutine stage after screen and network updates; delta time; runs whil
 original = "Barotrauma/BarotraumaShared/SharedSource/DebugConsole.cs"
 status = "implemented"
 source = "reference"
-notes = "fixwalls/fixhulls: −100000 per section of every wall. (spec: docs/specs/wall-damage.md §4.5) Abyssal: spawn adds humans to the crew (H key, spawn_crew_human). Abyssal: shared command parts implemented (debug-console.md §20)."
+notes = "fixwalls/fixhulls: −100000 per section of every wall. (spec: docs/specs/wall-damage.md §4.5) Abyssal: spawn adds humans to the crew (H key, spawn_crew_human). Abyssal: shared command parts implemented (debug-console.md §20). Sub editor: editwater/editfire toggles used in the editor. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §4.8) Talents: `givetalent`, `unlocktalents`, `giveexperience`. (spec: docs/specs/talents/06-ui.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Enums.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "AbilityEffectType, StatTypes, ItemTalentStats, AbilityFlags lists. (spec: docs/specs/talents/03-abilities.md §5, 05-stats-and-effects.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ForbiddenWordFilter.cs"
@@ -114,7 +124,9 @@ notes = "Input types, defaults, key table, value parser; layout conversion of le
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Memento.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Snapshot history for the character editor. (spec: docs/specs/character-editor/01-screen.md §9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/NetStructBitField.cs"

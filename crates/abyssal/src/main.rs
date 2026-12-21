@@ -7,7 +7,10 @@
 //! developer tools are subcommands. Only `check-install` exists so far.
 
 mod check_install;
+mod event_run;
+mod outposts;
 mod play;
+mod video_frame;
 mod view;
 
 use std::path::PathBuf;
@@ -41,6 +44,8 @@ struct Cli {
     command: Option<Command>,
 }
 
+// Parsed once at startup: the size of the `play` variant does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Open the launcher (the default).
@@ -71,7 +76,8 @@ enum Command {
         /// Testing: more input after the clicks, in order: `click:X,Y`,
         /// `rclick:X,Y` (right button), `move:X,Y`, `down:X,Y` (move and
         /// press), `up` (release), `type:TEXT`, `key:NAME` (enter, escape,
-        /// backspace, left, right, ctrl+a, …) `wait:N` (N GUI updates), `hold:F` / `release:F` (letter key held).
+        /// backspace, left, right, ctrl+a, …) `wheel:LINES` (mouse wheel), `wait:N` (N GUI
+        /// updates), `hold:F` / `release:F` (letter key held).
         #[arg(long, value_name = "STEP")]
         step: Vec<String>,
         /// Open a submarine view instead of the main menu: a `.sub` file or
@@ -111,6 +117,109 @@ enum Command {
         /// AI draws); without it the clock seeds it like the original.
         #[arg(long, value_name = "N")]
         seed: Option<u32>,
+        /// Submarine view: generate an outpost from modules with this seed
+        /// and dock the submarine to it.
+        #[arg(long, value_name = "SEED", allow_negative_numbers = true)]
+        outpost: Option<i32>,
+        /// With --outpost: the parameter set (e.g. `city`); default: the
+        /// location type's forced set or a random suitable one.
+        #[arg(long, value_name = "IDENTIFIER")]
+        outpost_params: Option<String>,
+        /// With --outpost: the location type (e.g. `Outpost`, `City`).
+        #[arg(long, value_name = "IDENTIFIER", default_value = "Outpost")]
+        location_type: String,
+        /// Submarine view: generate a level from this seed text around the
+        /// submarine (Abyssal development option; the original's test mode
+        /// has no level).
+        #[arg(long, value_name = "SEED")]
+        level: Option<String>,
+        /// With --level: the level generation parameter set (e.g.
+        /// `coldcavernsbasic`); default: chosen from the seed.
+        #[arg(long, value_name = "IDENTIFIER")]
+        level_params: Option<String>,
+        /// With --level: the difficulty 0–100; default: drawn.
+        #[arg(long, value_name = "N")]
+        level_difficulty: Option<f32>,
+        /// With --level: mirror the level.
+        #[arg(long)]
+        level_mirror: bool,
+        /// Submarine view: start this scripted event (e.g. a tutorial step);
+        /// what it shows is logged with `RUST_LOG=abyssal_sim=info`.
+        #[arg(long, value_name = "IDENTIFIER")]
+        event: Option<String>,
+        /// Load this single-player campaign save at once, as the Load Game
+        /// panel does (round flow `LoadSave`, ADR 0021 §8).
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// Do not play the intro videos at startup (the original's
+        /// `-skipintro` is accepted too).
+        #[arg(long)]
+        skip_intro: bool,
+        /// Developer: show the tutorial video panel with this video
+        /// (absolute, or relative to the game folder) instead of the main
+        /// menu; Back or Escape closes it and quits.
+        #[arg(long, value_name = "FILE")]
+        video_panel: Option<PathBuf>,
+        /// With --video-panel: the autoplay layout (text frame and OK).
+        #[arg(long)]
+        video_panel_text: bool,
+        /// Developer: run the Home & Harbor ending video screen instead of
+        /// the main menu (optionally with another video, e.g. a missing
+        /// file to see the failure path), then quit.
+        #[arg(long, value_name = "FILE", num_args = 0..=1)]
+        dlc_ending_test: Option<Option<PathBuf>>,
+    },
+    /// Developer: decode frame N of each intro video (or the given videos)
+    /// and save it as a PNG, converted exactly as the game converts it
+    /// (`video-playback.md` §5.1), for comparison with the original.
+    VideoFrame {
+        /// The frame index (0-based, in file order).
+        #[arg(long, default_value_t = 0)]
+        frame: usize,
+        /// Output folder.
+        #[arg(long, value_name = "DIR", default_value = ".")]
+        out: PathBuf,
+        /// Videos (absolute, or relative to the game folder); default: the
+        /// three intros.
+        #[arg(value_name = "FILE")]
+        videos: Vec<PathBuf>,
+    },
+    /// Developer tool: run a scripted event headless on loaded submarines
+    /// and print what it shows tick by tick.
+    RunEvent {
+        /// The event identifier (e.g. `tutorial_basic_1`).
+        #[arg(long, value_name = "IDENTIFIER")]
+        event: String,
+        /// Submarines: files or names from `Content/Submarines`; the first
+        /// is the main one. Can be given several times.
+        #[arg(long = "sub", value_name = "SUB")]
+        subs: Vec<PathBuf>,
+        /// Ticks to run (60 per second).
+        #[arg(long, default_value_t = 600)]
+        ticks: u32,
+        /// Answer conversations with their first option after a second and
+        /// use NPCs that offer an interaction.
+        #[arg(long)]
+        auto: bool,
+        /// Seed of the unsynced random stream.
+        #[arg(long, default_value_t = 0)]
+        seed: u32,
+    },
+    /// Developer tool: generate an outpost from modules and print its layout.
+    Outpost {
+        /// Seed of the synced random stream.
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+        seed: i32,
+        /// The parameter set (default: forced by the location type, else
+        /// a random suitable one).
+        #[arg(long, value_name = "IDENTIFIER")]
+        params: Option<String>,
+        /// The location type.
+        #[arg(long, value_name = "IDENTIFIER", default_value = "Outpost")]
+        location_type: String,
+        /// Also load this submarine and dock it to the outpost.
+        #[arg(long, value_name = "SUB")]
+        sub: Option<PathBuf>,
     },
     /// Validate the game install and all content packages, then print a report.
     CheckInstall {
@@ -124,8 +233,26 @@ enum Command {
     },
 }
 
+/// Accepts the original's single-dash `-skipintro` as `--skip-intro`
+/// (`docs/specs/video-playback.md` §7.5).
+fn original_spellings(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
+    args.into_iter()
+        .map(|a| {
+            if a.to_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("-skipintro"))
+            {
+                "--skip-intro".into()
+            } else {
+                a
+            }
+        })
+        .collect()
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(original_spellings(std::env::args_os()));
     // The game feeds its debug console from `tracing` too
     // (`debug-console.md` §13); other commands only log to stderr.
     let console_log = match cli.command {
@@ -145,6 +272,9 @@ fn main() -> ExitCode {
         Some(Command::CheckInstall { json, mods_dirs }) => {
             check_install::run(&config, cli.game_dir.as_deref(), &mods_dirs, json)
         }
+        Some(Command::VideoFrame { frame, out, videos }) => {
+            video_frame::run(cli.game_dir.as_deref(), frame, &out, &videos)
+        }
         Some(Command::Play {
             screenshot,
             screenshot_frame,
@@ -160,6 +290,19 @@ fn main() -> ExitCode {
             no_supplies,
             supplies_seed,
             seed,
+            outpost,
+            outpost_params,
+            location_type,
+            level,
+            level_params,
+            level_difficulty,
+            level_mirror,
+            event,
+            save,
+            skip_intro,
+            video_panel,
+            video_panel_text,
+            dlc_ending_test,
         }) => {
             let script = play::TestInput {
                 click,
@@ -174,6 +317,28 @@ fn main() -> ExitCode {
                 supplies: (!no_supplies).then_some(supplies),
                 supplies_seed,
                 seed,
+                outpost: outpost.map(|seed| outposts::OutpostOptions {
+                    seed,
+                    params: outpost_params,
+                    location_type,
+                }),
+                level: level.map(|seed| abyssal_world::round::TestLevel {
+                    seed,
+                    params: level_params,
+                    difficulty: level_difficulty,
+                    mirror: level_mirror,
+                }),
+                event,
+                save,
+                skip_intro,
+                video_test: match (video_panel, dlc_ending_test) {
+                    (Some(path), _) => Some(play::VideoTest::Panel {
+                        path,
+                        text: video_panel_text,
+                    }),
+                    (None, Some(path)) => Some(play::VideoTest::DlcEnding(path)),
+                    (None, None) => None,
+                },
             };
             match play::run(
                 &config,
@@ -189,6 +354,38 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some(Command::Outpost {
+            seed,
+            params,
+            location_type,
+            sub,
+        }) => outposts::run(
+            &config,
+            cli.game_dir.as_deref(),
+            &outposts::OutpostOptions {
+                seed,
+                params,
+                location_type,
+            },
+            sub.as_ref(),
+        ),
+        Some(Command::RunEvent {
+            event,
+            subs,
+            ticks,
+            auto,
+            seed,
+        }) => event_run::run(
+            &config,
+            cli.game_dir.as_deref(),
+            &event_run::EventRunOptions {
+                subs,
+                event,
+                ticks,
+                auto,
+                seed,
+            },
+        ),
         None => launcher(&config, None, "play"),
         Some(Command::Launcher { screenshot, tab }) => launcher(&config, screenshot, &tab),
     }
@@ -314,6 +511,68 @@ mod tests {
                 assert!(biome.is_none() && !dev);
                 assert_eq!(camera, Some([-300.0, 0.0, 1.2]));
             }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `-skipintro` (the original's spelling) and `--skip-intro`
+    /// (`video-playback.md` §7.5).
+    #[test]
+    fn video_test_flags() {
+        let cli = Cli::try_parse_from(["abyssal", "play", "--dlc-ending-test"]).unwrap();
+        match cli.command {
+            Some(Command::Play {
+                dlc_ending_test, ..
+            }) => assert_eq!(dlc_ending_test, Some(None)),
+            other => panic!("{other:?}"),
+        }
+        let cli = Cli::try_parse_from(["abyssal", "play", "--dlc-ending-test", "x.webm"]).unwrap();
+        match cli.command {
+            Some(Command::Play {
+                dlc_ending_test, ..
+            }) => assert_eq!(dlc_ending_test, Some(Some(PathBuf::from("x.webm")))),
+            other => panic!("{other:?}"),
+        }
+        let cli = Cli::try_parse_from([
+            "abyssal",
+            "play",
+            "--video-panel",
+            "a.webm",
+            "--video-panel-text",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Play {
+                video_panel,
+                video_panel_text,
+                ..
+            }) => {
+                assert_eq!(video_panel, Some(PathBuf::from("a.webm")));
+                assert!(video_panel_text);
+            }
+            other => panic!("{other:?}"),
+        }
+        let cli =
+            Cli::try_parse_from(["abyssal", "video-frame", "--frame", "30", "--out", "o"]).unwrap();
+        match cli.command {
+            Some(Command::VideoFrame { frame, out, videos }) => {
+                assert_eq!((frame, out, videos.len()), (30, PathBuf::from("o"), 0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn skip_intro_spellings() {
+        for flag in ["-skipintro", "-SkipIntro", "--skip-intro"] {
+            let args = original_spellings(["abyssal", "play", flag].map(std::ffi::OsString::from));
+            match Cli::try_parse_from(args).map(|c| c.command) {
+                Ok(Some(Command::Play { skip_intro, .. })) => assert!(skip_intro, "{flag}"),
+                other => panic!("{flag}: {other:?}"),
+            }
+        }
+        match Cli::try_parse_from(["abyssal", "play"]).map(|c| c.command) {
+            Ok(Some(Command::Play { skip_intro, .. })) => assert!(!skip_intro),
             other => panic!("{other:?}"),
         }
     }

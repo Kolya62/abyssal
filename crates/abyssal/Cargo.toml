@@ -8,6 +8,10 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Frame profiling with Tracy (connect the Tracy viewer to the running game).
+tracy = ["abyssal-core/tracy"]
+
 [dependencies]
 abyssal-config = { version = "0.1.0", path = "../abyssal-config" }
 abyssal-content = { version = "0.1.0", path = "../abyssal-content" }
@@ -20,6 +24,8 @@ abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
 abyssal-render = { version = "0.1.0", path = "../abyssal-render" }
 abyssal-sim = { version = "0.1.0", path = "../abyssal-sim" }
 abyssal-ui = { version = "0.1.0", path = "../abyssal-ui" }
+abyssal-video = { version = "0.1.0", path = "../abyssal-video" }
+abyssal-world = { version = "0.1.0", path = "../abyssal-world" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
 anyhow = "1.0.105"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }

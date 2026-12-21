@@ -150,13 +150,7 @@ impl GpuContext {
             info.driver,
             info.driver_info
         );
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("Abyssal device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-                ..wgpu::DeviceDescriptor::default()
-            }))?;
+        let (device, queue) = open_device(&adapter)?;
         Ok((
             Self {
                 instance,
@@ -167,4 +161,45 @@ impl GpuContext {
             surface,
         ))
     }
+
+    /// Opens the best Vulkan adapter without a window (offscreen rendering:
+    /// tests and render checks).
+    pub fn headless() -> Result<Self, RenderError> {
+        let instance = instance(false, None);
+        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        adapters.sort_by_key(|a| rank(&a.get_info()));
+        if adapters.is_empty() {
+            return Err(RenderError::NoAdapter);
+        }
+        let adapter = adapters.swap_remove(0);
+        let (device, queue) = open_device(&adapter)?;
+        Ok(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+        })
+    }
+
+    /// True when the device samples BC-compressed textures
+    /// (`docs/adr/0023-texture-pipeline.md`).
+    pub fn supports_bc(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    }
+}
+
+/// The device with the optional features Abyssal uses when the adapter
+/// has them (BC texture formats).
+fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let optional = wgpu::Features::TEXTURE_COMPRESSION_BC;
+    Ok(pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("Abyssal device"),
+            required_features: adapter.features() & optional,
+            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            ..wgpu::DeviceDescriptor::default()
+        },
+    ))?)
 }

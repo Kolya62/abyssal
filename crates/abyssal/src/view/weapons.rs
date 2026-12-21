@@ -10,7 +10,8 @@
 //! `projectiles.md` §9.2 (tracer particles), `attacks-and-explosions.md`
 //! §10 (explosion particles and flash), `status-effects.md` §12
 //! (presentation: particle emitters of applied effects), `particles.md`
-//! §3.2 (emitters).
+//! §3.2 (emitters), `turrets.md` §13 (Abyssal deviation: turret launch
+//! particles are attached to the barrel and follow its drawn pose).
 //!
 //! Abyssal approximations (client visuals may differ, the specs allow it):
 //! explosion particle counts follow the spec's summary ([`explosion_spawns`])
@@ -28,7 +29,7 @@ use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::{EntityId, Simulation};
 
 use super::particles::emitter::{EmitCall, EmitterState, emit};
-use super::particles::{Env, ParticleSystem, Spawn};
+use super::particles::{AnchorPose, Attachment, Env, ParticleSystem, Spawn};
 
 /// An explosion flash light.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,17 +116,19 @@ impl WeaponVisuals {
         for e in events {
             match e {
                 WeaponEvent::Fired {
+                    item,
                     prefab,
                     component,
                     position,
                     angle,
-                    ..
                 } => {
                     let list = self.component(prefabs, *prefab, *component);
+                    let attach = turret_attachment(sim, prefabs, *item, *prefab, particles);
                     for em in list.iter() {
                         let call = EmitCall {
                             angle: *angle,
                             particle_rotation: -*angle,
+                            attach,
                             ..EmitCall::new(dt, *position)
                         };
                         emit(particles, env, em, &mut EmitterState::default(), &call);
@@ -155,6 +158,8 @@ impl WeaponVisuals {
                 _ => {}
             }
         }
+        // Attached launch particles follow their turrets' drawn poses.
+        particles.refresh_anchors(|id| turret_pose(sim, id));
         // Status effect presentation (particle emitters).
         for hook in sim.effect_hooks() {
             let HookKind::Presentation { dt: edt, .. } = hook.kind else {
@@ -247,6 +252,37 @@ impl WeaponVisuals {
             }
         })
     }
+}
+
+/// The barrel pose of turret `item` after the tick: the pose its barrel is
+/// drawn with (`turrets.md` §13), in simulation world coordinates.
+fn turret_pose(sim: &Simulation, item: EntityId) -> Option<AnchorPose> {
+    let v = sim.turret_view(item)?;
+    Some(AnchorPose {
+        origin: v.pivot,
+        rotation: v.rotation,
+    })
+}
+
+/// The attachment of a turret's launch particles (`turrets.md` §13,
+/// Abyssal deviation): the barrel frame of the end-of-tick pose the shot
+/// was moved to; no turn with a fixed firing position (§3.3). `None` for
+/// handheld weapons. Registers the pose with the particle system.
+fn turret_attachment(
+    sim: &Simulation,
+    prefabs: &MapPrefabs,
+    item: EntityId,
+    prefab: usize,
+    particles: &mut ParticleSystem,
+) -> Option<Attachment> {
+    let def = prefabs.items.get(prefab)?.turret.as_ref()?;
+    let pose = turret_pose(sim, item)?;
+    particles.set_anchor(item, pose);
+    Some(Attachment {
+        anchor: item,
+        origin: pose.origin,
+        rotation: (!def.fixed_firing).then_some(pose.rotation),
+    })
 }
 
 /// One particle of an explosion.
@@ -378,7 +414,7 @@ pub fn give_kit(sim: &mut Simulation, id: EntityId, key: &str) {
         tracing::warn!("no room or no prefab for {gun}");
         return;
     };
-    if !sim.equip_item(id, g) {
+    if !sim.hold_item(id, g) {
         tracing::warn!("{gun} could not be put in a hand");
     }
     let mut loaded = 0;

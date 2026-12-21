@@ -1489,6 +1489,11 @@ impl CrewView {
         self.hud.draw_tooltip(&mut self.ui, list);
     }
 
+    /// The objective list (event objectives, `objectives-hud.md` §2).
+    pub fn objectives_mut(&mut self) -> &mut abyssal_ui::hud::crew::ObjectiveList {
+        &mut self.hud.objectives
+    }
+
     /// Runs objective list operations (`objectives-hud.md` §2.1): a
     /// comma-separated list of `add:<id>[/<parent>]`, `complete:<id>`,
     /// `fail:<id>`, `remove:<id>`. The row text is the game text of the

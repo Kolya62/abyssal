@@ -22,7 +22,7 @@ use abyssal_sim::sim::hud::{ProgressColors, ProgressKey, ProgressRequest};
 use abyssal_sim::sim::interaction::InteractionEvent;
 use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::sim::weapons::attack::HitKind;
-use abyssal_sim::sim::{CharacterSnapshot, GameId};
+use abyssal_sim::sim::{BodySnapshot, CharacterSnapshot, GameId};
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::character::window::WindowAction;
 use abyssal_ui::hud::character::{
@@ -42,12 +42,13 @@ struct Texts(TextStore);
 
 impl HudTexts for Texts {
     fn text(&self, tag: &str) -> Option<String> {
-        self.0.get(tag).map(abyssal_l10n::unescape)
+        // Pinned: the interface rebuilds its texts every frame (texts.md §3.2).
+        self.0.get_pinned(tag).map(abyssal_l10n::unescape)
     }
 }
 
 /// Display name of a binding (`key-bindings.md` §6).
-fn binding_name(value: &str, texts: &dyn HudTexts) -> String {
+pub fn binding_name(value: &str, texts: &dyn HudTexts) -> String {
     match value {
         "PrimaryMouse" => texts
             .text("Input.LeftMouse")
@@ -236,6 +237,93 @@ struct CrosshairLook {
     crosshair: Option<Icon>,
     pointer: Option<Icon>,
     scale: f32,
+}
+
+/// The `<Crosshair>` and `<CrosshairPointer>` sprites and `crosshairscale`
+/// of a component element (§13.3).
+fn crosshair_look(
+    el: &Element,
+    resolve: &dyn Fn(&str) -> Option<PathBuf>,
+    sizes: &mut HashMap<PathBuf, Option<[f32; 2]>>,
+) -> CrosshairLook {
+    CrosshairLook {
+        crosshair: el
+            .children_named("crosshair")
+            .next()
+            .and_then(|s| sprite_icon(s, resolve, sizes)),
+        pointer: el
+            .children_named("crosshairpointer")
+            .next()
+            .and_then(|s| sprite_icon(s, resolve, sizes)),
+        scale: attr_f32(el, "crosshairscale").unwrap_or(1.0),
+    }
+}
+
+/// Where a crosshair aims (§13.3 HUD update inputs): the barrel in the
+/// drawn frame (simulation world minus the drift), the body rotation (rad,
+/// counter-clockwise, y up), the spread (rad) and the reload dimming.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CrosshairAim {
+    barrel: [f32; 2],
+    rotation: f32,
+    spread: f32,
+    reloading: bool,
+}
+
+/// A held ranged weapon's crosshair aim as the simulation has it now.
+fn gun_crosshair_aim(
+    sim: &Simulation,
+    gun: EntityId,
+    reloading: bool,
+    drift: [f32; 2],
+) -> Option<CrosshairAim> {
+    let a = sim.ranged_aim(gun)?;
+    Some(CrosshairAim {
+        barrel: [a.barrel[0] - drift[0], a.barrel[1] - drift[1]],
+        rotation: a.rotation,
+        spread: a.spread,
+        reloading,
+    })
+}
+
+/// An operated turret's crosshair aim (`turrets.md` §13: along the barrel,
+/// no spread).
+fn turret_crosshair_aim(t: &TurretAim, drift: [f32; 2]) -> CrosshairAim {
+    CrosshairAim {
+        barrel: [t.pivot[0] - drift[0], t.pivot[1] - drift[1]],
+        rotation: -t.rotation,
+        spread: 0.0,
+        reloading: t.dimmed,
+    }
+}
+
+/// The crosshair model of a look and an aim; `turret`: the pointer keeps
+/// the crosshair's scale (`turrets.md` §13).
+fn crosshair_model(
+    look: &CrosshairLook,
+    aim: CrosshairAim,
+    active: bool,
+    turret: bool,
+) -> CrosshairModel {
+    CrosshairModel {
+        crosshair: look.crosshair.clone(),
+        pointer: look.pointer.clone(),
+        scale: look.scale,
+        barrel: aim.barrel,
+        rotation: aim.rotation,
+        spread: aim.spread,
+        reloading: aim.reloading,
+        active,
+        pointer_at_cursor_scale: turret,
+    }
+}
+
+/// Moves a crosshair model to a newer aim (the frame placement).
+fn aim_crosshair(c: &mut CrosshairModel, aim: CrosshairAim) {
+    c.barrel = aim.barrel;
+    c.rotation = aim.rotation;
+    c.spread = aim.spread;
+    c.reloading = aim.reloading;
 }
 
 /// Mouse and keys between frames.
@@ -852,6 +940,67 @@ impl HudView {
             .retain(|o| !los_blocked(eye, o.position, segments));
     }
 
+    /// Moves the world-space parts of the model to this frame: this frame's
+    /// camera, the characters' interpolated draw positions
+    /// (`character-hud.md` §10.2 and §12.3 place them at the "draw
+    /// position", `ragdoll.md` §11) and the crosshair's barrel pose
+    /// (§13.3). The model is built before the frame's ticks, from the last
+    /// tick's positions and the previous frame's camera, while the world is
+    /// drawn interpolated under this frame's camera; without this a name tag
+    /// that moves along with the camera (a bot walking beside the player)
+    /// jumps by up to one tick's travel every frame, and the crosshair
+    /// trails the pointer whenever the view moves. Call after the frame's
+    /// camera is set and before [`Self::hide_occluded_tags`] and the draws.
+    pub fn place_for_frame(
+        &mut self,
+        sim: &Simulation,
+        controlled: Option<EntityId>,
+        camera: &abyssal_render::world::Camera,
+        alpha: f32,
+        drift: [f32; 2],
+    ) {
+        let snapshot = abyssal_sim::sim::characters::snapshot(sim.world());
+        let at = |id: u16| {
+            snapshot
+                .iter()
+                .find(|s| s.id.0 == id)
+                .map(|s| frame_position(&s.collider, alpha, drift))
+        };
+        let own = controlled.and_then(|c| at(c.0));
+        let camera = HudCamera {
+            position: camera.position,
+            zoom: camera.zoom,
+            screen: self.model.camera.screen,
+        };
+        place_world_parts(&mut self.model, camera, own, &at);
+        // The crosshair's barrel (§13.3): the pose after this frame's
+        // ticks, as the held item is drawn (held items are not
+        // interpolated), so the crosshair and the pointer under this frame's
+        // camera and cursor come from the same frame.
+        let aim = match &self.model.crosshair {
+            Some(c) if c.pointer_at_cursor_scale => {
+                self.turret_aim.map(|t| turret_crosshair_aim(&t, drift))
+            }
+            Some(_) => controlled
+                .and_then(|c| crate::view::weapons::held_ranged(sim, c))
+                .and_then(|(gun, reloading)| gun_crosshair_aim(sim, gun, reloading, drift)),
+            None => None,
+        };
+        if let (Some(c), Some(aim)) = (&mut self.model.crosshair, aim) {
+            aim_crosshair(c, aim);
+        }
+    }
+
+    /// The HUD's camera this frame (after [`Self::place_for_frame`]).
+    pub fn hud_camera(&self) -> HudCamera {
+        self.model.camera
+    }
+
+    /// The other characters whose name tags are drawn this frame.
+    pub fn others(&self) -> &[OtherCharacter] {
+        &self.model.others
+    }
+
     /// Sets the turret the controlled character operates for the next
     /// ticks (`None`: none).
     pub fn set_turret_aim(&mut self, aim: Option<TurretAim>) {
@@ -877,8 +1026,18 @@ impl HudView {
     }
 
     /// After the inventory front layer: messages, tooltips and the cursor.
-    pub fn draw_front(&mut self, list: &mut UiDrawList, cursor: Option<CursorKind>) {
+    /// `menu_over` = the pause menu covers the HUD: no tooltips, and the
+    /// menu draws the cursor (`pause-menu.md` §10).
+    pub fn draw_front(
+        &mut self,
+        list: &mut UiDrawList,
+        cursor: Option<CursorKind>,
+        menu_over: bool,
+    ) {
         self.hud.draw_messages(&mut self.ui, list);
+        if menu_over {
+            return;
+        }
         self.hud
             .draw_health_tooltips(&mut self.ui, list, &self.model, &self.texts);
         self.hud
@@ -1092,33 +1251,19 @@ impl HudView {
         if let Some(t) = self.turret_aim
             && let Some(look) = self.crosshair_look_of(prefabs, t.prefab, "turret")
         {
-            model.crosshair = Some(CrosshairModel {
-                crosshair: look.crosshair.clone(),
-                pointer: look.pointer.clone(),
-                scale: look.scale,
-                barrel: draw(t.pivot),
-                rotation: -t.rotation,
-                spread: 0.0,
-                reloading: t.dimmed,
-                active: me.alive && !me.ragdolled,
-                pointer_at_cursor_scale: true,
-            });
+            model.crosshair = Some(crosshair_model(
+                &look,
+                turret_crosshair_aim(&t, drift),
+                me.alive && !me.ragdolled,
+                true,
+            ));
         } else if let Some((gun, reloading)) = crate::view::weapons::held_ranged(sim, c)
             && let Some(look) = self.crosshair_look(sim, prefabs, gun)
-            && let Some(aim) = sim.ranged_aim(gun)
+            && let Some(aim) = gun_crosshair_aim(sim, gun, reloading, drift)
         {
             let aim_held = self.held(&self.aim_key);
-            model.crosshair = Some(CrosshairModel {
-                crosshair: look.crosshair.clone(),
-                pointer: look.pointer.clone(),
-                scale: look.scale,
-                barrel: draw(aim.barrel),
-                rotation: aim.rotation,
-                spread: aim.spread,
-                reloading,
-                active: aim_held && me.alive && !me.ragdolled && view.selected.is_none(),
-                pointer_at_cursor_scale: false,
-            });
+            let active = aim_held && me.alive && !me.ragdolled && view.selected.is_none();
+            model.crosshair = Some(crosshair_model(&look, aim, active, false));
         }
         // Carried items (treatment suggestions).
         if let Some(store) = sim.inventories()
@@ -1185,18 +1330,7 @@ impl HudView {
             .components
             .iter()
             .find(|c| c.name.eq_ignore_ascii_case(component))?;
-        let el = &c.element;
-        let look = CrosshairLook {
-            crosshair: el
-                .children_named("crosshair")
-                .next()
-                .and_then(|s| sprite_icon(s, &*self.resolve, &mut self.sizes)),
-            pointer: el
-                .children_named("crosshairpointer")
-                .next()
-                .and_then(|s| sprite_icon(s, &*self.resolve, &mut self.sizes)),
-            scale: attr_f32(el, "crosshairscale").unwrap_or(1.0),
-        };
+        let look = crosshair_look(&c.element, &*self.resolve, &mut self.sizes);
         self.crosshairs.insert(pi, look.clone());
         Some(look)
     }
@@ -1472,6 +1606,154 @@ mod tests {
     }
 }
 
+/// A body's draw position in the drawn frame (`ragdoll.md` §11): between
+/// the last two ticks by the accumulator fraction, placed the way the
+/// character renderer places the body.
+pub fn frame_position(b: &BodySnapshot, alpha: f32, drift: [f32; 2]) -> [f32; 2] {
+    let a = alpha.clamp(0.0, 1.0);
+    let lerp = |p: f32, q: f32| p + (q - p) * a;
+    [
+        lerp(b.prev_position[0], b.position[0]) - drift[0],
+        lerp(b.prev_position[1], b.position[1]) - drift[1],
+    ]
+}
+
+/// Puts the model's world-space parts under `camera`: the own position,
+/// the name tags and health bars, and the focused character's hover texts
+/// at the positions `at` gives (characters it does not know keep theirs).
+fn place_world_parts(
+    model: &mut CharHudModel,
+    camera: HudCamera,
+    own: Option<[f32; 2]>,
+    at: &dyn Fn(u16) -> Option<[f32; 2]>,
+) {
+    model.camera = camera;
+    if let Some(p) = own {
+        model.own_position = p;
+    }
+    for o in &mut model.others {
+        if let Some(p) = at(o.character) {
+            o.position = p;
+        }
+    }
+    if let Some(f) = &mut model.focus_character
+        && let Some(p) = at(f.character)
+    {
+        f.position = p;
+    }
+}
+
+#[cfg(test)]
+mod frame_placement_tests {
+    use super::*;
+
+    fn body(prev: [f32; 2], now: [f32; 2]) -> BodySnapshot {
+        BodySnapshot {
+            position: now,
+            rotation: 0.0,
+            prev_position: prev,
+            prev_rotation: 0.0,
+            enabled: true,
+        }
+    }
+
+    fn tag(x: f32) -> OtherCharacter {
+        OtherCharacter {
+            character: 2,
+            position: [x, 0.0],
+            name: Some("Bot".to_owned()),
+            name_color: Color::WHITE,
+            alive: true,
+            health: None,
+            focused: false,
+        }
+    }
+
+    /// The reported bug: the player (id 1) and a bot (id 2) walk side by
+    /// side at 4 px per tick, the camera following the player's draw
+    /// position; 60 Hz ticks, 144 Hz frames. The bot keeps its distance, so
+    /// its name tag must stand still on screen. Placed as the model was
+    /// built (last tick's position, previous frame's camera) it jumps back
+    /// and forth; placed for the frame it holds still.
+    #[test]
+    fn a_tag_walking_with_the_camera_holds_still_on_screen() {
+        let (speed, gap, drift) = (4.0f32, 80.0f32, [10.0f32, -5.0]);
+        let x = |n: i32, x0: f32| x0 + speed * n as f32;
+        let screen = [1920.0, 1080.0];
+        let (tick, frame) = (1.0 / 60.0f64, 1.0 / 144.0f64);
+        let (mut acc, mut n) = (0.0f64, 10i32);
+        let mut previous_camera: Option<HudCamera> = None;
+        let (mut built, mut placed) = (Vec::new(), Vec::new());
+        for _ in 0..48 {
+            let mut model = CharHudModel::default();
+            // Built before the ticks: the last tick, the previous camera.
+            if let Some(cam) = previous_camera {
+                model.camera = cam;
+                model.others.push(tag(x(n, gap) - drift[0]));
+                built.push(model.camera.to_screen(model.others[0].position)[0]);
+            } else {
+                model.others.push(tag(x(n, gap) - drift[0]));
+            }
+            acc += frame;
+            while acc >= tick {
+                acc -= tick;
+                n += 1;
+            }
+            let alpha = (acc / tick) as f32;
+            let me = body([x(n - 1, 0.0), 0.0], [x(n, 0.0), 0.0]);
+            let bot = body([x(n - 1, gap), 0.0], [x(n, gap), 0.0]);
+            let camera = HudCamera {
+                position: frame_position(&me, alpha, drift),
+                zoom: 1.0,
+                screen,
+            };
+            let at = |id: u16| (id == 2).then(|| frame_position(&bot, alpha, drift));
+            place_world_parts(&mut model, camera, Some(camera.position), &at);
+            placed.push(model.camera.to_screen(model.others[0].position)[0]);
+            assert_eq!(model.own_position, camera.position);
+            previous_camera = Some(camera);
+        }
+        let spread = |v: &[f32]| {
+            let (lo, hi) = v
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+            hi - lo
+        };
+        assert!(
+            spread(&built) > 2.0,
+            "the stale placement jitters: {built:?}"
+        );
+        assert!(spread(&placed) < 1e-3, "{placed:?}");
+        assert!((placed[0] - (screen[0] / 2.0 + gap)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_focused_character_and_unknown_tags() {
+        let mut model = CharHudModel::default();
+        model.others.push(tag(5.0));
+        model.others.push(OtherCharacter {
+            character: 9,
+            ..tag(7.0)
+        });
+        model.focus_character = Some(FocusCharacter {
+            character: 2,
+            position: [0.0; 2],
+            name: "Bot".to_owned(),
+            name_color: Color::WHITE,
+            can_grab: false,
+            can_heal: false,
+        });
+        let at = |id: u16| (id == 2).then_some([50.0, 60.0]);
+        place_world_parts(&mut model, HudCamera::default(), None, &at);
+        assert_eq!(model.others[0].position, [50.0, 60.0]);
+        assert_eq!(model.others[1].position, [7.0, 0.0], "unknown: kept");
+        assert_eq!(
+            model.focus_character.map(|f| f.position),
+            Some([50.0, 60.0])
+        );
+    }
+}
+
 /// True when the segment `eye`→`target` crosses one of the LOS segments
 /// (proper crossing; touching an end does not count).
 fn los_blocked(eye: [f32; 2], target: [f32; 2], segments: &[[f32; 4]]) -> bool {
@@ -1500,5 +1782,255 @@ mod los_tag_tests {
         // Past the wall's end the view is open.
         assert!(!los_blocked([0.0, 0.0], [200.0, 200.0], &wall));
         assert!(!los_blocked([0.0, 0.0], [200.0, 0.0], &[]));
+    }
+}
+
+#[cfg(test)]
+mod crosshair_install_tests {
+    use super::*;
+    use abyssal_platform::GameInstall;
+    use abyssal_sim::sim::characters::MovementInput;
+    use abyssal_sim::sim::interaction::{InteractionInput, KeyState};
+    use abyssal_sim::sim::{EntityOrder, HullState};
+    use abyssal_sim::{SimOptions, World};
+    use abyssal_ui::DrawCmd;
+    use abyssal_ui::hud::character::world::{draw_crosshair, place_crosshair};
+
+    /// The crosshair and the pointer as drawn: their quad centres (§13.3
+    /// draw, both around the sprite origin).
+    fn drawn(c: &CrosshairModel, camera: &HudCamera, mouse: [f32; 2]) -> Vec<[f32; 2]> {
+        let size = c.crosshair.as_ref().map(|i| [i.source[2], i.source[3]]);
+        let place = place_crosshair(c, camera, mouse, size);
+        let mut list = UiDrawList::new((1920, 1080));
+        draw_crosshair(&mut list, c, &place, mouse);
+        list.cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::Quad { dst, .. } => Some([dst[0] + dst[2] / 2.0, dst[1] + dst[3] / 2.0]),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every vanilla item prefab with crosshair sprites (handheld ranged
+    /// weapons and turrets, §13.3, `turrets.md` §13):
+    /// - both sprites load (texture found, source rectangle inside it);
+    /// - with a settled aim, i.e. the barrel line through the cursor, the
+    ///   crosshair and the pointer are drawn concentric at the cursor;
+    /// - every handheld one, held and aimed by a human in Humpback until the
+    ///   aim settles, goes through the HUD's own path (simulation aim → model
+    ///   → placement → draw): its crosshair lies on the barrel line at the
+    ///   cursor's distance from the barrel. The barrel line is parallel to
+    ///   the aim line from the shoulder to the cursor but offset from it by
+    ///   the weapon's `aimpos`/`barrelpos` (`holdable.md` §6.2, HW §3.3), so
+    ///   the remaining offset of the crosshair from the pointer is the
+    ///   distance of the cursor from the barrel line; it is printed per
+    ///   weapon.
+    ///
+    /// `ABYSSAL_GAME_DIR=<install> cargo test --release -p abyssal --bin
+    /// abyssal crosshair_install -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    #[allow(clippy::print_stderr)]
+    fn every_vanilla_crosshair_is_drawn_concentric_on_a_settled_aim() {
+        let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let content = crate::play::load_content(&install, &Settings::default()).expect("content");
+        let root = install.root.clone();
+        let resolver = CaseInsensitiveResolver::new();
+        let resolve = |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
+        let mut sizes = HashMap::new();
+        let camera = HudCamera {
+            position: [0.0, 0.0],
+            zoom: 1.3,
+            screen: [1920.0, 1080.0],
+        };
+        let mut problems = Vec::new();
+        let mut handheld = Vec::new();
+        let mut count = 0;
+        for (pi, p) in content.prefabs.items.iter().enumerate() {
+            for c in &p.components {
+                let el = &c.element;
+                let has_cross = el.children_named("crosshair").next().is_some();
+                let has_pointer = el.children_named("crosshairpointer").next().is_some();
+                if !has_cross && !has_pointer {
+                    continue;
+                }
+                count += 1;
+                let look = crosshair_look(el, &resolve, &mut sizes);
+                for (what, wanted, icon) in [
+                    ("crosshair", has_cross, &look.crosshair),
+                    ("pointer", has_pointer, &look.pointer),
+                ] {
+                    match icon {
+                        None if wanted => {
+                            problems.push(format!("{}: {what} does not load", p.identifier));
+                        }
+                        Some(i) => {
+                            let size = sizes.get(i.texture.as_ref()).copied().flatten();
+                            let [x, y, w, h] = i.source;
+                            if size.is_none_or(|[tw, th]| {
+                                x < 0.0 || y < 0.0 || x + w > tw || y + h > th
+                            }) {
+                                problems.push(format!(
+                                    "{}: {what} source {:?} outside {size:?}",
+                                    p.identifier, i.source
+                                ));
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                let turret = c.name.eq_ignore_ascii_case("turret");
+                let mouse = [1400.0, 300.0];
+                for barrel_screen in [[960.0f32, 540.0], [300.0, 900.0], [1800.0, 100.0]] {
+                    let barrel = camera.to_world(barrel_screen);
+                    let target = camera.to_world(mouse);
+                    let aim = CrosshairAim {
+                        barrel,
+                        rotation: (target[1] - barrel[1]).atan2(target[0] - barrel[0]),
+                        spread: 0.05,
+                        reloading: false,
+                    };
+                    let model = crosshair_model(&look, aim, true, turret);
+                    for q in drawn(&model, &camera, mouse) {
+                        if (q[0] - mouse[0]).abs() > 0.01 || (q[1] - mouse[1]).abs() > 0.01 {
+                            problems.push(format!(
+                                "{}: part drawn at {q:?}, cursor {mouse:?}",
+                                p.identifier
+                            ));
+                        }
+                    }
+                }
+                if c.name.eq_ignore_ascii_case("rangedweapon") {
+                    handheld.push((pi, look));
+                }
+            }
+        }
+        eprintln!("{count} crosshair components, {} handheld", handheld.len());
+        assert!(count >= 31, "vanilla has 31 crosshair components: {count}");
+        // The handheld ones, held and aimed in Humpback.
+        let path = install.root.join("Content/Submarines/Humpback.sub");
+        let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+        let mut records = World::new();
+        records
+            .load_submarine(&doc.root, &content.prefabs, [0.0; 2])
+            .expect("loads");
+        let mut not_held = Vec::new();
+        for (pi, look) in &handheld {
+            let identifier = &content.prefabs.items[*pi].identifier;
+            let mut sim = Simulation::new(&records, &content.prefabs, SimOptions::default());
+            let origin = sim
+                .physics()
+                .submarine_world_position(0)
+                .unwrap_or([0.0; 2]);
+            let world = sim.world();
+            let [left, bottom, width] = world
+                .resource::<EntityOrder>()
+                .hulls
+                .iter()
+                .filter_map(|&e| world.get::<HullState>(e))
+                .map(|h| {
+                    [
+                        h.rect.x as f32,
+                        (h.rect.y - h.rect.h) as f32,
+                        h.rect.w as f32,
+                    ]
+                })
+                .max_by(|a, b| a[2].total_cmp(&b[2]))
+                .expect("hulls");
+            let human = sim
+                .spawn_crew_human(
+                    &content.characters,
+                    [origin[0] + left + width * 0.25, origin[1] + bottom + 100.0],
+                )
+                .expect("human");
+            sim.set_character_input(human, Some(MovementInput::default()));
+            for _ in 0..60 {
+                sim.tick();
+            }
+            let gun = sim
+                .spawn_item_in_inventory(human, identifier)
+                .expect("spawns");
+            sim.hold_item(human, gun);
+            let collider = |sim: &Simulation| {
+                sim.snapshot()
+                    .characters
+                    .into_iter()
+                    .find(|c| c.id == human)
+                    .map(|c| c.collider.position)
+                    .expect("human")
+            };
+            let mut offsets = Vec::new();
+            for off in [[300.0f32, 0.0], [250.0, 150.0], [-300.0, -60.0]] {
+                let mut cursor = [0.0; 2];
+                for _ in 0..120 {
+                    let at = collider(&sim);
+                    cursor = [at[0] + off[0], at[1] + off[1]];
+                    sim.set_character_cursor(human, Some(cursor));
+                    sim.set_interaction_input(
+                        human,
+                        InteractionInput {
+                            aim: KeyState {
+                                held: true,
+                                hit: false,
+                            },
+                            ..InteractionInput::default()
+                        },
+                    );
+                    sim.tick();
+                }
+                let Some(aim) = gun_crosshair_aim(&sim, gun, false, [0.0; 2]) else {
+                    not_held.push(identifier.clone());
+                    break;
+                };
+                // The camera on the character, the cursor on screen where
+                // the simulation's cursor is.
+                let camera = HudCamera {
+                    position: collider(&sim),
+                    ..camera
+                };
+                let mouse = camera.to_screen(cursor);
+                let model = crosshair_model(look, aim, true, false);
+                let parts = drawn(&model, &camera, mouse);
+                assert_eq!(parts.len(), 2, "{identifier}: crosshair and pointer");
+                let [cross, pointer] = [parts[0], parts[1]];
+                assert!(
+                    (pointer[0] - mouse[0]).abs() < 0.01 && (pointer[1] - mouse[1]).abs() < 0.01,
+                    "{identifier}: the pointer is at the cursor"
+                );
+                // On the barrel line, at the cursor's distance from the
+                // barrel.
+                let b = camera.to_screen(aim.barrel);
+                let d = [aim.rotation.cos(), -aim.rotation.sin()];
+                let to_cross = [cross[0] - b[0], cross[1] - b[1]];
+                let across = to_cross[0] * d[1] - to_cross[1] * d[0];
+                let along = to_cross[0] * d[0] + to_cross[1] * d[1];
+                let range = (mouse[0] - b[0]).hypot(mouse[1] - b[1]);
+                assert!(
+                    across.abs() < 0.01 && (along - range).abs() < 0.01,
+                    "{identifier}: crosshair off the barrel line ({across}, {along} vs {range})"
+                );
+                // The cursor's distance from the barrel line: the only
+                // offset left between the two parts.
+                let to_mouse = [mouse[0] - b[0], mouse[1] - b[1]];
+                let line_gap = (to_mouse[0] * d[1] - to_mouse[1] * d[0]).abs();
+                let gap = (cross[0] - pointer[0]).hypot(cross[1] - pointer[1]);
+                assert!(
+                    gap <= line_gap * 1.01 + 0.01,
+                    "{identifier}: {gap} px apart, the barrel line passes {line_gap} px from the cursor"
+                );
+                offsets.push(gap);
+            }
+            if offsets.len() == 3 {
+                eprintln!(
+                    "{identifier:40} crosshair-to-pointer at zoom 1.3: {:.1} / {:.1} / {:.1} px",
+                    offsets[0], offsets[1], offsets[2]
+                );
+            }
+        }
+        if !not_held.is_empty() {
+            eprintln!("not in a hand after hold_item (skipped): {not_held:?}");
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
     }
 }

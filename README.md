@@ -104,8 +104,9 @@ the GNU General Public License as published by the Free Software Foundation, eit
 version 3 of the License, or (at your option) any later version. See [`COPYING`](COPYING)
 (text from https://www.gnu.org/licenses/gpl-3.0.txt).
 
-As an additional permission, Abyssal may be combined with the Steamworks SDK (see
-[`LICENSE-EXCEPTIONS.md`](LICENSE-EXCEPTIONS.md)).
+As additional permissions, Abyssal may be combined with the Steamworks SDK, with mods
+made for the original game (content packages, C# plugins, Lua scripts) and with Abyssal's
+own Rust/WebAssembly mods, whatever the mods' licence (see [`LICENSE-EXCEPTIONS.md`](LICENSE-EXCEPTIONS.md)).
 
 ## 👥 Authors
 

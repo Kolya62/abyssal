@@ -5,6 +5,8 @@
 //! containers at round start, loot regeneration of one container, and the
 //! "spawn into suitable containers" helper.
 //!
+//! Store purchases delivered as cargo: `cargo.rs` (`store.md` §5.6).
+//!
 //! Rules: docs/specs/initial-supplies.md (§3 submarine flags, §4 the
 //! round-start run, §5 start items, §6 preferred-container data, §7 the
 //! placement pass, §8 random numbers, §9 other entry points, §10 hooks).
@@ -17,6 +19,8 @@
 //! operations. Synced draws come from [`SyncedRng`], unsynced ones from
 //! [`Unsynced`].
 
+mod cargo;
+pub use cargo::CargoDelivery;
 mod placement;
 mod start_items;
 mod suitable;

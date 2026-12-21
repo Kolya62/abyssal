@@ -1137,6 +1137,7 @@ mod tests {
                 is_wet_room: false,
                 room_name: String::new(),
                 ambient_light: [0; 4],
+                ballast_flora: None,
             },
             &r,
             0,

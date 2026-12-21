@@ -7,21 +7,23 @@
 //!
 //! Not implemented (systems missing): the autonomous retry (§13.2 step 2,
 //! the manager recreates on its own), dragging, cleanup while idling
-//! (§13.4), spacing to other bots and chairs (§13.5 steps 2–4), outpost
-//! module preferences.
+//! (§13.4), sitting on chairs (§13.5 step 4), outpost module preferences.
 
 use abyssal_content::jobs::IdleBehavior;
+use abyssal_physics::Vec2;
 use bevy_ecs::prelude::Entity;
 
-use super::{distance_factor, hull_world, to_host_m};
+use super::{distance_factor, face, hull_world, to_host_m};
 use crate::sim::ai::nav::{SeekOptions, stop_climbing};
 use crate::sim::ai::objective::{Cx, Objective};
 use crate::sim::ai::pathfinder::Node;
+use crate::sim::characters::Character;
 use crate::sim::water::HullState;
 
 // Matches original behaviour: idle constants (§13, §21).
 const MIN_HULL_WIDTH: f32 = 200.0;
 const WALK_MIN: f32 = 5.0;
+const SMALL_ROOM: f32 = 400.0;
 const WALK_MAX: f32 = 10.0;
 
 /// Intervals of a behaviour (§13.1): new target, stand still.
@@ -54,6 +56,8 @@ pub struct Idle {
     pub candidates: Vec<(Entity, f32)>,
     /// The stay-in-hull bot's hull.
     pub stay_hull: Option<Entity>,
+    /// The standing bot that is too close (§13.5 step 2).
+    pub too_close: Option<Entity>,
 }
 
 impl Idle {
@@ -72,6 +76,7 @@ impl Idle {
             searching: false,
             candidates: Vec::new(),
             stay_hull: None,
+            too_close: None,
         }
     }
 
@@ -148,10 +153,23 @@ impl Idle {
         }
         // Step 9.
         let (target_iv, _) = intervals(self.behavior);
-        if !valid || (Self::forbidden(cx, cx.body.hull) && cx.brain.steering.path_finished()) {
+        if !valid || (Self::forbidden(cx, cx.body.hull) && Self::steering_finished(cx)) {
             self.apply_low();
         } else if cx.body.climbing && cx.brain.steering.acc.y.abs() > 0.9 {
             self.high();
+        }
+        // Abyssal (`AiTweaks::leave_forbidden_rooms`): stuck in a forbidden
+        // room without a path → look for a new room soon.
+        if !self.searching
+            && cx.brain.steering.path.is_none()
+            && Self::forbidden(cx, cx.body.hull)
+            && cx.body.hull.is_some()
+            && cx
+                .world
+                .get_resource::<super::safety::AiTweaks>()
+                .is_some_and(|t| t.leave_forbidden_rooms)
+        {
+            self.timer = self.timer.min(1.0);
         }
         // Step 10.
         if self.timer <= 0.0 {
@@ -217,6 +235,21 @@ impl Idle {
         self.navigate(cx);
     }
 
+    /// The steering has finished (§13.2 steps 9 and 12): the current path
+    /// is finished or unreachable. Unlike the general path query
+    /// (`ai-core.md` §3.5) a dirty path still counts: a re-plan request
+    /// must not keep an arrived bot seeking the hull's centre, where it
+    /// would turn back and forth on the spot.
+    fn steering_finished(cx: &Cx<'_>) -> bool {
+        cx.brain.steering.indoor
+            && cx
+                .brain
+                .steering
+                .path
+                .as_ref()
+                .is_some_and(|p| p.finished() || p.unreachable)
+    }
+
     fn navigate(&mut self, cx: &mut Cx<'_>) {
         let Some(t) = self.target else {
             self.wander(cx);
@@ -226,10 +259,14 @@ impl Idle {
             self.wander(cx);
             return;
         }
-        if cx.body.hull == Some(t) && cx.brain.steering.path_finished() {
+        if cx.body.hull == Some(t) && Self::steering_finished(cx) {
             if cx.body.climbing {
                 cx.brain.steering.reset();
-                stop_climbing(cx.world, cx.me());
+                cx.brain.steering.reset_path();
+                let height = (cx.body.bottom - cx.body.floor) / 100.0;
+                if height < cx.body.impact_tolerance / 2.0 {
+                    stop_climbing(cx.world, cx.me());
+                }
             } else {
                 self.wander(cx);
             }
@@ -288,6 +325,91 @@ impl Idle {
         }
     }
 
+    /// Spacing to other standing bots (§13.5 steps 2–3): face the bots
+    /// close by and step away from one standing on top of this one.
+    /// Returns true while stepping away (the steering is then kept).
+    fn keep_apart(&mut self, cx: &mut Cx<'_>) -> bool {
+        let Some(hull) = cx.body.hull else {
+            return false;
+        };
+        let Some(rect) = cx.world.get::<HullState>(hull).map(|h| h.rect) else {
+            return false;
+        };
+        let me = cx.body.pos;
+        let width = rect.w as f32;
+        let pos_of = |world: &bevy_ecs::world::World, e: Entity| {
+            crate::sim::ai::body::Body::read(world, e).map(|b| (b.hull, b.pos))
+        };
+        if width > MIN_HULL_WIDTH && self.too_close.is_none() {
+            let others: Vec<(Entity, bool)> = cx
+                .others
+                .iter()
+                .filter(|s| s.e != cx.me() && !s.controlled)
+                .map(|s| (s.e, s.standing_still))
+                .collect();
+            for (e, standing) in others {
+                let Some((h, p)) = pos_of(cx.world, e) else {
+                    continue;
+                };
+                if h != Some(hull) || (p[0] - me[0]).hypot(p[1] - me[1]) > 60.0 {
+                    continue;
+                }
+                if standing {
+                    let other_side = self
+                        .too_close
+                        .and_then(|t| pos_of(cx.world, t))
+                        .is_some_and(|(_, tp)| (tp[0] - me[0]).signum() != (p[0] - me[0]).signum());
+                    if other_side {
+                        // Bots on both sides: stepping away from one would
+                        // push into the other.
+                        self.too_close = None;
+                        break;
+                    }
+                    self.too_close = Some(e);
+                }
+                face(cx.world, cx.me(), me[0], p[0]);
+            }
+        }
+        let close = self.too_close.and_then(|t| {
+            let alive = cx.world.get::<Character>(t).is_some_and(|c| c.alive);
+            let (_, p) = pos_of(cx.world, t)?;
+            (alive && (p[0] - me[0]).hypot(p[1] - me[1]) < 50.0).then_some(p)
+        });
+        let Some(p) = close else {
+            cx.brain.steering.reset();
+            self.too_close = None;
+            return false;
+        };
+        let mut diff = Vec2::new(me[0] - p[0], me[1] - p[1]);
+        if diff.length_squared() < 0.0001 {
+            let a = cx.rand(0.0, std::f32::consts::TAU);
+            diff = Vec2::new(a.cos(), a.sin());
+        }
+        let left = rect.x as f32;
+        let right = left + width;
+        if diff.x.abs() > 0.0 && (me[0] > right - 50.0 || me[0] < left + 50.0) {
+            // Between a wall and a bot: give up the spot and walk.
+            self.too_close = None;
+            cx.brain.steering.reset();
+            self.stand = 0.0;
+            self.walk = self.walk.min(WALK_MIN);
+            let in_hull = cx
+                .world
+                .iter_entities()
+                .filter(|e| e.get::<Character>().is_some_and(|c| c.hull == Some(hull)))
+                .count() as f32;
+            if self.behavior != IdleBehavior::StayInHull
+                && (width < SMALL_ROOM || width < SMALL_ROOM / 2.0 * in_hull)
+            {
+                self.timer = self.timer.min(1.0);
+            }
+        } else {
+            diff.normalize();
+            cx.brain.steering.manual(diff);
+        }
+        true
+    }
+
     /// Wander and stand still (§13.5).
     fn wander(&mut self, cx: &mut Cx<'_>) {
         if cx.body.climbing {
@@ -300,7 +422,9 @@ impl Idle {
             self.stand -= cx.dt;
             if self.stand > 0.0 {
                 self.walk = cx.rand(WALK_MIN, WALK_MAX);
-                cx.brain.steering.reset();
+                if !self.keep_apart(cx) {
+                    cx.brain.steering.reset();
+                }
                 return;
             }
             if self.stand < -self.walk {

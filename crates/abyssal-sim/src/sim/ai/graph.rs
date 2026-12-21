@@ -90,7 +90,69 @@ fn collect(world: &World, records: &crate::World) -> (Graph, Spawns) {
             });
         }
     }
-    (Graph::build(raw), spawns)
+    // Level waypoints (§2.7) after the submarines' (Abyssal keeps the
+    // loaded subs' nodes first; node order only breaks ties, §3.1).
+    let level = world.get_resource::<crate::sim::level::LevelWaypoints>();
+    let frames = world.get_resource::<SubFrames>();
+    for w in level.map_or(&[][..], |l| l.0.as_slice()) {
+        if !w.path {
+            continue;
+        }
+        // Waypoints given to a submarine (outpost rings) live in its frame.
+        let pos = match w.submarine {
+            Some(s) => {
+                let o = frames
+                    .and_then(|f| f.world.get(s).copied())
+                    .unwrap_or([0.0; 2]);
+                [w.position[0] - o[0], w.position[1] - o[1]]
+            }
+            None => w.position,
+        };
+        raw.push(RawWaypoint {
+            node: Node {
+                id: w.id,
+                sub: w.submarine,
+                pos,
+                hull: None,
+                ladder: None,
+                stairs: None,
+                gap: None,
+                door: None,
+                ruin: false,
+                disabled: false,
+                connections: Vec::new(),
+                obstructed: Vec::new(),
+            },
+            links: w.links.clone(),
+        });
+    }
+    let mut graph = Graph::build(raw);
+    // Obstructed connections (§2.8, `level-generation.md` §21.5).
+    if let Some(level) = level {
+        let index: std::collections::HashMap<EntityId, usize> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id, i))
+            .collect();
+        for w in &level.0 {
+            let Some(&a) = index.get(&w.id) else {
+                continue;
+            };
+            for o in &w.obstructed {
+                let Some(&b) = index.get(o) else {
+                    continue;
+                };
+                if !graph.nodes[a].obstructed.contains(&b) {
+                    graph.nodes[a].obstructed.push(b);
+                }
+                if !graph.nodes[b].obstructed.contains(&a) {
+                    graph.nodes[b].obstructed.push(a);
+                }
+            }
+        }
+    }
+    (graph, spawns)
 }
 
 /// The hull containing a sub-local point (first in list order).

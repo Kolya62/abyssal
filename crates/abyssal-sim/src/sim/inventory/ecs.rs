@@ -14,7 +14,7 @@ use std::sync::Arc;
 use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::characters::ragdoll::LimbType;
 use abyssal_content::prefabs::MapPrefabs;
-use abyssal_content::prefabs::inventory::{InventoryDef, PickableKind};
+use abyssal_content::prefabs::inventory::InventoryDef;
 use abyssal_physics::{NoListener, Vec2};
 use bevy_ecs::prelude::{Entity, Resource, World};
 
@@ -886,13 +886,11 @@ pub fn update_container(world: &mut World, e: Entity, power: Option<usize>, inde
         }
     }
     // 4. Effects.
-    let worn = character.is_some_and(|ch| {
-        let store = world.resource::<Inventories>();
-        let wearable = EcsFacts::new(world)
-            .and_then(|f| f.def(id).cloned())
-            .is_some_and(|d| d.pickables.iter().any(|p| p.kind == PickableKind::Wearable));
-        wearable && store.has_equipped(ch, id, None)
-    });
+    // A worn (active) wearable only: a suit held in both hands is
+    // equipped but its wearable is not.
+    let worn = character.is_some()
+        && EcsFacts::new(world)
+            .is_some_and(|f| world.resource::<Inventories>().is_worn(&f, id, None));
     let events: Vec<InventoryEvent> = {
         let store = world.resource::<Inventories>();
         let Some(f) = EcsFacts::new(world) else {
@@ -1392,6 +1390,12 @@ impl Simulation {
 
     /// Equips an item into the character's slots for spawning equipped
     /// (`inventory.md` §6.10).
+    ///
+    /// This is job gear's `equip="true"`, not the player taking an item in
+    /// hand: an item with a `Wearable` goes only to that wearable's slots,
+    /// so a two-handed gun that also has `<Wearable slots="Bag">` (vanilla
+    /// `hmg`, `assaultrifle`, …) ends up worn on the back and is not held.
+    /// Use [`Simulation::hold_item`] to put an item into the hands.
     pub fn equip_item(&mut self, character: EntityId, item: EntityId) -> bool {
         self.with_inventories(|s, f| {
             let Some(inv) = s.character_inventory(character) else {
@@ -1406,6 +1410,36 @@ impl Simulation {
                 ..PutOptions::default()
             };
             s.put_auto(f, item, inv, None, Some(&slots), opts)
+        })
+        .unwrap_or(false)
+    }
+
+    /// Takes an item into the character's hands the way a player does:
+    /// an item that is not directly in the character's inventory is first
+    /// put there automatically (§6.4 with its allowed slots), then the
+    /// player's equip action runs (`inventory.md` §12.3 *Equip*: the empty
+    /// allowed limb slots from the last one down, then occupied hands are
+    /// freed). Returns true when the item is then held (§6.9 held items);
+    /// an item that cannot be held may still have been placed or worn.
+    pub fn hold_item(&mut self, character: EntityId, item: EntityId) -> bool {
+        self.with_inventories(|s, f| {
+            let Some(inv) = s.character_inventory(character) else {
+                return false;
+            };
+            if s.held_items(character).contains(&item) {
+                return true;
+            }
+            if s.parent(item) != Some(inv) {
+                let opts = PutOptions {
+                    user: Some(character),
+                    ..PutOptions::default()
+                };
+                s.put_auto(f, item, inv, Some(character), None, opts);
+            }
+            if !s.held_items(character).contains(&item) {
+                s.quick_equip(f, item, inv);
+            }
+            s.held_items(character).contains(&item)
         })
         .unwrap_or(false)
     }

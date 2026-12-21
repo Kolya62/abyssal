@@ -1,0 +1,145 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Cell queries other stages and systems use: cells near a point, the
+//! closest cell and the too-close cells.
+//!
+//! Rules: `docs/specs/level-generation.md` §10.4.
+
+use super::graph::{CellId, GRID_CELL_SIZE};
+use super::math::{IPoint, Vec2, point_segment_distance_squared};
+use super::{ExtraWallKind, Level};
+
+impl Level {
+    /// `GetCells(p, depth)` (§10.4): grid buckets around `p` (y outer, x
+    /// inner), then the extra walls, then the abyss islands. A cell can
+    /// appear more than once.
+    pub fn cells_near(&self, p: Vec2, depth: i32) -> Vec<CellId> {
+        let mut out = Vec::new();
+        let size = GRID_CELL_SIZE as f32;
+        let g = &self.grid;
+        if g.width > 0 && g.height > 0 {
+            let bx = (p.x / size).floor() as i32;
+            let by = (p.y / size).floor() as i32;
+            let (wx, wy) = (g.width as i32 - 1, g.height as i32 - 1);
+            let (x0, x1) = ((bx - depth).clamp(0, wx), (bx + depth).clamp(0, wx));
+            let (y0, y1) = ((by - depth).clamp(0, wy), (by + depth).clamp(0, wy));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    out.extend_from_slice(g.bucket(x as usize, y as usize));
+                }
+            }
+        }
+        let reach = (depth * GRID_CELL_SIZE) as f32;
+        let margin = ((depth + 1) * GRID_CELL_SIZE / 2) as f32;
+        for wall in &self.extra_walls {
+            if wall.kind == ExtraWallKind::SeaFloor {
+                // The sea floor wall: included unless its top is more than
+                // k·2000 below the point.
+                if (self.sea_floor.top_pos as f32) >= p.y - reach {
+                    out.extend_from_slice(&wall.cells);
+                }
+                continue;
+            }
+            if wall.destructible.is_some_and(|d| d.destroyed) {
+                continue;
+            }
+            if wall
+                .cells
+                .iter()
+                .any(|c| !self.geometry.outside_bounds(*c, p, margin))
+            {
+                out.extend_from_slice(&wall.cells);
+            }
+        }
+        for island in &self.abyss_islands {
+            let a = island.area;
+            if a.x0() as f32 > p.x + reach
+                || (a.x1() as f32) < p.x - reach
+                || a.y0() as f32 > p.y + reach
+                || (a.y1() as f32) < p.y - reach
+            {
+                continue;
+            }
+            out.extend_from_slice(&island.cells);
+        }
+        out
+    }
+
+    /// "Position inside a wall" (§25): inside the closest cell.
+    pub fn is_inside_wall(&self, p: Vec2) -> bool {
+        self.closest_cell(p)
+            .is_some_and(|c| self.geometry.contains(c, p))
+    }
+
+    /// `GetClosestCell` (§10.4): depth 2, 3, 4 until a cell is found; the
+    /// cell whose site is nearest (double, first wins).
+    pub fn closest_cell(&self, p: Vec2) -> Option<CellId> {
+        let pd = super::math::DVec2::new(f64::from(p.x), f64::from(p.y));
+        for depth in 2..=4 {
+            let mut best: Option<(CellId, f64)> = None;
+            for c in self.cells_near(p, depth) {
+                let d = self.geometry.site_pos(c).distance_squared(pd);
+                if best.is_none_or(|(_, b)| d < b) {
+                    best = Some((c, d));
+                }
+            }
+            if let Some((c, _)) = best {
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    /// Too-close cells of a point (§10.4), without duplicates, in
+    /// encounter order.
+    pub fn too_close_cells(&self, p: Vec2, d: f32) -> Vec<CellId> {
+        let mut out = Vec::new();
+        if d <= 0.0 {
+            return out;
+        }
+        let depth = ((d / GRID_CELL_SIZE as f32).ceil() as i32).max(3);
+        let d2 = d * d;
+        let ip = p.trunc();
+        for c in self.cells_near(p, depth) {
+            if out.contains(&c) {
+                continue;
+            }
+            if self.cell_too_close(c, p, ip, d2) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    fn cell_too_close(&self, c: CellId, p: Vec2, ip: IPoint, d2: f32) -> bool {
+        if self.geometry.contains(c, p) {
+            return true;
+        }
+        self.geometry.cells[c].edges.iter().any(|e| {
+            let e = &self.geometry.edges[*e];
+            e.p1.distance_squared(p) < d2
+                || e.p2.distance_squared(p) < d2
+                || point_segment_distance_squared(ip, e.p1.trunc(), e.p2.trunc()) < f64::from(d2)
+        })
+    }
+
+    /// Too-close cells of a list of cells: the union over the distinct
+    /// cells' centres, in encounter order.
+    pub fn too_close_cells_of(&self, cells: &[CellId], d: f32) -> Vec<CellId> {
+        let mut seen: Vec<CellId> = Vec::new();
+        let mut out = Vec::new();
+        for &c in cells {
+            if seen.contains(&c) {
+                continue;
+            }
+            seen.push(c);
+            for t in self.too_close_cells(self.geometry.centre(c), d) {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+        out
+    }
+}

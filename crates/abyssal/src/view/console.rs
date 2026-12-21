@@ -95,6 +95,9 @@ pub enum ViewAction {
     FreeCam,
     /// Objective list operations (`add:<id>/<parent>` …).
     Objective(String),
+    /// Open a store of the current location (temporary debug opening,
+    /// `store.md` §9.1).
+    OpenStore(Option<String>),
 }
 
 /// A character as the targeting rule sees it (§4.8).
@@ -253,6 +256,40 @@ pub fn explosion_xml(args: &[String]) -> String {
     abyssal_content::prefabs::weapons::code_built_explosion(
         v[0], v[1], v[2], v[3], v[4], v[5], v[6],
     )
+}
+
+/// `ballastflora infect [id]` / `ballastflora growthwarp <n>`
+/// (`ballast-flora.md` §3.4).
+fn ballast_flora(core: &mut ConsoleCore, cx: &mut Ctx<'_>, args: &[String]) {
+    use abyssal_sim::sim::ballast_flora::InfectError;
+    match args.first().map(|a| a.to_lowercase()).as_deref() {
+        Some("infect") => match cx.sim.ballast_flora_infect(args.get(1).map(String::as_str)) {
+            Ok((pump, prefab, hull)) => core.say(
+                "console-ballastflora-infected",
+                &[
+                    ("pump", &pump.0.to_string()),
+                    ("prefab", &prefab),
+                    ("hull", &hull.0.to_string()),
+                ],
+                colors::YELLOW,
+            ),
+            Err(InfectError::UnknownPrefab(name)) => {
+                core.fail("console-ballastflora-unknown", &[("name", &name)]);
+            }
+            Err(_) => core.fail("console-ballastflora-no-pump", &[]),
+        },
+        Some("growthwarp") => {
+            let n = args.get(1).and_then(|a| a.parse::<i32>().ok()).unwrap_or(0);
+            cx.sim.ballast_flora_growth_warp(n);
+            tracing::info!("ballast flora growth warp {n}");
+            core.say(
+                "console-ballastflora-growthwarp",
+                &[("amount", &n.to_string())],
+                colors::YELLOW,
+            );
+        }
+        _ => core.fail("console-ballastflora-usage", &[]),
+    }
 }
 
 /// Parses `true`/`false` (ignoring case).
@@ -417,6 +454,7 @@ impl ViewConsole {
                 }
             }
             "items" => crate::play::console::list_items(core, &self.items),
+            "abyssal.store" => actions.push(ViewAction::OpenStore(args.first().cloned())),
             "spawnitem" => spawn_item(core, cx, &self.items, args),
             "give" => {
                 if cx.controlled.is_none() {
@@ -533,7 +571,10 @@ impl ViewConsole {
                 for t in targets(cx.sim).into_iter().filter(|t| !t.human && t.alive) {
                     cx.sim.kill_character(t.id);
                 }
+                // Ballast flora is killed too (`ballast-flora.md` §13.3).
+                cx.sim.kill_ballast_flora();
             }
+            "ballastflora" => ballast_flora(core, cx, args),
             "godmode" => {
                 let ids = resolve_many(core, cx, args);
                 let remove = parse_flag(args.get(1)) == Some(true);

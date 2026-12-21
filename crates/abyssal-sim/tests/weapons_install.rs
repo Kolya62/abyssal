@@ -466,12 +466,24 @@ fn humpback_coilgun_fires_from_its_periscope() {
                 ..InteractionInput::default()
             },
         );
+        let before = h.sim.turret_state(coilgun).expect("turret").rotation;
         h.sim.tick();
-        if h.sim
-            .take_weapon_events()
-            .iter()
-            .any(|e| matches!(e, WeaponEvent::Fired { item, .. } if *item == coilgun))
-        {
+        if let Some(angle) = h.sim.take_weapon_events().iter().find_map(|e| match e {
+            WeaponEvent::Fired { item, angle, .. } if *item == coilgun => Some(*angle),
+            _ => None,
+        }) {
+            // `turrets.md` §13 (Abyssal timing note): the periscope shot
+            // ran before this tick's item stage turned the barrel; its
+            // particles start at the barrel drawn after the tick.
+            let after = h.sim.turret_state(coilgun).expect("turret").rotation;
+            eprintln!(
+                "shot while turning {:.2}° this tick",
+                (after - before).to_degrees()
+            );
+            assert!(
+                (angle + after).abs() < 1e-4,
+                "angle {angle}, barrel {after}"
+            );
             fired = true;
             break;
         }
@@ -706,7 +718,11 @@ fn vanilla_usable_items_fire_their_use_effects() {
             skipped.push(format!("{} (does not fit)", case.identifier));
             continue;
         };
-        let _ = h.sim.equip_item(human, item);
+        // Wearables are worn; the rest held like a player holds them
+        // (`equip_item` only wears two-handed guns with a bag wearable).
+        if case.kind == "wearable" || !h.sim.hold_item(human, item) {
+            let _ = h.sim.equip_item(human, item);
+        }
         for c in &case.contained {
             // An identifier, else the first prefab with that tag.
             let id = h
@@ -861,4 +877,150 @@ fn vanilla_usable_items_fire_their_use_effects() {
         }
     }
     assert!(gone, "the energy drink was drunk and removed");
+}
+
+/// The vanilla two-handed guns that also have `<Wearable slots="Bag">`
+/// (`inventory.md` §6.2, §6.10, §12.3): spawned equipped they are worn on
+/// the back (not held); the player's equip action (`hold_item`) puts them
+/// into both hands, and loaded with their contained ammo they fire.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn humpback_two_handed_guns_are_held_in_both_hands_and_fire() {
+    use abyssal_content::prefabs::inventory::slot;
+    const GUNS: [&str; 7] = [
+        "grenadelauncher",
+        "hmg",
+        "scrapcannon",
+        "autoshotgun",
+        "assaultrifle",
+        "nucleargun",
+        "arcemitter",
+    ];
+    let mut h = humpback();
+    let [left, bottom, width] = h.widest_hull();
+    let start = [left + width * 0.25, bottom + 100.0];
+    let mut problems = Vec::new();
+    for gun_id in GUNS {
+        h.reset();
+        let human = h.spawn("Human", start, true);
+        for _ in 0..60 {
+            h.sim.tick();
+        }
+        let types = h.sim.character_slot_types(human);
+        let slots_of = |sim: &Simulation, item: EntityId| {
+            let s = sim.inventories().expect("inventories");
+            let inv = s.character_inventory(human).expect("inventory");
+            s.get(inv).expect("inventory").find_all(item)
+        };
+        let held_now = |sim: &Simulation| sim.inventories().expect("inventories").held_items(human);
+        let gun = h
+            .sim
+            .spawn_item_in_inventory(human, gun_id)
+            .unwrap_or_else(|| panic!("{gun_id} spawns"));
+        // §6.10: equipping as spawned gear wears it in the bag slot.
+        assert!(h.sim.equip_item(human, gun), "{gun_id}: equip_item");
+        let worn: Vec<u32> = slots_of(&h.sim, gun).iter().map(|&k| types[k]).collect();
+        assert_eq!(worn, vec![slot::BAG], "{gun_id}: worn on the back");
+        assert!(held_now(&h.sim).is_empty(), "{gun_id}: not held yet");
+        // §12.3: the player's equip action takes it into both hands.
+        assert!(h.sim.hold_item(human, gun), "{gun_id}: hold_item");
+        let mut hands: Vec<u32> = slots_of(&h.sim, gun).iter().map(|&k| types[k]).collect();
+        hands.sort_unstable();
+        let mut both = vec![slot::RIGHT_HAND, slot::LEFT_HAND];
+        both.sort_unstable();
+        assert_eq!(hands, both, "{gun_id}: in both hands");
+        assert_eq!(held_now(&h.sim), vec![gun], "{gun_id}: held");
+        // Load every contained requirement of the ranged weapon.
+        let prefab = h
+            .prefabs
+            .items
+            .iter()
+            .find(|p| p.identifier == gun_id)
+            .expect("prefab");
+        let mut needs: Vec<String> = Vec::new();
+        for c in prefab
+            .components
+            .iter()
+            .filter(|c| c.name.eq_ignore_ascii_case("rangedweapon"))
+        {
+            for r in c
+                .element
+                .children
+                .iter()
+                .filter(|r| r.is("requireditem") || r.is("requireditems"))
+                .filter(|r| {
+                    r.attr("type")
+                        .is_some_and(|t| t.trim().eq_ignore_ascii_case("contained"))
+                })
+            {
+                if let Some(first) = r
+                    .attr("items")
+                    .or_else(|| r.attr("identifiers"))
+                    .and_then(|v| v.split(',').next())
+                {
+                    let first = first.trim().to_lowercase();
+                    if !needs.contains(&first) {
+                        needs.push(first);
+                    }
+                }
+            }
+        }
+        let mut loaded = Vec::new();
+        for need in &needs {
+            let id = h
+                .prefabs
+                .items
+                .iter()
+                .find(|p| p.identifier.eq_ignore_ascii_case(need))
+                .or_else(|| {
+                    h.prefabs
+                        .items
+                        .iter()
+                        .find(|p| p.tags.iter().any(|t| t.eq_ignore_ascii_case(need)))
+                })
+                .map(|p| p.identifier.clone());
+            let Some(id) = id else {
+                problems.push(format!("{gun_id}: no item for {need}"));
+                continue;
+            };
+            match h.sim.spawn_item_in_container(gun, 0, &id) {
+                Some(_) => loaded.push(id),
+                None => problems.push(format!("{gun_id}: {id} does not go in")),
+            }
+        }
+        // Equipping imposes a delay before the first shot.
+        for _ in 0..90 {
+            h.sim.tick();
+        }
+        let at = h.collider(human);
+        let target = [at[0] + 300.0, at[1]];
+        let mut fired = false;
+        for _ in 0..180 {
+            h.sim.set_character_cursor(human, Some(target));
+            h.sim.set_interaction_input(
+                human,
+                InteractionInput {
+                    aim: held(true),
+                    shoot: held(true),
+                    ..InteractionInput::default()
+                },
+            );
+            h.sim.tick();
+            if h.sim
+                .take_weapon_events()
+                .iter()
+                .any(|e| matches!(e, WeaponEvent::Fired { .. }))
+            {
+                fired = true;
+                break;
+            }
+        }
+        eprintln!("{gun_id}: held in both hands, loaded {loaded:?}, fired {fired}");
+        if !fired {
+            problems.push(format!(
+                "{gun_id}: held and loaded ({loaded:?}) but never fired"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
 }

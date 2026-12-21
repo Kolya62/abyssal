@@ -40,7 +40,7 @@ pub use layout::HudLayout;
 pub use model::*;
 use window::{HealthWindow, WindowAction, WindowInput};
 pub use world::{BarKey, BarRequest};
-use world::{CrosshairPlace, Messages, ProgressBars};
+use world::{Messages, ProgressBars};
 
 /// One frame of input.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -112,7 +112,6 @@ pub struct CharacterHud {
     messages: Messages,
     time: f32,
     mouse: [f32; 2],
-    crosshair: Option<CrosshairPlace>,
     hide_cursor: bool,
     bar_hover: bool,
     portrait_hover: bool,
@@ -141,7 +140,6 @@ impl CharacterHud {
             messages: Messages::default(),
             time: 0.0,
             mouse: [0.0; 2],
-            crosshair: None,
             hide_cursor: false,
             bar_hover: false,
             portrait_hover: false,
@@ -379,18 +377,17 @@ impl CharacterHud {
         let area_w = l.messages.w as f32;
         let mut measure = |s: &str| paint::measure(ui, "LargeFont", s)[0];
         self.messages.update(area_w, input.dt, &mut measure);
-        // Crosshair (§13.3 update and the cursor hiding of the draw).
-        self.crosshair = None;
+        // Crosshair: the cursor hiding of the §13.3 draw (the crosshair
+        // draws exactly when the cursor is hidden). Its placement waits for
+        // the draw, where the model is in this frame's camera and barrel
+        // pose (`draw_prompts`).
         self.hide_cursor = false;
-        if let Some(c) = &model.crosshair {
-            let size = c.crosshair.as_ref().map(|i| [i.source[2], i.source[3]]);
-            let place = world::place_crosshair(c, &model.camera, input.mouse, size);
-            if c.active {
-                self.hide_cursor = (c.crosshair.is_some() || c.pointer.is_some())
-                    && !model.mouse_on_inventory
-                    && !model.paused;
-                self.crosshair = Some(place);
-            }
+        if let Some(c) = &model.crosshair
+            && c.active
+        {
+            self.hide_cursor = (c.crosshair.is_some() || c.pointer.is_some())
+                && !model.mouse_on_inventory
+                && !model.paused;
         }
         out.hide_cursor = self.hide_cursor;
         let Some(own) = &model.own else {
@@ -632,11 +629,17 @@ impl CharacterHud {
             self.progress
                 .draw(ui, list, &model.camera, &model.sub_positions);
         }
-        // Pass B: the held weapon's crosshair (§13.3).
-        if let (Some(c), Some(place)) = (&model.crosshair, &self.crosshair)
+        // Pass B: the held weapon's crosshair (§13.3). Placed here, not in
+        // the update: the crosshair is a point on the barrel line and the
+        // pointer is the cursor, so both must come from the same frame
+        // (this frame's camera and the barrel after this frame's ticks) or
+        // the crosshair trails the pointer whenever the view moves.
+        if let Some(c) = &model.crosshair
             && self.hide_cursor
         {
-            world::draw_crosshair(list, c, place, self.mouse);
+            let size = c.crosshair.as_ref().map(|i| [i.source[2], i.source[3]]);
+            let place = world::place_crosshair(c, &model.camera, self.mouse, size);
+            world::draw_crosshair(list, c, &place, self.mouse);
         }
     }
 

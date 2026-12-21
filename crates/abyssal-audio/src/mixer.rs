@@ -11,6 +11,7 @@
 //! card.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::Receiver;
 
@@ -62,6 +63,9 @@ pub struct StreamSource {
     pub rate: u32,
     /// Decoded blocks; disconnected at the end.
     pub blocks: Receiver<Vec<f32>>,
+    /// Counts the source frames the mixer has consumed (a video's playback
+    /// clock, `docs/adr/0022-video-playback.md`).
+    pub played: Option<Arc<AtomicU64>>,
 }
 
 /// Where a voice's samples come from.
@@ -142,6 +146,8 @@ struct StreamState {
     source: StreamSource,
     block: Vec<f32>,
     ended: bool,
+    /// Source frames of the blocks already finished.
+    consumed: u64,
 }
 
 #[derive(Debug)]
@@ -243,6 +249,7 @@ impl Mixer {
                 source,
                 block: Vec::new(),
                 ended: false,
+                consumed: 0,
             })),
         };
         let muffled = request.muffled && matches!(source, VoiceSource::Buffered(_));
@@ -397,6 +404,13 @@ impl Mixer {
             let category = gains[v.category.index()];
             let peak = mix_voice(v, out, channels, rate, category, &listener);
             amplitude += peak;
+            if let VoiceSource::Stream(state) = &v.source
+                && let Some(played) = &state.source.played
+            {
+                let frames = state.block.len() / usize::from(state.source.channels.max(1));
+                let within = (v.pos.max(0.0) as u64).min(frames as u64);
+                played.store(state.consumed + within, Ordering::Release);
+            }
         }
         for v in self.voices.iter().filter(|v| v.done) {
             self.ended.push(v.id);
@@ -543,6 +557,7 @@ fn next_frame(v: &mut Voice, rate: f64) -> Option<([f32; 2], usize)> {
                     return None;
                 }
                 v.pos -= frames as f64;
+                state.consumed += frames as u64;
                 match state.source.blocks.try_recv() {
                     Ok(block) => state.block = block,
                     Err(crossbeam_channel::TryRecvError::Empty) => {
@@ -698,6 +713,7 @@ mod tests {
                 channels: 1,
                 rate: 100,
                 blocks: rx,
+                played: None,
             }),
             category: Category::Music,
             gain: 1.0,
@@ -710,6 +726,40 @@ mod tests {
         m.mix(&mut out);
         assert_eq!(&out[..8], &[0.5, 0.5, 0.5, 0.5, 0.25, 0.25, 0.25, 0.25]);
         assert!(!m.is_playing(VoiceId(1)));
+    }
+
+    /// The played-frames counter follows the consumed source frames, also
+    /// across blocks, resampling and underruns (the video clock).
+    #[test]
+    fn streams_count_played_frames() {
+        let (tx, rx) = crossbeam_channel::bounded(4);
+        tx.send(vec![0.5; 2 * 6]).unwrap();
+        let played = Arc::new(AtomicU64::new(0));
+        // Output at twice the stream's rate: 2 output frames per source frame.
+        let mut m = Mixer::new(200, 2, 8);
+        m.play(PlayRequest::plain(
+            VoiceId(1),
+            Source::Stream(StreamSource {
+                channels: 2,
+                rate: 100,
+                blocks: rx,
+                played: Some(Arc::clone(&played)),
+            }),
+            Category::Video,
+            1.0,
+            false,
+        ));
+        let mut out = vec![0.0; 2 * 8];
+        m.mix(&mut out);
+        assert_eq!(played.load(Ordering::Acquire), 4);
+        // Underrun: the 6 frames are used up, nothing new arrives.
+        m.mix(&mut out);
+        assert_eq!(played.load(Ordering::Acquire), 6);
+        m.mix(&mut out);
+        assert_eq!(played.load(Ordering::Acquire), 6);
+        tx.send(vec![0.5; 2 * 10]).unwrap();
+        m.mix(&mut out);
+        assert_eq!(played.load(Ordering::Acquire), 10);
     }
 
     fn positional(

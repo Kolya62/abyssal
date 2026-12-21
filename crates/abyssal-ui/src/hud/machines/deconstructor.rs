@@ -38,6 +38,12 @@ pub struct DeconstructorUi {
 }
 
 impl DeconstructorUi {
+    /// The component a `UIHighlightAction` element id names
+    /// (`event-actions.md` §11.6; `id` lower-cased).
+    pub(crate) fn element(&self, id: &str) -> Option<NodeId> {
+        (id == "deconstructbutton").then_some(self.button)
+    }
+
     /// Builds the contents (§9.1).
     #[allow(clippy::too_many_lines)]
     pub fn build(

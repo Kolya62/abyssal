@@ -7,13 +7,18 @@
 //! client thread and the GPU on the render thread
 //! (`docs/adr/0005-client-threads-and-ui-draw-lists.md`).
 
-mod client;
+pub(crate) mod client;
 pub(crate) mod console;
+pub(crate) mod flow;
 pub(crate) mod loading;
 mod mods;
 mod readout;
 pub(crate) mod render;
 pub(crate) mod sound;
+pub(crate) mod video;
+pub(crate) mod video_test;
+
+pub use video_test::VideoTest;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -86,6 +91,17 @@ pub struct Content {
     pub levels: Arc<abyssal_content::levels::LevelParamsSet>,
     /// Talents and talent trees (`tab-menu.md` §8.3).
     pub talents: Arc<abyssal_content::talents::TalentContent>,
+    /// Outpost generation content (`outpost-generation.md` §2).
+    pub outposts: Arc<abyssal_content::outposts::OutpostContent>,
+    /// Campaign map content (`campaign-map.md` §2).
+    pub map: Arc<abyssal_world::map::MapContent>,
+    /// Level object prefabs (`level-objects.md` §2).
+    pub level_objects: Arc<abyssal_content::level_objects::LevelObjectPrefabs>,
+    /// Shared copies of the prefabs and character prefabs for round builds
+    /// on the build thread (ADR 0021 §4).
+    pub shared: flow::SharedPrefabs,
+    /// Event prefabs, sets and settings (`events.md` §2).
+    pub events: Arc<abyssal_content::events::EventContent>,
 }
 
 /// Every installed package, the applied enabled set and what is known about
@@ -252,7 +268,7 @@ pub struct TestInput {
     /// Frames drawn before the screenshot.
     pub screenshot_frame: u32,
     /// Further steps (`click:X,Y`, `rclick:X,Y`, `move:X,Y`, `down:X,Y`,
-    /// `up`, `rdown:X,Y`, `rup`, `type:TEXT`, `key:NAME`, `wait:N`, `hold:K`,
+    /// `up`, `rdown:X,Y`, `rup`, `type:TEXT`, `key:NAME`, `wheel:LINES`, `wait:N`, `hold:K`,
     /// `release:K`).
     pub steps: Vec<String>,
     /// Open this submarine in the submarine view instead of the menu.
@@ -274,6 +290,67 @@ pub struct TestInput {
     pub supplies_seed: Option<i32>,
     /// Submarine view: seed of the unsynced stream (`None` = the clock).
     pub seed: Option<u32>,
+    /// Submarine view: generate an outpost and dock the sub to it.
+    pub outpost: Option<crate::outposts::OutpostOptions>,
+    /// Submarine view: generate a level around the sub (`play --level`).
+    pub level: Option<abyssal_world::round::TestLevel>,
+    /// Submarine view: start this scripted event (`events.md` §11.2).
+    pub event: Option<String>,
+    /// Load this single-player save at once (ADR 0021 §8).
+    pub save: Option<PathBuf>,
+    /// `--skip-intro` / `-skipintro`: no intro videos
+    /// (`video-playback.md` §7.5).
+    pub skip_intro: bool,
+    /// `--video-panel` / `--dlc-ending-test`: a video test screen instead
+    /// of the main menu.
+    pub video_test: Option<VideoTest>,
+}
+
+/// `play --sub`'s request before the content is loaded.
+#[derive(Debug, Clone)]
+struct TestRequest {
+    sub: PathBuf,
+    reactor_on: bool,
+    supplies: Option<SuppliesRules>,
+    supplies_seed: Option<i32>,
+    seed: Option<u32>,
+    outpost: Option<crate::outposts::OutpostOptions>,
+    level: Option<abyssal_world::round::TestLevel>,
+}
+
+impl TestRequest {
+    /// The test round's setup (ADR 0021 §8); `None` (and the process
+    /// exits with the error) when the sub is not found.
+    fn into_setup(
+        self,
+        content: &Content,
+        settings: &Settings,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> Option<abyssal_world::round::TestSetup> {
+        let Some(path) = crate::view::viewer::find_sub(&content.install_root, &self.sub) else {
+            let e = format!("submarine not found: {}", self.sub.display());
+            let _ = proxy.send_event(UserEvent::Exit(Some(e)));
+            return None;
+        };
+        // The clock seeds the unsynced stream like the original; logged at
+        // WARN (the default level) so bug reports can name it (`play --seed
+        // <n>` reproduces the run).
+        let seed = self.seed.unwrap_or_else(abyssal_world::flow::clock_seed);
+        tracing::warn!("unsynced seed {seed} (reproduce with --seed)");
+        Some(abyssal_world::round::TestSetup {
+            sub: path,
+            reactor_on: self.reactor_on,
+            supplies: self.supplies.map(|r| match r {
+                SuppliesRules::Test => abyssal_world::round::SuppliesRules::Test,
+                SuppliesRules::Campaign => abyssal_world::round::SuppliesRules::Campaign,
+            }),
+            supplies_seed: self.supplies_seed,
+            start_item_set: settings.campaign.start_item_set.clone(),
+            unsynced_seed: seed,
+            outpost: self.outpost,
+            level: self.level,
+        })
+    }
 }
 
 /// Which rules `play --sub` places the initial supplies with
@@ -372,6 +449,14 @@ fn scripted_step(tx: &Sender<InputEvent>, step: &str) {
             code: Some(name.to_ascii_uppercase()),
         });
         let _ = tx.send(InputEvent::Barrier);
+    } else if let Some(lines) = step.strip_prefix("wheel:") {
+        match lines.trim().parse::<f32>() {
+            Ok(v) => {
+                let _ = tx.send(InputEvent::Wheel(v));
+                let _ = tx.send(InputEvent::Barrier);
+            }
+            Err(_) => tracing::warn!("bad wheel step {step:?}"),
+        }
     } else if let Some(name) = step.strip_prefix("key:") {
         let (ctrl, name) = match name.strip_prefix("ctrl+") {
             Some(rest) => (true, rest),
@@ -882,6 +967,40 @@ pub(crate) fn load_content_with(
         talents.trees.len()
     );
 
+    let level_objects = abyssal_content::level_objects::LevelObjectPrefabs::build_from_reports(
+        &selected,
+        &loaded,
+        packages,
+        &install.root,
+        &resolver,
+    );
+    for (package, error) in &level_objects.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    let map = abyssal_world::map::MapContent::from_reports(&loaded);
+    for e in &map.errors {
+        tracing::warn!("campaign map content: {e}");
+    }
+    let outposts = abyssal_content::outposts::build_from_reports(&loaded);
+    for (package, error) in &outposts.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!(
+        "{} outpost modules, {} outpost parameter sets",
+        outposts.modules.len(),
+        outposts.params.len()
+    );
+
+    let events = abyssal_content::events::build_from_reports(&selected, &loaded);
+    for (package, error) in &events.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!(
+        "{} event prefabs, {} event sets",
+        events.all_prefabs().len(),
+        events.sets.len()
+    );
+
     milestone(95.0);
     Ok(Content {
         install_root: install.root.clone(),
@@ -899,12 +1018,20 @@ pub(crate) fn load_content_with(
         install: install.clone(),
         mods,
         sounds,
+        shared: flow::SharedPrefabs {
+            prefabs: Arc::new(prefabs.clone()),
+            characters: Arc::new(characters.clone()),
+        },
         prefabs,
         particles,
         characters,
+        map: Arc::new(map),
+        level_objects: Arc::new(level_objects),
         crew: Arc::new(crew),
         levels: Arc::new(levels),
         talents: Arc::new(talents),
+        outposts: Arc::new(outposts),
+        events: Arc::new(events),
     })
 }
 
@@ -918,8 +1045,50 @@ pub enum UserEvent {
 }
 
 /// The window and the threads working for it.
+/// The GUI update rate shared by every client loop (menu, loading
+/// screens, game view): the loops read it each update, so a vsync or frame
+/// limit change from the settings applies at once (`settings.md` §7.3).
+#[derive(Debug, Clone)]
+pub struct GuiRate(Arc<std::sync::atomic::AtomicU32>);
+
+impl GuiRate {
+    /// A rate of `hz` updates per second (at least 1).
+    pub fn new(hz: u32) -> Self {
+        Self(Arc::new(std::sync::atomic::AtomicU32::new(hz.max(1))))
+    }
+
+    /// Changes the rate.
+    pub fn set(&self, hz: u32) {
+        self.0
+            .store(hz.max(1), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Updates per second.
+    pub fn hz(&self) -> u32 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The time between two updates.
+    pub fn tick(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(1.0 / f64::from(self.hz()))
+    }
+
+    /// The rate for the given pacing settings: the display's refresh rate
+    /// with vsync or without a frame limit, else the frame limit.
+    pub fn for_settings(vsync: bool, frame_limit: u32, refresh: u32) -> u32 {
+        if !vsync && frame_limit > 0 {
+            frame_limit
+        } else {
+            refresh
+        }
+    }
+}
+
 struct Running {
     window: Arc<Window>,
+    /// The shared GUI rate and the display refresh rate it falls back to.
+    rate: GuiRate,
+    refresh: u32,
     input: Sender<InputEvent>,
     render: Sender<render::RenderMsg>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -937,6 +1106,7 @@ impl Running {
             render,
             threads,
             closing,
+            ..
         } = self;
         closing.store(true, std::sync::atomic::Ordering::Relaxed);
         drop((input, render));
@@ -1009,12 +1179,9 @@ impl App {
             .map_or(60, |mhz| ((mhz + 500) / 1000).max(1));
         // A frame limit of 0 or less means unlimited (docs/specs/settings.md).
         let frame_limit = u32::try_from(g.frame_limit).unwrap_or(0);
-        let rate = if !g.vsync && frame_limit > 0 {
-            frame_limit
-        } else {
-            refresh
-        };
-        tracing::info!("display {refresh} Hz, GUI updates at {rate} Hz");
+        let rate = GuiRate::new(GuiRate::for_settings(g.vsync, frame_limit, refresh));
+        tracing::info!("display {refresh} Hz, GUI updates at {} Hz", rate.hz());
+        let shared_rate = rate.clone();
 
         let install = self
             .install
@@ -1034,6 +1201,7 @@ impl App {
             frame_limit,
             screenshot: self.screenshot.clone(),
             screenshot_frame: self.script.screenshot_frame.max(1),
+            compress_textures: g.compress_textures,
         };
         let proxy = self.proxy.clone();
         let render = std::thread::Builder::new()
@@ -1041,34 +1209,38 @@ impl App {
             .spawn(move || render::run(setup, frames_out, render_rx, proxy))?;
         let proxy = self.proxy.clone();
         let settings = self.settings.clone();
-        let mut setup = client::ClientSetup {
+        let setup = client::ClientSetup {
             settings: settings.clone(),
             settings_path: self.settings_path.clone(),
             system,
             size,
-            rate_hz: rate,
+            rate_hz: rate.clone(),
             sound: None,
-            console_log: None,
         };
-        let view = self
-            .script
-            .sub
-            .clone()
-            .map(|sub| crate::view::viewer::ViewSetup {
-                settings: settings.clone(),
-                size,
-                rate_hz: rate,
-                sub,
-                camera: self.script.camera,
-                biome: self.script.biome.clone(),
-                dev: self.script.dev,
-                reactor_on: self.script.reactor_on,
-                supplies: self.script.supplies,
-                supplies_seed: self.script.supplies_seed,
-                seed: self.script.seed,
-                settings_path: Some(self.settings_path.clone()),
-                console_log: None,
-            });
+        // `play --sub`: the test mode's round (ADR 0021 §8, `StartTest`).
+        let test = self.script.sub.clone().map(|sub| TestRequest {
+            sub,
+            reactor_on: self.script.reactor_on,
+            supplies: self.script.supplies,
+            supplies_seed: self.script.supplies_seed,
+            seed: self.script.seed,
+            outpost: self.script.outpost.clone(),
+            level: self.script.level.clone(),
+        });
+        let view_options = flow::ViewOptions {
+            camera: self.script.camera,
+            biome: self.script.biome.clone(),
+            dev: self.script.dev,
+            event: self.script.event.clone(),
+            unattended: self.screenshot.is_some()
+                || !self.script.click.is_empty()
+                || !self.script.steps.is_empty()
+                || self.script.hover.is_some(),
+        };
+        let test_requested = test.is_some();
+        let video_test = self.script.video_test.clone();
+        // `play --save`: the Load Game panel's command (ADR 0021 §8).
+        let start_save = self.script.save.clone();
         // The startup loading screen (`loading-screen.md` §2.2, §13): the
         // menu waits for a key, `play --sub` does not; runs with a
         // screenshot or scripted input never wait or ask and time out.
@@ -1077,11 +1249,15 @@ impl App {
             || !self.script.steps.is_empty()
             || self.script.hover.is_some();
         let options = loading::StartupOptions {
-            wait_for_key: view.is_none(),
+            wait_for_key: !test_requested && self.script.video_test.is_none(),
             unattended,
-            start_sound: view.is_none(),
+            start_sound: !test_requested,
             hold_for_screenshot: self.screenshot.is_some()
                 && std::env::var_os("ABYSSAL_LOADING_SCREENSHOT").is_some(),
+            skip_intro: self.script.skip_intro,
+            quick_start: test_requested || start_save.is_some() || self.script.video_test.is_some(),
+            intro_screenshot: self.screenshot.is_some()
+                && std::env::var_os("ABYSSAL_INTRO_SCREENSHOT").is_some(),
         };
         let mut frames_in = frames_in;
         let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1094,34 +1270,40 @@ impl App {
                     settings,
                     setup.settings_path.clone(),
                     size,
-                    rate,
+                    rate.clone(),
                     &input_rx,
                     &mut frames_in,
                     options,
                     &client_closing,
                 );
                 match started {
-                    Ok(Some(started)) => match view {
-                        Some(mut view) => {
-                            view.settings = started.settings;
-                            view.size = started.size;
-                            view.console_log = console_log;
-                            crate::view::viewer::run(
-                                started.content,
-                                view,
-                                input_rx,
-                                frames_in,
-                                proxy,
-                            );
+                    Ok(Some(started)) => {
+                        let test = test.and_then(|t| {
+                            t.into_setup(&started.content, &started.settings, &proxy)
+                        });
+                        if test.is_none() && test_requested {
+                            return;
                         }
-                        None => {
-                            setup.settings = started.settings;
-                            setup.size = started.size;
-                            setup.sound = started.sound;
-                            setup.console_log = console_log;
-                            client::run(started.content, setup, input_rx, frames_in, proxy);
+                        let screens = flow::Screens {
+                            content: started.content,
+                            settings: started.settings,
+                            settings_path: setup.settings_path,
+                            system: setup.system,
+                            size: started.size,
+                            rate_hz: rate,
+                            sound: started.sound,
+                            console_log,
+                            input: input_rx,
+                            frames: frames_in,
+                            proxy,
+                            view: view_options,
+                        };
+                        if let Some(video_test) = video_test {
+                            video_test::run(screens, video_test, &client_closing);
+                            return;
                         }
-                    },
+                        flow::run(screens, test, start_save, started.screen, client_closing);
+                    }
                     Ok(None) => {
                         let _ = proxy.send_event(UserEvent::Exit(None));
                     }
@@ -1143,6 +1325,8 @@ impl App {
         }
         self.running = Some(Running {
             window,
+            rate: shared_rate,
+            refresh,
             input: input_tx,
             render: render_tx,
             threads: vec![client, render],
@@ -1181,10 +1365,20 @@ impl App {
             }
             some => running.window.set_fullscreen(some),
         }
+        let frame_limit = u32::try_from(g.frame_limit).unwrap_or(0);
         let _ = running.render.send(render::RenderMsg::Pacing {
             vsync: g.vsync,
-            frame_limit: u32::try_from(g.frame_limit).unwrap_or(0),
+            frame_limit,
         });
+        // The client loops pace themselves too (they would otherwise keep
+        // the rate chosen at start, so turning vsync off seemed to do
+        // nothing).
+        let hz = GuiRate::for_settings(g.vsync, frame_limit, running.refresh);
+        running.rate.set(hz);
+        tracing::info!("GUI updates at {hz} Hz");
+        let _ = running
+            .render
+            .send(render::RenderMsg::TextureCompression(g.compress_textures));
         self.settings.graphics = g.clone();
     }
 
@@ -1459,5 +1653,26 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(running) = self.running.take() {
             running.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod gui_rate_tests {
+    use super::GuiRate;
+
+    #[test]
+    fn a_settings_change_reaches_every_holder_of_the_rate() {
+        // Vsync on: the display rate; off with a limit: the limit; off
+        // without a limit: the display rate (`settings.md` §7.3).
+        assert_eq!(GuiRate::for_settings(true, 300, 60), 60);
+        assert_eq!(GuiRate::for_settings(false, 300, 60), 300);
+        assert_eq!(GuiRate::for_settings(false, 0, 144), 144);
+        let rate = GuiRate::new(60);
+        let loop_copy = rate.clone();
+        rate.set(GuiRate::for_settings(false, 300, 60));
+        assert_eq!(loop_copy.hz(), 300);
+        assert!((loop_copy.tick().as_secs_f64() - 1.0 / 300.0).abs() < 1e-9);
+        rate.set(0);
+        assert_eq!(loop_copy.hz(), 1, "never zero");
     }
 }

@@ -57,7 +57,7 @@ impl CharacterFs for MemFs {
 
 const WALKER: &str = r#"<Character SpeciesName="Walker" humanoid="true" caninteract="true">
   <health vitality="100" allowseveringlegs="true"/>
-  <inventory slots="Card, RightHand, LeftHand, Any, Any, RightHandProsthetic" accessiblewhenalive="true"/>
+  <inventory slots="Card, RightHand, LeftHand, Any, Any, RightHandProsthetic, Bag" accessiblewhenalive="true"/>
   <ragdolls folder="default"/>
   <animations folder="default"/>
 </Character>"#;
@@ -276,6 +276,14 @@ const ITEMS: &str = r#"<Items>
   <Item identifier="twohander" scale="0.5"><Sprite texture="g.png" sourcerect="0,0,76,41"/>
     <Body width="72" height="40" density="25"/>
     <Holdable slots="Any,RightHand+LeftHand" holdpos="40,-10" aimpos="45,-10" handle1="-30,-15" handle2="26,5"/></Item>
+  <Item identifier="heavygun" tags="weapon" scale="0.5"><Sprite texture="g.png" sourcerect="0,0,200,60"/>
+    <Body width="190" height="50" density="25"/>
+    <Holdable slots="RightHand+LeftHand" controlpose="true" holdpos="40,-20" aimpos="50,-5" handle1="-30,-10" handle2="25,8" holdangle="-25"/>
+    <Wearable slots="Bag" canbeselected="false" canbepicked="true" pickkey="Select"/>
+    <RangedWeapon barrelpos="90,15" reload="0.5" spread="0" unskilledspread="0">
+      <RequiredItems items="ammo" type="Contained"/>
+    </RangedWeapon>
+    <ItemContainer capacity="1" maxstacksize="6" hideitems="false"><Containable items="ammo"/></ItemContainer></Item>
   <Item identifier="testflare" scale="0.5"><Sprite texture="f.png" sourcerect="0,0,20,40"/>
     <Body width="20" height="40" density="10"/>
     <Throwable slots="Any,RightHand,LeftHand" holdangle="90" throwforce="2.0" aimpos="35,-10" DisableWhenRangedWeaponEquipped="true"/></Item>
@@ -681,6 +689,74 @@ fn turret_fires_through_trigger_in() {
     assert!(
         sim.projectiles().iter().any(|p| p.0 == bolt),
         "the bolt flies"
+    );
+}
+
+/// `turrets.md` §13 (Abyssal timing note): a turret fired while its barrel
+/// turns reports its launch particles at the barrel pose drawn after the
+/// tick (the rotation of the same tick's item stage), not at the pose of
+/// the moment it fired.
+#[test]
+fn rotating_turret_reports_its_shot_at_the_drawn_barrel() {
+    let mut sim = build(
+        r#"<Item ID="10" name="" identifier="turret" rect="-100,150,100,100" linked="11">
+             <ConnectionPanel><input name="power_in"><link w="20" i="0"/></input><input name="position_in"/><input name="trigger_in"/></ConnectionPanel></Item>
+           <Item ID="11" name="" identifier="loader" rect="-300,0,60,60" linked="10"/>
+           <Item ID="12" name="" identifier="battery" rect="-500,0,32,32">
+             <ConnectionPanel><output name="power_out"><link w="20" i="1"/></output></ConnectionPanel></Item>
+           <Item ID="20" name="" identifier="wire" rect="0,0,4,4"><Wire nodes=""/></Item>"#,
+    );
+    let turret = item_id(&sim, "turret");
+    let loader = item_id(&sim, "loader");
+    sim.spawn_item_in_container(loader, 0, "bolt")
+        .expect("bolt");
+    for _ in 0..5 {
+        sim.tick();
+    }
+    // Turn from 180° towards 300° and let the barrel pick up speed.
+    assert!(sim.deliver_signal(turret, "position_in", "300"));
+    for _ in 0..10 {
+        sim.tick();
+    }
+    sim.take_weapon_events();
+    let at_shot = sim.turret_view(turret).expect("turret").rotation;
+    // Fired before the next tick's item stage turns the barrel (like a
+    // periscope shot in the character stage).
+    assert!(sim.deliver_signal(turret, "trigger_in", "1"));
+    sim.tick();
+    let drawn = sim.turret_view(turret).expect("turret");
+    assert!(
+        (drawn.rotation - at_shot).abs() > 1e-3,
+        "the barrel turned during the tick: {at_shot} → {}",
+        drawn.rotation
+    );
+    let (position, angle) = sim
+        .take_weapon_events()
+        .into_iter()
+        .find_map(|e| match e {
+            WeaponEvent::Fired {
+                item,
+                position,
+                angle,
+                ..
+            } if item == turret => Some((position, angle)),
+            _ => None,
+        })
+        .expect("the turret fired");
+    // Shot direction = −firing rotation (§3.1); the tip is `firingoffset`
+    // "0,−60" = 60 px along the barrel from the pivot (§3.2, scale 1).
+    assert!(
+        (angle + drawn.rotation).abs() < 1e-4,
+        "angle {angle}, drawn barrel {}",
+        drawn.rotation
+    );
+    let tip = [
+        drawn.pivot[0] + 60.0 * drawn.rotation.cos(),
+        drawn.pivot[1] - 60.0 * drawn.rotation.sin(),
+    ];
+    assert!(
+        (position[0] - tip[0]).abs() < 1e-2 && (position[1] - tip[1]).abs() < 1e-2,
+        "shot at {position:?}, drawn barrel tip {tip:?}"
     );
 }
 
@@ -1520,5 +1596,92 @@ fn pipe_smokes_its_tobacco() {
     assert!(
         (before - after - 4.0).abs() < 0.1,
         "tobacco {before} → {after}"
+    );
+}
+
+/// Slots of the walker's inventory holding `item`.
+fn slots_of(sim: &Simulation, ch: EntityId, item: EntityId) -> Vec<usize> {
+    let s = sim.inventories().expect("inventories");
+    let inv = s.character_inventory(ch).expect("inventory");
+    s.get(inv).expect("inventory").find_all(item)
+}
+
+fn held_items(sim: &Simulation, ch: EntityId) -> Vec<EntityId> {
+    sim.inventories().expect("inventories").held_items(ch)
+}
+
+/// `inventory.md` §6.4 step 6, §6.10, §12.3: a two-handed gun that also
+/// has `<Wearable slots="Bag">` (vanilla heavy guns) spawns into the empty
+/// bag slot, and spawning it equipped keeps it worn there (not held). The
+/// player's equip action takes it into both hands, where it fires.
+#[test]
+fn two_handed_gun_with_a_bag_wearable_is_held_by_the_equip_action() {
+    let chars = characters();
+    let mut sim = build("");
+    let shooter = walker(&mut sim, &chars, -300.0, true);
+    let dummy = walker(&mut sim, &chars, 100.0, false);
+    // Walker slots: 1 right hand, 2 left hand, 6 bag.
+    let gun = sim
+        .spawn_item_in_inventory(shooter, "heavygun")
+        .expect("gun");
+    assert_eq!(
+        slots_of(&sim, shooter, gun),
+        vec![6],
+        "into the empty bag slot"
+    );
+    assert!(sim.equip_item(shooter, gun), "already where §6.10 puts it");
+    assert_eq!(slots_of(&sim, shooter, gun), vec![6], "worn, not held");
+    assert!(held_items(&sim, shooter).is_empty());
+    assert!(sim.hold_item(shooter, gun), "the equip action holds it");
+    assert_eq!(slots_of(&sim, shooter, gun), vec![1, 2], "both hands");
+    assert_eq!(held_items(&sim, shooter), vec![gun]);
+    for _ in 0..3 {
+        assert!(sim.spawn_item_in_container(gun, 0, "round").is_some());
+    }
+    for _ in 0..120 {
+        sim.tick();
+    }
+    let torso = sim
+        .snapshot()
+        .characters
+        .iter()
+        .find(|c| c.id == dummy)
+        .map(|c| c.collider.position)
+        .expect("dummy");
+    aim_at(&mut sim, shooter, torso, 30);
+    let events = shoot(&mut sim, shooter, torso, 1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, WeaponEvent::Fired { .. })),
+        "{events:?}"
+    );
+    assert_eq!(rounds_left(&sim, gun), 2);
+    assert!(affliction(&sim, dummy, "gunshotwound") > 0.0);
+}
+
+/// `inventory.md` §7.1, §7.3: picking the gun up from the floor uses its
+/// `Holdable` first (component order), so it goes straight into both
+/// hands; `hold_item` on a loose gun does the same, and a held one-handed
+/// item does not stop it (§12.3: occupied hands are freed).
+#[test]
+fn loose_two_handed_gun_is_picked_into_both_hands() {
+    let chars = characters();
+    let mut sim = build("");
+    let ch = walker(&mut sim, &chars, -300.0, true);
+    let gun = sim.spawn_item_in_inventory(ch, "heavygun").expect("gun");
+    assert!(sim.drop_item(gun, Some(ch)));
+    assert!(slots_of(&sim, ch, gun).is_empty());
+    assert!(sim.pick_item(ch, gun), "picked");
+    assert_eq!(slots_of(&sim, ch, gun), vec![1, 2], "both hands");
+    assert!(sim.drop_item(gun, Some(ch)));
+    let lamp = sim.spawn_item_in_inventory(ch, "lamp").expect("lamp");
+    assert!(sim.hold_item(ch, lamp));
+    assert!(sim.hold_item(ch, gun), "the lamp makes room");
+    assert_eq!(slots_of(&sim, ch, gun), vec![1, 2]);
+    let lamp_slots = slots_of(&sim, ch, lamp);
+    assert!(
+        lamp_slots.iter().all(|&k| k == 3 || k == 4),
+        "the lamp went to a general slot: {lamp_slots:?}"
     );
 }

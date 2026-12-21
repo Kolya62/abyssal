@@ -297,6 +297,9 @@ fn play(ui: &mut egui::Ui, state: &mut LauncherState) {
             )),
         )
         .on_disabled_hover_text(state.l10n.tr("play-not-ready"));
+        // `enablesplashscreen` (`video-playback.md` decision D3).
+        let intro = state.l10n.tr("play-intro-videos");
+        ui.checkbox(&mut state.settings.diagnostics.enable_splash_screen, intro);
     });
     ui.add_space(14.0);
 

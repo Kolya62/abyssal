@@ -11,11 +11,11 @@ notes = "Abyssal: upgrades.md §10: sprites parsed, decorative sprites listed bu
 original = "Barotrauma/BarotraumaShared/SharedSource/Upgrades/Upgrade.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: upgrades.md §5-§7, §9; abyssal-sim/src/upgrades.rs, sim/upgrades.rs"
+notes = "Abyssal: upgrades.md §5-§7, §9; abyssal-sim/src/upgrades.rs, sim/upgrades.rs Sub editor: `Upgrade` children written after components/sections. (spec: docs/specs/sub-editor/06-saving.md §5.6, §5.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Upgrades/UpgradePrefab.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: upgrades.md §2-§5, §13.1-13.2 data; abyssal-content/src/prefabs/upgrades.rs"
+notes = "Abyssal: upgrades.md §2-§5, §13.1-13.2 data; abyssal-content/src/prefabs/upgrades.rs Buy price gets the displayed level; resources for level + 1. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §3.4, §3.7)"
 

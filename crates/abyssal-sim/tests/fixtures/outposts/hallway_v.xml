@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-written test fixture (Abyssal): a vertical hallway. -->
+<Submarine name="FixHallwayV" type="OutpostModule" flags="hallwayvertical" gappositions="Top, Bottom" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-50,50,100,100"/>
+</Submarine>

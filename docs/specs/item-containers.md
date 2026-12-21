@@ -231,8 +231,8 @@ gun slot, job child items):
 1. a user is given and `allowdraganddrop` is false → refused;
 2. no slot restriction matches the item → refused;
 3. a user is given and cannot access this inventory (INV §6.13) → refused;
-4. the item has a genetic material component, or a planter that has not been placed →
-   refused (their own specs);
+4. the **container's own item** has a genetic material component, or is a planter that
+   has not been placed → refused (their own specs; planters: `growables.md` §4);
 5. automatic put (§5.2); success → the component is active, and if `hideitems` and the
    item has a body, the body is disabled. Accepted.
 
@@ -288,7 +288,7 @@ Input: the inserted item, *trigger on-inserted effects* (default true). In order
    of the item is removed. If `hideitems`: appended (order irrelevant). Otherwise inserted
    before the first entry whose item's slot index is ≥ this item's slot index (draw order
    by slot; ties keep the new item first).
-3. Planter: analytics hook only.
+3. Planter (the container's item has one): analytics hook only (`growables.md`).
 4. Active = has signal connections or any active effect or any contained item has a body.
 5. §5.5 third rule.
 6. If the item's horizontal flip differs from the container item's, the item is flipped

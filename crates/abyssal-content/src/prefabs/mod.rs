@@ -8,6 +8,7 @@
 
 pub mod ai_target;
 pub(crate) mod attrs;
+pub mod ballast_flora;
 pub mod decals;
 pub mod decorative;
 pub mod interaction;
@@ -16,6 +17,7 @@ pub mod inventory_ui;
 pub mod item;
 pub mod particles;
 pub mod preferred;
+pub mod price;
 pub mod recipes;
 pub mod repair_tool;
 pub mod repairable;
@@ -88,6 +90,9 @@ pub struct MapPrefabs {
     /// Upgrade categories and modules (`upgrades.md` §2–§4), filled by
     /// [`build_from_reports`].
     pub upgrades: upgrades::UpgradePrefabs,
+    /// Ballast flora prefabs (`ballast-flora.md` §1), filled by
+    /// [`build_from_reports`].
+    pub ballast_flora: ballast_flora::BallastFloraPrefabs,
 }
 
 fn plural(kind: PrefabKind, name: &str) -> bool {
@@ -293,10 +298,15 @@ impl MapPrefabs {
             };
             let mut prefab = item::parse_item(element, c.identifier.clone(), ctx);
             prefab.from_override = c.is_override;
-            for e in prefab.recipe_errors.iter().chain(&prefab.supplies.errors) {
+            for e in prefab
+                .recipe_errors
+                .iter()
+                .chain(&prefab.supplies.errors)
+                .chain(&prefab.prices.errors)
+            {
                 self.errors.push((file.priority, e.clone()));
             }
-            for w in &prefab.recipe_warnings {
+            for w in prefab.recipe_warnings.iter().chain(&prefab.prices.warnings) {
                 tracing::warn!("{w}");
             }
             if prefab.sprite.is_none() {
@@ -479,9 +489,18 @@ pub fn build_from_reports(
     out.decals = decals::build_from_reports(selected, reports, installed, install_root, resolver);
     out.upgrades =
         upgrades::build_from_reports(selected, reports, installed, install_root, resolver);
+    out.ballast_flora =
+        ballast_flora::build_from_reports(selected, reports, installed, install_root, resolver);
     out.errors.extend(out.decals.errors.iter().cloned());
     out.errors.extend(out.upgrades.errors.iter().cloned());
-    for (package, w) in out.decals.warnings.iter().chain(&out.upgrades.warnings) {
+    out.errors.extend(out.ballast_flora.errors.iter().cloned());
+    for (package, w) in out
+        .decals
+        .warnings
+        .iter()
+        .chain(&out.upgrades.warnings)
+        .chain(&out.ballast_flora.warnings)
+    {
         tracing::warn!("package {package}: {w}");
     }
     out

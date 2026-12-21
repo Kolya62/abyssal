@@ -3,43 +3,63 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventActions/CheckObjectiveAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventActions/ConversationAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Single player only; speaker follow order, facing and objective restore not modelled; multiplayer messages todo. (spec: event-actions.md §5) Player-side dialog behaviour, queueing, sounds. (spec: docs/specs/npc-interactions.md §8) Dialog drawn: crates/abyssal-ui/src/hud/events/conversation.rs, crates/abyssal/src/view/events.rs (responses and closing back to the simulation)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventActions/EventLogAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Single player. (spec: event-actions.md §11.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventActions/EventObjectiveAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Objective list state in the simulation, drawn by the client. (spec: event-actions.md §11.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventActions/HighlightAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits client messages. (spec: event-actions.md §11.3) Items join the highlight map (crates/abyssal/src/view/items/mod.rs); structure tint and character flag not drawn yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventActions/InventoryHighlightAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits client messages. (spec: event-actions.md §11.5) Slots found by Simulation::inventory_highlight_slots, flashed orange by the inventory HUD."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventActions/MessageBoxAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits client messages; auto-close conditions evaluated by the client. (spec: event-actions.md §11.4) Tutorial boxes drawn (crates/abyssal-ui/src/hud/events/message_box.rs); Default style shown as a tutorial box."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventActions/UIHighlightAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits client messages. (spec: event-actions.md §11.6) Element ids flash machine interface components (MachineHud::highlight_element) and the message box close button; CPR button, entity and order highlights not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventLog.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Entries kept by the manager; UI and saves todo. (spec: events.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Active/queued events, activation, round-end actions done; set selection, intensity, monster events, history and saves todo. (spec: events.md §3–§8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/AbandonedOutpostMission.cs"
@@ -117,39 +137,57 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/ConversationAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Single player only; speaker follow order, facing and objective restore not modelled; multiplayer messages todo. Server part (multiplayer) todo. (spec: event-actions.md §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/EventLogAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Single player. Server part (multiplayer) todo. (spec: event-actions.md §11.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/EventObjectiveAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Objective list state in the simulation, drawn by the client. Server part (multiplayer) todo. (spec: event-actions.md §11.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/HighlightAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Emits client messages. Server part (multiplayer) todo. (spec: event-actions.md §11.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/MessageBoxAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Emits client messages; auto-close conditions evaluated by the client. Server part (multiplayer) todo. (spec: event-actions.md §11.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/MissionAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/StatusEffectAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "NearbyCharacters path not modelled; no STATUSEFFECT message. Server part (multiplayer) todo. (spec: event-actions.md §10.21)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventLog.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Entries kept by the manager; UI and saves todo. Server part (multiplayer) todo. (spec: events.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Active/queued events, activation, round-end actions done; set selection, intensity, monster events, history and saves todo. Server part (multiplayer) todo. (spec: events.md §3–§8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/AbandonedOutpostMission.cs"
@@ -207,333 +245,489 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/ArtifactEvent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: events.md §10.9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Event.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: events.md §9.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/AddScoreAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/AfflictionAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Negative strength on a limb reduces on all limbs. (spec: event-actions.md §10.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/BinaryOptionAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §2.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CancelEventAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.28)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckAfflictionAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckConditionalAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckConnectionAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckDataAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckDifficultyAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "No level yet: false. (spec: event-actions.md §9.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckFireAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Connected submarines not added. (spec: event-actions.md §9.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckItemAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckLocationAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckMissionAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "No session missions yet: the null-set rule. (spec: event-actions.md §9.11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckMoneyAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "No wallet yet: false. (spec: event-actions.md §9.12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckObjectiveAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckOrderAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckPurchasedItemsAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "No cargo manager yet: false. (spec: event-actions.md §9.15)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckReputationAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckSelectedAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.16)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckTalentAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.17)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckTraitorEventStateAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.18)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckTraitorVoteAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.19)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckVisibilityAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.20)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ClearTagAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.24)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CombatAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ConversationAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Single player only; speaker follow order, facing and objective restore not modelled; multiplayer messages todo. (spec: event-actions.md §5) Talk/Examine assignment and its effect on service NPCs. (spec: docs/specs/npc-interactions.md §2.2–§2.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CountTargetsAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.21)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/DamageBeaconStationAction.cs"
 status = "studying"
 source = "reference"
-notes = "Calls beacon station wall damage with its probability. (spec: docs/specs/wall-damage.md §4.5)"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/EventAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Instantiation by element name, groups, action tree. (spec: event-actions.md §1–§2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/EventLogAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Single player. (spec: event-actions.md §11.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/EventObjectiveAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Objective list state in the simulation, drawn by the client. (spec: event-actions.md §11.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/FireAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Scripted fire at each target, size (S, S), default 10. (spec: docs/specs/fire.md §3.2)"
+notes = "(spec: event-actions.md §10.5; fire.md §3.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ForceSayAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Characters only; item speech not modelled. (spec: event-actions.md §10.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/GiveExpAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/GiveSkillExpAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/GoTo.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §2.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/GodModeAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/HighlightAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits client messages. (spec: event-actions.md §11.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/InventoryHighlightAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits client messages. (spec: event-actions.md §11.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/Label.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §2.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/LayerAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MessageBoxAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits client messages; auto-close conditions evaluated by the client. (spec: event-actions.md §11.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MissionAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MissionStateAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.27)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ModifyLocationAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MoneyAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; no campaign wallet yet (does nothing). (spec: event-actions.md §10.11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/NPCChangeTeamAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Dismissal order and ID card team not modelled. (spec: event-actions.md §10.13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/NPCFollowAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Reset abandons top-level go-tos (active subtree not distinguished). (spec: event-actions.md §10.14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/NPCOperateItemAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.15)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/NPCWaitAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.16)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/OnRoundEndAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.31)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/PersistentTagCharacterAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.17)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/RNGAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.23)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/RemoveItemAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.18)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ReputationAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.19)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SetDataAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Single player; no SETCAMPAIGNMETADATA message, no metadata save yet. (spec: event-actions.md §9.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SetEventStateAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Single player. (spec: event-actions.md §10.29)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SetPriceMultiplierAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.20) Store target does not affect store prices (healing only). (spec: docs/specs/store.md §4.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SkillCheckAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §9.22)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SpawnAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Items, creatures, NPCs; spawn point search simplified without a level (no view, module, path/cave filters); NPC items from the human prefab not given (job items instead). (spec: event-actions.md §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/StatusEffectAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "NearbyCharacters path not modelled; no STATUSEFFECT message. (spec: event-actions.md §10.21)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/TagAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "All criteria; outpost module tags, structure special tags, persistenttag and the outpost entrance hull criterion need data not loaded yet. (spec: event-actions.md §9.25)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/TeleportAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.22)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/TriggerAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Distance and interaction modes; module mode without outpost module tags; 'in combat' not modelled. (spec: event-actions.md §7) Talk/Examine assignment and its effect on service NPCs. (spec: docs/specs/npc-interactions.md §2.2–§2.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/TriggerEventAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.30)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/TutorialCompleteAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits a client message; the completion sequence is the tutorial runtime's. (spec: event-actions.md §10.32) Tutorial runtime side. (spec: docs/specs/tutorial-runtime.md §4.4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/TutorialIconAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §10.33) Tutorial runtime side. (spec: docs/specs/tutorial-runtime.md §4.4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/UIHighlightAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Emits client messages. (spec: event-actions.md §11.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/UnhideSubmarineEncounterAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.23)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/UnlockPathAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.24)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/WaitAction.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: event-actions.md §3.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/WaitForItemFabricatedAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.25)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/WaitForItemUsedAction.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.26)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventLog.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Entries kept by the manager; UI and saves todo. (spec: events.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventManager.cs"
 status = "studying"
 source = "reference"
-notes = "Update order within the session, client early-out after intensity, own MTRandom seeded from level seed and event history. (spec: docs/specs/game-loop.md §2.1, §8.3)"
+notes = "Active/queued events, activation, round-end actions done; set selection, intensity, monster events, history and saves todo. (spec: events.md §3–§8) Selected-event dictionary slot order, per-area child recursion consequences, intensity exclusions (stayinabyss, pets, < 20). (spec: docs/specs/level-creatures.md §3.9, §3.10, §5) Tutorial event queued, ClearEvents. (spec: docs/specs/tutorial-runtime.md §2.9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventManagerSettings.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: events.md §2.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventPrefab.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: events.md §2.3, §11.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventSet.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Set data, identifiers, all-prefab registry; selection for a level not yet. (spec: events.md §2.4–§2.6) Vanilla population layout and scaling. (spec: docs/specs/level-creatures.md §2–§3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/MalfunctionEvent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: events.md §10.10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/AbandonedOutpostMission.cs"
@@ -611,8 +805,12 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/MonsterEvent.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Parsed; needs the level. (spec: events.md §10.1–§10.8) Per-area placement summary, ruin LOS exception, swarm per event, last-creature stall. (spec: docs/specs/level-creatures.md §3.4, §4, §6.1, §10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/ScriptedEvent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Runner, targets, cache, labels; destination requirements and traitor text variables not yet. (spec: events.md §9)"

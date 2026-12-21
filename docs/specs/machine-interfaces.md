@@ -1086,7 +1086,8 @@ Simulation side and network: `sonar.md`. This section covers the client view.
   **display scale** = R ÷ range × zoom (`sonar.md` §9). Nav terminal at 1920×1080:
   R = 277.6.
 - Transducer centre: without transducers (or none connected) → the sub's world position
-  if the item is static inside a sub, else the item's; with transducers: the first
+  if the item is static inside a sub, else the item's (handheld sonars: `sonar.md` §13.5);
+  with transducers: the first
   transducer's sub position unless "centre on transducers", else their mean. A display
   offset (eased by 10 % per HUD update) shifts the view to the midpoint of the docking
   source and target ports in docking mode, back to 0 otherwise.
@@ -1738,7 +1739,8 @@ selected) item. Rectangles before layout: standard (760, 365, 400, 350); nav ter
 ## 17. Hooks to other systems
 
 - In-game property editor (signal items with in-game editable properties): joins the move
-  list of §2.4; UI spec of the editor (follow-up).
+  list of §2.4; its layout and rules are `sub-editor/03-properties.md` §4.8, built by the
+  shared property list of §3 there (applied 2026-12-21).
 - Tutorials/hints: highlight ids (§2.8), reactor infographic trigger, sonar spotted
   character, approaching checkpoint.
 - Campaign: docking/undocking prompts (§6.5).

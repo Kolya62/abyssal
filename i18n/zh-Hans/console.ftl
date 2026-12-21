@@ -141,6 +141,8 @@ console-clipboard-failed = 无法使用剪贴板：{ $error }
 # review
 console-overlay-fps = FPS：{ $fps }
 # review
+console-overlay-physics = 物理：{ $rate }
+# review
 console-debug-wall-damage = 损伤：{ $percent }%
 # review
 console-overlay-frame = 帧：{ $avg } 毫秒（最大 { $max } 毫秒）
@@ -188,3 +190,39 @@ console-enemyai-disabled = 怪物 AI 已禁用
 console-monster-restrictions = 怪物目标限制：{ $set }
 # review
 console-monster-restrictions-bad = “{ $value }”不是目标限制（请使用 None、PlayerCharacters、PlayerSubmarines，以逗号分隔）。
+
+# Video playback (docs/specs/video-playback.md §11.2).
+# review
+video-open-failed = 无法播放视频 { $path }：{ $reason }
+# review
+video-intro-failed = 片头视频 { $path } 播放失败；本次运行将关闭片头视频。
+# review
+video-dlc-ending-failed = 无法加载 Home & Harbor 结局视频 { $path }。
+# review
+video-not-found = 未找到视频：{ $path }
+# review
+video-decode-error = 视频 { $path }：无法解码第 { $frame } 帧；等待下一个关键帧。
+# review
+video-reason-not-found = 找不到文件
+# review
+video-reason-container = 不是 WebM/Matroska 文件
+# review
+video-reason-no-video = 没有视频轨道
+# review
+video-reason-codec = 不支持的视频编解码器 { $codec }
+# review
+video-reason-file-too-large = 文件过大
+# review
+video-reason-picture-too-large = 画面过大
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = 水泵 { $pump } 已在舱室 { $hull } 被 { $prefab } 感染。
+# review
+console-ballastflora-no-pump = 没有可感染的、无压载植物的压载水泵。
+# review
+console-ballastflora-unknown = 不存在压载植物“{ $name }”。
+# review
+console-ballastflora-growthwarp = 压载植物加速生长：接下来的 { $amount } 根枝条在连续的帧中生长。
+# review
+console-ballastflora-usage = 用法：ballastflora infect [标识符] | ballastflora growthwarp [数量]

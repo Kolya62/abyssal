@@ -518,7 +518,7 @@ Generic rules every powered component inherits:
 - **Deterioration hook**: a plain powered component counts as "in use" for
   deterioration while it has power (subtypes override, §11).
 - Lights flicker with probability 5 % per update when voltage < a random value in
-  [0, min voltage), and fade brightness towards min(voltage, 1) (light spec).
+  [0, min voltage), and fade brightness towards min(voltage, 1) (`light-component.md` §5).
 
 ### 5.3 Typical vanilla consumers
 
@@ -1030,7 +1030,7 @@ run by a player is adjusted rapidly to avoid start-up overvoltage (reactor spec)
 | Repair tinkering (repair spec) | powered by tinkering | Sets it on every powered component of the item except batteries while tinkering (if the repairable allows it): voltage reads 1, input load 0. |
 | Repair threshold (repair spec) | consumption | × lerp(1.5, 1, condition ratio) for engines, pumps, fabricators, oxygen generators below the threshold. |
 | Status effects (status effect spec) | any saved property, e.g. `Voltage`, `CurrPowerConsumption`, `Charge`, `RechargeSpeed`, `IsActive`, `PowerConsumption` | Writes go through the same setters and clamps. Conditionals read `Voltage`, `RelativeVoltage`, `CurrPowerConsumption`, `Overload`, `Charge`… |
-| Ballast flora (creature spec) | junction box extra load | Sets extra load to its drain; decays after 1 s (§7.2). |
+| Ballast flora (`ballast-flora.md` §9.1) | junction box extra load; battery charge | Sets extra load to its drain (lerp 750 → 100 kW over a 10-s cycle in vanilla) every tick, so it never decays while claimed (§7.2); claimed batteries lose min(max output, drain × dt × 0.1) charge per tick. |
 | Talents (talent spec) | effective capacity, reactor max output, fuel consumption | Multiplicative item stats. |
 | Item condition (`game-loop.md` §3.4) | grid membership | Flags at 0 crossings (§3.5). |
 | AI (AI spec) | battery recharge rate | Bots set 50 % rate ("charge") or 0 unless a player tuned it. |

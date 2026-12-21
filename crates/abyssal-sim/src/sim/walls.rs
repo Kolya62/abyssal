@@ -739,6 +739,9 @@ pub struct WallState {
     pub ai_sight: f32,
     /// The prefab says `noaitarget` (`ai-enemy.md` §7.1 step 8).
     pub no_ai_target: bool,
+    /// Real-world crush depth (m, `CrushDepth`, with upgrades; depth
+    /// damage §4.5).
+    pub crush_depth: f32,
 }
 
 impl WallState {
@@ -795,6 +798,7 @@ impl WallState {
                 && p.tags.iter().any(|t| t.eq_ignore_ascii_case("wall")),
             ai_sight: AI_SIGHT_MIN,
             no_ai_target: p.no_ai_target,
+            crush_depth: s.crush_depth,
         };
         if has_body {
             let bodies = state.current_bodies();

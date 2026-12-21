@@ -134,7 +134,8 @@ pub struct CloseInput {
     pub focused: bool,
 }
 
-/// Does the screen close this tick? (§2.4; no intro videos in Abyssal.)
+/// Does the screen close this tick? (§2.4; the caller also keeps it open
+/// while intro videos are active, `video-playback.md` §7.2.)
 pub fn should_close(state: f32, wait_for_key: bool, input: CloseInput) -> bool {
     state >= 100.0 && (!wait_for_key || ((input.key_held || input.clicked) && input.focused))
 }

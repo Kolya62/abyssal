@@ -7,7 +7,8 @@
 //!
 //! Rules: `docs/specs/turrets.md` §2.3 (state), §3 (geometry), §4 (aiming
 //! inputs and users), §5 (rotation), §6 (charging), §7 (firing), §8 (one
-//! shot), §9 (ammunition), §10 (power), §11 (signals).
+//! shot), §9 (ammunition), §10 (power), §11 (signals), §13 (the client
+//! pose of a shot's `Fired` event: the end-of-tick barrel).
 //!
 //! Not modelled (hooks): auto-operate (§12, AI), skill gain, talents and
 //! tinkering (their terms are 0), flips (§3.5), ropes, lights turned with
@@ -87,6 +88,19 @@ pub struct TurretState {
     /// (every attribute naming a property wins, §2.1); `None` = the
     /// prefab's.
     pub instance: Option<Box<TurretParams>>,
+    /// The barrel poses of this tick's shots, for moving their `Fired`
+    /// events to the end-of-tick pose ([`anchor_shots`]).
+    pub(crate) shots: Vec<ShotAnchor>,
+}
+
+/// The barrel pose a shot left from (§13, Abyssal timing note).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ShotAnchor {
+    /// The barrel pivot at the shot (world px).
+    pivot: [f32; 2],
+    /// The barrel rotation at the shot; `None` with a fixed firing position
+    /// (the shot direction does not follow the barrel, §3.3).
+    rotation: Option<f32>,
 }
 
 impl TurretState {
@@ -115,6 +129,7 @@ impl TurretState {
             launching: false,
             missing_required: true,
             instance: None,
+            shots: Vec::new(),
         }
     }
 
@@ -1030,6 +1045,68 @@ pub fn barrel_pivot(world: &World, e: Entity) -> Option<[f32; 2]> {
     Some([tl[0] + tb[0], tl[1] - tb[1]])
 }
 
+/// The end of the tick (`TickSet::Deferred`, after deferred signals):
+/// every turret's `Fired` events of this tick move to the barrel pose the
+/// client draws (§13, Abyssal timing note). A shot keeps its geometry
+/// relative to the barrel: its firing point moves rigidly with the pivot
+/// (submarine motion of the physics step) and turns by the barrel's
+/// rotation since the shot (a periscope shot runs before the item stage
+/// turns the barrel). The projectile itself is not moved.
+pub(crate) fn anchor_shots(world: &mut World) {
+    let mut turrets = world.query::<(Entity, &Weapon)>();
+    let pending: Vec<Entity> = turrets
+        .iter(world)
+        .filter(|(_, w)| w.turret.as_ref().is_some_and(|t| !t.shots.is_empty()))
+        .map(|(e, _)| e)
+        .collect();
+    for e in pending {
+        let shots = with_turret(world, e, |st| std::mem::take(&mut st.shots)).unwrap_or_default();
+        let (Some(id), Some(pivot)) = (gid(world, e), barrel_pivot(world, e)) else {
+            continue;
+        };
+        let rotation = world
+            .get::<Weapon>(e)
+            .and_then(|w| w.turret.as_ref().map(|t| t.rotation))
+            .unwrap_or(0.0);
+        let Some(mut events) = world.get_resource_mut::<super::WeaponEvents>() else {
+            continue;
+        };
+        // Newest shot ↔ newest event: events drained by the client before
+        // the end of the tick (API calls between ticks) just pair with
+        // nothing.
+        let fired = events.0.iter_mut().rev().filter_map(|ev| match ev {
+            super::WeaponEvent::Fired {
+                item,
+                position,
+                angle,
+                ..
+            } if *item == id => Some((position, angle)),
+            _ => None,
+        });
+        for ((position, angle), shot) in fired.zip(shots.iter().rev()) {
+            *position = shot.re_anchored(*position, pivot, rotation);
+            if let Some(then) = shot.rotation {
+                *angle -= rotation - then;
+            }
+        }
+    }
+}
+
+impl ShotAnchor {
+    /// `point` (world px) of a shot from this pose, moved to the barrel at
+    /// `pivot` with barrel `rotation`: offset from the old pivot, turned
+    /// clockwise (§3.1) by the rotation since the shot, from the new pivot.
+    fn re_anchored(&self, point: [f32; 2], pivot: [f32; 2], rotation: f32) -> [f32; 2] {
+        let v = [point[0] - self.pivot[0], point[1] - self.pivot[1]];
+        let d = self.rotation.map_or(0.0, |then| rotation - then);
+        let (s, c) = d.sin_cos();
+        [
+            pivot[0] + v[0] * c + v[1] * s,
+            pivot[1] - v[0] * s + v[1] * c,
+        ]
+    }
+}
+
 /// §8: one shot.
 fn launch_one(
     world: &mut World,
@@ -1178,6 +1255,11 @@ fn launch_one(
     apply_component_effects(world, e, p.component, ActionType::OnUse, &args);
     let _ = reload;
     if let (Some(id), Some(prefab)) = (gid(world, e), world.get::<Weapon>(e).map(|w| w.prefab)) {
+        let anchor = ShotAnchor {
+            pivot: [tl[0] + tb[0], tl[1] - tb[1]],
+            rotation: p.fixed_firing_pos.is_none().then_some(rotation),
+        };
+        with_turret(world, e, |st| st.shots.push(anchor));
         super::event(
             world,
             super::WeaponEvent::Fired {
@@ -1325,5 +1407,30 @@ mod tests {
         let p = coilgun();
         let st = TurretState::new(&p);
         assert!((st.rotation - 270f32.to_radians()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn shot_follows_the_barrel_and_its_submarine() {
+        let close =
+            |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+        // Shot at 270° (up, §3.1) 100 px from the pivot; the barrel turned
+        // 30° clockwise and the submarine moved by (5, −3).
+        let shot = ShotAnchor {
+            pivot: [10.0, 20.0],
+            rotation: Some(270f32.to_radians()),
+        };
+        let p = shot.re_anchored([10.0, 120.0], [15.0, 17.0], 300f32.to_radians());
+        let d = [300f32.to_radians().cos(), -300f32.to_radians().sin()];
+        assert!(
+            close(p, [15.0 + 100.0 * d[0], 17.0 + 100.0 * d[1]]),
+            "{p:?}"
+        );
+        // A fixed firing position does not turn with the barrel.
+        let fixed = ShotAnchor {
+            rotation: None,
+            ..shot
+        };
+        let p = fixed.re_anchored([40.0, 0.0], [15.0, 17.0], 300f32.to_radians());
+        assert!(close(p, [45.0, -3.0]), "{p:?}");
     }
 }

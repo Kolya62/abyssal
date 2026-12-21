@@ -15,7 +15,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Text/LocalizedString/CapitalizeLString.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: capitalising = first character upper-cased. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Text/LocalizedString/ConcatLString.cs"
@@ -90,7 +92,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Text/TextManager.cs"
 status = "studying"
 rust = "crates/abyssal-l10n/src/lib.rs"
 source = "reference"
-notes = "lookup, overrides, fallback done; variables and server messages not yet (spec: docs/specs/texts.md)"
+notes = "lookup, overrides, fallback, once-per-load variant pick for long-lived texts (§3.2) done; variables and server messages not yet (spec: docs/specs/texts.md) Sub editor: capitalising raw identifiers for labels. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §1) Talent description construction. (spec: docs/specs/tab-menu.md §8.3.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Text/TextPack.cs"

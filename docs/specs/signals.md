@@ -625,8 +625,14 @@ The wire component writes its node list as attribute `nodes` =
 `x1;y1;x2;y2;…`, each coordinate formatted as invariant float (§15.2), relative to the
 submarine; nothing if there are no nodes. Loading splits on `;`, pairs entries, parses
 each as invariant float (failed entries read 0; an odd trailing entry is ignored).
-`NoAutoLock` and `UseSpriteDepth` are saved; `Width`, `MaxLength`, `HiddenInGame`,
-`DropOnConnect` are not.
+`NoAutoLock` and `UseSpriteDepth` are saved (saveable, written when not default), and so
+is `Width`: it is editable, and editable properties are **always** written, so every wire
+element carries `Width` (observed `Width="0.3"` throughout vanilla subs). `MaxLength` and
+`HiddenInGame` are not written. `DropOnConnect` is neither saveable nor editable in
+1.15.40.0, so the current writer omits it; vanilla files saved by earlier builds (up to at
+least 1.15.12.0, e.g. Dugong, Hissihiss) still carry `DropOnConnect="False"` on circuit-box
+wires, and loading reads it like any serialized property. Attribute order:
+`sub-editor/06-saving.md` Appendix A.
 
 ### 12.3 Component state
 

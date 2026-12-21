@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-written test fixture (Abyssal): module "b", attaches only after "airlock" or "a". -->
+<Submarine name="FixModuleB" type="OutpostModule" flags="b" allowattachto="airlock,a" gappositions="Left, Bottom" commonness="5" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-100,100,200,200"/>
+  <Structure ID="2" name="w" identifier="wall" rect="-116,116,232,16"/>
+  <Gap ID="3" rect="-104,50,8,100" horizontal="true"/>
+  <Gap ID="4" rect="-50,-96,100,8" horizontal="false"/>
+  <WayPoint ID="5" x="-96" y="-76" spawn="Path" gap="3"/>
+  <WayPoint ID="6" x="-8" y="-84" spawn="Path" gap="4"/>
+</Submarine>

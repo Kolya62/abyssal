@@ -101,23 +101,31 @@ feed a synced weighted pick, so both must be bit-exact for seed parity. Every ot
 is visual or runtime (client effects, animation, hull water waves, turrets, holdables),
 specified in its own spec.
 
-## 5. What `crates/abyssal-core/src/perlin.rs` must change
+## 5. Implementation status (Abyssal)
 
-1. `noise`: replace floor by truncation toward zero: integer part = the coordinate
-   truncated (`trunc`), cell index = that integer (as i64) `& 255`, fraction = coordinate −
-   integer part. No other change to the arithmetic (fade, gradients, interpolation order
-   already match). Inputs ≥ 0 are unaffected, so the camera, menu and light users keep
-   their results.
-2. `NoiseMap::build`: per cell, accumulate in double, in octave order starting from 0,
-   `noise01(x·f, y·f, 0.5·f) × a` (the 0…1-mapped noise, not the raw noise); round each
-   total to `f32`; take min and max over the `f32` values; normalize as
-   `(v − min) / (max − min)` in `f32`. Today it sums the raw −1…1 noise, normalizes in
-   double and rounds afterwards: mathematically the same map, but a model shows about
-   69 % of the 65 536 cells differing by 1–3 units in the last place (max ≈ 1.8e−7).
-3. `sample` already matches §3.2.
-4. Tests: replace the floor-based expectations for negative inputs, add the vectors of §6
-   (model values, to be replaced by probe values), and keep the existing non-negative
-   checks.
+Implemented (2026-12-21) in `crates/abyssal-core/src/perlin.rs`; all of §1–§3 hold. The
+changes from the earlier floor-based version:
+
+1. `noise`: the integer part is the coordinate truncated toward zero, cell index = that
+   integer (as i64) `& 255`, fraction = coordinate − integer part (§1.1). Fade, gradients
+   and interpolation order were already as in §1. Inputs ≥ 0 are unaffected, so the
+   camera, menu and light users keep their results.
+2. `NoiseMap::build`: per cell, the octave sum of §2 (0…1-mapped noise, double, octave
+   order from 0) is rounded to `f32`; min and max are taken over the `f32` values and the
+   normalization `(v − min) / (max − min)` is done in `f32` (§3.1). The earlier version
+   summed the raw −1…1 noise and normalized in double: mathematically the same map, but
+   about 69 % of the cells differed by 1–3 units in the last place.
+3. `sample` already matched §3.2. Abyssal's guard: a non-finite input returns 0.5 (checked
+   before the fold, since a single-precision `min` would turn NaN into the last cell).
+4. Tests (`perlin.rs`): every vector of §6 bit-exact (both columns of the `Pn` table, the
+   four map cells), the truncation and wrap of the cell index (−1 → 255, −3 → 253,
+   −256.5 → 0), fade extrapolation (f(−0.5), f(−1)), zero on positive and negative lattice
+   points, period 256 for both signs, values outside 0–1 for negative inputs, the
+   single-precision construction of every cell, exact cell hits, mirror and clamp of the
+   lookup, bilinear interpolation, and the non-finite guard.
+
+Remaining: replace the model vectors by probe values (§6) and mark the ledger entry
+`parity` then.
 
 ## 6. Test vectors (model, UNVERIFIED until the probe)
 
@@ -140,7 +148,7 @@ Probe (`random.md` §9.4): call the shipped noise functions by reflection for a 
 negative and positive inputs and dump the whole cached table (65 536 floats as bit
 patterns) as a fixture written by our tool.
 
-## 7. Ledger notes to apply
+## 7. Ledger notes (applied)
 
 - `Barotrauma/BarotraumaShared/SharedSource/ProcGen/PerlinNoise.cs` — append: "Truncation
   rule, out-of-range values for negative inputs, octave sum of the 0–1 noise, single

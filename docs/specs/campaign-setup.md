@@ -415,7 +415,8 @@ selected).
 1. Take the subs of the current category (§4.3).
 2. Sort by key = price, plus 100000 if the sub is not campaign-compatible (class
    `Undefined`); ties by **internal name** (not the display name), using the current
-   culture's string comparison (see §10 for Abyssal's choice). The original sorts with
+   culture's string comparison — which is **ordinal** in every shipped build, because
+   all client and server projects enable .NET invariant globalization (see §10). The original sorts with
    an unstable sort; equal price and equal name → unspecified order.
 3. Clear the list (and its selection).
 4. For each sub in order, **skip** subs that are not campaign-compatible unless the
@@ -685,9 +686,16 @@ A composite: a horizontal stretching layout group filling it, a text box (style
 and either built-in plus/minus buttons (style children `PlusButton`/`MinusButton`,
 stacked in a button area) or, as here, two external buttons given by the caller and
 forced visible. Modes int/float; optional min/max; step (0 → 1 for ints; for floats
-1 % of the range, rounded, clamped to 0.1…1000); optional wrap-around (unused here);
+with both bounds: clamp(round(min + (max − min) × 0.01, d), 0.1, 1000) with
+d = trunc(lerp(3, 0, clamp((max − min − 10) ÷ 990, 0, 1))) decimals, rounding ties to
+even — note it is `min` plus 1 % of the range, not 1 % of the range; a float input
+without **both** bounds has step 0, its minus button does nothing and its plus button
+adds 0); in automatic button visibility the plus/minus buttons are shown for ints and
+for floats with both bounds, hidden otherwise; optional wrap-around (unused here);
 min size = the text box's min size. Setting the value from code updates the text, which
-reports a change. Behaviour as in §5.3.
+reports a change. Behaviour as in §5.3. (Step and visibility rules:
+`character-editor/04-params-panel.md` §3.4; live unclamped value reporting:
+`sub-editor/05-sub-info-and-load.md` §1.)
 
 ## 6. Page 1: crew
 
@@ -951,11 +959,16 @@ is selected.
    original's unseeded generator; nothing is compatibility-critical. Abyssal may use
    any RNG.
 2. **Sorting ties**: the original compares internal names with the current culture's
-   collation (platform-dependent: ICU on Linux, NLS on Windows). Proposal: compare
-   case-insensitively first (Unicode lowercase), then lowercase before uppercase, then
-   ordinal. Identical to the original for every vanilla and H&H tie (Azimuth/Wallaby,
-   Humpback/Orca2, Herja/R-29, DAVDisproportionateEscalation/DSVMoralCompass/Remora).
-   UNVERIFIED for non-ASCII and punctuation-heavy mod names.
+   comparison, but every shipped build (`WindowsClient.csproj`, `LinuxClient.csproj`,
+   `MacClient.csproj` and the servers) sets `InvariantGlobalization`, under which
+   culture-aware comparisons are **ordinal** (UTF-16 code unit order, so uppercase before
+   lowercase). No ICU/NLS collation is involved. Revised proposal (2026-12-21, from the
+   sub editor findings): compare ordinally, exactly like the original. The earlier
+   case-insensitive-first proposal is withdrawn; re-check the vanilla and H&H ties
+   (Azimuth/Wallaby, Humpback/Orca2, Herja/R-29, [implemented 2026-12-21: `compare_names` is UTF-16 ordinal]
+   DAVDisproportionateEscalation/DSVMoralCompass/Remora) against ordinal order.
+   **Code to change**: `crates/abyssal-ui/src/screens/new_game.rs` still sorts ties with
+   the withdrawn rule (lowercase comparison first).
 3. **Debug draw**: reproduce the debug-draw exceptions (§4.4 step 4, §4.6 step 3) behind
    Abyssal's debug-draw toggle.
 4. **Quirks** (§11): reproduce visible ones by default; the ones marked "fix?" need a
@@ -979,7 +992,9 @@ crew composition, random names, name commit rules, start checks. Not yet:
 - the common text scale of the specs list (§4.6 step 6) and the `Expand` icon;
 - sub previews are written once as PNG files to Abyssal's cache folder
   (`~/.cache/abyssal/sub-previews`) because textures load from files;
-- the campaign start (§7.2 step 4) shows "not implemented yet".
+- the campaign start (§7.2 step 4) is implemented by the round flow (2026-12-21,
+  ADR 0021, `round-flow.md` §28): Start sends `NewCampaign`; the setup's crew is
+  passed as (job, name), heads are rolled when the first round starts.
 
 ## 11. Quirks (observed in the reference; keep unless decided otherwise)
 

@@ -13,7 +13,7 @@ window and its prosthesis slots (only the boundary, §12), the interfaces of oth
 components (`interaction.md` §14, future `machine-interfaces.md`; the window frame
 placement shared with them is summarised in §4.3), the sub editor and character editor
 (editor-only branches are mentioned only where they change shared code paths), the
-planter UI (hook), crew command UI (hook).
+planter UI (`growables.md` §15), crew command UI (hook).
 
 Written in our own words; no code copied. "Derived" = follows from reading the reference
 source and the install's data; nothing here has been compared with the running game yet
@@ -53,7 +53,18 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
   `C/Items/Components/GeneticMaterial.cs` (tooltip additions),
   `C/Items/Components/Holdable/Sprayer.cs`, `C/Items/Components/SwappableProsthetic.cs`
   (inventory hotkey tooltip lines), `C/Items/ItemPrefab.cs` (skill requirement hints,
-  inventory icon), `S/Items/ItemPrefab.cs` (tooltip and condition bar attributes)
+  inventory icon, prefab tooltip with wearable lists), `S/Items/ItemPrefab.cs` (tooltip
+  and condition bar attributes)
+- Equipment lines (§9.4): `S/Items/Components/Wearable.cs` (damage, skill and stat
+  children, pressure protection), `S/Characters/Health/DamageModifier.cs`,
+  `S/Characters/Health/Afflictions/AfflictionPrefab.cs` (name), `S/Items/Item.cs`
+  (first component of a type), `S/Map/MapEntityPrefab.cs` (description key),
+  `L/BarotraumaLibs/BarotraumaCore/Utils/Identifier.cs` (comma lists, hashing),
+  `L/BarotraumaLibs/BarotraumaCore/Utils/MathUtils.cs` (nearly-equal test); install:
+  `Content/Afflictions.xml` (identifiers and types), the `AfflictionName.*`,
+  `afflictiontype.*`, `SkillName.*`, `EntityName.*`, `EntityDescription.*` texts,
+  `Content/Items/Diving/divinggear.xml`, `Content/Items/Jobgear/**` (worked examples
+  §9.4.8)
 - `S/Plugins/Services/HookDelegates.cs` (DLC plugin hooks into slot drawing and tooltips)
 - `S/Items/ContainerTagPrefab.cs` (container type text, tooltip, tag edit permission),
   `S/Items/Components/ItemContainer.cs` (`showcontainertype` default),
@@ -1233,15 +1244,13 @@ Lines in this order (rich text, GL/US colour tags):
    - one pass over the components in component order; for each, first its tooltip hook
      (may also rename), then its inventory hotkey line (` \n` + text; sprayers and
      swappable prostheses). Tooltip hooks: `Quality` adds
-     one line per quality stat: `  +N% <qualitystattypenames.<stat>>` in `gui.Green` with
-     N = round(stat × quality × 100) — the list **stops** at the first stat that rounds to
-     0 (quirk); `Wearable` adds, per damage modifier whose damage × probability multipliers
-     are not ~1 and per listed affliction identifier and type, a line `  <v>% <name>` in
-     `gui.Green` with N = round((1 − min(damage multiplier, probability multiplier)) ×
-     100), shown as `-N` for a reduction and `+N` for an increase, skipped when N = 0
-     (name = the affliction's name, else `afflictiontype.<id>`, else the id); only the
-     item's first `Wearable` lists modifiers when several have them; then skill lines
-     `  +N <SkillName.x>` / `-N`, green, N = round(value), skipping 0; `GeneticMaterial`
+     one line per quality stat: `\n` + `  +N% <qualitystattypenames.<stat>>` (the
+     signed number and `%` in `gui.Green`, the rest in the default text colour) with
+     N = round half to even(stat × quality × 100), `+N` / `-N` — the list **stops** at the
+     first stat that rounds to 0 (quirk); unlike the `Wearable` lines it always starts with
+     a line break, even when the description is still empty (§9.4.5);
+     `Wearable` adds the **equipment lines** of §9.4 (damage protection per affliction,
+     then skill bonuses); `GeneticMaterial`
      appends the names of contained genetic materials to its own name (comma-separated),
      wraps the name in `entityname.taintedgeneticmaterial` if it or a contained one is
      tainted, replaces the description with `entitydescription.<identifier>` (`[value]`
@@ -1268,6 +1277,238 @@ Lines in this order (rich text, GL/US colour tags):
 There is **no price** in the inventory tooltip in vanilla (prices appear only in store and
 trade UIs); any price line would come from a plugin hook. Debug draw mode replaces the
 whole tooltip with the item's debug string (debug only).
+
+### 9.4 Equipment lines (`Wearable` tooltip hook)
+
+Sources for this subsection: `C/Items/Components/Wearable.cs` (the hook and the line
+builder), `S/Items/Components/Wearable.cs` (the data it reads),
+`S/Characters/Health/DamageModifier.cs`, `S/Characters/Health/Afflictions/AfflictionPrefab.cs`
+(affliction names), `L/BarotraumaLibs/BarotraumaCore/Utils/Identifier.cs` (comma lists),
+`L/BarotraumaLibs/BarotraumaCore/Utils/MathUtils.cs` (nearly-equal test),
+`C/Items/Inventory.cs` (where the hook runs), `C/Items/ItemPrefab.cs` (prefab tooltip, §9.4.7).
+
+Every item component gets a tooltip hook call in §9.3 step 6; for a `Wearable` component
+the hook appends two groups of lines to the description being built: **damage protection
+lines** (§9.4.2), then **skill bonus lines** (§9.4.3). Nothing else of the wearable is
+shown (§9.4.6). The hook never changes the name.
+
+#### 9.4.1 Data read
+
+From the component's own `<Wearable>` element (child element names case-insensitive; a
+`variantof` item uses its merged element, `content-packages.md`):
+
+- **Damage modifiers**: every `<damagemodifier>` child, in document order, with the
+  attributes and defaults of `character-health.md` §5.5.1. The tooltip uses only
+  `damagemultiplier` (default 1), `probabilitymultiplier` (default 1),
+  `afflictionidentifiers` and `afflictiontypes`. Both lists are comma-separated: split on
+  `,`, each entry trimmed of surrounding whitespace, empty entries dropped, written order
+  and duplicates kept, original casing kept (comparison is case-insensitive).
+- **Skill modifiers**: every `<skillmodifier>` child: `skillidentifier` (default empty
+  identifier), `skillvalue` (f32, default 0). Values of the same identifier
+  (case-insensitive) inside one `<Wearable>` are **summed**; the resulting list keeps the
+  order of each identifier's first appearance (the original keeps them in an
+  insertion-ordered map that is never removed from) and the casing of that first
+  appearance. Same data as `character-info.md` §4.5 (the skill check).
+
+These are the component's load-time values: nothing at run time (quality, upgrades,
+talents, condition, contained items, being worn or not) changes the lines.
+
+#### 9.4.2 Damage protection lines
+
+Which `Wearable` components list damage lines: the item's **first** `Wearable` component
+(component order = document order of the item's component elements) always does, if it
+has modifiers. Any other `Wearable` component lists its own damage lines only when that
+first `Wearable` has **no** damage modifiers at all. Effect: an item that defines the same
+protection in two `Wearable`s shows it once; if only a later `Wearable` has modifiers, they
+are shown; if the first and a later one both have different modifiers, the later ones are
+never shown. In vanilla no item has more than one `Wearable` with damage modifiers
+(prostheses have two `Wearable`s without modifiers).
+
+For a component that lists them, for each damage modifier in order:
+
+1. Let d = `damagemultiplier`, p = `probabilitymultiplier` (f32). If d × p (f32) is
+   nearly equal to 1 (the relative test of `conditionals.md` §5.1, ε = 1e-4), the modifier
+   gives **no lines** at all. Note the skip test uses the **product**, but the shown value
+   uses the **minimum** (step 3): d = 0.5 with p = 2, or d = 2 with p = 0.5, is skipped;
+   d = 1 with p = 0.5 is shown as −50 %.
+2. Otherwise one candidate line per entry of `afflictionidentifiers` (in order), then one
+   per entry of `afflictiontypes` (in order). A modifier with both lists empty (which in
+   the simulation matches **every** affliction) produces no lines.
+3. Value: v = (1 − min(d, p)) × 100 computed in f32, then rounded to the nearest integer
+   with ties to even (the original rounds the f32 widened to f64; e.g. 87.5 → 88,
+   12.5 → 12). If v = 0 the candidate is dropped (e.g. d = 0.996).
+4. Text of the number: v > 0 (protection, multiplier below 1) → `-` followed by v;
+   v < 0 (extra damage, multiplier above 1) → `+` followed by |v|. Plain digits, no
+   group separators, no decimals; then `%` with **no space**. Examples: d = 0.9 → `-10%`;
+   d = 0 → `-100%`; d = p = 1.5 → `+50%` (with the default p = 1, d = 1.5 gives min 1 →
+   v = 0, no line); d = −10 → `-1100%`.
+5. Label: the **name of the affliction prefab whose identifier equals the entry**
+   (case-insensitive; this is tried for entries from the *types* list too, so a type entry
+   `burn`, `bleeding` or `stun` shows the name of the affliction `burn`, `bleeding`,
+   `stun`), name rules of `afflictions.md` §2.1 (`AfflictionName.<translationoverride or
+   identifier>`, the `name` attribute, `nameidentifier`); if no prefab has that
+   identifier: the text `afflictiontype.<entry>` (`texts.md` §3.1, English fallback
+   included); if that does not exist either: the entry as written. Vanilla 1.15.40.0
+   defines only `afflictiontype.damage`.
+6. Append the line (§9.4.5): two spaces, then the number text and `%` in the named UI
+   colour `Green` (`ui-style.md` §5.1; vanilla 154,213,163), then one space and the label
+   in the tooltip's default text colour (`GUIToolTip`, `gui-layout.md` §7).
+
+No merging: the lines are not combined per affliction. If two modifiers (or an identifier
+entry and a type entry) of the same item name the same affliction, there are two lines
+with the same label (none in vanilla). Coverage of a type (e.g. the type `damage` covers
+blunt trauma, lacerations, …) is not expanded: the line names only the entry. The
+tooltip shows one item; nothing sums the protection of all worn items.
+
+#### 9.4.3 Skill bonus lines
+
+Every `Wearable` component lists its own skill lines (no first-component rule here, so an
+item with two `Wearable`s that both have skill modifiers would list them twice; none in
+vanilla). For each (identifier, summed value) in the order of §9.4.1:
+
+1. v = the value rounded to the nearest integer, ties to even (f32 widened to f64);
+   v = 0 → no line (e.g. a sum of 0.4).
+2. Number text: v > 0 → `+` followed by v; v < 0 → `-` followed by |v|. **No** `%`.
+   (The sign convention is the natural one here; the damage lines invert it.)
+3. Label: text `SkillName.<identifier>` (English fallback), else the identifier as written
+   (an empty identifier gives an empty label).
+4. Append the line (§9.4.5): two spaces, the number text in `Green`, one space, the label
+   in the default text colour.
+
+#### 9.4.4 Order inside the tooltip
+
+Within one `Wearable`: all its damage lines, then all its skill lines, whatever the order
+of the child elements. Between components: component order (§9.3 step 6), together with
+the other hooks (`Quality`, `GeneticMaterial`) and the inventory hotkey lines. All of it
+sits after the description (or the ID-card text) and before the
+`showcontentsintooltip` contents, i.e. inside block 6 of §9.3, followed by blocks 7–11.
+
+#### 9.4.5 Line joining
+
+The hook appends a line break before a damage or skill line **only if the description built
+so far is not empty or whitespace-only**; §9.3 then joins name block and description with
+one line break when the description is not empty. Consequences:
+- No blank line ever appears between the description and the first equipment line.
+- An item without a description shows its first equipment line directly under the name
+  line (vanilla: `researcherclothes`, whose description key does not exist, §9.4.8).
+- The `Quality` hook always starts with a line break, so an item without a description
+  whose `Quality` component comes first would get one blank line under the name. Not
+  reachable in vanilla: the six wearables with a `Quality` component (`hmg`,
+  `grenadelauncher`, `assaultrifle`, `autoshotgun`, `scrapcannon`, `nucleargun`, worn on
+  the back) all have descriptions, list `Quality` after `Wearable`, and their `Wearable`s
+  have no damage or skill modifiers.
+
+#### 9.4.6 What the item tooltip does not show
+
+The original's inventory tooltip has **no** lines for, and no header or section title
+for, any of the following (only the two groups above, introduced by nothing but their
+indentation):
+
+- `<StatValue stattype value>` children of `<Wearable>` (movement, swimming and propulsion
+  speed of diving suits and the backpack, flow resistance of exosuits and the safety
+  harness, attack speed of the bandolier, aim wobble of the hook prosthesis): they act on
+  the character (`character-info.md` §4.7) but are never listed. The install's
+  `stattypenames.*` texts are not used by any item tooltip.
+- Pressure protection (`PressureProtection` of the wearable's character status effects),
+  oxygen supply, any other status effect of the wearable.
+- `armorsector`, `deflectprojectiles`, `damagesound`, `damageparticle` of the modifiers;
+  the legacy `armorvalue` attribute; the `Upgrade` element.
+- Modifiers that are skipped by §9.4.2 step 1 (e.g. the clown costume's two `damage`
+  modifiers of 1.0).
+
+Any such information that a player sees in the tooltip can only come from the item's
+**description text** in the install, shown as is (whatever the content authors wrote
+there).
+A scan of the shipped 1.15.40.0 assembly's string literals (literals only) is consistent
+with this: it has the key prefixes `afflictiontype.`, `SkillName.`/`skillname.` and
+`qualitystattypenames.`, and the only pressure-related literals are the property name and
+the `DialogInsufficientPressureProtection` dialog key. The running-game check is §16
+item 9.
+
+#### 9.4.7 The prefab tooltip (store; boundary)
+
+`ItemPrefab`'s own tooltip (used by the campaign store's item rows; the store itself is a
+later spec) builds: the name in `TextColorBright`, the package line for non-vanilla
+prefabs, `\n` + the description if not empty, then the **same line builder** over
+prefab-level lists, then the skill requirement hints. Differences from §9.4.2–§9.4.3:
+- the lists are collected from **every** `<Wearable>` element of the prefab: all damage
+  modifiers in document order (no first-component rule), skill values summed across all
+  `<Wearable>` elements;
+- the skill list is stored in an immutable hash map, so with several skills the line order
+  follows the runtime's string hashes, which .NET randomises per process: effectively a
+  random order per game launch. Abyssal uses document order there (one of the orders the
+  original can show);
+- the name line is never empty, so the first equipment line always follows a line break.
+
+#### 9.4.8 Worked examples (vanilla 1.15.40.0, computed from the install's XML)
+
+Notation: `{G:…}` = in `Green`, `⟨key⟩` = the text of that key, `·` = one space; each
+line after the first follows one line break. Only the name line, the description and block 6
+are shown; the tooltip continues with blocks 7–11 of §9.3 (for these items: the
+`itemmsg.morreoptionsavailable` line, or the contextual-orders line while the key is held).
+All values are exact under §9.4.2 step 3 (e.g. 1 − 0.9 in f32 × 100 = 10.000002 → 10).
+
+1. **Diving suit** (`divingsuit`, `Content/Items/Diving/divinggear.xml`; one `Wearable`,
+   then `Holdable`, `ItemContainer`; pressure protection 4000 and no stat values):
+   ```
+   ⟨EntityName.divingsuit⟩            (white; ` (N %)` in the gradient colour when damaged)
+   ⟨EntityDescription.divingsuit⟩
+   ··{G:-10%}·⟨AfflictionName.blunttrauma⟩
+   ··{G:-10%}·⟨AfflictionName.gunshotwound⟩
+   ··{G:-10%}·⟨AfflictionName.bitewounds⟩
+   ··{G:-10%}·⟨AfflictionName.lacerations⟩
+   ··{G:-10%}·⟨AfflictionName.bleeding⟩
+   ··{G:-10%}·⟨AfflictionName.explosiondamage⟩
+   ··{G:-25%}·⟨AfflictionName.burn⟩            (type entry `burn`)
+   ··{G:-25%}·⟨AfflictionName.radiationsickness⟩
+   ··{G:-50%}·⟨AfflictionName.huskinfection⟩   (d 1, p 0.5)
+   ```
+   Nothing about depth or the oxygen tank (the contained tank appears only as the slot's
+   contained-state indicator, `showcontentsintooltip` is off).
+2. **Body armour** (`bodyarmor`, `Content/Items/Jobgear/Security/securityofficer_gear.xml`):
+   `-10%` Burn (type), `-70%` Blunt trauma, `-70%` Lacerations, `-70%` Gunshot wound
+   (`AfflictionName.blunttrauma`, `.lacerations`, `.gunshotwound`), `-50%` Bite wounds,
+   `-50%` Explosion damage, `-80%` Bleeding (type) — seven lines in that order, after
+   `⟨EntityDescription.bodyarmor⟩`.
+3. **Ballistic helmet** (`ballistichelmet1`, same file): `-80%` lacerations, `-80%`
+   gunshot wound, `-70%` bite wounds, `-70%` blunt trauma (written `bitewounds, blunttrauma`:
+   the space is trimmed), `-90%` bleeding (type), `-100%` concussion (d = 0.0). The second
+   variant `ballistichelmet2`: `-60%` blunt trauma, lacerations, gunshot wound; `-50%` bite
+   wounds; `-70%` bleeding; `-100%` concussion; then the skill line
+   `··{G:+10}·⟨SkillName.weapons⟩`.
+4. **Exosuit** (`exosuit`, `Content/Items/Jobgear/Mechanic/mechanic_talent_items.xml`;
+   probability multipliers): `-80%` blunt trauma, gunshot wound, lacerations, explosion
+   damage (d 0.2); `-75%` bite wounds and bleeding (d 0.25, p 0.5: min 0.25); `-75%` stun
+   (type, d 0.5, p 0.25: min 0.25); `-50%` burn (type); `-25%` radiation sickness; `-90%`
+   husk infection (d 1, p 0.1). Its flow resistance 0.9, propulsion speed −0.75 and pressure
+   protection 7000 are **not** shown.
+5. **Assistant clothes** (`assistantclothes`,
+   `Content/Items/Jobgear/Assistant/assistant_gear.xml`; the skill elements come
+   **before** the damage modifier in the XML): `-5%` lacerations, `-5%` bite wounds, then
+   `+5` for `SkillName.electrical`, `.helm`, `.mechanical`, `.medical`, `.weapons` in that
+   (document) order — damage lines first regardless of element order.
+6. **Captain's cap** (`captainscap1`, `Content/Items/Jobgear/Captain/captain_gear.xml`):
+   `-10%` blunt trauma, lacerations, bite wounds; `+10` helm.
+7. **Researcher outfit** (`researcherclothes`,
+   `Content/Items/Jobgear/Commoner/commoner_gear.xml`; `nameidentifier="researcheroutfit"`,
+   no `EntityDescription.researcheroutfit` text and no `description` attribute, so the
+   description is empty): the name line is followed directly by `-5%` lacerations, `-5%`
+   bite wounds, `+5` electrical, `+5` mechanical, `+5` medical (§9.4.5).
+8. **Clown costume** (`clowncostume`, `Content/Items/Jobgear/Clown/clown.xml`): two
+   modifiers on the type `damage` with d = p = 1 are skipped (step 1); only `-10%`
+   explosion damage is shown.
+9. **Backpack** (`backpack`, `Content/Items/Tools/tools.xml`), **hook** and **wooden
+   leg** (`Content/Items/Jobgear/prosthetics.xml`, two `Wearable`s each): their wearables
+   carry only stat values, so no equipment lines at all (the backpack lists its contents
+   instead, `showcontentsintooltip`).
+10. **Slip suit** (`slipsuit`, `variantof="combatdivingsuit"`,
+    `Content/Items/Jobgear/Security/securityofficer_talent_items.xml`): its own
+    `<Wearable>` has only sprites and three `<StatValue>`s (merged by position into the
+    parent's), no `<clear/>`, so the merged element keeps the combat diving suit's four
+    damage modifiers and the slip suit shows the same lines as the combat diving suit:
+    `-25%` blunt trauma, gunshot wound, bite wounds, lacerations, bleeding, explosion
+    damage; `-30%` burn (type); `-25%` radiation sickness; `-50%` husk infection. Its speed
+    bonuses are not shown.
 
 ## 10. UI actions → simulation calls
 
@@ -1411,6 +1652,18 @@ Abyssal provides the same three points in the same places.
 14. The hotkey sprite is drawn at 115 % size from the slot's top-left corner (not
     centred).
 15. Character slot "colour" fields are never used (§1.1).
+16. Equipment damage lines (§9.4.2): the skip test uses damage × probability multiplier
+    but the shown value uses their minimum, so a modifier whose two multipliers cancel
+    (0.5 and 2) shows nothing while it still changes damage in the simulation.
+17. Only the first `Wearable` lists damage lines when it has any; every `Wearable` lists
+    its skill lines (duplicates possible with two skill-bearing wearables).
+18. A type entry is labelled with the affliction whose **identifier** equals the type
+    (`burn`, `bleeding`, `stun`), not with a type name; `afflictiontype.<id>` is used only
+    when no such affliction exists.
+19. Damage lines show protection as a negative number (`-25%`), skill lines show bonuses
+    as positive (`+10`); quality lines are positive with `%`.
+20. Wearable lines are joined with a line break only after a non-blank description;
+    quality lines always start with one (§9.4.5).
 
 ## 15. Test plan
 
@@ -1432,6 +1685,23 @@ Abyssal provides the same three points in the same places.
   empty-slot fraction.
 - Tooltip text assembly (§9.3) against a fixture text table (our own strings), incl. ID
   card tags, quality, condition colour, modded package line, stack hints, contextual line.
+- Equipment lines (§9.4) with hand-written item, affliction and text fixtures (our own
+  identifiers and strings): identifier entries before type entries, document order,
+  trimmed comma entries and kept duplicates; skip by product (d 0.5 / p 2 and d 2 / p 0.5
+  skipped; d 1 / p 0.5 shown as `-50%`); value from the minimum; rounding ties to even
+  (d 0.125 → `-88%`, d 0.875 → `-12%`), v = 0 dropped (d 0.996), increase shown as `+N%`
+  (d = p = 1.5 → `+50%`; d 1.5 with p 1 → no line), d 0 → `-100%`; label from an affliction prefab for a type entry, from
+  `afflictiontype.<id>`, and the raw entry; a modifier with empty lists gives no line;
+  skill sums per identifier (case-insensitive, first casing kept), `+N` / `-N`, 0 dropped,
+  `SkillName.` fallback to the identifier; damage lines before skill lines whatever the
+  element order; first-`Wearable` rule for damage lines (first has modifiers → second's
+  hidden; first has none → second's shown) and skill lines of both; joining with an empty
+  description (no leading break) and with a `Quality` component first (blank line); colour
+  ranges cover exactly the number and `%`.
+- Install test (`#[ignore]`, `ABYSSAL_GAME_DIR`): the block-6 lines of `divingsuit`,
+  `bodyarmor`, `ballistichelmet1`, `ballistichelmet2`, `exosuit`, `assistantclothes`,
+  `researcherclothes`, `clowncostume`, `slipsuit`, `backpack` compared, as (number text,
+  label key) pairs, with the lists of §9.4.8.
 - Drop dispatch (§8.5): each branch calls the right simulation operation with the right
   flags (mock inventory recording calls); allow-combine rule; stop at max stack.
 - Quick action dispatch from double click, equip button and number keys (§8.6, §8.8),
@@ -1564,6 +1834,18 @@ on edges and a perceptual colour threshold (sprites are scaled with the same sam
    only "MEDIUM STEEL CABINET" and "Engineering cabinet" (no hull name), with text rects as
    in Scenario D; hover the type line to see the tag description tooltip. Repeat after
    carrying a portable container into another room: nothing changes.
+9. Equipment lines (§9.4): in the original, English, 1920 × 1080, put a diving suit, body
+   armour, ballistic helmet (both variants), exosuit, assistant clothes, researcher
+   outfit, clown costume, slip suit and backpack into the inventory and hover each.
+   The block-6 lines must match §9.4.8 in content and order; there must be no line for
+   speed, flow resistance or depth and no header; the researcher outfit's first
+   protection line must sit directly under its name (no blank line); zooming in, only
+   the number with its `%` (or the `+N` of a skill) is green (154,213,163) and the label
+   is in the tooltip text colour (228,217,167). Also confirms that the shipped build
+   matches the public source here.
+10. Prefab tooltip skill order (§9.4.7, store boundary): hover the assistant clothes in an
+    outpost store in two separate game launches; the five skill lines may come in a
+    different order between launches (randomised string hashing).
 
 ## 17. Decisions for the user
 
@@ -1615,8 +1897,21 @@ unreachable.)
 - `Barotrauma/BarotraumaClient/ClientSource/GUI/GUIStyle.cs`: add "Item frame margin,
   top bar height, frame offset. (spec: docs/specs/inventory-hud.md §4.2)"
 - `Barotrauma/BarotraumaClient/ClientSource/Items/Components/Quality.cs`,
-  `.../Components/Wearable.cs`, `.../Components/GeneticMaterial.cs`: add "Tooltip
-  additions. (spec: docs/specs/inventory-hud.md §9.3)"
+  `.../Components/GeneticMaterial.cs`: add "Tooltip additions. (spec:
+  docs/specs/inventory-hud.md §9.3)"
+- `Barotrauma/BarotraumaClient/ClientSource/Items/Components/Wearable.cs`: add "Tooltip
+  equipment lines: damage protection per affliction entry (skip by product, value from
+  the minimum, sign, label lookup), skill bonus lines, first-Wearable rule, line joining.
+  (spec: docs/specs/inventory-hud.md §9.4)"
+- `Barotrauma/BarotraumaShared/SharedSource/Items/Components/Wearable.cs`: add "Damage,
+  skill and stat children and pressure protection: which of them the item tooltip shows
+  (only damage and skill). (spec: docs/specs/inventory-hud.md §9.4.1, §9.4.6)"
+- `Barotrauma/BarotraumaShared/SharedSource/Characters/Health/DamageModifier.cs`: add
+  "Attributes used by the item tooltip; comma-list parsing. (spec:
+  docs/specs/inventory-hud.md §9.4.1–§9.4.2)"
+- `Barotrauma/BarotraumaClient/ClientSource/Items/ItemPrefab.cs`: add "Prefab tooltip
+  (store boundary): wearable lists from every Wearable element, hash-ordered skills.
+  (spec: docs/specs/inventory-hud.md §9.4.7)"
 - `Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/HookDelegates.cs`: add
   "Inventory slot draw and tooltip hooks. (spec: docs/specs/inventory-hud.md §13.3)"
 - `Barotrauma/BarotraumaShared/SharedSource/Items/ContainerTagPrefab.cs`: add "Container
@@ -1717,6 +2012,27 @@ shrinks by its height) with its tooltip on hover. Not yet: "exists in English" i
 with the current language's texts (English fallback), the rebuild on a tag change, the tag
 edit button.
 
+Equipment lines (§9.4, added after the user reported that armour tooltips show no
+protection): `crates/abyssal-ui/src/hud/inventory/equipment.rs` (`wearable_lines`: skip by
+product, value from the minimum, f32 → f64 round half to even, sign texts, labels from the
+affliction prefab / `afflictiontype.<entry>` / the entry as written, skill lines with
+`SkillName.<id>` falling back to the identifier, damage before skills per component,
+first-`Wearable` rule for damage lines, skill lines of every `Wearable`), `tooltip.rs`
+(block 6: description, then the equipment lines with the §9.4.5 joining rule, number and
+`%` in `gui.Green`, label in the tooltip colour, then the contents list). Data:
+`WearableDef::skill_modifiers` (summed per identifier ignoring case, first order and
+casing) and `DamageModifier::written_identifiers` / `written_types` (entries as written)
+in `abyssal-content`; the client (`view/inventory.rs`) fills `HudItem::equipment` with the
+pinned texts and the affliction prefabs, and `HudItem::contents` (the contents list moved
+out of the description so the equipment lines go before it). Tests: `equipment.rs` (skip,
+minimum, rounding, signs, entry order and labels, sums, first-`Wearable` rule), `tests.rs`
+`tooltip_equipment_lines` (joining, blank description, order before the contents, colour
+range), install test `abyssal-ui/tests/equipment_lines_install.rs` (the §9.4.8 examples
+as (number, text key) pairs; passes on 1.15.40.0). Not yet: the `Quality` stat lines (no
+quality data, so the hook adds nothing) and the other component hooks (`GeneticMaterial`,
+hotkey lines), the prefab tooltip of §9.4.7 (no store yet).
+Settled 2026-12-21: the examples of §9.4.2 step 4 and §15.1 now follow step 3 (value from
+min(d, p)): d = 1.5 alone gives no line, d = p = 1.5 gives `+50%`; code and tests agree.
 Not yet: the health window boundary (§12: Right layout trigger, treatment drops,
 health-interface slots — the layout code supports Right/Left, the grabbed character's
 inventory is shown in the Left layout when the simulation reports a selected character),

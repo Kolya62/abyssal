@@ -3,15 +3,21 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Serialization/SerializableEntityEditor.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: property command buffering and merging. (spec: docs/specs/sub-editor/02-entity-editing.md §11.5) Sub editor: property list builder, fields, multi-edit, text picker, undo buffering. (spec: docs/specs/sub-editor/03-properties.md §1–3) Sub editor: translation-tag field for RoomName. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §4.4) Generic property panel (character editor): field controls, labels, tooltips, default dimming, sections. (spec: docs/specs/character-editor/04-params-panel.md §3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/Editable/ConditionallyEditable.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: editability marks and conditions. (spec: docs/specs/sub-editor/03-properties.md §1.1–1.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/Editable/Editable.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: editability marks and conditions. (spec: docs/specs/sub-editor/03-properties.md §1.1–1.2) Editor annotations: ranges, decimals, step, read-only. (spec: docs/specs/character-editor/fields.md §A, 04-params-panel.md §3.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/ISerializableEntity.cs"
@@ -21,7 +27,7 @@ status = "implemented"
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/SerializableProperty/SerializableProperty.cs"
 status = "studying"
 source = "reference"
-notes = "DeserializeProperties (reset to defaults, then attributes), UpgradeGameVersion (* and + values, refreshrect, campaignsaveonly). (spec: docs/specs/submarine-format.md) Signals: editable properties always written; XML attribute parsing (bool, enum case-insensitive, number failure keeps value); setter exceptions caught and reported. (spec: docs/specs/signals.md §15.1; docs/specs/signal-components.md §1.1, §1.2)"
+notes = "DeserializeProperties (reset to defaults, then attributes), UpgradeGameVersion (* and + values, refreshrect, campaignsaveonly). (spec: docs/specs/submarine-format.md) Signals: editable properties always written; XML attribute parsing (bool, enum case-insensitive, number failure keeps value); setter exceptions caught and reported. (spec: docs/specs/signals.md §15.1; docs/specs/signal-components.md §1.1, §1.2) Sub editor: property discovery order, headers, value setting from strings/objects, reset deserialisation. (spec: docs/specs/sub-editor/03-properties.md §1, §3.3, §4.7) Sub editor: property write rule, removal, order, type formats. (spec: docs/specs/sub-editor/06-saving.md §5.2, §5.5) Character editor: write modes P/E/F, attribute replacement order. (spec: docs/specs/character-editor/fields.md §B)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/StructSerialization.cs"
@@ -32,4 +38,4 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/XMLExtensions
 status = "studying"
 rust = "crates/abyssal-xml/src/values.rs"
 source = "reference"
-notes = "bool/int/float/lists/vec2 done; colours, enums, rects, ranges not yet (spec: docs/specs/xml-reading.md) Rect components use plain integer parsing. (spec: docs/specs/submarine-format.md)"
+notes = "bool/int/float/lists/vec2 done; colours, enums, rects, ranges not yet (spec: docs/specs/xml-reading.md) Rect components use plain integer parsing. (spec: docs/specs/submarine-format.md) Value text paths X/S: docs/specs/save-format.md §4.3 (writers in crates/abyssal-xml/src/format.rs). Sub editor: vector/colour/rect text, default comparison, invalid character stripping. (spec: docs/specs/sub-editor/06-saving.md §5.1, §5.2)"

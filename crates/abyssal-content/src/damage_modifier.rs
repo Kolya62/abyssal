@@ -30,6 +30,11 @@ pub struct DamageModifier {
     pub identifiers: Vec<String>,
     /// `afflictiontypes` (lower-case).
     pub types: Vec<String>,
+    /// `afflictionidentifiers` as written (trimmed, original casing): the
+    /// label fallback of the item tooltip (`inventory-hud.md` §9.4.2).
+    pub written_identifiers: Vec<String>,
+    /// `afflictiontypes` as written (trimmed, original casing).
+    pub written_types: Vec<String>,
     /// `damagesound` (client).
     pub damage_sound: String,
     /// `damageparticle` (client).
@@ -45,6 +50,8 @@ impl Default for DamageModifier {
             deflect_projectiles: false,
             identifiers: Vec::new(),
             types: Vec::new(),
+            written_identifiers: Vec::new(),
+            written_types: Vec::new(),
             damage_sound: String::new(),
             damage_particle: String::new(),
         }
@@ -66,6 +73,11 @@ impl DamageModifier {
                 .map(str::to_lowercase)
                 .collect()
         };
+        let written = |name: &str| -> Vec<String> {
+            identifier_list(str_or(el, name))
+                .map(str::to_owned)
+                .collect()
+        };
         let sector = str_or(el, "armorsector");
         let armor_sector =
             parse_pair(sector).map_or([0.0, TAU], |[a, b]| [a.to_radians(), b.to_radians()]);
@@ -76,6 +88,8 @@ impl DamageModifier {
             deflect_projectiles: bool_or(el, "deflectprojectiles", false),
             identifiers: list("afflictionidentifiers"),
             types: list("afflictiontypes"),
+            written_identifiers: written("afflictionidentifiers"),
+            written_types: written("afflictiontypes"),
             damage_sound: str_or(el, "damagesound").trim().to_owned(),
             damage_particle: str_or(el, "damageparticle").trim().to_owned(),
         }

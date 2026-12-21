@@ -691,7 +691,7 @@ For one body B:
 nothing happens; else reset to 0 and with `V()` (unsynced) < chance: among the sub's items
 (including connected subs) take the pumps — only those tagged `ballast` if any item has that
 tag — pick one uniformly (unsynced); if it is on, powered, flow > 0 and condition > 0, infect it
-(ballast flora spec, later) and [server] send its pump event. A sub flagged immune is skipped.
+(`ballast-flora.md` §3.2–§3.3) and [server] send its pump event. A sub flagged immune is skipped.
 
 ### 5.5 Chained triggers (`OtherTrigger`)
 
@@ -835,11 +835,16 @@ Rebuild:
    → skip. Insert position: scanning the list, stop (no insert) if the object is already in it;
    stop at the first entry with greater z; otherwise after the last entry with z ≤ the
    object's — i.e. sorted ascending, ties after existing ones; never at index ≥ 600.
-5. Background creatures (later spec) are inserted into the back list by the same z rule.
+5. Background creatures (`level-creatures.md` §12, drawing §12.6) are inserted into the
+   back list by the same z rule.
 6. Reverse all three lists (draw far to near).
 7. Remember the range; if zoom < 0.1, next refresh time := now + lerp(1, 0, zoom × 10) s.
 
 ### 6.5 Drawing
+
+The frame placement of the three layers relative to the walls, subs, characters, lighting and
+LOS, and the ordering consequence of immediately drawn deformable sprites, are in
+`level-rendering.md` §4.2–§4.5 and §9 (applied 2026-12-21).
 
 Layers and their place in the frame (`world-rendering.md` §3.2 / §3.4):
 - **Back** objects (z ≥ 0): in the level background, after the biome background sprites and
@@ -1015,6 +1020,11 @@ None. (The probe scope decision of `level-generation.md` §31.2 also covers §11
 
 ## 15. Ledger notes to apply
 
+Status 2026-12-21: the client entries (`LevelObjectPrefab.cs`, `LevelObjectManager.cs`,
+`LevelObject.cs`, `LevelTrigger.cs` under `C/Map/Levels/LevelObjects/`) and the
+`LevelRenderer.cs` note are applied (with `level-rendering.md`); the other entries below are
+still to apply.
+
 - `Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/LevelObjectPrefab.cs` —
   studying: "Attributes, two-pass child walk incl. trigger recursion, override properties,
   commonness lookup, flag enums. (spec: docs/specs/level-objects.md §2)"
@@ -1049,3 +1059,21 @@ None. (The probe scope decision of `level-generation.md` §31.2 also covers §11
 - `Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelRenderer.cs` — append: "Level object
   layers in the background/foreground passes; water flow sum. (spec:
   docs/specs/level-objects.md §5.6, §6.5)"
+
+## 16. Implementation status (Abyssal)
+
+Data (§2): `crates/abyssal-content/src/level_objects.rs` (attributes in document order,
+flag parsing, sprites with their source or PNG texture size, the `minsurfacewidth` default,
+both walks with triggers, override slots, child objects, body element, overrides and
+`<Clear>`; light/emitter/sound children stay in the trigger elements for later).
+Placement (§4.2–§4.7): `crates/abyssal-world/src/level/objects.rs` inside the level pipeline
+(stage 21): spawn positions incl. ruin/outpost walls and path points, noise and clustering
+weights (`perlin-noise.md` direct noise and map), the main loop with its caches and the
+max-count rule, the cave loop with its quirk, placing (rotation, position, offset, depth,
+scale), the synced sprite draws and child objects in numeric-id candidate order. Unit tests:
+data, flags, spawn positions, the 7-draw placement check value; the install test places
+objects on every vanilla level.
+
+Not yet: §3 trigger bodies and timers (only trigger positions are recorded), §4.8 grid,
+bounds and depth jitter, §4.9 nest objects, §5–§7 runtime, presentation and network.
+

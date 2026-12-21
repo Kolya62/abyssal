@@ -17,6 +17,28 @@ fn contains(combo: u32, t: u32) -> bool {
     combo & t == t
 }
 
+/// The §6.9 `Wearable` equip rule for an item occupying slots of the types
+/// in `held`: some wearable (or only `component`) has a non-`Any`
+/// combination, and the item is in a slot of each type of every non-`Any`
+/// combination of it.
+fn wearable_rule(f: &dyn Facts, item: EntityId, held: u32, component: Option<usize>) -> bool {
+    if held & !slot::ANY == 0 {
+        return false;
+    }
+    f.def(item).is_some_and(|def| {
+        def.pickables.iter().any(|p| {
+            p.kind == PickableKind::Wearable
+                && p.error.is_none()
+                && component.is_none_or(|k| p.component == k)
+                && p.combinations.iter().any(|&c| c != slot::ANY)
+                && p.combinations
+                    .iter()
+                    .filter(|&&c| c != slot::ANY)
+                    .all(|&c| held & c == c)
+        })
+    })
+}
+
 impl Inventories {
     fn slot_types(&self, inv: InvId) -> Vec<u32> {
         let i = self.inv(inv);
@@ -478,21 +500,7 @@ impl Inventories {
             if out.iter().any(|&(o, _)| o == item) {
                 continue;
             }
-            let held = slot_types_of(item);
-            if held & !slot::ANY == 0 {
-                continue;
-            }
-            let Some(def) = f.def(item) else { continue };
-            let worn = def.pickables.iter().any(|p| {
-                p.kind == PickableKind::Wearable
-                    && p.error.is_none()
-                    && p.combinations
-                        .iter()
-                        .filter(|&&c| c != slot::ANY)
-                        .all(|&c| held & c == c)
-                    && p.combinations.iter().any(|&c| c != slot::ANY)
-            });
-            if !worn {
+            if !wearable_rule(f, item, slot_types_of(item), None) {
                 continue;
             }
             let first = i
@@ -505,6 +513,29 @@ impl Inventories {
             out.push((item, first));
         }
         out
+    }
+
+    /// Is `item` worn by the character whose inventory holds it: the §6.9
+    /// `Wearable` equip rule holds for one of its wearables (`component`:
+    /// only that component). A diving suit held in both hands is equipped
+    /// but not worn (its `Holdable` equip unequips the wearable), so its
+    /// `OnWearing` effects do not run (`status-effects.md` §3.2,
+    /// `item-containers.md` §7.1 step 4).
+    pub fn is_worn(&self, f: &dyn Facts, item: EntityId, component: Option<usize>) -> bool {
+        let Some(inv) = self.parent(item) else {
+            return false;
+        };
+        let i = self.inv(inv);
+        if i.owner_character().is_none() {
+            return false;
+        }
+        let types = i
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.contains(&item))
+            .fold(0, |acc, (k, _)| acc | i.slot_type(k).unwrap_or(0));
+        wearable_rule(f, item, types, component)
     }
 
     /// Has equipped (§6.9): the item is the first item of a slot whose type

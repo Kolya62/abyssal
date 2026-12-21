@@ -167,12 +167,32 @@ pub fn play_damage(
     decoder: &mut Decoder,
     rng: &mut fastrand::Rng,
 ) -> Option<VoiceId> {
+    play_damage_gain(
+        kind, damage, position, range, 1.0, tags, cx, sounds, out, decoder, rng,
+    )
+}
+
+/// [`play_damage`] with a gain (the depth `Pressure` sound, §9).
+#[allow(clippy::too_many_arguments)]
+pub fn play_damage_gain(
+    kind: &str,
+    damage: f32,
+    position: [f32; 2],
+    range: f32,
+    gain: f32,
+    tags: Option<&[String]>,
+    cx: &Cx<'_>,
+    sounds: &WorldSounds,
+    out: &mut dyn Output,
+    decoder: &mut Decoder,
+    rng: &mut fastrand::Rng,
+) -> Option<VoiceId> {
     let entry = sounds.damage(kind, damage, tags, rng)?;
     let data = decoder.get(&entry.path)?;
     let muffled = !entry.sound.ignore_muffling && cx.muffled(position, range, None);
     out.play(Play {
         muffled,
-        ..Play::at(data, position, range, 1.0)
+        ..Play::at(data, position, range, gain)
     })
 }
 
@@ -453,6 +473,7 @@ impl WorldAudio {
         let enemy_events = sim.take_enemy_events();
         let rope_events = sim.take_rope_events();
         let _ = sim.drain_wall_events();
+        let level_sounds = sim.drain_level_sounds();
         let sim: &Simulation = sim;
         let flow = abyssal_sim::sim::water::flow_view(sim.world());
         let (graph, hull_index) = self.graph(sim, &flow);
@@ -518,11 +539,91 @@ impl WorldAudio {
             .and_then(|h| h.hull)
             .map(|h| (h, graph.hulls[h].rect.center()));
         let centre = |h: usize| graph.hulls.get(h).map(|n| n.rect.center());
-        // No level: depth 0 → creak volume 0.4.
-        let volume = ambience::creak_volume(0.0);
+        // Depth below the level top of the controlled character's sub
+        // (§10.3); no level: depth 0 → creak volume 0.4.
+        let depth = sim
+            .level()
+            .zip(controlled.and_then(|c| c.submarine))
+            .and_then(|(l, s)| {
+                let p = physics.submarine_world_position(s)?;
+                Some((p[1] - l.height).abs() / 100.0)
+            })
+            .unwrap_or(0.0);
+        let volume = ambience::creak_volume(depth);
         self.creak.step(
             creak_hull, &centre, volume, &cx, sounds, &mut out, decoder, rng,
         );
+        // Submarine collisions with the level and depth sounds (§9).
+        for ev in &level_sounds {
+            use abyssal_sim::sim::sub_level::LevelSound;
+            match ev {
+                LevelSound::Collision {
+                    position,
+                    damage,
+                    range,
+                    slash,
+                    structure,
+                } => {
+                    let tags = structure
+                        .map(|id| weapons::structure_tags(sim, inputs.prefabs, id))
+                        .unwrap_or_default();
+                    let kind = if *slash {
+                        "StructureSlash"
+                    } else {
+                        "StructureBlunt"
+                    };
+                    play_damage(
+                        kind,
+                        *damage,
+                        *position,
+                        *range,
+                        Some(&tags),
+                        &cx,
+                        sounds,
+                        &mut out,
+                        decoder,
+                        rng,
+                    );
+                }
+                LevelSound::Pressure {
+                    position,
+                    damage,
+                    gain,
+                    range,
+                } => {
+                    play_damage_gain(
+                        "Pressure", *damage, *position, *range, *gain, None, &cx, sounds, &mut out,
+                        decoder, rng,
+                    );
+                }
+                LevelSound::WallStrain {
+                    structure,
+                    position,
+                    damage,
+                    range,
+                } => {
+                    let tags = weapons::structure_tags(sim, inputs.prefabs, *structure);
+                    play_damage(
+                        "StructureBlunt",
+                        *damage,
+                        *position,
+                        *range,
+                        Some(&tags),
+                        &cx,
+                        sounds,
+                        &mut out,
+                        decoder,
+                        rng,
+                    );
+                }
+                LevelSound::LevelWallBroken { position } => {
+                    play_tag(
+                        "icebreak", *position, None, None, None, &cx, sounds, &mut out, decoder,
+                        rng,
+                    );
+                }
+            }
+        }
         // Heartbeat and drowning (`character-health.md` §9.3).
         let own = controlled.and_then(|c| {
             let h = c.health.as_ref().filter(|h| h.alive)?;
@@ -1114,6 +1215,43 @@ impl WorldAudio {
                 &mut self.rng,
             );
         }
+    }
+
+    /// A damage sound (`world-audio.md` §2.3, form C) of `kind` and
+    /// `damage` at a world position, e.g. the ballast flora's bursts
+    /// (`ballast-flora.md` §17.2).
+    pub fn damage_sound_at(
+        &mut self,
+        kind: &str,
+        damage: f32,
+        at: [f32; 2],
+        range: f32,
+        engine: Option<&AudioEngine>,
+    ) {
+        let graph = HullGraph::default();
+        let cx = Cx {
+            listener: self.listener,
+            graph: &graph,
+            hearing: None,
+            controlled: None,
+            dt: abyssal_sim::sim::STEP as f32,
+        };
+        let mut out = EngineOut {
+            engine,
+            voices: &mut self.voices,
+        };
+        play_damage(
+            kind,
+            damage,
+            at,
+            range,
+            None,
+            &cx,
+            &self.sounds,
+            &mut out,
+            &mut self.decoder,
+            &mut self.rng,
+        );
     }
 
     /// A random entry of a sound tag at a world position (`world-audio.md`

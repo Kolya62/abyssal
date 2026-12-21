@@ -141,6 +141,8 @@ console-clipboard-failed = Não foi possível usar a área de transferência: { 
 # review
 console-overlay-fps = FPS: { $fps }
 # review
+console-overlay-physics = Física: { $rate }
+# review
 console-debug-wall-damage = Dano: { $percent }%
 # review
 console-overlay-frame = Quadro: { $avg } ms (máx. { $max } ms)
@@ -188,3 +190,28 @@ console-enemyai-disabled = IA dos monstros desativada
 console-monster-restrictions = Restrições de alvo dos monstros: { $set }
 # review
 console-monster-restrictions-bad = "{ $value }" não é uma restrição de alvo (use None, PlayerCharacters, PlayerSubmarines separadas por vírgulas).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+video-open-failed = Não foi possível reproduzir o vídeo { $path }: { $reason }
+video-intro-failed = Falha ao reproduzir o vídeo de introdução { $path }; os vídeos de introdução ficam desativados nesta sessão.
+video-dlc-ending-failed = Não foi possível carregar o vídeo final de Home & Harbor { $path }.
+video-not-found = Nenhum vídeo encontrado em: { $path }
+video-decode-error = Vídeo { $path }: não foi possível decodificar o quadro { $frame }; aguardando o próximo quadro-chave.
+video-reason-not-found = arquivo não encontrado
+video-reason-container = não é um arquivo WebM/Matroska
+video-reason-no-video = nenhuma faixa de vídeo
+video-reason-codec = codec de vídeo não suportado { $codec }
+video-reason-file-too-large = arquivo grande demais
+video-reason-picture-too-large = imagem grande demais
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = Bomba { $pump } infectada com { $prefab } no compartimento { $hull }.
+# review
+console-ballastflora-no-pump = Nenhuma bomba de lastro sem flora de lastro para infectar.
+# review
+console-ballastflora-unknown = Não existe flora de lastro "{ $name }".
+# review
+console-ballastflora-growthwarp = Crescimento acelerado da flora de lastro: os próximos { $amount } ramos crescem em ticks consecutivos.
+# review
+console-ballastflora-usage = Uso: ballastflora infect [identificador] | ballastflora growthwarp [quantidade]

@@ -39,6 +39,9 @@ pub struct Summary {
     pub loops: Vec<LoopTag>,
     /// The bot is a player-controlled character right now.
     pub controlled: bool,
+    /// Standing still: idle with its stand-still timer running, or a
+    /// go-to that is done following (`ai-human.md` §13.5 step 2).
+    pub standing_still: bool,
 }
 
 impl Summary {
@@ -108,6 +111,11 @@ impl Summary {
             }),
             loops,
             controlled,
+            standing_still: current.is_some_and(|c| match &c.kind {
+                Kind::Idle(i) => i.stand > 0.0,
+                Kind::GoTo(g) => g.done_following,
+                _ => false,
+            }),
         }
     }
 

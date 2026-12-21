@@ -225,6 +225,9 @@ pub fn list_items(core: &mut ConsoleCore, items: &[ItemEntry]) {
     core.print("***************", colors::CYAN);
 }
 
+/// The simulation's fixed update rate (ticks per second).
+const PHYSICS_RATE: u32 = 60;
+
 /// The FPS counter and frame time statistics (`fpscounter`, `showperf`).
 #[derive(Debug, Default)]
 pub struct Overlay {
@@ -232,6 +235,14 @@ pub struct Overlay {
     pub fps: bool,
     /// Frame time statistics shown.
     pub perf: bool,
+    /// Where the readouts go: the right edge and vertical centre of the
+    /// in-game top-left buttons (crew list, command, tab menu), so they do
+    /// not cover the chat button; `None` = the bottom left (menus).
+    pub anchor: Option<[f32; 2]>,
+    /// Simulation ticks run in the last second, once the round has run for
+    /// more than a second (the original's "Physics" line under the FPS
+    /// counter, red below the fixed 60 Hz); `None` outside a round.
+    pub physics: Option<u32>,
     frames: VecDeque<f32>,
     font: Option<Arc<ResolvedFont>>,
     own: Option<Localizer>,
@@ -293,23 +304,36 @@ impl Overlay {
         let avg = self.frames.iter().sum::<f32>() / n;
         let max = self.frames.iter().copied().fold(0.0, f32::max);
         let Some(own) = &self.own else { return };
-        let mut lines = Vec::new();
+        const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+        const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+        let mut lines: Vec<(String, [f32; 4])> = Vec::new();
         if self.fps {
             let fps = format!("{:.0}", 1.0 / avg.max(1e-6));
-            lines.push(own.tr_args("console-overlay-fps", &[("fps", &fps)]));
+            lines.push((own.tr_args("console-overlay-fps", &[("fps", &fps)]), WHITE));
+            if let Some(rate) = self.physics {
+                // Red while the simulation runs below its fixed rate.
+                let colour = if rate < PHYSICS_RATE { RED } else { WHITE };
+                let text = own.tr_args("console-overlay-physics", &[("rate", &rate.to_string())]);
+                lines.push((text, colour));
+            }
         }
         if self.perf {
             let avg = format!("{:.2}", avg * 1000.0);
             let max = format!("{:.2}", max * 1000.0);
-            lines.push(own.tr_args("console-overlay-frame", &[("avg", &avg), ("max", &max)]));
+            lines.push((
+                own.tr_args("console-overlay-frame", &[("avg", &avg), ("max", &max)]),
+                WHITE,
+            ));
         }
         let h = list.screen.1 as f32;
-        list.text(
-            Arc::clone(font),
-            lines.join("\n"),
-            [10.0, h - 20.0 * lines.len() as f32 - 10.0],
-            [1.0, 1.0, 1.0, 1.0],
-        );
+        let [x, mut y] = match self.anchor {
+            Some([x, centre]) => [x + 10.0, centre - 10.0 * lines.len() as f32],
+            None => [10.0, h - 20.0 * lines.len() as f32 - 10.0],
+        };
+        for (text, colour) in lines {
+            list.text(Arc::clone(font), text, [x, y], colour);
+            y += 20.0;
+        }
     }
 }
 

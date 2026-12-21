@@ -228,6 +228,9 @@ pub struct PhysicsScene {
     /// character stage: the "attached-character mass" of the sub drag
     /// (§6.4) counts joints on a sub body whose other body is a limb.
     limb_masses: HashMap<BodyHandle, f32>,
+    /// The loaded level's size (outside-bounds forces and the dislodge
+    /// check, §6.4.1 steps 4 and 8); `None` without a level.
+    level: Option<crate::sim::level::LevelInfo>,
 }
 
 impl std::fmt::Debug for PhysicsScene {
@@ -603,6 +606,7 @@ impl PhysicsScene {
             issues: Vec::new(),
             connected: Vec::new(),
             limb_masses: HashMap::new(),
+            level: None,
         };
         let hidden = hidden_positions(world, options.level_height);
         for (index, sub) in world.submarines.iter().enumerate() {
@@ -612,10 +616,74 @@ impl PhysicsScene {
         scene
     }
 
+    /// Builds the bodies of every submarine of `world` interleaved with
+    /// the level bodies in the original's creation order
+    /// (`level-generation.md` §3.1, §3.2, §26; [`crate::level_bodies::body_order`]):
+    /// submarines loaded before the level first, then each level body,
+    /// with the submarines generation loaded (ruins, outposts) right
+    /// after the level bodies that existed when they were loaded. Returns
+    /// the scene and the level body handles in level order (`None`:
+    /// disabled or failed; failures are also in the issue list).
+    pub fn with_level(
+        world: &World,
+        prefabs: &MapPrefabs,
+        options: SceneOptions,
+        level: &[crate::level_bodies::LevelBodySpec],
+        slots: &[(usize, usize)],
+    ) -> (Self, Vec<Option<BodyHandle>>) {
+        use crate::level_bodies::BodyStep;
+        let mut scene = Self::with_options(&World::default(), prefabs, options);
+        let hidden = hidden_positions(world, options.level_height);
+        let mut handles = vec![None; level.len()];
+        let order = crate::level_bodies::body_order(world.submarines.len(), level.len(), slots);
+        for step in order {
+            match step {
+                BodyStep::Submarine(index) => {
+                    let Some(sub) = world.submarines.get(index) else {
+                        continue;
+                    };
+                    let h = hidden.get(index).copied().unwrap_or([0.0; 2]);
+                    scene.build_submarine(index, sub, h, prefabs);
+                }
+                BodyStep::Level(i) => {
+                    let spec = &level[i];
+                    if !spec.enabled {
+                        continue;
+                    }
+                    match scene.add_level_body(spec) {
+                        Ok(b) => handles[i] = Some(b),
+                        Err(e) => {
+                            let m = format!("level body {i}: {e}");
+                            tracing::warn!("{m}");
+                            scene.issues.push(m);
+                        }
+                    }
+                }
+            }
+        }
+        (scene, handles)
+    }
+
     fn issue(&mut self, sub: &Submarine, id: EntityId, message: impl std::fmt::Display) {
         let text = format!("{}: entity {}: {message}", sub.name, id.0);
         tracing::warn!("{text}");
         self.issues.push(text);
+    }
+
+    /// Builds one submarine's bodies at hidden position `h` (load order).
+    pub(crate) fn build_submarine_at(
+        &mut self,
+        index: usize,
+        sub: &Submarine,
+        h: [f32; 2],
+        prefabs: &MapPrefabs,
+    ) {
+        self.build_submarine(index, sub, h, prefabs);
+    }
+
+    /// Level height the hidden positions were computed with.
+    pub fn level_height(&self) -> f32 {
+        self.options.level_height
     }
 
     fn build_submarine(
@@ -1106,6 +1174,52 @@ impl PhysicsScene {
         self.ticks += 1;
     }
 
+    /// Sets the loaded level (§6.4.1 steps 4 and 8 run only with one).
+    pub fn set_level_bounds(&mut self, level: Option<crate::sim::level::LevelInfo>) {
+        self.level = level;
+    }
+
+    /// The normals (pointing from the level toward the sub) of the sub
+    /// body's touching, enabled contacts with level cells, in contact list
+    /// order (§6.4.1 step 8).
+    pub fn level_contact_normals(&self, index: usize) -> Vec<Vec2> {
+        use crate::level_bodies::{LEVEL_CELL_TAG, TAG_MASK};
+        let Some(handle) = self.subs.get(index).and_then(|s| s.body) else {
+            return Vec::new();
+        };
+        let Some(body) = self.solver.body(handle) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for c in body.contacts() {
+            let Some(contact) = self.solver.contact(c) else {
+                continue;
+            };
+            if !contact.is_touching() || !contact.is_enabled() {
+                continue;
+            }
+            let sub_is_a = contact.body_a() == handle;
+            let other = if sub_is_a {
+                contact.fixture_b()
+            } else {
+                contact.fixture_a()
+            };
+            let level_cell = self
+                .solver
+                .fixture(other)
+                .is_some_and(|f| f.user_data & TAG_MASK == LEVEL_CELL_TAG);
+            if !level_cell {
+                continue;
+            }
+            let Some(wm) = self.solver.world_manifold(c) else {
+                continue;
+            };
+            // The manifold normal points from fixture A to fixture B.
+            out.push(if sub_is_a { -wm.normal } else { wm.normal });
+        }
+        out
+    }
+
     /// Sets the summed hull water of submarine `index` (display units²),
     /// the input of its buoyancy (§6.4).
     pub fn set_submarine_water(&mut self, index: usize, water: f32) {
@@ -1231,6 +1345,24 @@ impl PhysicsScene {
         // share; the total cancels.
         let total = mass;
         let mut force = Vec2::new(0.0, buoyancy * total * 10.0 * (mass / total));
+        let mut velocity = velocity;
+        // Step 4: outside the level's bounds (level only).
+        if let Some(level) = &self.level {
+            let p = body.position();
+            let o = crate::level_forces::outside_bounds(
+                level,
+                [p.x * SIM_TO_DISPLAY, p.y * SIM_TO_DISPLAY],
+                velocity,
+                mass,
+            );
+            force += o.force;
+            if let Some(v) = o.velocity {
+                velocity = v;
+                if let Err(e) = self.solver.set_linear_velocity(handle, v) {
+                    tracing::warn!("submarine velocity rejected: {e}");
+                }
+            }
+        }
         if velocity.length_squared() > 0.0001 {
             let drag = Vec2::new(
                 -velocity.x.signum() * velocity.x * velocity.x * kx * mass,
@@ -1242,6 +1374,23 @@ impl PhysicsScene {
             && let Err(e) = self.solver.apply_force_at_origin(handle, f)
         {
             tracing::warn!("submarine force rejected: {e}");
+        }
+        // Step 8: the dislodge check (level only).
+        if self.level.is_some()
+            && velocity.length_squared() < crate::level_forces::DISLODGE_SPEED_SQUARED
+            && crate::level_forces::wedged(&self.level_contact_normals(index))
+            && let Some(f) = limit_force(
+                Vec2::new(
+                    force.x * crate::level_forces::DISLODGE_FACTOR,
+                    force.y * crate::level_forces::DISLODGE_FACTOR,
+                ),
+                velocity,
+                mass,
+                DEFAULT_SPEED_CAP,
+            )
+            && let Err(e) = self.solver.apply_force_at_origin(handle, f)
+        {
+            tracing::warn!("submarine dislodge force rejected: {e}");
         }
     }
 

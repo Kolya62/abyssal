@@ -12,6 +12,12 @@ publish.workspace = true
 thiserror = "2.0.21"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tracing-tracy = { version = "0.12.0", optional = true }
 
 [lints]
 workspace = true
+
+[features]
+# Tracy profiler layer (MIT/Apache-2.0; the Tracy client inside is BSD-3).
+# Off by default: `cargo build --release --features abyssal/tracy`.
+tracy = ["dep:tracing-tracy"]

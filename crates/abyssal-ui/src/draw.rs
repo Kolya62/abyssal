@@ -19,6 +19,10 @@ pub enum TextureKey {
     /// An image made at run time (e.g. the status monitor's baked
     /// blueprint), identified by its id.
     Image(Arc<UiImage>),
+    /// A playing video's current picture, by the id given when it started
+    /// (`docs/adr/0022-video-playback.md`); not drawn until the render
+    /// thread has registered the video.
+    Video(u64),
 }
 
 /// RGBA8 pixels (straight alpha) made at run time. Two images are the same

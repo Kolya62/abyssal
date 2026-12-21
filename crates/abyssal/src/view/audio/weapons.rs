@@ -248,7 +248,7 @@ fn component_named(prefabs: &MapPrefabs, prefab: usize, name: &str) -> Option<us
         .position(|c| c.name.eq_ignore_ascii_case(name))
 }
 
-fn structure_tags(sim: &Simulation, prefabs: &MapPrefabs, id: EntityId) -> Vec<String> {
+pub(super) fn structure_tags(sim: &Simulation, prefabs: &MapPrefabs, id: EntityId) -> Vec<String> {
     let world = sim.world();
     world
         .resource::<abyssal_sim::sim::EntityIndex>()

@@ -205,6 +205,43 @@ Bookkeeping is `inventory.md` §6.9. Holdable specifics:
   active.
 - Unequip (with a picker): body physics enabled, body disabled, component inactive.
 
+### 4.1 Active state (exact rule)
+
+The holdable's **active flag** decides whether its update runs (§5), and so whether its
+`OnActive` effects run, and it is inherited by every child component nested in the
+`<Holdable>` element (`misc-item-components.md` §1.3; lights: `light-component.md` §4.2).
+It is a runtime flag: not saved, false at construction and after load until an equip.
+
+Becomes **true** only in the equip hook (`inventory.md` §6.9), when all hold:
+1. the item is in some slot of the character's inventory whose type is not `Any` and is
+   part of one of **this holdable's** slot combinations (a holdable with `slots="Any,
+   RightHand,LeftHand,Head"` qualifies in `RightHand`, `LeftHand` or `Head`; a rifle whose
+   holdable allows `RightHand+LeftHand` does **not** qualify when it is worn in `Bag` by its
+   `Wearable`);
+2. the item has a body (or gets its original body back after a wall detach);
+3. the character then "has equipped" the item (a non-`Any` slot, `inventory.md` §6.9).
+
+Becomes **false**: in the unequip hook (if it has a picker); when dropped (also when
+attached to a wall, which drops it first, §8.3); in its update when there is no picker or
+the picker no longer has it equipped **and** there is no attach target cell and no owner
+(§5.1 step 4). Melee weapons and throwables have their own update and clear the flag when
+the item is not in one of the picker's **hands** (`handheld-weapons.md` §4, §5); a melee
+weapon also sets it in its equip hook unconditionally and when a swing starts.
+
+While active, the plain holdable's `OnActive` effects run once per item update with
+dt and **character = owner** (the picker, else the character owning the root inventory),
+whenever the item's body exists and is enabled — in the hands **and** when worn by the
+holdable in a head/clothes slot (§5.3), also while the item is broken (its broken update
+is the normal update). They run before the hold request, after the update of the
+holdable's child components (children come first in component order). They do **not**
+run in an `Any`/bag slot, in a container, on the floor, attached, or thrown (inactive or
+body disabled).
+
+Vanilla items affected (audit `docs/audits/2026-12-21-items.md` §4 group D): `flashlight`
+(contained battery −0.2/s), the shells and torpedoes, bags, `riotshield`, `shellshield`,
+`assaultrifle`, `autoshotgun`, `boardingpod`, H&H torpedoes. Worked example:
+`light-component.md` §15.1.
+
 ---
 
 ## 5. Update (each item update while active)
@@ -259,7 +296,15 @@ otherwise none (nothing happens). With a non-removed limb: velocities reset and 
 - position = limb position − rotate(handle[0] × item scale, limb angle),
 - angle = limb angle + hold angle × picker Dir.
 
-(The flashlight may be worn on the head this way; its light follows the item.)
+The transform is set with the previous transform reset (no interpolation, unlike the
+hand placement of §6.2), during the item update, i.e. before the physics step moves the
+head. Drawing: `item-sprites.md` §6.10.
+
+The flashlight may be worn on the head this way (`Head` is one of its holdable slots):
+the holdable stays **active** (§4.1), so its child lights shine from the item at the head,
+pointing in the facing direction (`light-component.md` §5.3, §15.1). With hold angle 0 and
+handle (−20, 0) × 0.5 the item centre sits 10 px in front of the head centre along the
+head's axis.
 
 ### 5.4 Swing noise
 
@@ -1053,6 +1098,12 @@ Tests:
 15c. Family (§2.2): an item with `<RangedWeapon>` before `<Holdable>` takes its hold data
     from the `<Holdable>`; an item with only `<RangedWeapon>`, `<RepairTool>`, `<IdCard>` or
     `<Rope>` queues no hold request.
+15d. Active state (§4.1): `test_lamp` with an `OnActive` effect `Condition="-0.2"` on a
+    contained fixture battery and a child `<LightComponent>`: hotbar → inactive, no drain,
+    child off; right hand → active, drain 0.2/60 per tick with character = picker, child
+    on; `Head` slot → active (drain, child on); dropped → inactive; a rifle-like fixture
+    with `<Holdable slots="RightHand+LeftHand">` + `<Wearable slots="Bag">` worn in `Bag` →
+    the holdable stays inactive. Broken item (condition 0) in the hand → effects still run.
 15d. Drop hand (§10): one-handed in the right slot → right hand; in the left slot → left
     hand; two-handed → left hand; item already removed from the slots → right hand; a
     severed (not removed) left hand still used; missing arm limb → picker position.
@@ -1071,6 +1122,9 @@ Tests:
 2. §6.4 second-item no-snap when turning with two revolvers: dual-wield, turn quickly, watch
    the left-hand gun lag for a few frames.
 3. §5.5 equip animation: frame-capture drawing a revolver while aiming.
+4. §4.1 / §5.3 head-worn flashlight: hold two items, quick-equip a flashlight (it goes to
+   the head), check that it shines forward and that the battery drains (hover the
+   flashlight's battery slot after a minute: −12 condition).
 
 ---
 
@@ -1082,6 +1136,9 @@ None.
 
 ## Ledger notes (to apply)
 
+- (2026-12-21, applied) `S/` and `C/` `Holdable.cs`: active-state rule and worn-slot
+  lights/drawing (spec: docs/specs/holdable.md §4.1, §5.3; light-component.md §4.2;
+  item-sprites.md §6.10).
 - `S/Items/Components/Holdable/Holdable.cs` — studying, reference: "Data, handles,
   equip/unequip, update and hold requests, worn placement, swing noise, equip rotation, use
   (attach), secondary use (depth/flip), attach position, attach rules and limits,

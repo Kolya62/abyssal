@@ -240,6 +240,11 @@ impl MessageBox {
         }
     }
 
+    /// The buttons, in order.
+    pub fn buttons(&self) -> &[NodeId] {
+        &self.buttons
+    }
+
     /// The index of the button clicked in this update, if any.
     pub fn clicked(&self, events: &[UiEvent]) -> Option<usize> {
         events.iter().find_map(|e| match e {

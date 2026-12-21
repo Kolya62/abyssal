@@ -5,6 +5,34 @@
 
 use crate::{GpuContext, RenderError};
 
+/// How many textures a renderer holds and their GPU bytes (measurements,
+/// `AGENTS.md` §4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextureMemory {
+    /// Textures.
+    pub count: usize,
+    /// Their bytes in GPU memory (level 0).
+    pub bytes: u64,
+}
+
+impl TextureMemory {
+    /// Counts `texture`.
+    pub fn add(&mut self, texture: &Texture) {
+        self.count += 1;
+        self.bytes += texture.gpu_bytes();
+    }
+}
+
+impl std::ops::Add for TextureMemory {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            count: self.count + other.count,
+            bytes: self.bytes + other.bytes,
+        }
+    }
+}
+
 /// A sampled 2D texture with its view.
 #[derive(Debug)]
 pub struct Texture {
@@ -21,6 +49,33 @@ pub struct Texture {
 impl Texture {
     /// Uploads RGBA8 pixels (straight alpha).
     pub fn from_rgba(gpu: &GpuContext, width: u32, height: u32, rgba: &[u8], label: &str) -> Self {
+        Self::upload(
+            gpu,
+            (width, height),
+            wgpu::TextureFormat::Rgba8Unorm,
+            rgba,
+            label,
+        )
+    }
+
+    /// Uploads loaded texels: RGBA8 or BC7 blocks, both straight alpha
+    /// (`docs/adr/0023-texture-pipeline.md`).
+    pub fn from_texels(gpu: &GpuContext, texels: &crate::Texels, label: &str) -> Self {
+        let format = if texels.is_bc7() {
+            wgpu::TextureFormat::Bc7RgbaUnorm
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        Self::upload(gpu, texels.size(), format, texels.bytes(), label)
+    }
+
+    fn upload(
+        gpu: &GpuContext,
+        (width, height): (u32, u32),
+        format: wgpu::TextureFormat,
+        bytes: &[u8],
+        label: &str,
+    ) -> Self {
         let size = wgpu::Extent3d {
             width,
             height,
@@ -32,10 +87,12 @@ impl Texture {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        let (block_w, block_h) = format.block_dimensions();
+        let block_bytes = format.block_copy_size(None).unwrap_or(4);
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -43,11 +100,11 @@ impl Texture {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            rgba,
+            bytes,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * width),
-                rows_per_image: Some(height),
+                bytes_per_row: Some(width.div_ceil(block_w) * block_bytes),
+                rows_per_image: Some(height.div_ceil(block_h)),
             },
             size,
         );
@@ -81,6 +138,14 @@ impl Texture {
                 depth_or_array_layers: 1,
             },
         );
+    }
+
+    /// Bytes the texture takes in GPU memory (level 0, no padding).
+    pub fn gpu_bytes(&self) -> u64 {
+        let format = self.texture.format();
+        let (bw, bh) = format.block_dimensions();
+        let block = u64::from(format.block_copy_size(None).unwrap_or(4));
+        u64::from(self.width.div_ceil(bw)) * u64::from(self.height.div_ceil(bh)) * block
     }
 
     /// Decodes a PNG (or other supported image) and uploads it.

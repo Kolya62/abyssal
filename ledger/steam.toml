@@ -11,7 +11,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/RemoteStorageHelper.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: enable-cloud prompt. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §6.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/SteamIcons.cs"
@@ -64,7 +66,9 @@ notes = "No-Steam frame and Apply (stored in config.toml, content reloaded) done
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/PublishTab.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Thumbnail Browse only: file browser caller, package folder, 1 MiB limit. (spec: docs/specs/file-browser.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/UiUtil.cs"
@@ -90,7 +94,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Steam/RemoteStorageHelper.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: cloud sub listing and deletion. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §6.2, §11.1, §12) Sub editor: cloud upload after saving. (spec: docs/specs/sub-editor/06-saving.md §2.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Steam/SteamManager.cs"

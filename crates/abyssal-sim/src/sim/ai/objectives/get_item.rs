@@ -40,6 +40,8 @@ pub enum ItemPriority {
     Suit {
         /// More protection is needed.
         more_protection: bool,
+        /// The real-world depth at the bot (m).
+        depth: f32,
     },
 }
 
@@ -47,9 +49,16 @@ impl ItemPriority {
     fn value(self, world: &World, item: Entity) -> f32 {
         match self {
             Self::None => 1.0,
-            Self::Suit { more_protection } => {
-                if crate::sim::ai::gear::suitable(world, item, crate::sim::ai::gear::GearKind::Suit)
-                {
+            Self::Suit {
+                more_protection,
+                depth,
+            } => {
+                if crate::sim::ai::gear::suitable(
+                    world,
+                    item,
+                    crate::sim::ai::gear::GearKind::Suit,
+                    depth,
+                ) {
                     1000.0
                 } else if more_protection {
                     0.0
@@ -286,6 +295,7 @@ impl GetItem {
         let root = items::root_of(cx.world, target);
         if can_reach(cx.world, me, root) || can_reach(cx.world, me, target) {
             cx.brain.steering.reset();
+            items::remember_origin(cx.world, target);
             let ok = if self.wear {
                 self.wear_item(cx, target)
             } else if self.equip {

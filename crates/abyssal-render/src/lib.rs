@@ -6,16 +6,23 @@
 
 mod capture;
 mod gpu;
+pub mod level;
 mod sprite;
 mod surface;
 mod texture;
+mod texture_load;
+mod video;
 pub mod world;
 
 pub use capture::{CaptureError, read_rgba};
 pub use gpu::{GpuContext, GpuInfo, GpuOptions, RenderError, list_gpus};
 pub use sprite::{BlendMode, ClipRect, Sprite, SpriteBatch, SpriteRenderer, TextureId};
 pub use surface::WindowSurface;
-pub use texture::Texture;
+pub use texture::{Texture, TextureMemory};
+pub use texture_load::{
+    BC7_ENCODER, Bc7Cache, Texels, TextureLoadError, TextureLoader, bc7_size_ok, encode_bc7,
+};
+pub use video::{VideoConverter, VideoTarget, YuvPlanes};
 
 /// Re-export so the launcher and the game use the same wgpu.
 pub use wgpu;

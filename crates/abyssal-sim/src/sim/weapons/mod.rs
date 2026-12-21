@@ -237,9 +237,13 @@ pub enum WeaponEvent {
         prefab: usize,
         /// Component index (ranged weapon or turret).
         component: usize,
-        /// World position of the barrel (px).
+        /// World position of the barrel (px). Turrets: the firing point
+        /// moved to the barrel's pose at the end of the tick, where it is
+        /// drawn (`turrets.md` §13; the projectile left from the launch-time
+        /// point).
         position: [f32; 2],
-        /// Firing angle (rad, counter-clockwise, Y up).
+        /// Firing angle (rad, counter-clockwise, Y up); turrets: at the end
+        /// of the tick, like `position`.
         angle: f32,
     },
     /// A hitscan ray (tracer particles of the projectile's emitters).
@@ -506,12 +510,17 @@ fn worn_modifiers(
 }
 
 /// Registers the weapon systems: the handheld weapons and projectiles in
-/// the item stage, the spawn queue, and the held poses after the step.
+/// the item stage, the spawn queue, the held poses after the step, and the
+/// turret shots' client poses at the very end of the tick (after deferred
+/// signals, which may fire turrets too).
 pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems((
         update_weapons.in_set(TickSet::Items),
         process_spawn_queue.in_set(TickSet::SpawnQueue),
         hold::place_held_items.in_set(TickSet::PostPhysics),
+        turret::anchor_shots
+            .in_set(TickSet::Deferred)
+            .after(super::signals::run_deferred),
     ));
 }
 

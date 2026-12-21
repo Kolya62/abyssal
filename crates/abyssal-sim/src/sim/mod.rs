@@ -6,6 +6,7 @@
 
 pub mod ai;
 pub mod audio;
+pub mod ballast_flora;
 pub mod camera;
 pub mod characters;
 pub mod clock;
@@ -16,6 +17,7 @@ pub mod decals;
 pub mod docking;
 pub mod doors;
 pub mod effects;
+pub mod events;
 pub mod fabricators;
 pub mod fire;
 pub mod hud;
@@ -25,6 +27,7 @@ pub mod inventory;
 pub mod item_bodies;
 pub mod item_view;
 pub mod items;
+pub mod level;
 pub mod machines;
 pub mod medical;
 pub mod minimap;
@@ -36,7 +39,9 @@ pub mod ropes;
 pub mod schedule;
 pub mod signals;
 pub mod sonar_view;
+pub mod sub_level;
 pub mod supplies;
+pub mod trade;
 pub mod upgrades;
 pub mod walls;
 pub mod water;
@@ -168,6 +173,20 @@ pub struct Simulation {
 impl Simulation {
     /// Builds the simulation from loaded submarines.
     pub fn new(records: &World, prefabs: &MapPrefabs, options: SimOptions) -> Self {
+        Self::with_level(records, prefabs, options, None)
+    }
+
+    /// Builds the simulation from loaded submarines and, for a round in a
+    /// level, the level: its bodies are created interleaved with the
+    /// submarines' in the original's order (`level-generation.md` §26,
+    /// [`crate::level_bodies::body_order`]) and the level is known to every
+    /// system from the start (depth, waypoints).
+    pub fn with_level(
+        records: &World,
+        prefabs: &MapPrefabs,
+        options: SimOptions,
+        level: Option<level::LevelSetup<'_>>,
+    ) -> Self {
         let mut world = bevy_ecs::world::World::new();
         let mut index = EntityIndex::default();
         let mut order = EntityOrder::default();
@@ -257,7 +276,19 @@ impl Simulation {
         // Every loaded gap drew its glow phase when it was constructed
         // (`hull-water.md` §11): the stream's first draws, in gap order.
         water::draw_loaded_glow_phases(&mut world);
-        let physics = PhysicsScene::with_options(records, prefabs, options.physics);
+        let (physics, level_handles) = match &level {
+            Some(l) => PhysicsScene::with_level(
+                records,
+                prefabs,
+                options.physics,
+                l.bodies,
+                l.submarine_slots,
+            ),
+            None => (
+                PhysicsScene::with_options(records, prefabs, options.physics),
+                Vec::new(),
+            ),
+        };
         let frames = SubFrames {
             world: records.submarines.iter().map(|s| s.position).collect(),
             hidden: (0..records.submarines.len())
@@ -269,10 +300,16 @@ impl Simulation {
         crew::insert_resources(&mut world, prefabs);
         world.insert_resource(frames);
         world.insert_resource(Physics(physics));
+        if let Some(l) = level {
+            level::insert(&mut world, l, level_handles);
+        }
         // Entity map-loaded steps (breach gaps of loaded damage), then the
         // end-of-load re-link of every gap (wall-damage.md §10.3).
         walls::map_loaded(&mut world);
         water::link_gaps(&mut world);
+        sub_level::build(&mut world, records);
+        world.insert_resource(level::RoundRules::default());
+        world.insert_resource(level::DamageDepth::default());
         doors::link_doors(&mut world, &door_records);
         machines::build(&mut world, records, prefabs);
         fire::build(&mut world);
@@ -296,6 +333,8 @@ impl Simulation {
         upgrades::build(&mut world, records);
         docking::build(&mut world, records, prefabs);
         misc_items::build(&mut world, records, prefabs);
+        events::build(&mut world, records, prefabs);
+        ballast_flora::build(&mut world, records, prefabs);
 
         let mut schedule = tick_schedule();
         water::add_systems(&mut schedule);
@@ -317,6 +356,9 @@ impl Simulation {
         wiring::add_systems(&mut schedule);
         decals::add_systems(&mut schedule);
         misc_items::add_systems(&mut schedule);
+        ballast_flora::add_systems(&mut schedule);
+        schedule.add_systems(level::update_level.in_set(TickSet::Level));
+        schedule.add_systems(level::update_damage_depth.in_set(TickSet::Hulls));
         schedule.add_systems(water::follow_submarine_bodies.in_set(TickSet::PostPhysics));
         // Rope flags reset after the animation stage (`ropes.md` §8).
         schedule.add_systems(ropes::reset_flags.in_set(TickSet::Physics));
@@ -330,6 +372,8 @@ impl Simulation {
 
     /// Runs one tick.
     pub fn tick(&mut self) {
+        // The event manager runs first (`events` module docs).
+        events::update(self, STEP as f32);
         self.schedule.run(&mut self.world);
     }
 

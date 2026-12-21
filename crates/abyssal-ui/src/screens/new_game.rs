@@ -337,20 +337,11 @@ pub fn fill_specs(
     }
 }
 
-/// Internal-name tie order (§10.2): case-insensitive, then lower case
-/// first, then ordinal.
+/// Internal-name tie order (§4.4, §10.2): ordinal, i.e. UTF-16 code unit
+/// order, as the original's culture comparison is under invariant
+/// globalization (uppercase before lowercase).
 fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
-    a.to_lowercase()
-        .cmp(&b.to_lowercase())
-        .then_with(|| {
-            a.chars()
-                .zip(b.chars())
-                .find(|(x, y)| x != y)
-                .map_or(std::cmp::Ordering::Equal, |(x, y)| {
-                    x.is_uppercase().cmp(&y.is_uppercase())
-                })
-        })
-        .then_with(|| a.cmp(b))
+    a.encode_utf16().cmp(b.encode_utf16())
 }
 
 /// Category filter (§4.3).
@@ -1375,7 +1366,12 @@ mod tests {
         assert_eq!(group_thousands(999), "999");
         assert_eq!(group_thousands(1_234_567), "1,234,567");
         assert_eq!(
-            compare_names("azimuth", "Azimuth"),
+            compare_names("Azimuth", "azimuth"),
+            std::cmp::Ordering::Less
+        );
+        // UTF-16 order, not code point order: U+FF21 sorts after a surrogate pair.
+        assert_eq!(
+            compare_names("\u{1F600}", "\u{FF21}"),
             std::cmp::Ordering::Less
         );
         assert_eq!(compare_names("Humpback", "Orca2"), std::cmp::Ordering::Less);

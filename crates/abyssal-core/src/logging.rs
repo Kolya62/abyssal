@@ -75,12 +75,26 @@ pub fn init_with_console(default_filter: &str) -> Option<ConsoleLog> {
     tracing_subscriber::registry()
         .with(stderr)
         .with(console)
+        .with(profiler())
         .try_init()
         .ok()?;
     Some(ConsoleLog {
         records: rx,
         verbose,
     })
+}
+
+/// The Tracy profiler layer with the `tracy` feature: every `tracing` span
+/// (the engine's per-stage spans) becomes a Tracy zone. Without the feature
+/// it is an empty layer.
+#[cfg(feature = "tracy")]
+fn profiler() -> Option<tracing_tracy::TracyLayer> {
+    Some(tracing_tracy::TracyLayer::default())
+}
+
+#[cfg(not(feature = "tracy"))]
+fn profiler() -> Option<tracing_subscriber::layer::Identity> {
+    None
 }
 
 /// Is a target one of Abyssal's crates?
@@ -94,8 +108,19 @@ struct ConsoleFilter {
     verbose: Arc<AtomicBool>,
 }
 
+/// Targets kept out of the console feed (stderr still gets them): the
+/// PulseAudio client logs "Reactor error: Client disconnected" at ERROR
+/// every time an audio device list or stream is dropped, which would pop
+/// the console open over the settings and on every exit.
+fn console_muted(target: &str) -> bool {
+    target.starts_with("pulseaudio")
+}
+
 impl ConsoleFilter {
     fn passes(&self, meta: &Metadata<'_>) -> bool {
+        if console_muted(meta.target()) {
+            return false;
+        }
         *meta.level() <= Level::INFO
             || (own_target(meta.target()) && self.verbose.load(Ordering::Relaxed))
     }
@@ -108,7 +133,9 @@ impl<S> Filter<S> for ConsoleFilter {
 
     fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> tracing::subscriber::Interest {
         use tracing::subscriber::Interest;
-        if *meta.level() <= Level::INFO {
+        if console_muted(meta.target()) {
+            Interest::never()
+        } else if *meta.level() <= Level::INFO {
             Interest::always()
         } else if own_target(meta.target()) {
             // Depends on the verbose flag at the time of the event.

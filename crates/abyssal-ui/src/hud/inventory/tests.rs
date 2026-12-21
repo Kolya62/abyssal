@@ -152,6 +152,8 @@ fn item(id: ItemId, identifier: &str, slots: &[u32]) -> HudItem {
         illegitimate: false,
         container: None,
         description: String::new(),
+        equipment: Vec::new(),
+        contents: Vec::new(),
         package: None,
     }
 }
@@ -564,4 +566,48 @@ fn tooltip_lines() {
     h.update(&at(0.0, 0.0), &m, &mut b);
     let tip = h.slot_tooltip(&m, &T, SlotRef { inv: OWN, slot: 2 });
     assert!(tip.contains("Head"));
+}
+
+#[test]
+fn tooltip_equipment_lines() {
+    struct T;
+    impl HudTexts for T {
+        fn text(&self, _tag: &str) -> Option<String> {
+            None
+        }
+    }
+    let m = model();
+    let line = |number: &str, label: &str| EquipmentLine {
+        number: number.into(),
+        label: label.into(),
+    };
+    let mut suit = m.items[&WRENCH].clone();
+    suit.name = "Suit".into();
+    suit.description = "Desc".into();
+    suit.equipment = vec![line("-10%", "Cuts"), line("+5", "Piloting")];
+    suit.contents = vec![("Tank".into(), 2)];
+    let tip = tooltip::item_tooltip(&suit, &[&suit], &m, &T, false, &|_| Color::WHITE);
+    // §9.4.4–§9.4.5: after the description, no blank line, before the
+    // contents; the colour covers exactly the number and `%`.
+    let green = |n: &str| format!("\u{2016}color:gui.Green\u{2016}{n}\u{2016}end\u{2016}");
+    let expected = format!(
+        "\nDesc\n  {} Cuts\n  {} Piloting\n    Tank x2",
+        green("-10%"),
+        green("+5")
+    );
+    assert!(tip.contains(&expected), "{tip}");
+    // A blank description: the first line follows the name directly.
+    suit.description = " ".into();
+    suit.contents.clear();
+    let tip = tooltip::item_tooltip(&suit, &[&suit], &m, &T, false, &|_| Color::WHITE);
+    let expected = format!(
+        "Suit\u{2016}end\u{2016}\n   {} Cuts\n  {} Piloting",
+        green("-10%"),
+        green("+5")
+    );
+    assert!(tip.contains(&expected), "{tip}");
+    suit.description.clear();
+    let tip = tooltip::item_tooltip(&suit, &[&suit], &m, &T, false, &|_| Color::WHITE);
+    let expected = format!("Suit\u{2016}end\u{2016}\n  {} Cuts\n", green("-10%"));
+    assert!(tip.contains(&expected), "{tip}");
 }

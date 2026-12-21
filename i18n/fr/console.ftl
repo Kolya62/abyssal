@@ -141,6 +141,8 @@ console-clipboard-failed = Presse-papiers indisponible : { $error }
 # review
 console-overlay-fps = IPS : { $fps }
 # review
+console-overlay-physics = Physique : { $rate }
+# review
 console-debug-wall-damage = Dégâts : { $percent } %
 # review
 console-overlay-frame = Image : { $avg } ms (max { $max } ms)
@@ -188,3 +190,28 @@ console-enemyai-disabled = IA des monstres désactivée
 console-monster-restrictions = Restrictions de ciblage des monstres : { $set }
 # review
 console-monster-restrictions-bad = « { $value } » n’est pas une restriction de ciblage (None, PlayerCharacters, PlayerSubmarines, séparées par des virgules).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+video-open-failed = Impossible de lire la vidéo { $path } : { $reason }
+video-intro-failed = La lecture de la vidéo d'introduction { $path } a échoué ; les vidéos d'introduction sont désactivées pour cette session.
+video-dlc-ending-failed = Impossible de charger la vidéo de fin de Home & Harbor { $path }.
+video-not-found = Aucune vidéo trouvée à : { $path }
+video-decode-error = Vidéo { $path } : l'image { $frame } n'a pas pu être décodée ; attente de la prochaine image clé.
+video-reason-not-found = fichier introuvable
+video-reason-container = pas un fichier WebM/Matroska
+video-reason-no-video = aucune piste vidéo
+video-reason-codec = codec vidéo non pris en charge { $codec }
+video-reason-file-too-large = fichier trop volumineux
+video-reason-picture-too-large = image trop grande
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = Pompe { $pump } infectée par { $prefab } dans la salle { $hull }.
+# review
+console-ballastflora-no-pump = Aucune pompe de ballast sans flore de ballast à infecter.
+# review
+console-ballastflora-unknown = Il n’existe pas de flore de ballast « { $name } ».
+# review
+console-ballastflora-growthwarp = Croissance accélérée de la flore de ballast : les { $amount } prochaines branches poussent à des ticks consécutifs.
+# review
+console-ballastflora-usage = Utilisation : ballastflora infect [identifiant] | ballastflora growthwarp [nombre]

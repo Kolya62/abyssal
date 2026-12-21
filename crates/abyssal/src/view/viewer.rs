@@ -13,8 +13,9 @@ use abyssal_config::Settings;
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_render::world::{BodyTransform, HullWater, LosView, WorldFrame};
 use abyssal_sim::World;
-use abyssal_sim::{EntityId, PhysicsScene, SimOptions, Simulation};
+use abyssal_sim::{EntityId, PhysicsScene, Simulation};
 use abyssal_ui::{InputEvent, MouseButton, UiDrawList};
+use abyssal_world::round::BuiltRound;
 use crossbeam_channel::{Receiver, TryRecvError};
 use winit::event_loop::EventLoopProxy;
 
@@ -35,9 +36,10 @@ pub struct ViewSetup {
     pub settings: Settings,
     /// Window size.
     pub size: (u32, u32),
-    /// Display rate.
-    pub rate_hz: u32,
-    /// The submarine: a file path or a name from `Content/Submarines`.
+    /// GUI updates per second, shared and changed by the settings.
+    pub rate_hz: crate::play::GuiRate,
+    /// The main submarine's file (the tab menu's header): a path or a name
+    /// from `Content/Submarines`.
     pub sub: PathBuf,
     /// Initial camera: x, y, zoom; the view starts free (no controlled
     /// character).
@@ -48,20 +50,39 @@ pub struct ViewSetup {
     /// Developer mode: Q detaches the camera and cycles control, middle
     /// mouse pans the free camera.
     pub dev: bool,
-    /// Power up every reactor at start (`reactor.md` §13).
-    pub reactor_on: bool,
-    /// The initial supplies' rules (`initial-supplies.md`); `None` = none.
-    pub supplies: Option<crate::play::SuppliesRules>,
-    /// Seed of the synced stream before the supplies are placed.
-    pub supplies_seed: Option<i32>,
-    /// Seed of the unsynced stream (wear delays, AI draws); `None` = the
-    /// clock, as the original seeds it (`random.md` §3.1).
-    pub seed: Option<u32>,
+    /// The pause menu's entries follow the round's mode (`pause-menu.md`
+    /// §6.1).
+    pub session: abyssal_ui::screens::pause_menu::SessionMode,
+    /// Start this scripted event after the crew spawned (`play --event`).
+    pub event: Option<String>,
     /// The settings file: remembered UI states (`chatopen`,
     /// `crewmenuopen`) are written there when the view closes.
     pub settings_path: Option<PathBuf>,
     /// The debug console's `tracing` feed (`debug-console.md` §13).
     pub console_log: Option<abyssal_core::logging::ConsoleLog>,
+    /// Resolutions and displays for the pause menu's settings overlay.
+    pub system: crate::play::client::System,
+    /// Scripted or screenshot run: losing the window focus does not open
+    /// the pause menu (`pause-menu.md` §3.2).
+    pub scripted: bool,
+}
+
+/// What the view hands back when the player quits to the main menu
+/// (`pause-menu.md` §12): the client thread continues with the menu.
+pub struct ToMainMenu {
+    /// The content (its world sounds are gone; the menu does not need them).
+    pub content: Content,
+    /// The settings in effect (the pause menu's overlay may have changed
+    /// them).
+    pub settings: Settings,
+    /// The window size now.
+    pub size: (u32, u32),
+    /// The debug console's `tracing` feed.
+    pub console_log: Option<abyssal_core::logging::ConsoleLog>,
+    /// The window events.
+    pub input: Receiver<InputEvent>,
+    /// The frames to the render thread.
+    pub frames: triple_buffer::Input<Frame>,
 }
 
 /// Finds the submarine file: a path, or a name in the install's
@@ -127,76 +148,30 @@ struct Loaded {
     electricity: Option<u32>,
 }
 
+/// Builds the client's scene for a built round (ADR 0021 §5 "Client
+/// preparation"): `world` holds the round's map entities, `sim` its
+/// simulation, `index` the main sub and `crew` the crew in crew order.
 fn load_scene(
     content: &Content,
-    sub: &Path,
+    world: &World,
+    mut sim: Simulation,
+    index: usize,
+    crew: Vec<EntityId>,
     biome: Option<&abyssal_content::levels::LevelParams>,
     setup: &ViewSetup,
 ) -> anyhow::Result<Loaded> {
     let mouse_look = setup.settings.gameplay.enable_mouse_look;
-    let path = find_sub(&content.install_root, sub)
-        .ok_or_else(|| anyhow::anyhow!("submarine not found: {}", sub.display()))?;
     let started = Instant::now();
-    let doc = abyssal_formats::sub_file::read_submarine_file(&path)?;
-    let mut world = World::new();
-    let index = world.load_submarine(&doc.root, &content.prefabs, [0.0, 0.0])?;
-    for sub in &world.submarines {
-        for issue in &sub.issues {
-            tracing::warn!("{}: {issue}", sub.name);
-        }
-    }
     let name = world.submarines[index].name.clone();
     let entities: usize = world.submarines.iter().map(|s| s.entities.len()).sum();
     let root = content.install_root.clone();
     let resolver = CaseInsensitiveResolver::new();
     let resolve = move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
-    // Like the original's sub editor test mode (`physics.md` §6.4.1): the
-    // submarine bodies get buoyancy and drag without a level, and every
-    // loaded sub's ballast is neutralised once. The view follows sub 0
-    // (`sub_drift`).
-    let mut options = SimOptions {
-        unsynced_seed: setup.seed.unwrap_or_else(clock_seed),
-        ..SimOptions::default()
-    };
-    // Logged at WARN (the default level) so bug reports can name the seed
-    // (`play --seed <n>` reproduces the run).
-    tracing::warn!(
-        "unsynced seed {} (reproduce with --seed)",
-        options.unsynced_seed
-    );
-    options.physics.submarine_forces = true;
-    let mut sim = Simulation::new(&world, &content.prefabs, options);
-    if setup.reactor_on {
-        let n = sim.power_up_reactors();
-        tracing::info!("powered up {n} reactor(s) (--reactor-on)");
-    }
-    for sub in 0..world.submarines.len() {
-        sim.neutralize_ballast(sub);
-    }
-    // The sub editor's test mode (`character-info.md` §10): the crew of the
-    // jobs' initial counts at their spawn points, with their job items.
-    sim.set_crew_content(content.crew.clone(), false, false);
-    // Crew init (`crew-and-orders.md` §2.2): every member joins the crew,
-    // the first is controlled.
-    let crew = sim.init_test_crew(&content.characters, index);
-    for &id in &crew {
-        if let Some(info) = sim.character_info(id) {
-            tracing::info!(
-                "crew: {} ({}) {}",
-                info.name,
-                info.job.as_ref().map_or("no job", |j| j.identifier()),
-                id.0
-            );
-        }
-    }
-    place_supplies(&mut sim, content, setup, index);
-    for issue in sim.physics().issues() {
-        tracing::warn!("physics: {issue}");
-    }
+    start_event(&mut sim, content, setup);
     let dynamic: Vec<EntityId> = sim.physics().dynamic_items().collect();
     let doors: Vec<EntityId> = sim.snapshot().doors.iter().map(|d| d.id).collect();
     let mut items = super::items::ItemViews::new(
-        &world,
+        world,
         &content.prefabs,
         resolve(super::items::HIGHLIGHT_RASTER),
     );
@@ -206,7 +181,7 @@ fn load_scene(
     builder.set_dynamic(&dynamic);
     builder.set_doors(&doors);
     builder.set_item_views(items.dynamic_ids());
-    builder.add_world(&world);
+    builder.add_world(world);
     let item_parts = builder.take_item_parts();
     // Particle textures join the scene's texture list (`particles.md` §8).
     let mut particles = content.particles.clone();
@@ -227,7 +202,7 @@ fn load_scene(
     let wall_ids = builder.wall_ids().to_vec();
     let light_texture = builder.default_light_texture();
     let turrets = super::turrets::TurretViews::new(
-        &world,
+        world,
         &content.prefabs,
         &mut |s| builder.sprite_texture(s).map(|(i, _)| i),
         light_texture,
@@ -279,41 +254,42 @@ fn load_scene(
         light_texture,
         crew,
         backdrop,
-        camera_link: CameraLink::new(&world, mouse_look),
+        camera_link: CameraLink::new(world, mouse_look),
         items,
         turrets,
-        labels: label_views(content, &world, setup),
+        labels: label_views(content, world, setup),
         glows,
         electricity,
     })
 }
 
-/// A seed from the clock (the original seeds its unsynced stream from the
-/// time).
-fn clock_seed() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u32)
-}
-
-/// The initial supplies of the sub editor's test mode
-/// (`initial-supplies.md` §1.2, §4; user decision §16.1): start items and
-/// the placement pass after the crew, unless `--no-supplies`.
-fn place_supplies(sim: &mut Simulation, content: &Content, setup: &ViewSetup, sub: usize) {
-    use abyssal_sim::sim::supplies::RoundStart;
-    let Some(rules) = setup.supplies else {
+/// `play --event`: the event content, game texts and spawn content go to
+/// the event manager and the event starts. What it shows is not drawn
+/// yet; it is logged (`RUST_LOG=abyssal_sim=info`).
+fn start_event(sim: &mut Simulation, content: &Content, setup: &ViewSetup) {
+    let Some(event) = &setup.event else {
         return;
     };
-    if let Some(seed) = setup.supplies_seed {
-        sim.reseed_synced(seed);
+    let own = abyssal_l10n::fluent::Localizer::new(setup.settings.language.as_deref());
+    let language = own.language().original.to_owned();
+    let store = Arc::new(abyssal_l10n::TextStore::build(
+        &content.text_files,
+        &language,
+    ));
+    let texts: abyssal_sim::sim::events::TextLookup =
+        Arc::new(move |tag: &str| store.get(tag).map(str::to_owned));
+    sim.set_event_content(
+        Arc::clone(&content.events),
+        Some(texts),
+        abyssal_sim::sim::events::EventSpawnContent {
+            characters: Some(Arc::new(content.characters.clone())),
+            outposts: Some(Arc::clone(&content.outposts)),
+        },
+    );
+    match sim.start_event(event) {
+        Ok(()) => tracing::warn!("event {event} started (--event)"),
+        Err(e) => tracing::error!("--event: {e}"),
     }
-    let sets = Arc::new(content.new_game.item_sets.clone());
-    let mut start = RoundStart::test_mode(sub, sets);
-    if rules == crate::play::SuppliesRules::Campaign {
-        start.mode.campaign = true;
-        start.start_item_set = Some(setup.settings.campaign.start_item_set.clone());
-    }
-    sim.place_initial_supplies(&start);
 }
 
 /// The labels of the loaded world with the game texts of the language
@@ -359,14 +335,108 @@ fn particle_env(sim: &Simulation, view: [f32; 4]) -> Env {
     Env::from_flow(&flow, velocities, view)
 }
 
-/// Runs until the window closes or Escape is pressed.
+/// How the game screen ended.
+pub enum ViewOutcome {
+    /// A pause-menu exit: the round and the screens go back to the flow.
+    Leave {
+        /// The screens.
+        screens: Box<crate::play::flow::Screens>,
+        /// The round (its simulation as it is now).
+        round: Box<BuiltRound>,
+        /// What the player chose.
+        action: crate::play::flow::ViewAction,
+    },
+    /// The window closed or the game quit; the main thread was told.
+    Exit,
+}
+
+/// The game screen of a built round (ADR 0021 §1, §5): the flow's screens
+/// go in, and come back with the round on a pause-menu exit.
+pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> ViewOutcome {
+    let crate::play::flow::Screens {
+        content,
+        settings,
+        settings_path,
+        system,
+        size,
+        rate_hz,
+        sound: _,
+        console_log,
+        input,
+        frames,
+        proxy,
+        view,
+    } = screens;
+    let setup = ViewSetup {
+        settings,
+        size,
+        rate_hz: rate_hz.clone(),
+        sub: round
+            .info
+            .sub_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&round.info.sub_name)),
+        camera: if round.mode == abyssal_world::flow::RoundMode::Test {
+            view.camera
+        } else {
+            None
+        },
+        biome: round.info.level_params.clone().or(view.biome.clone()),
+        dev: view.dev,
+        session: crate::play::flow::session_mode(&round),
+        event: view.event.clone(),
+        settings_path: Some(settings_path.clone()),
+        console_log,
+        system: system.clone(),
+        scripted: view.unattended,
+    };
+    match run(content, setup, round, input, frames, proxy.clone()) {
+        Some((back, round, action)) => ViewOutcome::Leave {
+            screens: Box::new(crate::play::flow::Screens {
+                content: back.content,
+                settings: back.settings,
+                settings_path,
+                system,
+                size: back.size,
+                rate_hz,
+                sound: None,
+                console_log: back.console_log,
+                input: back.input,
+                frames: back.frames,
+                proxy,
+                view,
+            }),
+            round: Box::new(round),
+            action,
+        },
+        None => ViewOutcome::Exit,
+    }
+}
+
+/// Runs until the window closes, or until a pause-menu exit is confirmed:
+/// then the view hands its inputs and the round back (`pause-menu.md` §12,
+/// `round-flow.md` §14).
 pub fn run(
-    mut content: Content,
+    content: Content,
     setup: ViewSetup,
+    round: BuiltRound,
     input: Receiver<InputEvent>,
     mut frames: triple_buffer::Input<Frame>,
     proxy: EventLoopProxy<UserEvent>,
-) {
+) -> Option<(ToMainMenu, BuiltRound, crate::play::flow::ViewAction)> {
+    let BuiltRound {
+        mode,
+        mut session,
+        records,
+        sim: round_sim,
+        info,
+        level: round_level,
+    } = round;
+    // Set when leaving: the settings in effect, the window size, the
+    // action, and the simulation handed back.
+    let mut leaving: Option<(Settings, (u32, u32), crate::play::flow::ViewAction)> = None;
+    let mut sim_back: Option<Simulation> = None;
+    let mut round_sim = Some(round_sim);
     let result = (|| -> anyhow::Result<()> {
         let Loaded {
             scene,
@@ -409,11 +479,23 @@ pub fn run(
                 ),
                 None => tracing::warn!("no level generation entries: default background colours"),
             }
-            load_scene(&content, &setup.sub, biome, &setup)?
+            let Some(sim) = round_sim.take() else {
+                anyhow::bail!("the round has no simulation");
+            };
+            load_scene(
+                &content,
+                &records,
+                sim,
+                info.main_sub,
+                info.crew.clone(),
+                biome,
+                &setup,
+            )?
         };
         // World sounds (`world-audio.md`): the view is the game screen; the
-        // music follows the in-game type rules (§14.1).
-        let mut sound_content = std::mem::take(&mut content.sounds);
+        // music follows the in-game type rules (§14.1). The content keeps
+        // its sounds for the next screen.
+        let mut sound_content = content.sounds.clone();
         let world_sounds = std::mem::take(&mut sound_content.world);
         let mut audio_settings = setup.settings.audio.clone();
         let mut sound = crate::play::sound::SoundSystem::start(&mut audio_settings, sound_content);
@@ -452,6 +534,11 @@ pub fn run(
         let mut size = setup.size;
         // The gameplay camera (`camera.md`); `--camera` places it and
         // starts the view free.
+        // The generated level's walls (`view/level.rs`).
+        let level_view = round_level
+            .level
+            .as_ref()
+            .map(|l| super::level::LevelView::new(l, &content.levels, 1));
         let mut camera = GameCamera::new(origin, size);
         if let Some([x, y, z]) = setup.camera {
             camera.place([x, y], z);
@@ -467,8 +554,10 @@ pub fn run(
         // The player controls the first crew member (the captain), like the
         // original's test mode; with `--camera` the view starts free.
         let mut spawned: Vec<EntityId> = crew.clone();
+        // A campaign round controls the character the crew spawn chose
+        // (`round-flow.md` §5.3 step 4).
         let mut controlled: Option<EntityId> = if setup.camera.is_none() {
-            crew.first().copied()
+            info.controlled.or_else(|| crew.first().copied())
         } else {
             None
         };
@@ -493,6 +582,7 @@ pub fn run(
         // Machine interfaces (`machine-interfaces.md`, `fabricators.md`
         // §8–§9); M gives the controlled human fuel and materials.
         let mut machines = super::machines::MachineView::new(&content, &setup.settings, size)?;
+        machines.set_level(round_level.level.clone());
         // The status monitor bakes its blueprint from the static scene.
         machines.set_scene(Arc::clone(&scene), origin);
         // The character HUD (`character-hud.md`): portrait, health bar and
@@ -507,9 +597,25 @@ pub fn run(
             &mut sim,
             setup.settings_path.clone(),
         )?;
+        // What scripted events show (`tutorial-runtime.md` §4).
+        let mut events = super::events::EventView::new(&content, &setup.settings, size)?;
         // The info tab menu (`tab-menu.md`): test mode, `sub` is the main sub.
         let mut tab_menu =
             super::tab_menu::TabMenuView::new(&content, &setup.settings, size, &setup.sub)?;
+        // The pause menu (`pause-menu.md`): Escape after the view's own
+        // chain; its settings overlay; "Main Menu" leaves the view.
+        let mut pause = super::pause::PauseView::new(
+            &content,
+            &setup.settings,
+            setup.settings_path.clone(),
+            setup.system.clone(),
+            size,
+            setup.session,
+        )?;
+        // The campaign store (`store.md` §9; opened by `abyssal.store`
+        // until outpost merchants exist).
+        let mut store =
+            super::store::StoreView::new(&content, &setup.settings, size, &records, &sim)?;
         let mut top_buttons = [abyssal_ui::Rect::default(); 3];
         let health_binding = controls.binding("Health");
         let mut give_materials = false;
@@ -532,7 +638,7 @@ pub fn run(
         let mut all_doors: Option<bool> = None;
         let mut doors_open = false;
         let los_mode = setup.settings.graphics.los_mode;
-        let tick = Duration::from_secs_f64(1.0 / f64::from(setup.rate_hz.max(1)));
+        let rate = setup.rate_hz.clone();
         let step = abyssal_sim::sim::STEP as f32;
         let mut wheel = 0.0;
         let mut pan = [0.0_f32; 2];
@@ -589,6 +695,8 @@ pub fn run(
         // a debug explosion at the cursor.
         let mut weapon_fx = super::weapons::WeaponVisuals::default();
         let mut misc_fx = super::misc_items::MiscVisuals::default();
+        // Ballast flora (`ballast-flora.md` §16–§17).
+        let mut flora_fx = super::ballast_flora::FloraVisuals::default();
         // Repair tools (`repair-tool.md` §10): barrel and hit emitters,
         // the light of an active tool.
         let mut repair_fx = super::repair_tools::RepairToolVisuals::default();
@@ -599,6 +707,11 @@ pub fn run(
         // Pending explosions (`explosion`, XML) at the cursor of the moment
         // the command ran (simulation world space).
         let mut explosions: Vec<(String, [f32; 2])> = Vec::new();
+        // Ticks for the bot trace (`RUST_LOG=info,ai_trace=debug`).
+        let mut ai_trace_tick: u64 = 0;
+        // Ticks per second for the FPS counter's physics line.
+        let mut physics_ticks: u32 = 0;
+        let mut physics_window = Instant::now();
         // The debug console (`debug-console.md`): the view is the sub
         // editor's test mode, so cheats need no `enablecheats` (§13). The
         // `--dev` debug keys run console lines (§18 decision 1).
@@ -659,7 +772,26 @@ pub fn run(
                 {
                     continue;
                 }
+                // The store screen takes presses and the mouse while shown.
                 if let Ok(ev) = &received {
+                    if matches!(ev, InputEvent::Resized(..)) {
+                        store.event(ev);
+                    } else if store.blocks_input() && !pause.blocks_input() {
+                        store.event(ev);
+                        if store.captures(ev) {
+                            continue;
+                        }
+                    }
+                }
+                // The pause menu or its settings overlay takes presses and
+                // the mouse while shown (`pause-menu.md` §4).
+                let pause_input = pause.blocks_input();
+                if let Ok(ev) = &received {
+                    pause.event(ev);
+                }
+                if let Ok(ev) = &received
+                    && !pause.captures(ev)
+                {
                     // The open tab menu takes the mouse (`tab-menu.md` §2.5):
                     // only the top-left buttons above its blocker still get
                     // clicks.
@@ -701,20 +833,49 @@ pub fn run(
                         // release (`key-bindings.md` §3.2).
                         if let Some(code) = super::interaction::mouse_code(button) {
                             held.retain(|k| k != code);
-                            if pressed {
+                            if pause_input {
+                                // The pause menu's click, not the world's.
+                            } else if pressed {
                                 held.push(code.to_owned());
                             } else {
                                 hits.push(code.to_owned());
                             }
                         }
                     }
-                    Ok(InputEvent::Wheel(lines)) => wheel += lines,
+                    Ok(InputEvent::Wheel(lines)) if !pause_input => wheel += lines,
+                    Ok(InputEvent::Focused(false)) => {
+                        // `pause-menu.md` §3.2 (release builds only).
+                        if !setup.scripted {
+                            let paused = console.window.is_open() || console.window.core.paused();
+                            pause.focus_lost(paused);
+                            if pause.blocks_input() {
+                                inventory.cancel_drag();
+                            }
+                        }
+                    }
                     Ok(InputEvent::Key {
                         key,
                         pressed,
                         code,
                         repeat,
                     }) => {
+                        let escape = key == abyssal_ui::Key::Escape && pressed && !repeat;
+                        if pause_input && pressed {
+                            // `pause-menu.md` §2 with the menu or overlay
+                            // shown: its prompt, the menu itself, or the
+                            // overlay (unless a window keeps Escape).
+                            if escape {
+                                let focused =
+                                    controlled.is_some_and(|c| sim.hud_conditions(c).focus);
+                                let blocked = char_hud.window_open()
+                                    || (controlled.is_some()
+                                        && (inventory.window_open()
+                                            || machines.is_open()
+                                            || focused));
+                                pause.escape(blocked);
+                            }
+                            continue;
+                        }
                         // A focused text box of an interface takes the
                         // keyboard (Escape only releases it).
                         if machines.has_text_focus() || crew_view.has_text_focus() {
@@ -736,14 +897,26 @@ pub fn run(
                             if char_hud.close_window(&mut sim, controlled) {
                                 continue;
                             }
-                            // Escape closes a container window first.
-                            if (inventory.window_open() || machines.is_open())
+                            // Escape closes a container window first, and
+                            // releases an item that focuses the camera
+                            // (periscope / turret): `pause-menu.md` §1 "item
+                            // interface active", INT §14.3.
+                            let focused = controlled.is_some_and(|c| sim.hud_conditions(c).focus);
+                            if (inventory.window_open() || machines.is_open() || focused)
                                 && let Some(id) = controlled
                             {
                                 sim.select_item(id, None);
                                 continue;
                             }
-                            return Ok(());
+                            // Nothing else keeps it: the pause menu opens
+                            // (`pause-menu.md` §2 case 11), never quits.
+                            if escape {
+                                pause.toggle();
+                                if pause.blocks_input() {
+                                    inventory.cancel_drag();
+                                }
+                            }
+                            continue;
                         }
                         let Some(code) = code else { continue };
                         // Debug keys only with `--dev`, as console lines
@@ -781,6 +954,37 @@ pub fn run(
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ok(()),
                 }
+            }
+            // The pause menu's buttons and settings overlay (`pause-menu.md`
+            // §7); "Main Menu" leaves the view (§12).
+            let pause_dt = last_frame.elapsed().as_secs_f32();
+            for s in store.update(
+                pause_dt,
+                session.as_mut(),
+                &mut sim,
+                &content.prefabs,
+                controlled,
+            ) {
+                sound.play_ui(s);
+            }
+            let pause_frame = pause.update(pause_dt, &mut sound, &proxy);
+            if pause_frame.quit_game {
+                let _ = proxy.send_event(UserEvent::Exit(None));
+                return Ok(());
+            }
+            let action = if pause_frame.quit_to_menu {
+                Some(crate::play::flow::ViewAction::MainMenu)
+            } else if pause_frame.retry {
+                Some(crate::play::flow::ViewAction::Retry)
+            } else if pause_frame.save_quit {
+                Some(crate::play::flow::ViewAction::SaveAndQuit)
+            } else {
+                None
+            };
+            if let Some(action) = action {
+                leaving = Some((pause.settings().clone(), size, action));
+                sim_back = Some(sim);
+                return Ok(());
             }
             if std::mem::take(&mut give_kit)
                 && let Some(id) = controlled
@@ -864,6 +1068,16 @@ pub fn run(
                                 }
                             }
                             A::Objective(ops) => crew_view.debug_objectives(&ops),
+                            A::OpenStore(key) => match store.open(
+                                key.as_deref(),
+                                session.as_mut(),
+                                &sim,
+                                &content.prefabs,
+                                controlled,
+                            ) {
+                                Ok(k) => tracing::info!("store \"{k}\" opened"),
+                                Err(e) => tracing::warn!("abyssal.store: {e}"),
+                            },
                             A::FreeCam => {
                                 use abyssal_ui::console::colors;
                                 let core = &mut console.window.core;
@@ -1047,7 +1261,7 @@ pub fn run(
                 &sim,
                 &|id| character_views.head_sprite(id),
                 machines.has_text_focus() || crew_view.has_text_focus(),
-                console.window.is_open() || console.window.core.paused(),
+                console.window.is_open() || console.window.core.paused() || pause.pauses_game(),
                 console.hud_hidden,
                 crew_out.toggle_tab_menu,
                 frame_dt,
@@ -1059,7 +1273,27 @@ pub fn run(
                 hits.clear();
                 held.clear();
             }
-            let ui_mouse = hud.mouse_on_inventory
+            // Scripted events: message boxes, dialog, objectives,
+            // highlights; a dialog locks the controls (`event-actions.md`).
+            let event_out = events.frame(
+                &mut sim,
+                controlled,
+                &mut crew_view,
+                &mut inventory,
+                &mut machines,
+                frame_dt,
+                cursor,
+                size,
+                &mut hits,
+                &mut held,
+                &|id| character_views.head_sprite(id),
+            );
+            for s in &event_out.sounds {
+                sound.play_ui(*s);
+            }
+            item_views.set_external_highlights(events.highlighted_items());
+            let ui_mouse = event_out.mouse_on_ui
+                || hud.mouse_on_inventory
                 || hud.mouse_on_window
                 || hud.clear_inputs
                 || machine_out.mouse_on_ui
@@ -1074,8 +1308,11 @@ pub fn run(
                 });
             }
             let now = Instant::now();
-            // An open console or the `pause` flag pauses the world (§3.5).
-            let paused = console.window.is_open() || console.window.core.paused();
+            // An open console or the `pause` flag pauses the world (§3.5),
+            // so do the pause menu and its settings overlay
+            // (`pause-menu.md` §4).
+            let paused =
+                console.window.is_open() || console.window.core.paused() || pause.pauses_game();
             let elapsed = if paused {
                 0.0
             } else {
@@ -1261,6 +1498,13 @@ pub fn run(
                 particles.update(&env, step, particle_limit);
                 console.tick(&mut sim);
                 sim.tick();
+                ai_trace_tick += 1;
+                physics_ticks += 1;
+                if ai_trace_tick.is_multiple_of(60)
+                    && tracing::enabled!(target: "ai_trace", tracing::Level::DEBUG)
+                {
+                    trace_bots(&sim, controlled, ai_trace_tick / 60);
+                }
                 crew_view.tick(&sim, step);
                 // Item sprite states after the tick (`item-sprites.md` §4.1).
                 item_views.tick(
@@ -1333,6 +1577,16 @@ pub fn run(
                 // (`misc-item-components.md` §2.13, §5.2).
                 let misc_events = sim.take_misc_events();
                 misc_fx.tick(&misc_events, &content.prefabs, &mut particles, &env);
+                let flora_events = sim.take_ballast_flora_events();
+                for b in flora_fx.tick(&flora_events, &content.prefabs, &mut particles, &env) {
+                    world_audio.damage_sound_at(
+                        &b.kind,
+                        b.damage,
+                        b.position,
+                        b.range,
+                        sound.engine(),
+                    );
+                }
                 let repair_events = sim.take_repair_tool_events();
                 repair_fx.tick(&repair_events, &content.prefabs, &mut particles, &env, step);
                 repair_visuals.tick(
@@ -1475,6 +1729,19 @@ pub fn run(
                 characters.generated = label_views.draw(&sim, &mut frame, &mut |p| {
                     character_views.register_texture(p)
                 });
+                frame.back.extend(flora_fx.sprites(
+                    &sim,
+                    &content.prefabs,
+                    &|sub| {
+                        let at = sim
+                            .physics()
+                            .submarine_world_position(sub)
+                            .or_else(|| sub_positions.get(sub).copied())
+                            .unwrap_or([0.0; 2]);
+                        draw_point(at, drift)
+                    },
+                    &mut |p| character_views.register_texture(p),
+                ));
                 characters.textures = character_views.textures().to_vec();
                 frame.merge_into(&mut characters);
             }
@@ -1642,6 +1909,8 @@ pub fn run(
             // Name tags and health bars of other characters (§12); flying
             // projectiles are drawn as items. Those the LOS pass hides get
             // no tag (they are world draws under the LOS in the original).
+            // They follow this frame's camera and interpolated positions.
+            char_hud.place_for_frame(&sim, controlled, &camera.camera, clock.alpha(), drift);
             if let Some(view) = &los {
                 let segments =
                     abyssal_render::world::placed_los_segments(&scene, &door_open, &sub_offsets);
@@ -1676,6 +1945,15 @@ pub fn run(
                     }
                 }
                 crew_view.draw_bubbles(&mut ui, &camera.camera, size, drift, clock.alpha());
+                events.draw_world(
+                    &mut ui,
+                    &sim,
+                    controlled,
+                    &char_hud,
+                    clock.alpha(),
+                    drift,
+                    cursor,
+                );
                 // Draw order (`inventory-hud.md` §7, `character-hud.md` §4.3,
                 // §4.4): prompts, labels, progress bars and the crosshair; the
                 // portrait; character inventories, interface frames, their
@@ -1686,6 +1964,11 @@ pub fn run(
                 char_hud.draw_portrait(&mut ui);
                 let (rects, selected, command_off) = crew_view.top_buttons(tab_menu.is_open());
                 top_buttons = rects;
+                // The FPS counter goes right of these buttons.
+                console.overlay.anchor = rects
+                    .last()
+                    .filter(|r| r.w > 0)
+                    .map(|r| [(r.x + r.w) as f32, r.y as f32 + r.h as f32 / 2.0]);
                 crew_view.draw(&mut ui);
                 // The tab menu covers the crew list and chat; the top-left
                 // buttons and C's own HUD stay above it (§2.5).
@@ -1698,12 +1981,29 @@ pub fn run(
                 char_hud.draw_health(&mut ui);
                 inventory.draw_front_layer(&mut ui);
                 machines.draw_tooltip(&mut ui);
+                events.draw(&mut ui, inventory.inventory_top());
+                events.draw_tooltip(&mut ui);
                 crew_view.draw_front(&mut ui);
                 let cursor_kind = inventory.cursor_kind().or(crew_view.cursor_kind());
-                char_hud.draw_front(&mut ui, cursor_kind);
+                char_hud.draw_front(
+                    &mut ui,
+                    cursor_kind,
+                    pause.blocks_input() || store.blocks_input(),
+                );
+            }
+            store.draw(&mut ui);
+            // Above the HUD, also when `togglehud` hid it (`pause-menu.md`
+            // §10).
+            pause.draw(&mut ui);
+            if physics_window.elapsed() >= Duration::from_secs(1) {
+                // Shown once the round has run for more than a second.
+                console.overlay.physics = (ai_trace_tick > 60).then_some(physics_ticks);
+                physics_ticks = 0;
+                physics_window = Instant::now();
             }
             console.overlay.draw(&mut ui);
             console.window.draw(&mut ui);
+            pause.draw_cursor(&mut ui);
             frames.write(Frame {
                 ui,
                 world: Some(WorldFrame {
@@ -1730,10 +2030,15 @@ pub fn run(
                     debug_lines,
                     sub_offsets,
                     electrical_arcs,
+                    level: level_view.as_ref().map(|v| {
+                        let at = sim_point(camera.camera.position, drift);
+                        v.frame(&sim, drift, Some(v.ambient(scene.ambient, at[1])))
+                    }),
                 }),
                 loading: false,
+                videos: Vec::new(),
             });
-            next += tick;
+            next += rate.tick();
             let now = Instant::now();
             match next.checked_duration_since(now) {
                 Some(wait) => std::thread::sleep(wait),
@@ -1741,7 +2046,30 @@ pub fn run(
             }
         }
     })();
+    if result.is_ok()
+        && let Some((settings, size, action)) = leaving
+        && let Some(sim) = sim_back
+    {
+        let back = ToMainMenu {
+            content,
+            settings,
+            size,
+            console_log: setup.console_log,
+            input,
+            frames,
+        };
+        let round = BuiltRound {
+            mode,
+            session,
+            records,
+            sim,
+            info,
+            level: round_level,
+        };
+        return Some((back, round, action));
+    }
     let _ = proxy.send_event(UserEvent::Exit(result.err().map(|e| format!("{e:#}"))));
+    None
 }
 
 /// Where a controlled character looks from (`world-rendering.md` §5.2
@@ -1900,28 +2228,99 @@ fn shift_particles(lists: &mut abyssal_render::world::ParticleLists, drift: [f32
     }
 }
 
+/// Logs every bot's position, facing and objective chain (target
+/// `ai_trace`, debug level): a record of what the crew did, for bugs seen
+/// while playing.
+fn trace_bots(sim: &Simulation, controlled: Option<EntityId>, second: u64) {
+    for c in sim.snapshot().characters {
+        if Some(c.id) == controlled || !c.alive {
+            continue;
+        }
+        let line = sim.ai_debug(c.id);
+        if line.is_empty() {
+            continue;
+        }
+        let name = c.info.as_ref().map_or("", |i| i.name.as_str());
+        tracing::debug!(
+            target: "ai_trace",
+            "{second}s #{} {name} at ({:.0}, {:.0}) dir {} | {line}",
+            c.id.0,
+            c.collider.position[0],
+            c.collider.position[1],
+            c.dir
+        );
+    }
+}
+
 #[cfg(test)]
 mod install_tests {
     use super::*;
     use abyssal_platform::GameInstall;
     use abyssal_sim::sim::characters::MovementInput;
 
-    fn setup(reactor_on: bool, supplies: bool) -> ViewSetup {
-        ViewSetup {
-            settings: Settings::default(),
-            size: (1920, 1080),
-            rate_hz: 60,
-            sub: PathBuf::from("Humpback"),
-            camera: None,
-            biome: None,
-            dev: false,
+    /// The view setup and the test round of `play --sub Humpback` with the
+    /// given options (seeds fixed).
+    struct TestRun {
+        setup: ViewSetup,
+        reactor_on: bool,
+        supplies: bool,
+    }
+
+    fn setup(reactor_on: bool, supplies: bool) -> TestRun {
+        TestRun {
+            setup: ViewSetup {
+                settings: Settings::default(),
+                size: (1920, 1080),
+                rate_hz: crate::play::GuiRate::new(60),
+                sub: PathBuf::from("Humpback"),
+                camera: None,
+                biome: None,
+                dev: false,
+                session: super::super::pause::TEST_MODE,
+                event: None,
+                settings_path: None,
+                console_log: None,
+                system: Default::default(),
+                scripted: true,
+            },
             reactor_on,
-            supplies: supplies.then_some(crate::play::SuppliesRules::Test),
-            supplies_seed: Some(1),
-            seed: Some(0),
-            settings_path: None,
-            console_log: None,
+            supplies,
         }
+    }
+
+    /// Builds the test round (as the round flow's `StartTest` job does)
+    /// and the client's scene for it.
+    fn build(content: &Content, run: &TestRun) -> Loaded {
+        let path = find_sub(&content.install_root, &run.setup.sub).expect("sub");
+        let test = abyssal_world::round::TestSetup {
+            sub: path,
+            reactor_on: run.reactor_on,
+            supplies: run
+                .supplies
+                .then_some(abyssal_world::round::SuppliesRules::Test),
+            supplies_seed: Some(1),
+            start_item_set: String::new(),
+            unsynced_seed: 0,
+            outpost: None,
+            level: None,
+        };
+        let rc = crate::play::flow::round_content(content, &run.setup.settings);
+        let round = abyssal_world::round::test_round::build_test_round(
+            &rc,
+            test,
+            &abyssal_world::flow::JobContext::detached(),
+        )
+        .expect("round");
+        load_scene(
+            content,
+            &round.records,
+            round.sim,
+            round.info.main_sub,
+            round.info.crew.clone(),
+            None,
+            &run.setup,
+        )
+        .expect("scene")
     }
 
     fn position(sim: &Simulation, id: EntityId) -> [f32; 2] {
@@ -1944,7 +2343,7 @@ mod install_tests {
         let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
         let content = crate::play::load_content(&install, &Settings::default()).expect("content");
         let setup = setup(true, false);
-        let mut loaded = load_scene(&content, &setup.sub, None, &setup).expect("scene");
+        let mut loaded = build(&content, &setup);
         let sim = &mut loaded.sim;
         assert!(!sim.repair_config().start_on_select);
         let pump = sim
@@ -1967,9 +2366,12 @@ mod install_tests {
         assert!(sim.set_character_skill(ch, "mechanical", 100.0));
         assert!(sim.set_item_condition(pump, 30.0));
         assert!(sim.select_item(ch, Some(pump)));
-        let mut machines =
-            super::super::machines::MachineView::new(&content, &setup.settings, setup.size)
-                .expect("machines");
+        let mut machines = super::super::machines::MachineView::new(
+            &content,
+            &setup.setup.settings,
+            setup.setup.size,
+        )
+        .expect("machines");
         let area = abyssal_ui::Rect::new(0, 61, 1920, 989);
         machines.update(sim, Some(ch), &content.prefabs, area, 1.0 / 60.0);
         let frames = machines.frames();
@@ -2033,8 +2435,8 @@ mod install_tests {
         let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
         let content = crate::play::load_content(&install, &Settings::default()).expect("content");
         let mut setup = setup(false, false);
-        setup.sub = PathBuf::from("Kastrull");
-        let mut loaded = load_scene(&content, &setup.sub, None, &setup).expect("scene");
+        setup.setup.sub = PathBuf::from("Kastrull");
+        let mut loaded = build(&content, &setup);
         assert_eq!(loaded.sub_positions.len(), 2, "Kastrull + drone");
         let scene = Arc::clone(&loaded.scene);
         let tagged = |tag: u32| {
@@ -2149,8 +2551,8 @@ mod install_tests {
         {
             let sub = "Orca";
             let mut setup = setup(false, false);
-            setup.sub = PathBuf::from(sub);
-            let mut loaded = load_scene(&content, &setup.sub, None, &setup).expect("scene");
+            setup.setup.sub = PathBuf::from(sub);
+            let mut loaded = build(&content, &setup);
             let texture = loaded.electricity.expect("Electricity.png in the scene");
             let path = &loaded.scene.textures[texture as usize];
             assert!(
@@ -2225,7 +2627,7 @@ mod install_tests {
         let content = crate::play::load_content(&install, &Settings::default()).expect("content");
         for (reactor, supplies) in [(true, true), (false, false), (true, false), (false, true)] {
             let setup = setup(reactor, supplies);
-            let mut loaded = load_scene(&content, &setup.sub, None, &setup).expect("scene");
+            let mut loaded = build(&content, &setup);
             let sim = &mut loaded.sim;
             let id = *loaded.crew.first().expect("crew");
             sim.set_controlled(Some(id));

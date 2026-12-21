@@ -66,6 +66,7 @@ const PREFABS: &str = r#"<Items>
   <Item identifier="fuel" health="100"><Pickable slots="Any"/><Repairable canbecombined="true" removeoncombined="true"/></Item>
   <Item identifier="handcuffs"><Wearable slots="Any,RightHand+LeftHand" autoequipwhenfull="false"/></Item>
   <Item identifier="cap"><Wearable slots="Any,Head"/></Item>
+  <Item identifier="bodyarmor"><Wearable slots="Any,OuterClothes"/></Item>
   <Item identifier="headset"><Wearable slots="Any,Headset"/></Item>
 </Items>"#;
 
@@ -861,4 +862,172 @@ fn worn_items_in_equip_order() {
     // Handcuffs are worn in both hands.
     assert!(s.put_at(&f, cuffs, ch, 5, PutOptions::default()));
     assert!(s.worn_items(&f, CHAR).iter().any(|&(i, _)| i == cuffs));
+}
+
+// ---- wear or hold (inventory.md §6.4, §6.6, §6.9, §7.3, §12.3, §16.2;
+// inventory-hud.md §8.5, §8.8) ----
+
+fn slots_of(s: &Inventories, inv: InvId, item: EntityId) -> Vec<usize> {
+    s.get(inv).unwrap().find_all(item)
+}
+
+/// A cabinet slot holding `item` (the fixture cabinet takes no suits, so
+/// the item is forced in, as loading would).
+fn in_cabinet(s: &mut Inventories, f: &Mock, cab_inv: InvId, k: usize, item: EntityId) {
+    assert!(s.force_to_slot(f, item, cab_inv, k));
+}
+
+/// A diving suit (`Wearable` `OuterClothes`, `Holdable` both hands, no
+/// `Any`) dropped onto a hand slot is held in both hands, onto the outer
+/// clothes slot it is worn; onto an empty general (hotbar) slot it goes
+/// where the automatic put with its allowed slots puts it: worn while the
+/// outer clothes slot is free, else held (`inventory-hud.md` §8.5 step 5).
+#[test]
+fn suit_dropped_on_hands_wear_slot_or_hotbar() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let cab = f.add(1, "steelcabinet", 100.0);
+    let cab_inv = container(&mut s, &f, cab);
+    let suit = f.add(2, "divingsuit", 100.0);
+    container(&mut s, &f, suit);
+    in_cabinet(&mut s, &f, cab_inv, 0, suit);
+    // Onto the right hand slot: §6.6 limb branch → §6.4 [RightHand+LeftHand].
+    let out = s.drop_on_slot(&f, &[suit], ch, 6, CHAR);
+    assert!(!out.redirected);
+    assert_eq!(out.moved, vec![suit]);
+    assert_eq!(slots_of(&s, ch, suit), vec![5, 6]);
+    assert_eq!(s.held_items(CHAR), vec![suit]);
+    assert!(!s.is_worn(&f, suit, None), "held, not worn");
+    assert!(s.worn_items(&f, CHAR).is_empty());
+    // From the hands onto the outer clothes slot: worn.
+    let out = s.drop_on_slot(&f, &[suit], ch, 4, CHAR);
+    assert_eq!(out.moved, vec![suit]);
+    assert_eq!(slots_of(&s, ch, suit), vec![4]);
+    assert!(s.is_worn(&f, suit, None));
+    assert!(s.held_items(CHAR).is_empty());
+    // A second suit onto the left hand slot while the first is worn.
+    let second = f.add(3, "divingsuit", 100.0);
+    container(&mut s, &f, second);
+    in_cabinet(&mut s, &f, cab_inv, 1, second);
+    let out = s.drop_on_slot(&f, &[second], ch, 5, CHAR);
+    assert_eq!(out.moved, vec![second]);
+    assert_eq!(slots_of(&s, ch, second), vec![5, 6]);
+    assert!(s.is_worn(&f, suit, None) && !s.is_worn(&f, second, None));
+
+    // The hotbar: no `Any` combination, so the drop is redirected to the
+    // automatic put with [OuterClothes, RightHand+LeftHand]; the free outer
+    // clothes slot comes first (§6.4 step 6).
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let cab_inv = container(&mut s, &f, cab);
+    container(&mut s, &f, suit);
+    container(&mut s, &f, second);
+    in_cabinet(&mut s, &f, cab_inv, 0, suit);
+    in_cabinet(&mut s, &f, cab_inv, 1, second);
+    let out = s.drop_on_slot(&f, &[suit], ch, 8, CHAR);
+    assert!(out.redirected);
+    assert_eq!(out.moved, vec![suit]);
+    assert_eq!(slots_of(&s, ch, suit), vec![4]);
+    // With a suit worn (it cannot move to a general slot), the next one
+    // goes into both hands.
+    let out = s.drop_on_slot(&f, &[second], ch, 9, CHAR);
+    assert!(out.redirected);
+    assert_eq!(out.moved, vec![second]);
+    assert_eq!(slots_of(&s, ch, second), vec![5, 6]);
+    assert!(!s.is_worn(&f, second, None));
+}
+
+/// Picking a suit up: the wearable's key wears it, the holdable's key
+/// takes it into both hands (§7.3 with the picking component's own list);
+/// a double click or the equip button toggles between the two (two
+/// pickable components: always *equip*, §12.3 rule 5, `inventory-hud.md`
+/// §14 quirk 1).
+#[test]
+fn suit_pick_keys_and_quick_use() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let suit = f.add(1, "divingsuit", 100.0);
+    container(&mut s, &f, suit);
+    // Component 1 = `Holdable` (vanilla `pickkey="Use"`).
+    assert!(s.pick(&f, CHAR, suit, 1));
+    assert_eq!(slots_of(&s, ch, suit), vec![5, 6]);
+    assert!(!s.is_worn(&f, suit, None));
+    for flags in [QuickFlags::DOUBLE_CLICK, QuickFlags::EQUIP_BUTTON] {
+        assert_eq!(
+            s.quick_action_choice(&f, suit, flags, &ctx()),
+            QuickAction::Equip
+        );
+    }
+    let out = s.quick_action(&f, &[suit], QuickFlags::DOUBLE_CLICK, &ctx());
+    assert_eq!(out.moved, vec![suit]);
+    assert_eq!(slots_of(&s, ch, suit), vec![4], "worn");
+    assert!(s.is_worn(&f, suit, None));
+    let out = s.quick_action(&f, &[suit], QuickFlags::EQUIP_BUTTON, &ctx());
+    assert_eq!(out.moved, vec![suit]);
+    assert_eq!(slots_of(&s, ch, suit), vec![5, 6], "back in both hands");
+    assert!(!s.is_worn(&f, suit, None));
+    // Component 0 = `Wearable` (vanilla `pickkey="Select"`): worn.
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    container(&mut s, &f, suit);
+    assert!(s.pick(&f, CHAR, suit, 0));
+    assert_eq!(slots_of(&s, ch, suit), vec![4]);
+    assert!(s.is_worn(&f, suit, None));
+    // While worn, picking it with the holdable is refused: it is in a slot
+    // of another component (§7.3 step 1).
+    assert!(!s.pick(&f, CHAR, suit, 1));
+}
+
+/// Body armour (`Wearable` `Any,OuterClothes`, no holdable) lies unworn in
+/// a hotbar slot; its number key or a double click wears it, a double
+/// click on the worn armour takes it off into a general slot.
+#[test]
+fn armour_in_the_hotbar_is_not_worn() {
+    let mut f = Mock::new();
+    let mut s = Inventories::default();
+    let ch = human(&mut s);
+    let cab = f.add(1, "steelcabinet", 100.0);
+    let cab_inv = container(&mut s, &f, cab);
+    let armour = f.add(2, "bodyarmor", 100.0);
+    in_cabinet(&mut s, &f, cab_inv, 0, armour);
+    let out = s.drop_on_slot(&f, &[armour], ch, 10, CHAR);
+    assert!(!out.redirected);
+    assert_eq!(out.moved, vec![armour]);
+    assert_eq!(slots_of(&s, ch, armour), vec![10]);
+    assert!(!s.is_worn(&f, armour, None));
+    assert!(s.worn_items(&f, CHAR).is_empty());
+    assert!(!s.has_equipped(CHAR, armour, None));
+    // Number key (§8.8): *equip* → the outer clothes slot.
+    assert_eq!(
+        s.quick_action_choice(&f, armour, QuickFlags::HOTKEY, &ctx()),
+        QuickAction::Equip
+    );
+    let out = s.quick_action(&f, &[armour], QuickFlags::HOTKEY, &ctx());
+    assert_eq!(out.moved, vec![armour]);
+    assert_eq!(slots_of(&s, ch, armour), vec![4]);
+    assert!(s.is_worn(&f, armour, None));
+    // Double click on the worn armour: *unequip* to a general slot.
+    assert_eq!(
+        s.quick_action_choice(&f, armour, QuickFlags::DOUBLE_CLICK, &ctx()),
+        QuickAction::Unequip
+    );
+    s.quick_action(&f, &[armour], QuickFlags::DOUBLE_CLICK, &ctx());
+    assert_eq!(slots_of(&s, ch, armour), vec![8]);
+    assert!(!s.is_worn(&f, armour, None));
+    // Dragged onto the outer clothes slot: worn; back onto the hotbar:
+    // taken off.
+    s.drop_on_slot(&f, &[armour], ch, 4, CHAR);
+    assert_eq!(slots_of(&s, ch, armour), vec![4]);
+    assert!(s.is_worn(&f, armour, None));
+    let out = s.drop_on_slot(&f, &[armour], ch, 12, CHAR);
+    assert_eq!(out.moved, vec![armour]);
+    assert_eq!(slots_of(&s, ch, armour), vec![12]);
+    assert!(!s.is_worn(&f, armour, None));
+    // Picked up from the floor: the list has `Any`, so a general slot.
+    let other = f.add(3, "bodyarmor", 100.0);
+    assert!(s.pick(&f, CHAR, other, 0));
+    assert_eq!(slots_of(&s, ch, other), vec![8]);
+    assert!(!s.is_worn(&f, other, None));
 }

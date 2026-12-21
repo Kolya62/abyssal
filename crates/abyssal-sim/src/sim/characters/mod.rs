@@ -363,6 +363,7 @@ pub fn add_systems(schedule: &mut Schedule) {
         (
             crate::sim::water::sync_submarine_water,
             sub_contact::submarine_impacts,
+            crate::sim::sub_level::submarine_level_update,
             step_physics,
         )
             .chain()
@@ -589,17 +590,26 @@ fn ragdolls(world: &mut World) {
 
 /// The physics step with the character collision handler (§8).
 fn step_physics(world: &mut World) {
+    use crate::sim::sub_level::LevelContacts;
     let entities = control::order(world);
+    // Submarine bodies' level contacts (physics.md §6.7.5) are recorded
+    // around every other handler.
+    let sub_bodies_level = crate::sim::sub_level::submarine_bodies(world);
+    let mut level_impacts = Vec::new();
     let weapon_results = world.resource_scope(|world, mut physics: Mut<Physics>| {
         // Weapon bodies (projectiles, melee swings, thrown items) filter
         // their contacts next to the character handler.
         let mut weapons = crate::sim::weapons::contacts::WeaponContacts::new(world, &physics.0);
         if entities.is_empty() {
-            physics.0.step_with(&mut weapons.with(&mut NoListener));
+            let mut none = NoListener;
+            let mut level = LevelContacts::new(&mut none, &sub_bodies_level, &mut level_impacts);
+            physics.0.step_with(&mut weapons.with(&mut level));
             return weapons.finish();
         }
         let Some(statics) = world.get_resource::<CharacterStatics>() else {
-            physics.0.step_with(&mut weapons.with(&mut NoListener));
+            let mut none = NoListener;
+            let mut level = LevelContacts::new(&mut none, &sub_bodies_level, &mut level_impacts);
+            physics.0.step_with(&mut weapons.with(&mut level));
             return weapons.finish();
         };
         let mut parts = HashMap::new();
@@ -684,7 +694,8 @@ fn step_physics(world: &mut World) {
             entries: Vec::new(),
             limb_hits: Vec::new(),
         };
-        physics.0.step_with(&mut weapons.with(&mut listener));
+        let mut level = LevelContacts::new(&mut listener, &sub_bodies_level, &mut level_impacts);
+        physics.0.step_with(&mut weapons.with(&mut level));
         let weapon_results = weapons.finish();
         let entries: Vec<(Entity, Entity)> = listener
             .entries
@@ -724,6 +735,7 @@ fn step_physics(world: &mut World) {
         weapon_results
     });
     crate::sim::weapons::contacts::apply(world, weapon_results);
+    crate::sim::sub_level::queue(world, level_impacts);
 }
 
 /// `vitality` of the species' first `health` element (default 100).

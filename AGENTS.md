@@ -1,7 +1,7 @@
 # AGENTS.md — rules for AI agents working on Abyssal
 
 Abyssal is a Rust reimplementation of the Barotrauma engine. It loads all game
-content from the user's own install. Licence: **GPL-3.0-or-later** (with a Steamworks exception).
+content from the user's own install. Licence: **GPL-3.0-or-later** (with Steamworks, Barotrauma-mods and Abyssal-mods exceptions).
 
 Read these before doing anything:
 
@@ -85,8 +85,11 @@ behaviour. These rules keep it that way.
   replacement. Steam features that require a running Steam client will naturally
   be unavailable with an emulator.
 - The licence is `GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception`
-  (`LICENSE-EXCEPTIONS.md`). The exception covers only the Steamworks SDK; do not
-  extend it to other proprietary libraries without the user's decision.
+  (`LICENSE-EXCEPTIONS.md`). It has three exceptions: the Steamworks SDK; mods made
+  for the original game (content packages, C# plugins, Lua scripts); and Abyssal's own
+  Rust/WebAssembly mods, including the mod SDK built into them (user decisions
+  2026-12-21, ADR 0025). Do not extend them to other proprietary libraries without
+  the user's decision.
 - New dependencies must have a licence compatible with GPL-3.0-or-later
   (MIT, Apache-2.0, BSD, Zlib, MPL-2.0, LGPL, GPL-3.0…; not GPL-2.0-only).
   Run `cargo deny check licenses` once it is set up. Ask the user before adding
@@ -137,7 +140,9 @@ behaviour. These rules keep it that way.
 ## 4. Multithreading and GPU rules
 
 - The main thread only pumps window events. Never block it.
-- Only the simulation thread mutates the ECS `World`. Parallelism inside the
+- Only the thread that owns a `World` mutates it; the live `World` belongs to the
+  simulation thread. A round being built in the background owns its own staging
+  `World` until it is handed over by move (ADR 0021). Parallelism inside the
   simulation comes from the `bevy_ecs` scheduler and `rayon`, not from ad-hoc
   threads.
 - The renderer reads only `RenderSnapshot`s. It never touches the `World`.
@@ -171,6 +176,15 @@ behaviour. These rules keep it that way.
 - The UI must look like the original. Prefer reading layouts and styles from data.
   Reproduce code-built layouts from the reference and check them with a
   screenshot parity test.
+- Text and numbers never overflow their UI element (user rule, 2026-12-21): no
+  label, price, value or name may stick out of its row, frame, button or window,
+  or be cut off where the original shows it whole. Long content follows the
+  original's rule for that element (truncation with "…", wrapping, a smaller
+  font, scrolling). Every screen or widget that shows text gets a layout test
+  that asserts its text rectangles lie inside their parents, at least at
+  1920×1080 and 1280×720, in English, Russian and German (long words), with long
+  values (big prices, long item and character names). Look at a screenshot
+  before reporting UI work as done.
 
 ### 5.1 Saves (must work both ways)
 

@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Level generation entries (`LevelGenerationParameters` files): the part
-//! the level-less view needs — identifier, biomes, colours, background
-//! sprites and water particles.
-//! Rules: `docs/specs/world-rendering.md` §3.5, ADR 0017.
+//! the client draws with — identifier, biomes, colours, background
+//! sprites, water particles and the level wall sprites — and the wall
+//! sprites of the cave parameter sets (`CaveGenerationParameters` files).
+//! Rules: `docs/specs/world-rendering.md` §3.5, ADR 0017;
+//! `docs/specs/level-generation.md` §19.1 (wall textures).
 //!
-//! Level shape parameters (walls, caves, objects) are not read yet.
+//! The generation parameters themselves are read by `abyssal-world`
+//! (`level::params`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,6 +56,22 @@ pub struct LevelParams {
     pub background_top: Option<SpriteDef>,
     /// `<WaterParticles>` sprite.
     pub water_particles: Option<SpriteDef>,
+    /// `<Wall>` sprite (level wall texture, §19.1).
+    pub wall: Option<SpriteDef>,
+    /// `<WallEdge>` sprite (level wall edge texture).
+    pub wall_edge: Option<SpriteDef>,
+}
+
+/// The wall sprites of one cave parameter set (`level-generation.md`
+/// §19.1: a cave batch uses them when the cave defines them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaveWallSprites {
+    /// `identifier` (lower-case).
+    pub identifier: String,
+    /// `<Wall>`.
+    pub wall: Option<SpriteDef>,
+    /// `<WallEdge>`.
+    pub wall_edge: Option<SpriteDef>,
 }
 
 impl LevelParams {
@@ -107,6 +126,8 @@ impl LevelParams {
         let background = sprite("Background");
         let background_top = sprite("BackgroundTop");
         let water_particles = sprite("WaterParticles");
+        let wall = sprite("Wall");
+        let wall_edge = sprite("WallEdge");
         Self {
             biomes,
             ambient: colour("ambientlightcolor", DEFAULT_AMBIENT),
@@ -124,7 +145,38 @@ impl LevelParams {
             background,
             background_top,
             water_particles,
+            wall,
+            wall_edge,
             identifier,
+        }
+    }
+}
+
+/// The first child element named `name` as a sprite (problems reported).
+fn child_sprite(
+    el: &Element,
+    name: &str,
+    owner: &str,
+    ctx: TextureContext<'_>,
+    errors: &mut Vec<String>,
+) -> Option<SpriteDef> {
+    let child = el
+        .children
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))?;
+    match parse_sprite(child, ctx, false) {
+        Ok(s) => {
+            if s.texture.is_none() {
+                errors.push(format!(
+                    "{owner}: <{name}> texture {} not found",
+                    s.texture_raw
+                ));
+            }
+            Some(s)
+        }
+        Err(e) => {
+            errors.push(format!("{owner}: {e}"));
+            None
         }
     }
 }
@@ -137,6 +189,9 @@ pub struct LevelParamsSet {
     pub entries: Vec<LevelParams>,
     /// Problems: (package priority, message).
     pub errors: Vec<(usize, String)>,
+    /// Wall sprites of the cave parameter sets (later files override
+    /// earlier ones with the same identifier).
+    pub caves: Vec<CaveWallSprites>,
 }
 
 /// One `LevelGenerationParameters` file to build from.
@@ -210,6 +265,55 @@ impl LevelParamsSet {
         out
     }
 
+    /// Adds the wall sprites of a `CaveGenerationParameters` file: like
+    /// the entries, a set already loaded (from a higher-priority package)
+    /// is kept unless the new one is inside `<Override>`.
+    pub fn add_caves(&mut self, file: &LevelParamsFile<'_>) {
+        let ctx = TextureContext {
+            folder: "",
+            resolve: file.resolve,
+        };
+        let mut elements: Vec<(&Element, bool)> = Vec::new();
+        for el in &file.root.children {
+            if el.name.eq_ignore_ascii_case("override") {
+                elements.extend(el.children.iter().map(|c| (c, true)));
+            } else {
+                elements.push((el, false));
+            }
+        }
+        for (el, is_override) in elements {
+            let identifier = el
+                .attr("identifier")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&el.name)
+                .to_lowercase();
+            let existing = self.caves.iter().position(|c| c.identifier == identifier);
+            if existing.is_some() && !is_override {
+                continue;
+            }
+            let mut errors = Vec::new();
+            let sprites = CaveWallSprites {
+                wall: child_sprite(el, "Wall", &identifier, ctx, &mut errors),
+                wall_edge: child_sprite(el, "WallEdge", &identifier, ctx, &mut errors),
+                identifier,
+            };
+            self.errors
+                .extend(errors.into_iter().map(|e| (file.priority, e)));
+            match existing {
+                Some(i) => self.caves[i] = sprites,
+                None => self.caves.push(sprites),
+            }
+        }
+    }
+
+    /// The wall sprites of a cave parameter set (letter case ignored).
+    pub fn cave(&self, identifier: &str) -> Option<&CaveWallSprites> {
+        self.caves
+            .iter()
+            .find(|c| c.identifier.eq_ignore_ascii_case(identifier.trim()))
+    }
+
     /// The entry with this identifier (letter case ignored).
     pub fn get(&self, identifier: &str) -> Option<&LevelParams> {
         self.entries
@@ -255,23 +359,35 @@ pub fn build_from_reports(
         })
         .collect();
     let mut files = Vec::new();
+    let mut caves = Vec::new();
     for report in reports {
         for (entry, result) in &report.files {
-            if !entry.kind.eq_ignore_ascii_case("levelgenerationparameters") {
+            let level = entry.kind.eq_ignore_ascii_case("levelgenerationparameters");
+            let cave = entry.kind.eq_ignore_ascii_case("cavegenerationparameters");
+            if !level && !cave {
                 continue;
             }
             let Ok(loaded) = result else { continue };
             let Some(doc) = &loaded.document else {
                 continue;
             };
-            files.push(LevelParamsFile {
+            let file = LevelParamsFile {
                 root: &doc.root,
                 priority: report.package,
                 resolve: resolvers[report.package].as_ref(),
-            });
+            };
+            if level {
+                files.push(file);
+            } else {
+                caves.push(file);
+            }
         }
     }
-    LevelParamsSet::build(&files)
+    let mut set = LevelParamsSet::build(&files);
+    for file in &caves {
+        set.add_caves(file);
+    }
+    set
 }
 
 #[cfg(test)]
@@ -307,6 +423,38 @@ mod tests {
         <Plain biomes="Any"/>
         <End identifier="endbasic" biomes="endzone, other"/>
     </LevelGenerationParameters>"#;
+
+    #[test]
+    fn reads_wall_sprites_and_cave_wall_sprites() {
+        let doc = Document::parse(
+            r#"<LevelGenerationParameters>
+                <Cold identifier="cold"><Wall texture="W.png"/><WallEdge texture="E.png"/></Cold>
+            </LevelGenerationParameters>"#,
+        )
+        .unwrap();
+        let mut set = build(&[(&doc, 0)]);
+        let cold = set.get("cold").unwrap();
+        assert_eq!(cold.wall.as_ref().unwrap().texture_raw, "W.png");
+        assert_eq!(cold.wall_edge.as_ref().unwrap().texture_raw, "E.png");
+        let caves = Document::parse(
+            r#"<CaveGenerationParameters>
+                <Cave identifier="IceCave"><Wall texture="IW.png"/></Cave>
+                <Cave identifier="icecave"><Wall texture="Dup.png"/></Cave>
+                <Override><Cave identifier="crystal"><WallEdge texture="CE.png"/></Cave></Override>
+            </CaveGenerationParameters>"#,
+        )
+        .unwrap();
+        set.add_caves(&LevelParamsFile {
+            root: &caves.root,
+            priority: 0,
+            resolve: &found,
+        });
+        let ice = set.cave("ICECAVE").unwrap();
+        assert_eq!(ice.wall.as_ref().unwrap().texture_raw, "IW.png");
+        assert!(ice.wall_edge.is_none());
+        assert!(set.cave("crystal").unwrap().wall.is_none());
+        assert_eq!(set.caves.len(), 2);
+    }
 
     #[test]
     fn parses_colours_sprites_and_defaults() {

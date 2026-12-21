@@ -200,10 +200,13 @@ fn wearing(
     let Some(ch) = parent_character(world, e) else {
         return;
     };
+    // Only while this wearable is worn (`inventory.md` §6.9): a diving
+    // suit held in both hands is equipped through its holdable, and its
+    // wearable is not active.
     let worn = target::game_id(world, e)
-        .zip(target::game_id(world, ch))
         .zip(world.get_resource::<Inventories>())
-        .is_some_and(|((i, c), s)| s.has_equipped(c, i, None));
+        .zip(crate::sim::inventory::EcsFacts::new(world))
+        .is_some_and(|((i, s), f)| s.is_worn(&f, i, Some(k)));
     if !worn {
         return;
     }

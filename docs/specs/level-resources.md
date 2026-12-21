@@ -891,8 +891,8 @@ inventory and attached (or without a holdable).
 - **Outposts**: when an outpost is loaded, attached holdables get "detaching disabled",
   except items with a `LevelResource` (plants growing inside outpost modules stay
   harvestable).
-- **Ballast flora**: has no level resource logic; any drops it makes come from content
-  status effects. Other sources of resource items (stores, fabricators, container spawns
+- **Ballast flora** (`ballast-flora.md`): has no level resource logic and drops nothing;
+  its only spawned item is the toxin emitter (§12 there). Other sources of resource items (stores, fabricators, container spawns
   via `PreferredContainer`, console spawns) create **free** items: outside a submarine the
   constructor does nothing and the "item loaded" refresh detaches (§8.1 step 1).
 - **Rendering** (client, `world-rendering.md` later): while attached, sprites marked "use

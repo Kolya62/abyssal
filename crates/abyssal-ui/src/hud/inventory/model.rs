@@ -115,8 +115,16 @@ pub struct HudItem {
     pub illegitimate: bool,
     /// The item's own first container.
     pub container: Option<HudContainer>,
-    /// Description lines of the tooltip (§9.3 step 6, already built).
+    /// The description of the tooltip (§9.3 step 6, already built: the
+    /// item's description or the ID-card text), without the component
+    /// lines and the contents list.
     pub description: String,
+    /// The `Wearable` tooltip hook lines in component order (§9.4,
+    /// [`super::equipment::wearable_lines`]).
+    pub equipment: Vec<super::equipment::EquipmentLine>,
+    /// `showcontentsintooltip`: distinct contained item names and their
+    /// counts, in slot order (§9.3 step 6).
+    pub contents: Vec<(String, usize)>,
     /// Mod package line (name, accent colour) for non-vanilla prefabs.
     pub package: Option<(String, Color)>,
 }

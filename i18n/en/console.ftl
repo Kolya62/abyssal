@@ -75,6 +75,7 @@ console-spawn-failed = Could not spawn "{ $name }": { $error }
 console-spawn-at-cursor = No spawn points yet: spawned at the cursor.
 console-clipboard-failed = Could not use the clipboard: { $error }
 console-overlay-fps = FPS: { $fps }
+console-overlay-physics = Physics: { $rate }
 console-debug-wall-damage = Damage: { $percent }%
 console-overlay-frame = Frame: { $avg } ms (max { $max } ms)
 console-feature-los = Line of sight
@@ -99,3 +100,23 @@ console-enemyai-enabled = Enemy AI enabled
 console-enemyai-disabled = Enemy AI disabled
 console-monster-restrictions = Monster targeting restrictions: { $set }
 console-monster-restrictions-bad = "{ $value }" is not a targeting restriction (use None, PlayerCharacters, PlayerSubmarines, comma separated).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+video-open-failed = Could not play the video { $path }: { $reason }
+video-intro-failed = Playing the intro video { $path } failed; intro videos are off for this session.
+video-dlc-ending-failed = Could not load the Home & Harbor ending video { $path }.
+video-not-found = No video found at: { $path }
+video-decode-error = Video { $path }: frame { $frame } could not be decoded; waiting for the next keyframe.
+video-reason-not-found = file not found
+video-reason-container = not a WebM/Matroska file
+video-reason-no-video = no video track
+video-reason-codec = unsupported video codec { $codec }
+video-reason-file-too-large = file too large
+video-reason-picture-too-large = picture too large
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+console-ballastflora-infected = Infected pump { $pump } with { $prefab } in hull { $hull }.
+console-ballastflora-no-pump = No ballast pump without ballast flora to infect.
+console-ballastflora-unknown = There is no ballast flora "{ $name }".
+console-ballastflora-growthwarp = Ballast flora growth warp: the next { $amount } branches grow on consecutive ticks.
+console-ballastflora-usage = Usage: ballastflora infect [identifier] | ballastflora growthwarp [amount]

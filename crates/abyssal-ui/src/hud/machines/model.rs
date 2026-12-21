@@ -706,6 +706,10 @@ pub struct SteeringView {
     pub target_velocity: [f32; 2],
     /// The controlled sub's world position.
     pub sub_position: [f32; 2],
+    /// The pressure warning's inputs (`sonar-level-content.md` §9): `Some`
+    /// when a level is loaded and the sub is deeper than both the level's
+    /// and its own crush depth − 500 m.
+    pub pressure: Option<PressureWarning>,
     /// `SteeringIndicator`, `MaintainPosIndicator`,
     /// `MaintainPosOriginIndicator`.
     pub sprites: [Option<Icon>; 3],
@@ -739,6 +743,31 @@ pub struct SonarContact {
     /// Skip when farther than the display radius from the ping source
     /// (characters and limbs; items test only the annulus).
     pub radius_check: bool,
+}
+
+/// The pressure warning of a nav terminal (`sonar-level-content.md` §9).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PressureWarning {
+    /// At damage depth (deeper than both crush depths).
+    pub damage_depth: bool,
+    /// The sub's crush depth (m) for `[crushdepth]`.
+    pub crush_depth: f32,
+}
+
+/// A level line a ping walks (`sonar-level-content.md` §4.2–§4.3): world
+/// end points, line and z steps (zoom 1), Destructible blips.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SonarLevelLine {
+    /// First end point (world px, y up).
+    pub a: [f32; 2],
+    /// Second end point.
+    pub b: [f32; 2],
+    /// Line step.
+    pub line_step: f32,
+    /// Z step.
+    pub z_step: f32,
+    /// Destructible blip colours.
+    pub destructible: bool,
 }
 
 /// The sprites of a sonar element (`<ScreenBackground>`, …).
@@ -799,6 +828,10 @@ pub struct SonarModel {
     /// Explosions since the last frame: position, attack range, structure
     /// or item damage > 0, EMP strength (`sonar-level-content.md` §7).
     pub explosions: Vec<([f32; 2], f32, bool, f32)>,
+    /// The level's lines around the transducer centre for active pings
+    /// (`sonar-level-content.md` §4.1 step 3); empty without a level or
+    /// when the sonar is in a hull and detects sub walls.
+    pub level_lines: Vec<SonarLevelLine>,
 }
 
 /// A change an interface asks for.

@@ -248,3 +248,70 @@ fn every_install_sub_gets_supplies() {
     eprintln!("{subs} subs: {start_items} start items, {placed} placed items");
     assert!(subs > 250);
 }
+
+/// Coilgun harpoon boxes have no probability for player containers (only
+/// wreck containers, `initial-supplies.md` §6.1–§6.3, §7.4), so a campaign
+/// start never spawns them into a vanilla player sub (user report: two on
+/// the Dugong's ammo shelf).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn no_harpoon_boxes_in_player_subs() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let p = prefabs(&install, false);
+    for name in ["Dugong", "Humpback", "Orca", "Typhon", "Winterhalter"] {
+        let path = install.root.join(format!("Content/Submarines/{name}.sub"));
+        let Some(mut sim) = load(&p, &path) else {
+            continue;
+        };
+        sim.reseed_synced(1);
+        let mut start = RoundStart::test_mode(0, start_sets(&install));
+        start.mode = SupplyMode {
+            campaign: true,
+            pvp: false,
+            single_player: true,
+        };
+        start.start_item_set = Some("normal".into());
+        let report = sim.place_initial_supplies(&start);
+        let mut placed: Vec<EntityId> = report.start_items.clone();
+        for (_, ids) in &report.passes {
+            placed.extend(ids.iter().copied());
+        }
+        let c = counts(&sim, &p, &placed);
+        assert_eq!(c.get("coilgunharpoonbox"), None, "{name}: {c:?}");
+    }
+}
+
+/// The Dugong's own coilgun ammo boxes (ids 862, 863 in the `.sub`) keep
+/// their prefab, and the campaign start puts two hidden
+/// `coilgunharpoonbox_strong` boxes on the ammo shelf: that variant (meant
+/// for NPC subs) declares `primary="ammoboxcontainer" amount="2"` without a
+/// probability, which means probability 1 (`initial-supplies.md` §6.1), and
+/// the placer does not skip hidden items. Original behaviour (user report
+/// 2026-12-21: "two harpoon boxes on the shelf").
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn dugong_shelf_gets_the_strong_harpoon_quirk() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let p = prefabs(&install, false);
+    let path = install.root.join("Content/Submarines/Dugong.sub");
+    let mut sim = load(&p, &path).expect("Dugong loads");
+    for id in [862u16, 863] {
+        assert_eq!(ident(&sim, &p, EntityId(id)), "coilgunammobox", "item {id}");
+    }
+    sim.reseed_synced(1);
+    let mut start = RoundStart::test_mode(0, start_sets(&install));
+    start.mode = SupplyMode {
+        campaign: true,
+        pvp: false,
+        single_player: true,
+    };
+    start.start_item_set = Some("normal".into());
+    sim.place_initial_supplies(&start);
+    let shelf = contents(&sim, &p, 149);
+    let strong = shelf
+        .iter()
+        .filter(|x| *x == "coilgunharpoonbox_strong")
+        .count();
+    assert_eq!(strong, 2, "shelf 149: {shelf:?}");
+    assert!(!shelf.iter().any(|x| x == "coilgunharpoonbox"), "{shelf:?}");
+}

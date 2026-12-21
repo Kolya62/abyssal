@@ -114,6 +114,31 @@ otherwise the fallback is used. Fallbacks can be chained.
 
 Results are cached and recomputed when the language or the set of loaded texts changes.
 
+### 3.2 When the random pick happens
+
+The cache of §3.1 belongs to the text object that a piece of code holds, not to the key:
+
+- A long-lived owner (an item prefab's name and description, a component's interaction
+  message, the labels of an interface) holds one text object, so the random pick of §3
+  step 3 is made the first time it is shown and then kept until the language or the set
+  of loaded texts changes. The player sees the same variant for the rest of the session,
+  even though the interface draws it again every frame.
+- Code that creates a new text object each time (loading-screen tips, AI dialogue, chat
+  and server messages) picks again each time.
+
+Example: vanilla Russian defines `entityname.divingsuitlocker` twice with two different
+wordings, and its description twice;
+the hover label of a diving suit locker shows one of them and does not change while the
+cursor stays on it. **UNVERIFIED** in the running game: set the language to Russian, hover
+a diving suit locker on Humpback for several seconds and over several lockers; the name
+must not change within one session.
+
+Abyssal: interfaces that rebuild their texts every frame use a *pinned* lookup, one
+random variant per key chosen when the text store is built for the language. The pick is
+per key rather than per owning object, so two prefabs that share a name key show the same
+variant where the original could pick differently for each; the set of texts shown is the
+same.
+
 ## 4. Placeholders and markup inside strings
 
 None of these are interpreted when the file is loaded; code applies them on use.

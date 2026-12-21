@@ -121,6 +121,14 @@ Rules:
   scheduled by `bevy_ecs` (used standalone) and run in parallel when their
   component access does not conflict. Data-parallel loops inside a system use
   `rayon` (e.g. per hull, per character, per power grid).
+  One exception (`docs/adr/0021-round-flow-state-machine.md`): the next round is
+  built by a background **round-build** job in a separate *staging* `World` that
+  only that job touches; it is handed to the simulation by move and never shares
+  state with the live `World`. Saves are captured on the simulation thread and
+  written by a background **save-writer** job.
+- The **round flow** (session state machine: menu, loading, running, transition,
+  summary, game over, campaign end) runs on the thread that owns the live
+  simulation (ADR 0021).
 - Rendering never reads the `World`. At the end of each tick an **extract**
   step copies what is visible into a `RenderSnapshot`. Snapshots are exchanged
   through a triple buffer, so the sim and the renderer never wait for each
@@ -164,11 +172,14 @@ abyssal/
 │   │                          #   characters, afflictions, status effects, wiring/signals
 │   ├── abyssal-ai/            # character AI, objectives, pathfinding, enemy/monster AI
 │   ├── abyssal-world/         # level gen, caves/ruins/wrecks, campaign map, outposts,
-│   │                          #   missions, events, economy
+│   │                          #   missions, event-set selection, economy, game session, round flow (ADR 0021);
+│   │                          #   the event engine (actions, runner, manager) lives in
+│   │                          #   abyssal-sim (events.md §16: actions need sim internals)
 │   ├── abyssal-render/        # Vulkan renderer (wgpu, Vulkan backend), frame graph, passes, shaders
 │   ├── abyssal-font/          # font slots, per-language font choice, FreeType atlases, wrapping
 │   ├── abyssal-ui/            # GUI framework reproducing the original GUI + game screens
 │   ├── abyssal-audio/         # mixer, spatial audio, muffling, music, voice (Opus)
+│   ├── abyssal-video/         # WebM demuxing, VP8/VP9 + Opus decoding, playback clock (ADR 0022)
 │   ├── abyssal-net/           # protocol, replication, server/client sessions
 │   ├── abyssal-launcher/      # launcher window and settings
 │   ├── abyssal-steam/         # Steamworks: auth tickets, P2P, Workshop, DLC ownership
@@ -206,7 +217,11 @@ abyssal (bin)
 
 Also: `abyssal-net` → `abyssal-steam`, `abyssal-world`; `abyssal-modding` →
 `abyssal-sim`, `abyssal-world`; `abyssal-dotnet` → `abyssal-modding` (the
-binary wires .NET in only when a code mod needs it).
+binary wires .NET in only when a code mod needs it). `abyssal-video` → `abyssal-platform`;
+it depends on neither `abyssal-audio` nor `abyssal-render` nor `abyssal-ui`: the binary
+connects its audio blocks to the mixer, hands its pictures to `abyssal-render`'s
+`video-yuv` pass as plane slices, and implements `abyssal-ui`'s `ScreenVideo` trait for the
+screen logic (ADR 0022).
 
 `abyssal-sim`, `abyssal-ai` and `abyssal-world` must never depend on
 `abyssal-render`, `abyssal-audio` or `abyssal-ui`, because the dedicated server
@@ -229,7 +244,7 @@ links them without a GPU. Presentation data (sprites, sounds) is referenced by
 | Images | `image` / `png`, decoded on workers | BC7 compression at load *(later, optional)* |
 | Audio | `cpal` + own mixer; `lewton`/`symphonia` for OGG; `audiopus` for voice | low-pass muffling, reverb as in the original |
 | Fonts / text | `swash` + `rustybuzz`, GPU glyph atlas | CJK, line breaking rules for JA/KO/ZH |
-| Video | VP8/VP9 WebM decoding *(later, ADR)* | only a few cutscene/tutorial videos |
+| Video | pure Rust: `matroska-demuxer`, `rusty_vp9` (chosen by the benchmark gate), `vp8-decoder`, `opus-pure`; YUV→RGB in a WGSL pass | intro videos, Home & Harbor ending, obsolete tutorial panel; `docs/adr/0022-video-playback.md`, `docs/specs/video-playback.md` |
 | Networking | own Rust implementation of the Lidgren 2012 wire protocol (UDP) + Steam P2P | must interoperate with original clients/servers; see §12 |
 | Code mods | .NET 8 hosted via `netcorehost`; HarmonyX (MIT); MoonSharp (BSD-3) for Lua | loaded only when a code mod is enabled; see §7.4 |
 | Localization | game: original `Content/Texts`; ours: `fluent-bundle` | |
@@ -269,7 +284,8 @@ We read the original user data folder so that saves and Workshop mods carry over
 
 Our own config, logs and caches live in a separate folder (`directories` crate):
 Linux `~/.config/abyssal`, `~/.local/share/abyssal`, `~/.cache/abyssal`; Windows
-`%AppData%\abyssal`.
+`%AppData%\abyssal`. Caches are safe to delete and rebuilt on use: `textures/`
+(BC7 blocks, 1 GiB cap, least recently used dropped; ADR 0023), `sub-previews/`.
 
 **Saves are shared with the original**, in the original's folder and format:
 
@@ -307,7 +323,7 @@ lookup. A case mismatch is logged once as a warning, never as an error.
 | `.ogg` | sounds and music | ~1150 files |
 | `.ttf`/`.otf` | fonts | including Noto for CJK |
 | `.xnb` | `Content/Effects` | compiled MonoGame shaders. **Not used**: we write our own shaders that reproduce the effect |
-| `.webm`/`.mp4` | a few videos | later |
+| `.webm` | five videos (intros, unused `Ending.webm`, Home & Harbor ending) | VP8/VP9 + Opus, `docs/specs/video-playback.md` §2; the `.mp4` copies are unused |
 
 ---
 
@@ -404,6 +420,21 @@ Abyssal therefore provides one compatibility surface for both.
 - **Runtime**: the .NET 8 runtime (MIT) is loaded only when an enabled package
   has code. Linux: bundled in the AppImage or a system `dotnet`; Windows:
   bundled. HarmonyX and MonoMod (MIT) are bundled for the facade.
+- **Core budget for mods** (user request 2026-12-21): while at least one enabled package
+  has code (C#, Lua or Rust/Wasm), the simulation thread, which runs the scripting
+  stage, keeps a core to itself: the rayon worker pool and the background pools
+  (texture encoder/prefetch, round building, save writing, audio decoding) get
+  `cores − 1` threads (at least 1), the simulation thread asks the OS for a higher
+  priority and the background pools for a lower one (a safe crate; failure to set
+  them is ignored). Parallel sim stages still use all workers, since the scripting
+  stage never overlaps them inside a tick; the reserved core keeps the
+  serial parts of the tick (scripting, hooked systems running serially) from
+  competing with render, audio and background threads. Results do not change: only
+  thread counts and priorities do. Without code mods every core is used as before.
+  Measured with a mod-heavy scene before it becomes the default (AGENTS.md §4).
+- **Licence**: Barotrauma mods may be combined with Abyssal whatever their licence
+  (the Barotrauma mods exception in `LICENSE-EXCEPTIONS.md`, ADR 0025); the facade
+  itself stays GPL.
 - **Security**: code mods run with full user rights, as in the original. The
   launcher shows which enabled mods contain code and asks once per mod version.
 - **Limits** (stated honestly in the launcher): mods that reflect over private
@@ -418,7 +449,18 @@ API (`abyssal:mod`) with the same hook points as C# and Lua, in the scripting
 stage. Modules live in the package folder outside `filelist.xml`, so the
 original still loads the package's other content. Modules that change synced
 state need Abyssal on every machine; the protocol never changes. Built together
-with the simulation's hook registry.
+with the simulation's hook registry, in phase 7 (§18 roadmap; the user asked on
+2026-12-21 to keep Rust mods in the plan). Licence: the Abyssal mods exception
+(`LICENSE-EXCEPTIONS.md`, ADR 0025): mods may use any licence, and the mod SDK and
+bindings built into them do not make them GPL.
+
+Rust mods can use several cores like the engine (user decision 2026-12-21, ADR 0007
+addendum): besides single-threaded hooks, a module declares **mod systems** with their
+stage and read/write access; the scheduler runs them in parallel with non-conflicting
+engine and mod systems, parallel queries run the module's chunk function on a pool of
+instances (one per worker), and world changes go through per-chunk command buffers
+applied in list order, so results never depend on thread timing. Mods never create
+threads; pure jobs run on the worker pool and return in submission order.
 
 ---
 
@@ -518,6 +560,9 @@ Abyssal has its **own** solver of the same family, not `rapier` or Box2D v3:
   arrays, push constants, timestamps) are checked per adapter and shown in the launcher.
 - wgpu's memory allocator. A dedicated transfer queue is used for uploads when
   the GPU has one.
+- Textures: loaded when first drawn (static scene parts up front, the rest
+  prefetched in the background), uploaded in chunks without keeping CPU copies,
+  BC7 from Abyssal's cache when `compresstextures` is on (ADR 0023).
 - Validation layers on in debug builds.
 - Frames in flight: 2 (configurable).
 
@@ -778,7 +823,7 @@ behaviour updates its entries.
 | 4. Physics + core simulation | Farseer-compatible physics with parity scenes; characters, ragdolls, inventory, items and components, power, signals, water and gas, afflictions — "test sub" mode |
 | 5. Levels, campaign, saves | level generation by seed (parity), missions, events, AI, outposts; original saves load, and saves written by Abyssal load in the original |
 | 6. Multiplayer | bit stream + Lidgren transport, Steam auth and P2P, all serializers with byte parity; Abyssal client joins an original server, original client joins an Abyssal server; voice; server listing |
-| 7. Code mods | .NET hosting, `Barotrauma.Compat` facade, hook points for Harmony patches, LuaCs-compatible Lua; top Workshop mods from the `mod-api-usage` ranking work |
+| 7. Code mods | .NET hosting, `Barotrauma.Compat` facade, hook points for Harmony patches, LuaCs-compatible Lua; top Workshop mods from the `mod-api-usage` ranking work; Abyssal-only Rust mods (WebAssembly components on wasmtime, versioned WIT API `abyssal:mod`, same hook points; ADR 0007, §7.5) with a template crate and an example mod |
 | 8. Editors and extras | sub editor, character editor, Workshop browser/publishing, native DLC behaviour |
 | 9. Release | AppImage and Windows packages, performance passes, update channel |
 

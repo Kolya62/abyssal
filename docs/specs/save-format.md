@@ -432,7 +432,11 @@ is not disabled for it, it is not marked to be saved with an outpost, it is insi
 submarine, and that submarine is a **player** submarine. (The code also has an
 allowance for owned pets outside every submarine, but an earlier check already skips
 every creature outside a submarine, so it never applies; derived. Reproduce the
-effective rule.) Each becomes:
+effective rule.) Hostility does not matter: **hostile monsters inside a player
+submarine are saved** too (e.g. a crawler that got aboard). Only the per-character "do
+not save" flag excludes them; it is set on monsters spawned by monster missions, by
+spawn event actions with `DisableCreatureSaving`, and by character prefabs with that
+attribute (`level-creatures.md` §11). Each becomes:
 
 | Attribute | Value | Condition |
 |---|---|---|
@@ -531,8 +535,15 @@ job override are copied back to the real job.
   rest of the character's loading is skipped** (derived: the reader returns early):
   the remaining children, `refundpoints` and `lastrewarddistribution` (left at their
   defaults), and the head attachments; `removeondeath` default true.
+- Write order of `savedstatvalues`: stat types in the order of the info's stat-type map
+  (a .NET 8 dictionary: insertion order of stat types, except that a type added after a
+  removal takes the most recently freed slot), and within one type in insertion order; a
+  talent reset clears the whole map, so the order restarts (`talents/05-stats-and-effects.md`
+  §2.6).
 - `Talents`: attribute `version` = the writing game's version (S); one
-  `<Talent identifier="…" resettable="true|false"/>` per unlocked talent. Read: child
+  `<Talent identifier="…" resettable="true|false"/>` per unlocked talent, in the info's
+  unlocked-talent set order (insertion order with the same freed-slot rule;
+  `talents/02-trees-and-unlocking.md` §11). Read: child
   names compared case-insensitively to `talent`; empty identifiers skipped; for a known
   talent, its migrations run against the element's `version` (default: the running
   version); `resettable` default false.
@@ -752,6 +763,8 @@ then the type-specific header data of outpost modules, beacon stations, AI-contr
 subs and wrecks is rewritten into it, then all children are copied, then `name` is
 appended **last** (observed). No `previewimage` is ever written into a save. Then the
 document's invalid characters are stripped (§4.1) and it is compressed (§4.2).
+When the current submarine's document is regenerated (§6.3), items write `<itemstats>`
+whenever their stat manager exists, often empty (`submarine-format.md` §3.3 step 10).
 
 ### 6.3 When the current submarine's document is regenerated
 
@@ -1055,6 +1068,18 @@ are folded into `tags`. Only genuinely unknown data is preserved (§12.2).
   `gameversion`). For saves of the target version or older this equals the original's
   behaviour (it writes its own version); for newer saves it prevents a newer original
   from applying its legacy upgrades a second time to values Abyssal did not upgrade.
+- The rule above applies only to data that Abyssal loaded through its own migrating
+  loaders (items through the item loader with the `<Upgrade gameversion>` rules of §9.4,
+  talents with their migrations). Data that passes through unchanged and unmigrated
+  keeps the stamp it was loaded with: a pure read → write (tools, test U1) writes every
+  stamp as loaded, and the opaque `map` (§5.11) always keeps its own `version` until the
+  map model exists. Otherwise the original would skip its migrations for that data on
+  the next load. Proven by real data: the save on this machine is `1.13.4.0`, and the
+  install has prefab `<Upgrade gameversion="1.15.1.0">` … `"1.15.34.1"` elements that
+  apply to items written by 1.13.4.0. A crew member without a live character writes
+  its stored inventory back unchanged (§5.9) under the regenerated root `version`;
+  that inventory must therefore have gone through the item loader once (the sim's
+  load of the campaign does this), or the root keeps the loaded stamp.
 - The last save version (§9.4) is tracked exactly like the original, including the
   on-load exception.
 - `savetime`: Unix seconds (the original's current writer form), never the tagged
@@ -1106,6 +1131,28 @@ always regenerated for live characters, like the original.)
 
 Exactly the triggers of §8.1 with the state changes of §8.2, so that the backup
 history and the save's content match what the original would have produced.
+
+### 12.11 Implementation status (Abyssal, 2026-12-21)
+
+`crates/abyssal-formats/src/save/` (`write.rs` container writer, backups and atomic
+replace; `session/` the document model; `archive.rs` whole saves) and
+`crates/abyssal-xml/src/lossless.rs` (byte-exact XML), `format.rs` (value text paths).
+Done: §3 writer, §4, §5 (map opaque), §8.4 index rule, §9.3, §12.1–§12.7, §12.9; tests
+C1–C4, D1–D7, R1–R4, R6, F1–F3, U1, U2. Not yet:
+
+- §12.7 regeneration of the current submarine and §12.8 id references (test R5): need
+  the submarine writer section of `submarine-format.md` and the sim's campaign model;
+  sub entries are always written back unchanged for now.
+- §12.10 (round flow, 2026-12-21, `round-flow.md` §28): trigger 1 (on-load save of a
+  new campaign, no backup) is written by the round build; trigger 4 (save and quit)
+  writes the session as loaded or last saved, with a backup, through the save writer
+  thread. Still missing for triggers 2–4: a capture of live crew (health, inventory
+  items through the item writer, orders) and creatures, the submarine writer, and a
+  call to `Session::stamp_versions` once the loaded data went through the migrating
+  loaders (§12.6). Triggers 2–3 need level transitions.
+- §8.4 hidden attribute on Windows (needs a Windows file-attribute call).
+- §16 item 1 (legacy `Data/Saves`): the writer takes any path; choosing the save folder
+  path belongs to the hook.
 
 ## 13. Test plan
 

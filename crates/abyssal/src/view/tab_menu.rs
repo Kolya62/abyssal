@@ -29,8 +29,9 @@ struct Texts(TextStore);
 
 impl MenuTexts for Texts {
     fn game(&self, key: &str) -> String {
+        // Pinned: the menu rebuilds its texts every frame (texts.md §3.2).
         self.0
-            .get(key)
+            .get_pinned(key)
             .map_or_else(|| key.to_owned(), abyssal_l10n::unescape)
     }
 

@@ -854,8 +854,8 @@ backup. Errors are reported like the Load Game panel's.
 
 ## 14. Pause menu exits (single-player campaign)
 
-Entries of the pause menu (its layout is a later UI spec; its Settings button is
-`settings-menu.md`), single-player campaign part: `PauseMenuRetry` (verification
+Entries of the pause menu (its layout, Escape handling and the other modes' entries are
+`pause-menu.md`; its Settings button is `settings-menu.md`), single-player campaign part: `PauseMenuRetry` (verification
 `PauseMenuRetryVerification`), `PauseMenuSaveQuit` (verification
 `PauseMenuSaveAndReturnToMainMenuVerification`) only in a friendly outpost level, with
 the crew-dead flag false and no round mission that forbids saving; `PauseMenuQuit`
@@ -915,6 +915,16 @@ update; when the credits have finished: run the finish action and clear the musi
 override. Leaving the screen shows the cursor and clears the override. (Slideshow and
 credits players: their own spec, later.)
 
+**Home & Harbor ending** (`video-playback.md` §8): the DLC's ending selects its own
+screen instead (ended round, `dlcending` music). Abyssal: when this campaign-end state is
+implemented, its Home & Harbor branch creates `abyssal_ui::screens::dlc_ending::DlcEndingVideo`
+on selection, calls `update` each update (with "multiplayer client whose round still
+runs") and `draw` while its phase is not `AfterVideo`, opens the video with
+`play::video::Videos::open(<Home & Harbor folder>/Content/Video/DLC_end_video.webm, 1.0)`,
+reports a failure with `video-dlc-ending-failed`, then runs the slideshow and credits as
+above; dropping it on deselection disposes the video. `abyssal play --dlc-ending-test`
+runs that video part alone (`video-playback.md` implementation status).
+
 The new round after the end is the initial level of the reset map (start location), with
 the loading screen, the `campaignstart` slideshow and the intro camera again (§6.2).
 
@@ -937,6 +947,10 @@ rules:
   with `[current]` = crew infos, `[max]` = 16.
 - **Minimum reputation**: a faction hire whose faction reputation (rounded) is below its
   minimum cannot be hired.
+- **Affordability**: the crew tab's per-row hire button (adding a pending hire) does
+  **not** check money; only the validate button and the purchase itself do. A row's text
+  is dimmed when unaffordable only after a reputation change has refreshed the rows, and
+  the button stays clickable (`campaign-ui/02-crew-hiring.md` §5.3; applied 2026-12-21).
 - **Validate hires** (button; enabled when the total price is affordable and there are
   pending hires): skip pending hires whose original-name identity equals that of a crew
   info that is still a new hire (duplicates); refuse if the total of the rest is not
@@ -1096,14 +1110,15 @@ Shown during saves and level transitions; a HUD element (indicator spec, later).
 
 ## 22. Abyssal notes (not original behaviour)
 
-- The session is a simulation-side state machine (states: none, loading initial level,
-  running, transition, summary-loading, game over, end screen) owned by `abyssal-world`
-  (or `abyssal-sim` until it exists), driven on the simulation thread; the client shows
-  the loading screen, summary screen and prompts from snapshot data and sends the
-  player's choices back as commands. Where the original runs the next round start on a
-  worker while the summary screen is up, Abyssal builds the next round on the simulation
-  thread (or its task pool) while the client shows the summary screen; the round's
-  results must not depend on that timing (`AGENTS.md` §4). This needs an ADR before code.
+- The session is a simulation-side state machine owned by `abyssal-world`, driven on the
+  thread that owns the live simulation; the client shows the loading screen, summary
+  screen and prompts from snapshot data and sends the player's choices back as commands.
+  Where the original runs the next round start on a worker while the summary screen is
+  up, Abyssal runs the whole §5 procedure as a background build job on a staging world
+  and hands it to the simulation by move; the round's results must not depend on that
+  timing (`AGENTS.md` §4). **Decided in `docs/adr/0021-round-flow-state-machine.md`**
+  (states, transitions, build jobs, cancellation, the §25 error rule, save points, entry
+  points, network-role hooks, crates); its "Decisions for the user" are open.
 - Analytics are never sent. Achievements are hooks until the Steam spec.
 - The "cheats enabled" message box of §3 step 3e has hard-coded English text in the
   original (not a text key). Abyssal shows its own string from `i18n/` (added to every
@@ -1272,3 +1287,73 @@ proposal (show an error, return to the main menu, keep the round-end save).
   (spec: docs/specs/round-flow.md §10)"
 - `ledger/sounds.toml`: `…/Sounds/SoundPlayer.cs`: notes += "Round-end and campaign-end
   music overrides. (spec: docs/specs/round-flow.md §19)"
+
+## 28. Implementation status (Abyssal, 2026-12-21)
+
+ADR 0021's round flow and the campaign session, written from this spec:
+
+- `crates/abyssal-world/src/flow/`: `RoundFlow` (states `MainMenu`, `PreparingSession`,
+  `LoadingRound`, `Running`, `Leaving`; commands `NewCampaign`, `LoadSave`, `StartTest`,
+  `RoundShown`, `Reload`, `SaveAndQuit`, `Quit`; events and snapshot), the build job on a
+  `round-build` thread with the cancel token, stages and panic containment (`build.rs`),
+  the `save-writer` thread (`save_writer.rs`). Generic over its builder; the transition
+  table, the §25 error and panic paths, cancellation and waiting for writes are tested
+  with a synchronous fake builder (`flow/tests.rs`).
+- `crates/abyssal-world/src/session/`: §2 (new campaign: the sub file's bytes become the
+  save's sub entry, wallet from the preset definition, map generation, the discarded
+  default crew's unsynced draws, sub price only if affordable, owned subs) and §3 (load:
+  the whole save model is kept, the map through `map::save::load`, §3 step 3g). The
+  setup's crew members get their infos and records right before the on-load save.
+- `crates/abyssal-world/src/round/`: §4 step 1 (initial level data and mirror flag), §5.1
+  steps 3–5 and 7 (the level generated by `level::build_level` on the build thread with the
+  session's synced stream, the current location as start and the selected one as end, the
+  cancel token checked between stages; `round/level.rs`), §5.2 step 3 with the level's start
+  outpost (`outpost-generation.md` §3.1 inside level generation, §16.2: docked in outpost
+  levels, below the entrance outpost in connection levels), §5.4 step 3c (on-load
+  save), §5.3 (crew from the saved records incl. outpost crew points, last controlled,
+  crew list index; `character-info.md` §12.1–§12.2 reading, §10.4; saved health,
+  `character-health.md` §17), §5.2 step 11 initial supplies; the test mode's round
+  (`test_round.rs`, ADR §8).
+- Client (`crates/abyssal/src/play/flow.rs`): one client program; the main menu, the
+  in-game loading screen (`play/loading.rs` `round`) and the game screen (`view/viewer.rs`
+  `run_round`) are driven by the flow. New Game Start and Load Game send commands; the
+  pause menu's Retry, Save and Quit and Main Menu (§14) return the round to the flow.
+  `abyssal play --save <file>` loads a save at start; `play --sub` goes through
+  `StartTest`.
+
+**Stubs and gaps** (in order of importance):
+
+1. **Level** (§5.1 step 7, 2026-12-21): generated and installed (bodies in the simulation's
+   physics world, size and real-world depth, runtime walls; drawn by the client). Gaps are
+   those of `level-generation.md` §33 (wrecks, beacon, resources, outpost power-up, level
+   creatures) plus: docking refusal (§5.2 step 3) and hostility are not modelled (every
+   start outpost of an outpost level is docked to), the level waypoints are not used by
+   the AI, level impacts on the sub (`physics.md` §6.3) and the outside-bounds forces
+   (§6.4) are not applied, level objects are placed but not drawn, and the sonar does not
+   show level walls yet (`sonar-level-content.md` §4 has no line routine in the UI). The
+   test mode's `play --sub X --level SEED [--level-params ID] [--level-difficulty N]
+   [--level-mirror]` is an Abyssal development option (plain `outpost` locations at both
+   ends).
+2. **Save capture** (§14.1 steps 2–5, `save-format.md` §8.2): Save and Quit writes the
+   session as loaded or last saved (map, crew records, wallet, sub entry) with a backup;
+   the round's own state (regenerated sub document, crew health, inventories, orders,
+   creatures) needs the submarine and item writers (`save-format.md` §12.11).
+3. **Saved inventories** are restored partially: prefab, `condition` and slots only;
+   prosthetic-slot items are not placed first (`save-format.md` §5.9.4).
+4. Not yet: missions (§5.1 step 4, §5.2 steps 6–10), event manager round start, outpost
+   NPCs, creatures from the save, purchased items, upgrades and services (§5.4 steps 2,
+   3a–3b, 3f–3h), the initial camera sequence (§6.2), round-start messages (§6.1),
+   per-tick session systems (§7), transitions, summary, game over, campaign end (§8–§15),
+   crew management (§16), faction hostility (docking refusal and the crew-inside rule
+   treat every faction as friendly), `hideentitysubcategories`, the "cheats enabled" box.
+5. The setup crew of a new campaign has no appearance choice yet (the New Game panel's
+   portraits are stubs): heads are rolled when the first round starts.
+6. The client builds the scene after the loading screen closes (ADR §5 asks for it behind
+   the screen): the last loading frame stays up for that time.
+
+**Settled (coordinator, 2026-12-21, from the reference):** §4 step 1 is right. The
+single-player campaign's initial level is the selected connection's level when a connection is
+selected, else the current location's level, mirrored when the current location is not the
+connection's first location (`C/GameSession/GameModes/SinglePlayerCampaign.cs`, initial level
+load). So the user's save (Orca at "Moytura Habitation Outpost" with a destination selected)
+correctly starts in the connection level `coldcavernsbasic`, not at the outpost.

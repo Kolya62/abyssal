@@ -388,7 +388,7 @@ impl Inventories {
     }
 
     /// Equip execution (§12.3 *Equip*).
-    fn quick_equip(&mut self, f: &dyn Facts, item: EntityId, inv: InvId) -> bool {
+    pub(crate) fn quick_equip(&mut self, f: &dyn Facts, item: EntityId, inv: InvId) -> bool {
         let Some(def) = f.def(item) else { return false };
         let allowed = def.allowed_slots();
         let user = self.inv(inv).owner_character();

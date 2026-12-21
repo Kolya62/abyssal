@@ -14,7 +14,7 @@
 //! (§2.8), blocked cave nodes (§3.3), the swimming skip-ahead outside
 //! (§7.1 step 3.1) and floor-gap traversability (§2.2).
 
-use abyssal_physics::Vec2;
+use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::{Entity, World};
 
 use super::body::{Body, origin};
@@ -258,20 +258,18 @@ pub fn blocked(world: &World, from: Vec2, to: Vec2, on_stairs: bool) -> bool {
     }
 }
 
-/// Distance (px) to the first wall or item-blocking body hit by a 10 m
-/// horizontal ray from the character (`ai-pathfinding.md` §7.6); ∞ when
-/// nothing is hit. Sensors and hull fixtures are ignored.
-pub fn wall_distance(world: &World, body: &Body, dir: f32) -> f32 {
+/// The first wall or item-blocking body hit by a 10 m horizontal ray from
+/// the character (`ai-pathfinding.md` §7.6); `None` when nothing is hit.
+/// Sensors and hull fixtures are ignored.
+pub fn wall_body(world: &World, body: &Body, dir: f32) -> Option<BodyHandle> {
     const RAY: f32 = 10.0;
-    let Some(physics) = world.get_resource::<Physics>() else {
-        return f32::INFINITY;
-    };
+    let physics = world.get_resource::<Physics>()?;
     let statics = world.get_resource::<CharacterStatics>();
     let spaces = Spaces::capture(world);
     let from = spaces.to_solver(body.world, body.sub);
     let to = Vec2::new(from.x + dir * RAY, from.y);
     let solver = physics.0.solver();
-    let mut best = f32::INFINITY;
+    let mut best: Option<(f32, BodyHandle)> = None;
     solver.ray_cast_filtered(
         from,
         to,
@@ -286,11 +284,24 @@ pub fn wall_distance(world: &World, body: &Body, dir: f32) -> f32 {
             if f.is_sensor() || hull {
                 return -1.0;
             }
-            best = best.min(fraction);
+            if best.is_none_or(|(b, _)| fraction < b) {
+                best = Some((fraction, f.body()));
+            }
             fraction
         },
     );
-    best * RAY * 100.0
+    best.map(|(_, b)| b)
+}
+
+/// Signed horizontal distance (px) from the character to a body's origin
+/// (positive when the body is to the right); `None` once the body is gone.
+/// The wander measures to the body's position, not to the ray's hit point
+/// (`ai-pathfinding.md` §7.6).
+pub fn body_dx(world: &World, body: &Body, handle: BodyHandle) -> Option<f32> {
+    let physics = world.get_resource::<Physics>()?;
+    let b = physics.0.solver().body(handle)?;
+    let from = Spaces::capture(world).to_solver(body.world, body.sub);
+    Some((b.position().x - from.x) * 100.0)
 }
 
 /// The ladder or button item is interactable by the character.
@@ -367,7 +378,7 @@ pub fn can_access_door(world: &World, body: &Body, door: Entity) -> bool {
     {
         return true;
     }
-    if d.is_stuck || !body.can_interact || body.hands_disabled {
+    if d.is_stuck || d.jammed || !body.can_interact || body.hands_disabled {
         return false;
     }
     if integrated_buttons(world, door) {
@@ -1034,18 +1045,25 @@ impl Nav<'_> {
                 if width < (3.0 * avoid).max(400.0) && stay_still {
                     self.steering.reset();
                 } else {
-                    if self.steering.wander_timer <= 0.0 || self.steering.wall_distances.is_none() {
-                        // The hull's edges, replaced by the first wall or
-                        // item-blocking body hit by a 10 m ray each way
-                        // (§7.6): machinery and interior walls count.
-                        let left = (self.body.pos[0] - h.rect.x as f32)
-                            .min(wall_distance(self.world, self.body, -1.0));
-                        let right = ((h.rect.x + h.rect.w) as f32 - self.body.pos[0])
-                            .min(wall_distance(self.world, self.body, 1.0));
-                        self.steering.wall_distances = Some([left, right]);
+                    // The bodies are found every 1 s; the distances are
+                    // measured every update, so the step away from a wall
+                    // stops as soon as the bot is clear (§7.6).
+                    if self.steering.wander_timer <= 0.0 || self.steering.wander_bodies.is_none() {
+                        self.steering.wander_bodies = Some([
+                            wall_body(self.world, self.body, -1.0),
+                            wall_body(self.world, self.body, 1.0),
+                        ]);
                         self.steering.wander_timer = 1.0;
                     }
-                    let [left, right] = self.steering.wall_distances.unwrap_or([f32::MAX; 2]);
+                    let [left_body, right_body] = self.steering.wander_bodies.unwrap_or([None; 2]);
+                    let mut left = self.body.pos[0] - h.rect.x as f32;
+                    let mut right = (h.rect.x + h.rect.w) as f32 - self.body.pos[0];
+                    if let Some(dx) = left_body.and_then(|b| body_dx(self.world, self.body, b)) {
+                        left = -dx;
+                    }
+                    if let Some(dx) = right_body.and_then(|b| body_dx(self.world, self.body, b)) {
+                        right = dx;
+                    }
                     if left < avoid && right < avoid {
                         if (left - right).abs() > avoid / 2.0 {
                             let dir = if left > right { -1.0 } else { 1.0 };

@@ -4,7 +4,7 @@
 # Abyssal's own strings shown inside the game window (ru).
 
 menu-version = Abyssal { $version } (игра { $game })
-menu-disclaimer = Abyssal — неофициальная реимплементация движка игры. Для работы нужна ваша копия оригинальной игры.
+menu-disclaimer = Abyssal — неофициальная замена движка игры. Для работы нужна ваша копия оригинальной игры.
 menu-not-implemented = Ещё не реализовано
 settings-remote-content = Загружать новости с сайта игры
 settings-remote-content-tooltip = Показывает колонку новостей в главном меню и использует список спам-серверов с сайта игры. По умолчанию выключено: Abyssal не обращается к серверам без вашего разрешения.
@@ -19,3 +19,11 @@ mods-code-not-supported = Этот мод содержит код (C# или Lua
 view-biome-unknown = Неизвестный биом «{ $biome }». Допустимые идентификаторы параметров генерации уровня: { $valid }
 
 circuitbox-filter = Фильтр
+
+pause-menu-quit-game = Выйти из игры
+pause-menu-quit-game-verification = Выйти из игры? Несохранённый прогресс будет потерян.
+round-start-failed =
+    Не удалось начать раунд:
+    { $error }
+
+    Сохранения не изменены.

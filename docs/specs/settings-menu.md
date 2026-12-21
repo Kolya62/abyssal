@@ -83,7 +83,8 @@ existing one (with the close rules of §11.3, but without restoring volumes).
   UNVERIFIED (open "ResetInGameHints" from the overlay and look). Inside it:
   1. a full-canvas frame with style `GUIBackgroundBlocker` (darkens everything behind);
   2. the menu's parent: centred, scale basis "smallest" (`gui-layout.md`), relative size
-     (1.0, 0.8), min 640×480. Because the basis is the smaller screen side, at 16:9 the
+     (1.0, 0.8), min 640×480, with the default `GUIFrame` style (a frame is created
+     without naming a style; `pause-menu.md` §8). Because the basis is the smaller screen side, at 16:9 the
      parent is **1080×864** at 1920×1080 (x 420…1500, y 108…972), i.e. narrower than
      the main-menu version (derived).
 - While the overlay is open: single-player simulation is paused (not in a running

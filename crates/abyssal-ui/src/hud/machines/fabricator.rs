@@ -765,6 +765,12 @@ impl FabricatorUi {
         ui.set_visible(self.nothing, !any);
     }
 
+    /// The selected recipe's target item identifier
+    /// (`SelectedItemIdentifier`, `tutorial-runtime.md` §3.3).
+    pub(crate) fn selected_target(&self, m: &FabricatorModel) -> Option<String> {
+        m.recipes.get(self.selected?).map(|r| r.target.clone())
+    }
+
     /// Selects a recipe and rebuilds its panel (§8.6).
     fn select(&mut self, ui: &mut Ui, m: &FabricatorModel, k: usize) {
         self.selected = Some(k);

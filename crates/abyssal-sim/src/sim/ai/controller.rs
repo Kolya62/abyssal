@@ -482,6 +482,13 @@ fn report(cx: &mut Cx<'_>) {
         if add_targets(cx, LoopKind::Extinguish, h) && first.is_none() {
             first = Some(("reportfire", h));
         }
+        // Ballast flora (`ballast-flora.md` §14).
+        if first.is_none()
+            && let Some(sub) = cx.body.sub
+            && crate::sim::ballast_flora::hull_needs_report(cx.world, h, sub)
+        {
+            first = Some(("reportballastflora", h));
+        }
         // Leaks.
         let gaps = cx
             .world

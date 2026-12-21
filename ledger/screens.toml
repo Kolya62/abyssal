@@ -7,7 +7,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignEndScreen.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "No video: slideshow and credits only (docs/specs/round-flow.md; docs/specs/video-playback.md §10, Ending.webm is unused). No video. (spec: docs/specs/video-playback.md §10) (spec: docs/specs/round-flow.md §15)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignSetupUI/CampaignSetupUI.cs"
@@ -29,15 +31,21 @@ notes = "New Game pages, sub list, preview, crew (portraits and appearance menu 
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignUI.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Overlay tabs, map tab location panel and mission list, balance element. (spec: docs/specs/campaign-ui/README.md S1–S2, 01-campaign-map.md §7) Campaign interface container, Store tab, balance element. (spec: docs/specs/store.md §9.2–§9.3; other tabs in their specs) Container, tabs and tab selection hooks. (spec: docs/specs/npc-interactions.md §4.3, §5.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CharacterEditor/CharacterEditorScreen.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Character editor screen: entry/exit, test room, layout, modes, handles, files panel, undo. (spec: docs/specs/character-editor/01-screen.md, 02-ragdoll-editing.md, 03-animation-editing.md, 05-files.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CharacterEditor/Wizard.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Character editor: new/copy character wizard and creation procedure. (spec: docs/specs/character-editor/06-wizard.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CrashInfoScreen.cs"
@@ -52,13 +60,15 @@ notes = "Credits.xml loaded with the XML layout loader, scrolling and looping. (
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/EditorImage.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: background reference images (storage, drawing, editing). (spec: docs/specs/sub-editor/01-screen.md §14) Add image opens the file browser at the home folder. (spec: docs/specs/file-browser.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/EditorScreen.cs"
 status = "studying"
 source = "reference"
-notes = "Editor background colour (setting subeditorbackground). (spec: docs/specs/world-rendering.md §3.6)"
+notes = "Editor background colour (setting subeditorbackground). (spec: docs/specs/world-rendering.md §3.6) Sub editor: background colour picker, leave-time cheat/lighting resets. (spec: docs/specs/sub-editor/01-screen.md §3, §14.5) Sub editor: water/fire modes reset on leaving. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §4.8) Editor screen base: cheats reset on leaving (lights, LOS, water/fire editing, crew AI). (spec: docs/specs/character-editor/01-screen.md §2.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/EventEditor/EditorNode.cs"
@@ -74,13 +84,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/EventEditor/EventEditorScreen.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Load project only: file browser caller (EventProjects folder, *.sevproj). (spec: docs/specs/file-browser.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/GameScreen.cs"
 status = "studying"
 source = "reference"
-notes = "Render targets and pass order, LOS overlay colour, grain, post-process technique selection. (spec: docs/specs/world-rendering.md §3, §5.4, §7) Prefab/drawing side: Entity predicates of the map passes. (spec: docs/specs/map-entity-prefabs.md §5.5) Game loop: Client-only tick parts: lights, particles, HUD, camera, fade, speech bubbles. (spec: docs/specs/game-loop.md §2)"
+notes = "Render targets and pass order, LOS overlay colour, grain, post-process technique selection. (spec: docs/specs/world-rendering.md §3, §5.4, §7) Prefab/drawing side: Entity predicates of the map passes. (spec: docs/specs/map-entity-prefabs.md §5.5) Game loop: Client-only tick parts: lights, particles, HUD, camera, fade, speech bubbles. (spec: docs/specs/game-loop.md §2) Level parts of the frame (background target, front objects, barriers after lighting), aberration share not gated by the setting. (spec: docs/specs/level-rendering.md §4, §11.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/LevelEditorScreen.cs"
@@ -91,7 +103,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Screens/MainMenuScreen/Main
 status = "implemented"
 rust = "crates/abyssal-ui/src/screens/main_menu.rs"
 source = "reference"
-notes = "Layout, background drift, vignette, title, footers (Abyssal deviations), navigation, panel frames, Host Server panel (crates/abyssal-ui/src/screens/host_server.rs; launch todo), Load Game panel (load_game.rs; loading todo). New Game panel, badges, remote content, version warning todo. (spec: docs/specs/main-menu.md, docs/specs/host-server-menu.md)"
+notes = "Layout, background drift, vignette, title, footers (Abyssal deviations), navigation, panel frames, Host Server panel (crates/abyssal-ui/src/screens/host_server.rs; launch todo), Load Game panel (load_game.rs; loading todo). New Game panel, badges, remote content, version warning todo. (spec: docs/specs/main-menu.md, docs/specs/host-server-menu.md) Start button and return to main menu (tutorials). (spec: docs/specs/tutorial-runtime.md §2.2, §5.4) Start and load handlers continue in round-flow.md §2–§3. Abyssal: New Game Start and Load Game send round-flow commands (crates/abyssal/src/play/client.rs, flow.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ModDownloadScreen.cs"
@@ -107,7 +119,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/RoundSummaryScreen.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: docs/specs/round-flow.md §11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/Screen.cs"
@@ -133,7 +147,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/SubEditorScreen.cs"
 status = "studying"
 source = "reference"
-notes = "Editor draw path, editor camera (max zoom 10, middle-mouse pan), editor ambient light. (spec: docs/specs/world-rendering.md §2.3, §3.6) Prefab/drawing side: Editor batches A-D and their entity predicates. (spec: docs/specs/map-entity-prefabs.md §5.4) Test mode selects the game screen (not an editor), so wall damage creates breach gaps. (spec: docs/specs/wall-damage.md §10.3)"
+notes = "Editor draw path, editor camera (max zoom 10, middle-mouse pan), editor ambient light. (spec: docs/specs/world-rendering.md §2.3, §3.6) Prefab/drawing side: Editor batches A-D and their entity predicates. (spec: docs/specs/map-entity-prefabs.md §5.4) Test mode selects the game screen (not an editor), so wall damage creates breach gaps. (spec: docs/specs/wall-damage.md §10.3) Sub editor master spec: screen, layout, entity menu, layers, history, modes, context menu, camera, grid, ruler, images, dummy, autosave timer, Test, update/draw order (spec: docs/specs/sub-editor/01-screen.md); selection helpers, snap to grid, paste assembly, prefab choice, undo storage (02-entity-editing.md); colour picker, wiring panel, opened items, assembly save (03-properties.md); waypoint generation entry, autohull (04-hulls-gaps-waypoints.md); save dialog, load dialog, delete, file drop (05-sub-info-and-load.md); save procedure, validation, autosave, image capture (06-saving.md). Sub editor: save procedure (target package/path, file type, filelist update), preview capture, autosave timer/files/index/label, quick save. (spec: docs/specs/sub-editor/06-saving.md §1–§4, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/TestScreen.cs"

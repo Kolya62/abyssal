@@ -97,7 +97,8 @@ attributes are the header documented in `campaign-setup.md` §2.1 (`name`,
 | `initialsuppliesspawned`, `ismanuallyoutfitted` | Bools (default false), not used by the entity loader: the automatic item placer's "already supplied" and "skip as a player sub" flags; every save writes both (`initial-supplies.md` §3). |
 | `layerhiddenbydefault` | Comma list of layer names disabled after load outside the editor (§6.5). |
 | `outposttags`, `triggeroutpostmissionevents` | Read; for `gameversion` < 1.8.0.0 and `outposttags` containing `PvPOutpost`, the event tag `deathmatchweapondrop` is added (legacy). Not used by the entity loader. |
-| Type-specific: `flags`/`moduletypes`, `allowattachto`, `allowedlocationtypes`, `MaxCount`, `Commonness`, gap positions (outpost modules); `WreckContainsThalamus`, `MinLevelDifficulty`, `MaxLevelDifficulty` (wrecks); `AllowDamagedWalls`, `AllowDamagedDevices`, `AllowDisconnectedWires`, `Placement` (beacons); `Reward`, `PreferredDifficulty`, `MissionTags`, `SoldByFaction`, `MinReputationToBuy` (AI subs) | Read into type-specific info; used by level/outpost generation, not by the entity loader. Specified with those systems. |
+| `SoldByFaction`, `MinReputationToBuy` | General header attributes (player subs offered in outpost shipyards; `campaign-ui/03-upgrades-shipyard.md` §8.2–§8.3), not type-specific. Not used by the entity loader. |
+| Type-specific: `flags`/`moduletypes`, `allowattachto`, `allowedlocationtypes`, `MaxCount`, `Commonness`, gap positions (outpost modules); `MinLevelDifficulty`, `MaxLevelDifficulty`, `MissionTags` (shared by wrecks, beacon stations **and** AI subs); `WreckContainsThalamus` (wrecks); `AllowDamagedWalls`, `AllowDamagedDevices`, `AllowDisconnectedWires`, `Placement` (beacons); `Reward`, `PreferredDifficulty`, `Commonness` (AI subs) | Read into type-specific info; used by level/outpost generation, not by the entity loader. Specified with those systems; the editor's view of them is `sub-editor/05-sub-info-and-load.md` §5.4–§5.6, §9. |
 
 **Content packages are not checked when loading** a sub: `requiredcontentpackages`
 only drives UI warnings (`campaign-setup.md` §4.4). Missing prefabs are handled per
@@ -168,9 +169,14 @@ the embedded sub of a `LinkedSubmarine`).
   non-resizable axes (the game saves it that way), so a vanilla file with
   `Scale` = prefab scale yields exactly the file rect. Clamps: structures 0.1–10, items
   the prefab's min/max scale.
-- **Rotation** (`Rotation`, degrees): wrapped to (−180°, 180°]. Positive = **clockwise
-  on screen** (the shape is rotated by −angle in the Y-up space). Items ignore it unless
-  the prefab allows rotation in the editor.
+- **Rotation** (`Rotation`, degrees): converted to radians and wrapped; the two entity
+  kinds use different half-open ranges: **structures** (−π, π] (−180° excluded),
+  **items** [−π, π) (+180° excluded, so a written 180 reads back as −180). Positive =
+  **clockwise on screen** (the shape is rotated by −angle in the Y-up space). Items
+  ignore it unless the prefab allows rotation in the editor. Flipping a rotatable item
+  negates its rotation: a horizontal flip wraps the result to [−π, π), a **vertical**
+  flip wraps it to [0, 2π) (so after a vertical flip in the editor the saved value can
+  lie in [180°, 360°); `sub-editor/02-entity-editing.md` §7.1).
 - **Flips** (`flippedx`, `flippedy`, bool): mirror the sprite (and component-specific
   state) in place; the position does not move when loading. For items the stored
   rotation is kept as written (it is restored after flipping). Loading applies an
@@ -279,7 +285,15 @@ Loader steps:
    scale is taken from the prefab.
 10. Children, in order (names compared lowercase for the special ones):
     - `upgrade identifier level` → applied (unknown → warning).
-    - `itemstats` → item stat values.
+    - `itemstats` → item stat values (talent item stats; `talents/05-stats-and-effects.md`
+      §5.4). The writer emits `<itemstats>` after the item's components and upgrades and
+      before stored swap states whenever the item's stat manager **exists**, even when
+      empty; the manager is created lazily on first use (any read of an adjusted value
+      by an engine, pump, reactor, battery, fabricator, deconstructor or repairable, or
+      the stack size inside the item's inventory), so many machine items of a saved sub
+      carry an empty `<itemstats />`. Only saved stats (`save="true"`; vanilla:
+      `jengamaster`) are written inside it, as `<Stat type talent value/>`. Byte-exact
+      regeneration must reproduce when the element exists (§4.7).
     - `previousswapstate` → stored for swaps.
     - anything else → a **component** element (§3.3.2).
 11. Upgrades applied; `availableswaps` (identifier list); `markedfordeconstruction`.
@@ -400,7 +414,7 @@ membership.
 4. `originalambientlight` (colour) when not blank.
 5. Children: `decal id pos scale timer alpha` (decal prefab, position relative to the
    hull's top-left corner, defaults scale 1, timer 1, alpha 1); `ballastflorabehavior
-   identifier …` (ballast flora state; ids inside remapped).
+   identifier …` (ballast flora state, `ballast-flora.md` §18; ids inside remapped).
 6. `backgroundsections="<index>:<colour>:<strength>;…"`: painted background cells. The
    hull is divided into 16 × 16 cells, `floor(w/16)` × `floor(h/16)`, numbered row by
    row from the top-left (index = column + row × columns). Entries without exactly 3
@@ -639,6 +653,11 @@ Creating a sub from a header + root element:
    +50 000.) Internal: entity rects live at local + H (§7).
 4. Offset O (§4.3).
 5. Load the entities (§1.3, §3) — or, for generated outposts, the module loader.
+   Each new map entity is inserted into the global map-entity list by the ordering rule
+   of `sub-editor/02-entity-editing.md` §1.2 (spriteless entities appended, damageable
+   walls sorted by descending sprite depth, others after the first entry with the same
+   prefab, else after the first with the same texture); that order decides hit testing
+   and draw batching.
 6. For linked children: cross-sub link resolution (§4.5 step 3).
 7. **Recentring**: if the sub has hulls, take their bounding box (left = min x, right =
    max right edge, top = max y, bottom = min (y − h)); centre = midpoint; each
@@ -721,8 +740,26 @@ faction layers (`Coalition, Separatists, Pirates`).
 A hull with an empty `RoomName` gets `RoomName.ReactorRoom` (contains a reactor),
 `RoomName.EngineRoom` (engine), `RoomName.CommandRoom` (steering and sonar),
 `RoomName.Ballast` (item tagged ballast), or `RoomName.Airlock` (has a gap to the
-outside with a door; for outposts only if the module is flagged airlock), checked in
-that order; the remaining fallbacks are part of a future hull spec (UNVERIFIED).
+outside with a door; for a sub of type `Outpost` or `OutpostModule` whose module flags
+are non-empty, only if those flags include airlock), checked in that order. Otherwise
+the name is `RoomName.Sub` + a position name from the hull centre and the sub's borders
+(`Borders`: top-left corner, y-up, top = `Y`):
+
+- vertical band: `Top` if centre y > borders top + 0.66 × borders height, else `CenterY`
+  if > top + 0.33 × height, else `Bottom`;
+- horizontal band: `Left` if centre x < borders left + 0.33 × width, `CenterX` if <
+  left + 0.66 × width, else `Right`;
+- the combined name is one of `TopLeft`, `TopCenter`, `TopRight`, `CenterLeft`,
+  `Center`, `CenterRight`, `BottomLeft`, `BottomCenter`, `BottomRight` (all nine
+  `roomname.sub…` text keys exist in the install).
+
+The vertical test adds fractions of the height to the **top** edge in a y-up frame,
+which looks inverted (in a single consistent frame every hull would land in `Bottom`);
+the hull rectangle at this point is at the hidden position (§5 step 9) while the borders
+are sub-local, so the actual band depends on that offset. **UNVERIFIED**: load a sub with
+unnamed hulls in the original and read the generated names (expected test: the same sub
+gives the same nine-way names in Abyssal). Rule and keys: `sub-editor/04-hulls-gaps-waypoints.md`
+§4 (applied 2026-12-21 from its findings).
 
 ### 6.7 Not done at load
 

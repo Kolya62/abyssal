@@ -290,9 +290,37 @@ pub fn gaps_to_outside(world: &World, hull: Entity) -> bool {
         })
 }
 
-/// The real-world depth at a character (no level: 1).
-pub fn depth() -> f32 {
-    DEPTH_WITHOUT_LEVEL
+/// The real-world depth at a character's world y (`ai-objectives.md`
+/// §12; `level-generation.md` §25; no level or no body: 1 m).
+pub fn depth(world: &World, character: Entity) -> f32 {
+    if world
+        .get_resource::<crate::sim::level::LevelState>()
+        .is_none()
+    {
+        return DEPTH_WITHOUT_LEVEL;
+    }
+    let Some(rd) = world.get::<crate::sim::characters::Ragdoll>(character) else {
+        return DEPTH_WITHOUT_LEVEL;
+    };
+    let Some(physics) = world.get_resource::<crate::sim::Physics>() else {
+        return DEPTH_WITHOUT_LEVEL;
+    };
+    let Some(body) = rd
+        .collider()
+        .map(|c| c.body)
+        .or_else(|| rd.limbs.first().map(|l| l.body))
+        .and_then(|b| physics.0.solver().body(b))
+    else {
+        return DEPTH_WITHOUT_LEVEL;
+    };
+    let offset = rd.sub.map_or(0.0, |s| {
+        let frames = world.get_resource::<crate::sim::SubFrames>();
+        frames.map_or(0.0, |f| {
+            f.world.get(s).copied().unwrap_or([0.0; 2])[1]
+                - f.hidden.get(s).copied().unwrap_or([0.0; 2])[1]
+        })
+    });
+    crate::sim::level::depth_at(world, body.position().y * 100.0 + offset)
 }
 
 /// The pressure protection a wearable gives its wearer: the largest
@@ -314,11 +342,11 @@ pub fn wearable_protection(world: &World, item: Entity) -> f32 {
 }
 
 /// Suitable pressure protection (`ai-objectives.md` §12): suits need the
-/// depth + 500; masks are always suitable.
-pub fn suitable(world: &World, item: Entity, kind: GearKind) -> bool {
+/// real-world depth at the bot (`depth`) + 500; masks are always suitable.
+pub fn suitable(world: &World, item: Entity, kind: GearKind, depth: f32) -> bool {
     match kind {
         GearKind::Mask => true,
-        GearKind::Suit => wearable_protection(world, item) >= depth() + SUIT_DEPTH_MARGIN,
+        GearKind::Suit => wearable_protection(world, item) >= depth + SUIT_DEPTH_MARGIN,
     }
 }
 
@@ -391,7 +419,7 @@ pub fn candidates(world: &World, character: Entity, kind: GearKind) -> Vec<Candi
         .map(|i| Candidate {
             equipped: items::id_of(world, i)
                 .is_some_and(|iid| store.has_equipped(cid, iid, slots_of(kind))),
-            suitable: suitable(world, i, kind),
+            suitable: suitable(world, i, kind, depth(world, character)),
             tanks: tanks(world, i),
         })
         .collect()
@@ -478,7 +506,7 @@ impl Facts {
                 (
                     h.needs_air && resistance < 1.0,
                     immune,
-                    immune || h.pressure_protection >= depth() || suit_for_depth,
+                    immune || h.pressure_protection >= depth(world, character) || suit_for_depth,
                     h.oxygen(in_water) < LOW_OXYGEN_AMOUNT,
                     h.oxygen_available,
                 )
@@ -640,6 +668,7 @@ mod tests {
                     is_wet_room: false,
                     room_name: String::new(),
                     ambient_light: [0; 4],
+                    ballast_flora: None,
                 },
                 &r,
                 0,

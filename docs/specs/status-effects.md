@@ -431,14 +431,14 @@ type run; each owner's lists are keyed by type.
 |---|---|---|---|---|
 | Always | item update, every tick | dt | both | character = owner of the character inventory the item is in; not gated by condition |
 | OnContained / OnNotContained | item update, right after Always | dt | both | by whether the item has a parent inventory |
-| OnActive | each active component's update | dt | both | generic component update and most components (list below); components update only while active and not broken. Powered components: only with no power use or voltage > min voltage. Vent: only with oxygen flow > 0. PowerContainer: only with charge > 0 |
+| OnActive | each active component's update | dt | both | generic component update and most components (list below); components update only while active and not broken. Powered components: only with no power use or voltage > min voltage. Vent: only with oxygen flow > 0. PowerContainer: only with charge > 0. Holdable: only while active (equipped in one of its own slot combinations) with an enabled body, character = picker/owner (`holdable.md` §4.1); melee weapons and throwables only while in a hand. Light component: before its visibility checks, so a lit flare in a pocket keeps burning (`light-component.md` §5.1) |
 | InWater / NotInWater | item update, after the components, only if the item has such effects (component effects count) and condition > 0; "in water" as defined below the table | dt | both | character = root inventory owner; condition writes go through the setter (ignored on multiplayer clients) |
 | OnUse | item use succeeded (component `Use` returned true) | dt | both | character, user, target limb, use target from the use call (`handheld-weapons.md`) |
 | OnSecondaryUse | secondary use | dt | both | user = character = use target |
 | OnUse (wires) | a signal ≠ "0" (non-empty) arrives at a connection with effects (`signals.md` §7.3) | fixed step (1 for PowerTransfer) | both | skipped for broken items |
 | OnSuccess / OnFailure | skill-roll results: repair tool use (dt), medical treatment (1), repair QTE (1), melee/projectile hit (1), connection panel failure (1), ranged weapon failure (1), auto-inject (1) | | mostly authority + network event (§14.2) | conditional type OnSuccess when `Range(0, 0.5) < degree of success` (treatment, projectile), etc. |
 | OnTreatment | after OnSuccess/OnFailure and OnUse when applied from the health interface | 1 | authority + network event | |
-| OnPicked | after a successful pick/select; door without access; planter harvest | 1 | both | |
+| OnPicked | after a successful pick/select; door without access; planter planting, uprooting and emptying (`growables.md` §4.4, §9.3) | 1 | both | |
 | OnWearing | each tick a worn wearable updates: every component of the item except **other** wearable components; genetic material equip once | dt / 1 | both | character = the wearer |
 | OnContaining | containable rules each tick of the container's update (§4.3) | dt | both | |
 | OnInserted / OnRemoved | containable rules on insert / removal (§4.3) | 1 | both | not while loading or already applied |
@@ -448,7 +448,7 @@ type run; each owner's lists are keyed by type.
 | OnFire | fire in range (per tick, dt; `fire.md`); explosion within half range with fire effects (1) | dt / 1 | authority; network event when the item breaks | |
 | OnSpawn | end of item initialisation | 1 | both | |
 | OnOpen / OnClose | a door's state is set (not when the motion ends) | 1 | authority or network branch | `doors.md` |
-| OnProduceSpawned | on the produce item after a plant spawns it | 1 | authority | |
+| OnProduceSpawned | on the produce item after a plant spawns it (`growables.md` §8) | 1 | authority | |
 | OnDeconstructing / OnDeconstructed | deconstructor progress (dt) / completion (1) | | authority | applied to the deconstructor, the item and the linked character |
 | OnEquippedAsProsthetic | prosthetic equipped | 1 | both | |
 | OnSevered | prosthetic unequipped; genetic material unequipped; genetic material moved with a despawned body | 1 | both | |
@@ -1096,7 +1096,12 @@ For each target and each (key, amount):
   else none;
 - reduce = amount × (§7.1 reduced multiplier);
 - limb target → reduce matching afflictions on that limb; character → on all limbs (key
-  matches identifier or type; semantics `character-health.md`);
+  matches identifier or type; semantics `character-health.md`); both paths (immediate and
+  duration) pass the effect's **user** as the "attacker" of the reduction, which is what
+  fires the user's `OnReduceAffliction` talents (only when some affliction matches and the
+  per-affliction amount, total ÷ matching count, is positive; ability object: the target
+  character and that amount, which the talent may change; vanilla `nobodyimportantdies`;
+  `talents/03-abilities.md` §5); no user → no talent check;
 - if the character is still alive: health change = vitality after − before; its AI is told it
   was healed by the user; with a user: medical skill adjustment by the health change (only if
   `cangivemedicalskill`); **[server]** karma update for the user (immediate path: only when

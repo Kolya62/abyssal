@@ -32,6 +32,8 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/HookDelegates.cs"
 status = "todo"
+source = "reference"
+notes = "Campaign and location save hooks: data kept verbatim by Abyssal (docs/specs/save-format.md §5.15)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/IPluginService.cs"

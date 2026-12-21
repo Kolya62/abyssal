@@ -207,6 +207,75 @@ impl MachineHud {
         })
     }
 
+    /// `UIHighlightAction` (`event-actions.md` §11.6): flashes the
+    /// components of the open interfaces that `id` (lower-cased element
+    /// id) names, orange for 1.5 s, unless their flash is still running.
+    /// True when something matched.
+    pub fn highlight_element(&mut self, id: &str) -> bool {
+        let found: Vec<NodeId> = self
+            .open
+            .iter()
+            .filter_map(|o| match &o.panel {
+                Panel::Reactor(p) => p.element(id),
+                Panel::Sonar(p) => p.element(id),
+                Panel::Steering(p) => p.element(id),
+                Panel::Repair(p) => p.element(id),
+                Panel::Deconstructor(p) => p.element(id),
+                Panel::Pump(p) => p.element(id),
+                Panel::Battery(p) => p.element(id),
+                _ => None,
+            })
+            .collect();
+        let orange = Color::rgba(255, 165, 0, 255);
+        for n in &found {
+            if !self.ui.is_flashing(*n) {
+                self.ui.flash(*n, Some(orange));
+            }
+        }
+        !found.is_empty()
+    }
+
+    /// The open reactor interface: its item and whether its infographic
+    /// overlay is shown (`tutorial-runtime.md` §4.5).
+    pub fn reactor_infographic(&self) -> Option<(ItemId, bool)> {
+        let (item, _) = self.key.as_ref()?;
+        self.open.iter().find_map(|o| match &o.panel {
+            Panel::Reactor(p) => Some((*item, p.infographic_shown())),
+            _ => None,
+        })
+    }
+
+    /// Opens the infographic of the open reactor interface (an event wrote
+    /// `TriggerInfographic`); false when no reactor interface is open.
+    pub fn show_reactor_infographic(&mut self) -> bool {
+        for o in &mut self.open {
+            if let Panel::Reactor(p) = &mut o.panel {
+                p.show_infographic(&mut self.ui);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The open fabricator interface: its item and the selected recipe's
+    /// target item identifier (`SelectedItemIdentifier`).
+    pub fn fabricator_selection(
+        &self,
+        model: Option<&MachineModel>,
+    ) -> Option<(ItemId, Option<String>)> {
+        let model = model?;
+        self.open.iter().find_map(|o| {
+            let Panel::Fabricator(p) = &o.panel else {
+                return None;
+            };
+            let pm = model.panels.iter().find(|pm| pm.component == o.component)?;
+            let PanelKind::Fabricator(m) = &pm.kind else {
+                return None;
+            };
+            Some((model.item, p.selected_target(m)))
+        })
+    }
+
     /// The GUI tree (tests, the client's measurements).
     pub fn ui(&self) -> &Ui {
         &self.ui

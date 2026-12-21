@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Slot tooltip texts (rich text).
-//! Rules: `docs/specs/inventory-hud.md` §9.2, §9.3.
+//! Rules: `docs/specs/inventory-hud.md` §9.2, §9.3, §9.4.4–§9.4.5.
 
 use super::model::{HudItem, HudModel, HudTexts};
 use super::{InventoryHud, SlotRef};
@@ -14,6 +14,30 @@ fn colored(text: &str, color: &str) -> String {
 
 fn rgba(c: Color) -> String {
     format!("{},{},{},{}", c.r, c.g, c.b, c.a)
+}
+
+/// Block 6 of §9.3: the description, then the component hook lines (only
+/// `Wearable` produces any yet, §9.4), then the contents list.
+fn description_block(item: &HudItem) -> String {
+    let mut block = item.description.clone();
+    for line in &item.equipment {
+        // §9.4.5: a line break only after a non-blank text.
+        if !block.trim().is_empty() {
+            block.push('\n');
+        }
+        block.push_str("  ");
+        block.push_str(&colored(&line.number, "gui.Green"));
+        block.push(' ');
+        block.push_str(&line.label);
+    }
+    for (name, count) in &item.contents {
+        block.push_str("\n    ");
+        block.push_str(name);
+        if *count > 1 {
+            block.push_str(&format!(" x{count}"));
+        }
+    }
+    block
 }
 
 /// The tooltip of an item slot (§9.3). `slot_items` are the slot's items;
@@ -59,9 +83,10 @@ pub fn item_tooltip(
         out.push('\n');
         out.push_str(&colored(package, &rgba(*color)));
     }
-    if !item.description.is_empty() {
+    let block = description_block(item);
+    if !block.is_empty() {
         out.push('\n');
-        out.push_str(&item.description);
+        out.push_str(&block);
     }
     if slot_items.len() > 1 {
         let one = texts

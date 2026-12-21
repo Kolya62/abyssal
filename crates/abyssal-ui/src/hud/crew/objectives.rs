@@ -65,6 +65,26 @@ pub struct Segment {
     pub removing: Option<f32>,
     /// Flash colour and time left.
     pub flash: Option<(Color, f32)>,
+    /// A message-box segment: its row reopens the box when clicked
+    /// (§2.2, `MessageBoxAction` with `objectivetag`).
+    pub message_box: bool,
+}
+
+/// One row of the event engine's objective list for [`ObjectiveList::sync`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncRow<'a> {
+    /// Identifier.
+    pub id: &'a str,
+    /// Display text.
+    pub text: &'a str,
+    /// Parent identifier (empty: top level).
+    pub parent: &'a str,
+    /// Completed.
+    pub completed: bool,
+    /// Failed.
+    pub failed: bool,
+    /// Being removed.
+    pub removing: bool,
 }
 
 /// The objective list (§1 manager state).
@@ -72,6 +92,8 @@ pub struct Segment {
 pub struct ObjectiveList {
     /// Active segments in list order.
     pub segments: Vec<Segment>,
+    /// The text rects of the rows drawn last, by segment index.
+    drawn: Vec<(usize, Rect)>,
 }
 
 impl ObjectiveList {
@@ -94,6 +116,7 @@ impl ObjectiveList {
             age: 0.0,
             removing: None,
             flash: None,
+            message_box: false,
         };
         let parent_at = parent.and_then(|p| self.segments.iter().position(|s| s.id == p));
         match parent_at {
@@ -176,6 +199,93 @@ impl ObjectiveList {
         }
     }
 
+    /// Marks the first active segment with `id` as a message-box segment
+    /// (§2.2): its row becomes clickable.
+    pub fn connect_message_box(&mut self, id: &str) {
+        if let Some(s) = self
+            .segments
+            .iter_mut()
+            .find(|s| s.id == id && s.removing.is_none())
+        {
+            s.message_box = true;
+        }
+    }
+
+    /// The clickable row under `p` (§3.1: message-box segments whose
+    /// button still works — not completed, failed or being removed): its
+    /// identifier.
+    pub fn clickable_at(&self, p: [f32; 2]) -> Option<&str> {
+        self.drawn.iter().find_map(|&(i, r)| {
+            let s = self.segments.get(i)?;
+            (s.message_box && !s.completed && s.removing.is_none() && r.contains(p))
+                .then_some(s.id.as_str())
+        })
+    }
+
+    /// Follows the event engine's objective list (`event-actions.md`
+    /// §11.2): rows it has that the list lacks are added (in its order, as
+    /// sub-objectives where a parent is given), completed and failed states
+    /// are marked (with their flash), rows it is fading out or no longer has
+    /// are removed. Duplicate identifiers pair up in order.
+    pub fn sync(&mut self, rows: &[SyncRow<'_>]) {
+        let live = |s: &Segment| s.removing.is_none();
+        for (k, r) in rows.iter().enumerate() {
+            let nth = rows[..k].iter().filter(|x| x.id == r.id).count();
+            let at = self
+                .segments
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.id == r.id && live(s))
+                .map(|(i, _)| i)
+                .nth(nth);
+            let i = match at {
+                Some(i) => i,
+                None if r.removing => continue,
+                None => {
+                    let parent = (!r.parent.is_empty()).then_some(r.parent);
+                    self.add(r.id, r.text, parent, true);
+                    let Some(i) = self
+                        .segments
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| s.id == r.id && live(s))
+                        .map(|(i, _)| i)
+                        .nth(nth)
+                    else {
+                        continue;
+                    };
+                    i
+                }
+            };
+            let s = &mut self.segments[i];
+            if r.failed && s.mark != Mark::Failed {
+                s.completed = true;
+                s.mark = Mark::Failed;
+                s.flash = Some((Color::rgba(255, 0, 0, 255), FLASH_TIME));
+            } else if r.completed && !r.failed && s.mark == Mark::Incomplete {
+                s.completed = true;
+                s.mark = Mark::Completed;
+                s.flash = Some((Color::rgba(0, 255, 0, 255), FLASH_TIME));
+            }
+            if r.removing {
+                s.removing = Some(0.0);
+            }
+        }
+        // Rows the engine no longer lists fade out.
+        let mut seen: Vec<(&str, usize)> = Vec::new();
+        for s in &mut self.segments {
+            if !live(s) {
+                continue;
+            }
+            let n = seen.iter().filter(|(id, _)| *id == s.id).count();
+            let listed = rows.iter().filter(|r| r.id == s.id && !r.removing).count();
+            if n >= listed {
+                s.removing = Some(0.0);
+            }
+            seen.push((s.id.as_str(), 0));
+        }
+    }
+
     /// All segments completed (none, or each cannot be completed or is
     /// completed; §4.4).
     pub fn all_completed(&self) -> bool {
@@ -218,7 +328,7 @@ impl ObjectiveList {
 
     /// Draws the list (§3).
     pub fn draw(
-        &self,
+        &mut self,
         ui: &mut Ui,
         list: &mut UiDrawList,
         area: Rect,
@@ -226,6 +336,7 @@ impl ObjectiveList {
         mouse: [f32; 2],
         tooltip: &str,
     ) {
+        self.drawn.clear();
         if self.segments.is_empty() {
             return;
         }
@@ -248,11 +359,10 @@ impl ObjectiveList {
             .styles
             .style("GUITextBlock")
             .map_or(Color::WHITE, |st| st.text_color);
-        for ((seg, (text, icon)), t) in self
-            .segments
-            .iter()
-            .zip(self.rows(area, s, &heights))
-            .zip(&wrapped)
+        let rows = self.rows(area, s, &heights);
+        let mut drawn = Vec::new();
+        for (index, ((seg, (text, icon)), t)) in
+            self.segments.iter().zip(rows).zip(&wrapped).enumerate()
         {
             let slide = if let Some(r) = seg.removing {
                 (off_x as f32 * smooth_step(r / SLIDE_TIME)) as i32
@@ -297,6 +407,8 @@ impl ObjectiveList {
             if text.contains(mouse) {
                 *tip = Some(Tip(text, tooltip.to_owned()));
             }
+            drawn.push((index, text));
         }
+        self.drawn = drawn;
     }
 }

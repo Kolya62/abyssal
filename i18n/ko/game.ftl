@@ -31,3 +31,14 @@ view-biome-unknown = 알 수 없는 생물 군계 "{ $biome }". 유효한 레벨
 
 # review
 circuitbox-filter = 필터
+
+# review
+pause-menu-quit-game = 게임 종료
+# review
+pause-menu-quit-game-verification = 게임을 종료하시겠습니까? 저장되지 않은 진행 상황은 사라집니다.
+# review
+round-start-failed =
+    라운드를 시작할 수 없습니다:
+    { $error }
+
+    저장 파일은 변경되지 않았습니다.

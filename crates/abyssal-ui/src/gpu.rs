@@ -23,6 +23,8 @@ pub struct UiRenderer {
     text: TextRenderer,
     textures: HashMap<TextureKey, Option<(TextureId, [f32; 2])>>,
     batch: SpriteBatch,
+    /// Sprite slots of finished videos, reused by the next video.
+    free_video_slots: Vec<TextureId>,
 }
 
 impl UiRenderer {
@@ -39,7 +41,13 @@ impl UiRenderer {
             text: TextRenderer::new()?,
             textures,
             batch: SpriteBatch::default(),
+            free_video_slots: Vec::new(),
         })
+    }
+
+    /// GPU memory of the loaded GUI textures (glyph atlases not counted).
+    pub fn texture_memory(&self) -> abyssal_render::TextureMemory {
+        self.sprites.texture_memory()
     }
 
     /// Size of a texture in pixels, loading it on first use.
@@ -69,7 +77,14 @@ impl UiRenderer {
                         let texture = Texture::from_rgba(gpu, w, h, &image.rgba, "ui image");
                         (self.sprites.add_texture(gpu, texture), [w as f32, h as f32])
                     });
-                self.textures.insert(key.clone(), loaded);
+                // Keyed by id only (see `UiImage`'s `Eq`): the map keeps no
+                // copy of the pixels once they are on the GPU.
+                let key = TextureKey::Image(Arc::new(crate::draw::UiImage {
+                    id: image.id,
+                    size: image.size,
+                    rgba: Vec::new(),
+                }));
+                self.textures.insert(key, loaded);
             }
         }
         let mut wanted: Vec<&Arc<Path>> = keys
@@ -77,7 +92,7 @@ impl UiRenderer {
             .filter(|k| !self.textures.contains_key(*k))
             .filter_map(|k| match k {
                 TextureKey::File(path) => Some(path),
-                TextureKey::White | TextureKey::Image(_) => None,
+                TextureKey::White | TextureKey::Image(_) | TextureKey::Video(_) => None,
             })
             .collect();
         wanted.sort();
@@ -111,6 +126,37 @@ impl UiRenderer {
             };
             self.textures
                 .insert(TextureKey::File(Arc::clone(path)), loaded);
+        }
+    }
+
+    /// Registers (or replaces) a video's picture texture for
+    /// [`TextureKey::Video`] (`docs/adr/0022-video-playback.md`).
+    pub fn set_video_texture(&mut self, gpu: &GpuContext, id: u64, texture: Texture) {
+        let size = [texture.width as f32, texture.height as f32];
+        let key = TextureKey::Video(id);
+        let slot = match self.textures.get(&key).copied().flatten() {
+            Some((slot, _)) => {
+                self.sprites.replace_texture(gpu, slot, texture);
+                slot
+            }
+            None => match self.free_video_slots.pop() {
+                Some(slot) => {
+                    self.sprites.replace_texture(gpu, slot, texture);
+                    slot
+                }
+                None => self.sprites.add_texture(gpu, texture),
+            },
+        };
+        self.textures.insert(key, Some((slot, size)));
+    }
+
+    /// Forgets a finished video: its slot keeps a 1 × 1 texture, so the
+    /// picture's memory is freed, and its key draws nothing.
+    pub fn remove_video_texture(&mut self, gpu: &GpuContext, id: u64) {
+        if let Some(Some((slot, _))) = self.textures.remove(&TextureKey::Video(id)) {
+            let empty = Texture::from_rgba(gpu, 1, 1, &[0, 0, 0, 255], "finished video");
+            self.sprites.replace_texture(gpu, slot, empty);
+            self.free_video_slots.push(slot);
         }
     }
 

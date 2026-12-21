@@ -433,16 +433,24 @@ Vanilla: three draws (`City` zone 1, `newiapetus` zone 2, `uusi-turcu` zone 1), 
 ### 4.5 Voronoi graph
 
 Graph of the sites (4.2 then 4.3, in that order) on the rectangle `0…Width × 0…Height` with a
-minimum site distance of 0.5, by the Voronoi generator of `level-generation.md` (the same
-Fortune-sweep implementation levels use). Its output is a list of edges, each with two float
-end points; **the edge order and the exact float coordinates must match the original's**
-(they decide location order and equality tests below). No edges → error, generation fails.
+minimum site distance of 0.5, by the Voronoi generator of `level-generation.md` §10.1 (the same
+Fortune-sweep implementation levels use; Abyssal: `Voronoi::new(0.5)` in `abyssal-core`, the
+float rounding of the end points done by the caller). The float sites are widened to double;
+the input index of a site is its position in that list. Its output is a list of edges, each
+with two float end points; **the edge order and the exact float coordinates must match the
+original's** (they decide location order and equality tests below). The output can contain
+zero-length edges on the map border and edges emitted twice (`level-generation.md` §10.1);
+§4.6 step 1 and §4.11 deal with them. No edges → error, generation fails. An empty site list
+(not possible with vanilla parameters, 180 sites; only with degenerate `Width`, `Height` or
+`DifficultyZones`) makes the original throw inside the generator before that check; Abyssal
+reports it as the same map generation error, without a panic.
 
 ### 4.6 Locations and connections from edges
 
 Margin = (min(10, 0.1 × Width), min(10, 0.2 × Height)). For each edge in output order:
 
-1. Skip it if its two end points are equal, or if either end point lies outside
+1. Skip it if its two end points are equal (this includes the zero-length border edges of
+   `level-generation.md` §10.1; no draw is made for a skipped edge), or if either end point lies outside
    `[margin.x, Width − margin.x] × [margin.y, Height − margin.y]` (inclusive).
 2. First location = the first location in the list placed exactly at either end point;
    second = the first other location placed exactly at either end point (float equality).
@@ -1299,7 +1307,9 @@ existed, stores missing for the location's store identifiers are created.
 
 ## 14. Map screen (data view only)
 
-Only what the data needs to explain; layout and drawing belong to a later UI spec.
+Only what the data needs to explain; the map screen's layout, drawing, view, hover overlay,
+selection and animations are specified in `campaign-ui/01-campaign-map.md` (applied
+2026-12-21).
 
 - Locations are drawn only where discovered; fog of war is cleared around visited locations.
 - Connections show passed / not passed (sprites from the map parameters), locked gates, and
@@ -1399,11 +1409,29 @@ from an environment variable (no save data in the repository).
    identifiers.
 8. (Removed: the first outpost level's mirror flag is overridden by level generation, §5.4;
    settled from the reference.)
+9. **Border sites and 1.13.4.0** (§4.3, found by the implementation's install test). The
+   observed 1.13.4.0 map (§15.3) is reproduced exactly — all 119 positions in list order, 180
+   connections, names, biomes, gates, factions, difficulties, level seeds, parameter sets and
+   depths — only **without** the border sites of §4.3 and without the counted-type draws of
+   `uusi-turcu` and `newiapetus` (the save has no such locations, so 1.13.4.0 content lacked
+   them). With the border sites, the 20 locations near zone borders differ. Either 1.15.40.0
+   added the border sites after 1.13.4.0 or §4.3 is wrong. Check: dump a new 1.15.40.0
+   campaign's map for a seed and compare the locations near x = k × 1333.
+10. **Retyped gate types** (§4.17). In the same reproduction, 3 of the 4 retyped gates have
+    other types in the save (Research, Mine, Research where §4.17 gives Mine, Outpost,
+    Outpost); names and everything drawn later agree, so one draw per retyped gate is right,
+    but no ordering (numeric id, identifier, either direction) or weighting of the candidates
+    explains the saved picks. May be a 1.13.4.0 content difference. Check: the same 1.15.40.0
+    dump as item 9, comparing gate locations' types.
+11. **Outpost level sizes in 1.13.4.0.** Every outpost level of the observed save is square
+    (`40000,40000`; end locations `60000,60000`), unlike §5.1 with the 1.15.40.0 parameter
+    sets (e.g. `coldcavernsoutpost` height 30 000). Presumably older parameter sets; initial
+    depths match. Check: the 1.15.40.0 dump of item 9.
 
 ## 17. Decisions for the user
 
 **Decided 2026-12-21 by the coordinator on the user's standing instruction:** item 1 (a),
-item 2 (reproduce both). Item 3 is a licence question and stays with the user.
+item 2 (reproduce both). Item 3 is a licence question; the user decided it (see item 3).
 
 1. **Unsynced factions at generation** (§6.3). In the original the factions and secondary
    factions of retyped locations are drawn from the non-reproducible stream, so two original
@@ -1421,6 +1449,8 @@ item 2 (reproduce both). Item 3 is a licence question and stays with the user.
    with a close port of that algorithm with the notice kept in `THIRD_PARTY_NOTICES.md`;
    otherwise a clean-room implementation must reproduce its event order and float rounding.
    Decide together with the level generation spec.
+   **Decided by the user 2026-12-21** (`level-generation.md` §31 item 1 (b)): the third-party
+   solver is ported closely with its notices (`crates/abyssal-core/src/voronoi/`).
 
 ## 18. Coordination
 
@@ -1438,7 +1468,56 @@ item 2 (reproduce both). Item 3 is a licence question and stays with the user.
   parameters, store identifiers from outpost parameters, the start outpost seed
   (`random.md` §6.1, `initial-supplies.md` §4).
 
-## Ledger notes (to apply)
+## 19. Implementation status (Abyssal, 2026-12-21)
+
+`crates/abyssal-world/src/map/` (implemented from this spec only):
+
+- `content.rs`: §2 inputs — map parameters (incl. `RadiationParams`), location types (area
+  settings with the legacy attributes, gates, factions, names, `ChangeTo` rule/modifier
+  counts), biomes, the choice fields of level parameter sets (document-order clamps),
+  factions (through `abyssal-content`), outpost end indices; numeric ids with the collision
+  bump; identifier order (§2.7). `MapContent::from_reports` reads the load reports.
+- `names.rs`: §3.5 (pools from English keys, unused filter, `Next() mod`, formats from the
+  current language only, forced and raw names); `MapTexts` over `TextStore`s.
+- `rules.rs`: §3.3, §3.4, §3.6, §3.7, §3.8 (the synced/unsynced pick only; missions are
+  instantiated by the missions system), §4.15 draw counts.
+- `level_data.rs`: §5.1–§5.3 (`initial_depth` is shared with the parity test).
+- `generate.rs`: §4.1–§4.23 and §6.1, client and dedicated-server variants (§17 item 2);
+  unsynced draws on a caller-supplied stream (§17 item 1 (a)); the Voronoi solver is
+  `abyssal_core::voronoi` (§17 item 3), end points rounded to float here.
+- `save.rs`: §13 load (all steps of §13.5 incl. legacy forms) and write (§13.1–§13.6), with
+  unknown attributes/children, the `store`/`lifetimestock`/`missions` children (opaque until
+  the store and mission systems exist) and unchanged value text kept; legacy attributes
+  (`endlocation`, `discovered`, `killedcharacters`, `basename`, `changetimer…`,
+  `EventsExhausted`) are migrated, not kept (save-format.md §12.5); map `version` written as
+  the higher of 1.15.40.0 and the loaded stamp (save-format.md §12.6).
+
+Choices where this spec is silent (to confirm with item 9's dump): a new location's format
+index is 0 (observed for forced names); `LastTypeChangeMessage` is written as empty text when
+there is none; `eventhistory`, `nonrepeatableevents` and `FinishedEvents` only when
+non-empty (observed); `discovered` is written as `trackedvisitedemptylocations="true"
+indices=…` and `visited` as `indices` plus `visitedRemotelyIndices` when non-empty
+(observed); §13.5 step 6 uses k = 0…missing − 1 and copies the first end location's name;
+§4.23 step 6 gives the new connections the end location's biome; §4.18 "has counts" = any
+area setting with counts; §6.1 step 3 keeps the faction when no faction has `startoutpost`;
+§5.3 step 3 takes transition sets that **name** the biome (as `level-generation.md` §2.3
+step 4; differs from "allow" only for an `any` transition set, none in vanilla).
+
+Tests: unit tests in `map/tests.rs` and `map/generate_tests.rs` (§15.1: zones, difficulty,
+random type and faction, names and draw counts, counted types, graph clean-up on hand-built
+graphs, gates with `GateCount` 1 and 2, last-zone crossings, dead ends, orphans, gate
+retyping tiers, forced gate types, level data and parameter choice, the start rules, save
+layout, legacy reads, round trips). Install tests (`tests/map_install.rs`, `#[ignore]`,
+`ABYSSAL_GAME_DIR` and `ABYSSAL_SAVE_DIR`; the save is read from a copy): all 299 initial
+depths of the observed save; load → write → load of the observed map; generation of 11 seeds
+× client/server × with/without Home & Harbor; the observed seed reproduced as in §16 item 9.
+
+Not implemented yet: type changes per world step (§9.4), stores (§9.2), hires (§9.3),
+selection, transitions, world steps and the end of campaign (§10), radiation steps (§12),
+the map screen (§14). The level data and parameter choice duplicate `level/data.rs` and
+`level/params.rs` (written in parallel from `level-generation.md`); to be merged.
+
+## Ledger notes (applied 2026-12-21)
 
 - `Barotrauma/BarotraumaShared/SharedSource/Map/Map/Map.cs` → studying, source reference:
   "Map generation from seed, start, selection, world steps, discovery/visits, save/load.

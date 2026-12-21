@@ -50,7 +50,7 @@ impl CargoPoints {
 
 /// Where the start items appear (§5.2 step 2).
 #[derive(Debug, Clone, Copy)]
-enum SpawnPoint {
+pub(super) enum SpawnPoint {
     /// A cargo waypoint inside a hull (world position).
     WayPoint([f32; 2]),
     /// A hull (entity, world centre).
@@ -255,7 +255,7 @@ fn primary_container(world: &World, item: EntityId, sub: usize) -> Option<InvId>
 
 /// §5.3: the cargo crate for an item, reused or created. Created crates are
 /// appended to `out`.
-fn cargo_crate(
+pub(super) fn cargo_crate(
     world: &mut World,
     item: EntityId,
     sub: usize,
@@ -347,7 +347,7 @@ fn cargo_crate(
 
 /// The cargo position of a hull (§5.3 step 3): a random X 20 units inside
 /// the walls (unsynced), on the floor, raised by half the crate's height.
-fn cargo_position(
+pub(super) fn cargo_position(
     world: &mut World,
     hull: Entity,
     crate_prefab: usize,

@@ -4,13 +4,19 @@
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ProcGen/PerlinNoise.cs"
 status = "implemented"
+source = "reference"
+notes = "Truncation rule, out-of-range values for negative inputs, octave sum of the 0–1 noise, single precision table and normalization; not used by level geometry. (spec: docs/specs/perlin-noise.md) Abyssal: crates/abyssal-core/src/perlin.rs follows §1–§3; spec vectors are model values, parity after the probe (§6)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ProcGen/Voronoi.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-core/src/voronoi/mod.rs"
+source = "reference"
+notes = "Third-party code inside the game source: Fortune sweep line (Steven Fortune / AT&T 1994 permission notice; Shane O'Sullivan C++, Zhenyu Pan Java, Burhan Joukhadar C# notices, same permissive terms: use/copy/modify/distribute with the entire notice included). Identified by diffing against the public Joukhadar C# upstream (CodeProject tip 797123; identical copies in github.com/jkmnt/matmill and github.com/Thrasi/massive-dangerzone): the algorithm is unchanged, game changes are renames, float Vector2 end points, Site references on graph edges and the three MakeVoronoiGraph wrappers. Upstream algorithm ported closely under the user's decision (docs/specs/level-generation.md §31 item 1, option b), notices kept verbatim and in THIRD_PARTY_NOTICES.md; game additions not ported (float rounding, area variant: spec §10.1). Parity vectors from the probe pending (§29.2.1). (spec: docs/specs/level-generation.md §10.1) Game wrappers (float rounding at emission, area variant) implemented in crates/abyssal-world/src/level/graph.rs (Geometry::solve, solve_area)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ProcGen/VoronoiElements.cs"
 status = "studying"
+rust = "crates/abyssal-core/src/voronoi/elements.rs"
 source = "reference"
-notes = "Edge centre/length/normal and cell point test as used by resource placement. (spec: docs/specs/level-resources.md §4, §6.1)"
+notes = "Edge centre/length/normal and cell point test as used by resource placement. (spec: docs/specs/level-resources.md §4, §6.1) Upstream part (Burhan Joukhadar C# notice + BSD-2-Clause James Humphreys): point, site, edge, half-edge, graph edge (as double end points + input site indices) and the y-then-x site comparer, ported with the solver. Game additions not ported, specified instead: VoronoiCell, CellType, GraphEdge flags/cells/Center/Length/AdjacentCell/GetNormal, DoubleVector2.Normalize, Site.SetPoint(Vector2) (spec: docs/specs/level-generation.md §1, §10.2-§10.3). Game additions implemented from the spec in crates/abyssal-world/src/level/graph.rs (float end points, area variant, cell/edge records with flags, Adjacent, centre, cell point test, cells from vertex lists; §10.1-§10.3); GetNormal comes with rounding (§18)."

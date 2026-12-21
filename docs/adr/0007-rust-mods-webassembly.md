@@ -61,3 +61,39 @@ Options considered:
   per-entity work stays in Abyssal's own systems.
 - Nothing is implemented before the simulation (ECS, scripting stage, hook
   registry) exists; `docs/ARCHITECTURE.md` §7.5 records the plan.
+
+## Addendum (2026-12-21, user decision): multithreaded Rust mods
+
+The user decided that Rust mods must be able to use several cores the way the engine does. The
+single-threaded scripting stage above stays for **hooks** (the C#/Lua-compatible hook points),
+and Rust mods get a second way to run: **mod systems** scheduled together with the engine's own
+systems.
+
+- **Mod systems**: a module declares systems in its manifest/WIT registration: the tick stage
+  they run in (before/after a named engine stage), and the data they **read** and **write**
+  (engine component kinds, prefab data, the mod's own components and resources). The host
+  scheduler runs a mod system in parallel with engine systems and other mod systems whose
+  access does not conflict, exactly like the engine's `bevy_ecs` scheduling. Undeclared access
+  is refused by the API (a trap disables the mod and is reported).
+- **Parallel iteration**: a mod system can ask for a parallel query over entities. The host
+  splits the entities into chunks in the original's list order and calls the module's chunk
+  function on several workers.
+- **Instances per worker**: WebAssembly instances are single-threaded, so the host keeps a pool
+  of instances of each module (one per worker that runs it), all from the same compiled module.
+  Instance memory is scratch space: state that must survive between calls or be shared lives in
+  host-managed mod components and resources, reached through handles, so every instance sees the
+  same state.
+- **Determinism** (AGENTS.md §4): mods never create OS threads. World changes from parallel code
+  go into per-chunk command buffers that the host applies in entity/list order after the
+  system; reductions (sums, min/max, collected lists) are merged in chunk order. Results never
+  depend on thread timing, so multiplayer and saves stay consistent.
+- **Jobs**: a mod may also submit pure jobs (input data → output data, no world access) that the
+  host runs on the worker pool and returns in submission order, for heavy computation
+  (pathfinding variants, generation, simulation of the mod's own data).
+- **Core budget**: mod systems use the engine's worker pool; the core reserved for the
+  simulation thread when code mods are enabled (ARCHITECTURE §7.4) is used by the serial parts.
+- WebAssembly threads with shared memory (`wasi-threads`) are not used: the component model
+  does not support them and they would let thread timing leak into results. Revisit if both
+  change.
+- Fuel/epoch limits apply per call; a parallel chunk that traps or runs out disables the mod
+  for the rest of the round and discards that system's command buffers for the tick.

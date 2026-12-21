@@ -153,6 +153,9 @@ struct Variant {
 pub struct TextStore {
     selected: HashMap<String, Vec<Variant>>,
     fallback: HashMap<String, Vec<Variant>>,
+    /// For keys with several variants: the variant long-lived texts use
+    /// (index into [`Self::variants`]), picked once when the store is built.
+    pinned: HashMap<String, usize>,
 }
 
 impl TextStore {
@@ -182,6 +185,18 @@ impl TextStore {
         if language.eq_ignore_ascii_case(DEFAULT_LANGUAGE) {
             store.fallback.clear();
         }
+        // One random pick per key and language load (texts.md §3.2).
+        let mut keys: Vec<&String> = store.selected.keys().chain(store.fallback.keys()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let pinned = keys
+            .into_iter()
+            .filter_map(|k| {
+                let n = store.variants(k).len();
+                (n > 1).then(|| (k.clone(), fastrand::usize(..n)))
+            })
+            .collect();
+        store.pinned = pinned;
         store
     }
 
@@ -216,6 +231,17 @@ impl TextStore {
             0 => None,
             n => variants.get(fastrand::usize(..n)).copied(),
         }
+    }
+
+    /// The text for `key` as a long-lived text sees it (texts.md §3.2): the
+    /// random pick among the variants is made once per language load, so
+    /// names, descriptions and other texts that the interface resolves again
+    /// every frame do not flicker between variants. `None` if the key is
+    /// missing in both languages.
+    pub fn get_pinned(&self, key: &str) -> Option<&str> {
+        let variants = self.variants(key);
+        let n = self.pinned.get(&key.to_lowercase()).copied().unwrap_or(0);
+        variants.get(n).or(variants.first()).copied()
     }
 
     /// True if the selected language itself has `key` (no English fallback).
@@ -283,6 +309,28 @@ mod tests {
         let store = TextStore::build([&core, &top, &lower], "English");
         assert_eq!(store.variants("tip"), ["top"]);
         assert_eq!(store.get("tip"), Some("top"));
+    }
+
+    #[test]
+    fn pinned_variant_is_stable() {
+        // The same key twice in one file, as vanilla Russian does with
+        // `entityname.divingsuitlocker`.
+        let ru = file(
+            r#"<infotexts language="Russian"><name.locker>a</name.locker><Name.Locker>b</Name.Locker><one>x</one></infotexts>"#,
+        );
+        let store = TextStore::build([&ru], "Russian");
+        let first = store.get_pinned("name.locker").unwrap();
+        assert!(first == "a" || first == "b");
+        for _ in 0..64 {
+            assert_eq!(store.get_pinned("NAME.LOCKER"), Some(first));
+        }
+        assert_eq!(store.get_pinned("one"), Some("x"));
+        assert_eq!(store.get_pinned("missing"), None);
+        // English fallback keys are pinned too.
+        let en = file(r#"<infotexts language="English"><t>1</t><t>2</t></infotexts>"#);
+        let store = TextStore::build([&en, &ru], "Russian");
+        let t = store.get_pinned("t").unwrap();
+        assert!((0..64).all(|_| store.get_pinned("t") == Some(t)));
     }
 
     #[test]

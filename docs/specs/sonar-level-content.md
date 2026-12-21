@@ -131,9 +131,12 @@ units. The names are ours; the rules are what the display depends on.
   rules).
 - **LV-2 Bottom**: `BottomPos`, the y of the level's floor (the sea-floor generation
   depth), an integer.
-- **LV-3 Real-world depth** of a world y: outside a campaign (−(y − H) + 80 000) ÷ 100;
-  in a campaign (−(y − H) + initial depth of the level data) ÷ 100 (metres;
-  `engine-steering.md` §10).
+- **LV-3 Real-world depth** of a world y: outside a campaign (−(y − Hp) + 80 000) ÷ 100;
+  in a campaign (−(y − Hp) + initial depth of the level data) ÷ 100 (metres;
+  `engine-steering.md` §10). **Hp is the generation parameter set's `Height`**, not the
+  level height H of LV-1 (H is Hp rounded to the 2000-unit grid, `level-generation.md`
+  §2.1), so the two differ by up to 1000 units (10 m) (applied 2026-12-21 from
+  `level-generation.md` §32).
 - **LV-4 Level crush depth** (metres): max(H ÷ 100, 3500).
 - **LV-5 Generating flag**: true while the level is being generated (the mineral cache
   waits for it).
@@ -968,6 +971,19 @@ For `ledger/map.toml` (`source = "reference"`, status `studying`):
   docs/specs/sonar-level-content.md §2.3)"
 
 ## Implementation status (Abyssal)
+
+2026-12-21, with levels: §4.1 step 3, §4.2, §4.3 and the §4.4 line routine for **active**
+pings from the transducer centre (Q = T, L = range ÷ Z, strength 2) —
+`crates/abyssal-world/src/level/sonar.rs` (`sonar_lines`: top and bottom lines, LV-6 with
+depth 7 including the extra walls' live translation and destroyed state, solid source-facing
+edges, line step 350, z step 3 × (|facing| + 1), Destructible type) and
+`crates/abyssal-ui/src/hud/machines/sonar.rs` (`level_line_blips`: throttle, range and
+annulus tests in unzoomed units, columns with growing b' over the whole line, sector and
+display visibility, replacement square int(200 ÷ Z), Destructible colours). Not yet: passive
+pings (they need AI targets), disruptions (§3.7, direction test always passes), other subs in
+a level (§5), markers, warnings and the other §3 parts. Tests: `level_line_walks_the_ping_annulus`
+(abyssal-ui), `sonar_lines_draw_the_near_faces_of_level_walls` (fixture level), install test
+`sonar_draws_level_lines_around_the_start`.
 
 2026-12-20, without levels (`crates/abyssal-ui/src/hud/machines/sonar.rs`,
 `crates/abyssal-sim/src/sim/sonar_view.rs`):

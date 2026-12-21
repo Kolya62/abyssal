@@ -219,6 +219,10 @@ release builds log an error with a stack trace). The draw itself still happens. 
 server-and-client stream is checked. Abyssal: synced draws happen only on the simulation
 thread (AGENTS.md §4), so this check has no counterpart beyond a debug assertion.
 
+
+Abyssal (ADR 0021): synced draws happen only on the thread that owns the game session
+(the live simulation, or a round-build job that holds the session while it builds);
+the streams move with the session, so the draw order does not depend on thread timing.
 ### 3.3 Scalar helpers
 
 `sync` defaults to Unsynced in every helper. `G` = the stream's current generator.
@@ -477,6 +481,12 @@ reproduced; they are also the best parity oracle (§9.5).
   reseed points and seeds (§6); float/double rounding (§7).
 - **May change**: the unsynced stream's algorithm and seed; the unseeded MT seed;
   the thread check (§3.2) as long as synced draws stay on the simulation thread.
+- **Unsynced draw order**: specs still state the order of unsynced draws inside a system
+  (e.g. submarine depth damage and ice particles, `physics.md` §6.8.5, §6.8.7) and which
+  draws exist only in the client build (there they are skipped on a dedicated server).
+  Keep that order and the draw count: the values are not a parity target (the original's
+  unsynced stream is randomly seeded, §3.1), but Abyssal's seeded tests and the result
+  distributions (e.g. a timer redrawn before or after a pass) depend on it.
 - **Must not**: offer `NextSingle` on MT generators as if it were reproducible (§2.5); "fix"
   `Next(min, max)` for `max < min`; replace the 31-bit doubles with 53-bit ones.
 

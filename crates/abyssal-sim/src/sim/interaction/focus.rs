@@ -352,4 +352,40 @@ mod tests {
         let list = vec![r];
         assert_eq!(closest_item(&list, [5.0, 5.0], &who, false), None);
     }
+
+    /// Two lockers side by side sharing a 1 px column (as on Humpback): with
+    /// the cursor on one of them, the focus stays on it while the moving
+    /// submarine shifts both rects and the cursor by fractional amounts.
+    #[test]
+    fn adjacent_lockers_keep_focus_while_the_sub_moves() {
+        let mut world = World::new();
+        let who = who();
+        let at = |world: &mut World, left: f32, o: [f32; 2]| {
+            let mut c = cand(world, [left, 351.0, 49.0, 127.0], false, vec![]);
+            let local_center = [left + 24.0, 351.0 - 63.0];
+            c.geo.rect.left += o[0];
+            c.geo.rect.top += o[1];
+            c.geo.int_center = [local_center[0] + o[0], local_center[1] + o[1]];
+            c
+        };
+        let mut focused = Vec::new();
+        for k in 0..200 {
+            let o = [-1234.567 + k as f32 * 0.37, 8765.432 - k as f32 * 0.113];
+            let list = vec![at(&mut world, 369.0, o), at(&mut world, 417.0, o)];
+            for cursor in [
+                [380.0, 300.0],
+                [405.5, 250.0],
+                [430.0, 300.0],
+                [460.0, 240.0],
+            ] {
+                let p = [cursor[0] + o[0], cursor[1] + o[1]];
+                let got = closest_item(&list, p, &who, false);
+                let index = list.iter().position(|c| Some(c.entity) == got);
+                focused.push(index);
+            }
+        }
+        for chunk in focused.chunks(4) {
+            assert_eq!(chunk, [Some(0), Some(0), Some(1), Some(1)]);
+        }
+    }
 }

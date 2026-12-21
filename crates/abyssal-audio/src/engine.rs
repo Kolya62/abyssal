@@ -494,6 +494,25 @@ impl AudioEngine {
         Some(id)
     }
 
+    /// Plays a stream decoded elsewhere (a video's sound); returns its
+    /// handle (a refused play is reported by [`AudioEngine::take_ended`]).
+    pub fn play_stream_source(
+        &self,
+        source: crate::mixer::StreamSource,
+        category: Category,
+        gain: f32,
+    ) -> VoiceId {
+        let id = VoiceId(self.next_id.fetch_add(1, Ordering::Relaxed));
+        let _ = self.commands.send(Command::Play(PlayRequest::plain(
+            id,
+            Source::Stream(source),
+            category,
+            gain,
+            false,
+        )));
+        id
+    }
+
     /// A stream's decode position in frames.
     pub fn stream_position(&self, id: VoiceId) -> Option<u64> {
         self.positions

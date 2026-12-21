@@ -837,3 +837,23 @@ None.
 - `Barotrauma/BarotraumaShared/SharedSource/Map/Submarine.cs` — append: "MakeWreck,
   CreateWreckAI/DisableWreckAI, GetBorders, crush depth set. (spec:
   docs/specs/level-ruins-wrecks.md §2.2, §3.2, §4.4)"
+
+## 17. Implementation status (Abyssal)
+
+Code: `crates/abyssal-world/src/level/ruins.rs` (2026-12-21), from this spec only, inside
+the pipeline of `level-generation.md` §33 (`build_level`).
+
+Implemented: §2.1 (per-slot reseed, forced / mission-ready / highest-quarter parameter pick
+with the weights, location type picks, generation with `abyssal_sim::outpost::generate`,
+name, type, position clamp, area, Enemy POIs and the fallback pick, cell removal around the
+slot, the passage), §2.3 (ring rows and columns with corner links, removal inside walls with
+relinking and freed ids, entrances, path out), §2.4 (gap links by the `hull-water.md` §4.3
+probes, docking hatch skip, outward direction, preferred-direction multipliers, the
+outpost-only drop branch, warning), §2.5. Ruins in mirrored levels are flipped geometrically
+only (entity rects about the local origin with the truncation of `submarine-format.md` §7.2;
+component flips and the body rebuild are not done).
+
+Not yet: §2.2 crush depths, §3 (`SpawnSubOnPath`), §4 wrecks, §5 Thalamus, §6 corpses, §7
+beacon stations (the resets of stage 20 are made, so the check value stays right only without
+a beacon), §8.
+

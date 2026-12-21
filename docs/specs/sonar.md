@@ -8,7 +8,8 @@ transducer links and their timeout, the controlled-sub coupling with steering, t
 beacon-station check, the AI report, the network messages and saved state. Everything
 drawn on the sonar screen (blips, ping circles, level walls, markers, mineral scanner,
 passive "pings" of sound sources, disruption by explosions, long-range blips, docking
-view) is client-side display and listed as **hooks** with the values it reads.
+view) is client-side display and listed as **hooks** with the values it reads. Handheld
+sonars (power from a battery, the equipped interface, display centre and content): §13.
 
 Written in our own words; no code copied. "Derived" = follows from reading the reference
 source; nothing here has been compared with the running game yet (§11 says how).
@@ -309,6 +310,114 @@ AI report §6). Remaining check:
   fading per the AI target fade-out).
 
 **Decisions for the user**: none.
+
+## 13. Handheld sonars
+
+Derived from `S/Items/Components/Machines/Sonar.cs`, `C/Items/Components/Machines/Sonar.cs`,
+`S/Items/Components/ItemContainer.cs`, `C/Characters/CharacterHUD.cs` and
+`Content/Items/Tools/tools.xml`.
+
+### 13.1 Data (`handheldsonar`)
+
+Components in order: `<AiTarget sight="500" staticsight="true">` (before the sonar, so the
+max sound range becomes 6000 by the §2.1 rule); `<Holdable slots="Any,RightHand,LeftHand"
+holdangle="30" handle1="-25,0">` (no `aimpos`: never aims, hanging pose, `holdable.md`
+§5.2); `<Sonar range="6000" powerconsumption="10" drawhudwhenequipped="true"
+detectsubmarinewalls="true" characterusable="false" hasmineralscanner="true"
+allowuioverlap="true" displaybordersize="-0.1">` (the border attribute is not read, §9)
+with an `OnUse` effect `targettype="Contained" Condition="-1.0" disabledeltatime="true"`
+requiring a contained `mobilebattery`, an `OnUse` sound `SonarPing.ogg` (range 1000,
+frequency × 1.5), a `<GuiFrame relativesize="0.4,0.4" anchor="CenterLeft"
+relativeoffset="0.006,-0.01">` (no style), the display sprites and icons, a child LED
+light and an `OnBroken` effect that removes the item (item `health="10"`,
+`damagedbymonsters`); `<ItemContainer capacity="1" hideitems="true">` whose
+`Containable items="mobilebattery"` has `OnContaining` `Voltage="1.0" setvalue="true"` on
+the sonar item. Component order in the item: holdable, LED light (child, comes before its
+parent), sonar, item container.
+
+`ruinscanner` (vanilla): an attachable holdable with a `Sonar` (no power use, sound range
+10000) and a `Scanner` (no spec yet); its sonar part follows this section.
+
+### 13.2 Power and activity
+
+- No power connections: the voltage is the stored voltage (`power.md` §4.2). The
+  battery's effect sets it to 1 in the container's update while the battery's condition is
+  > 0 (`Containable` default `excludebroken`); the power phase decays it by dt before the
+  item update, so the sonar's update sees 1 − 1/60 = 0.98333 → has power (≥ 0.5). Without
+  a charged battery the voltage reaches 0 within 1 s and pings stop (§4 step 4, "no power").
+- The sonar is **active from construction, wherever the item is**: equipped, in the
+  hotbar, in a bag, in a cabinet or on the floor. Its mode is runtime state (initially
+  passive, not saved, §8) and changes only through the interface. So a handheld sonar left
+  in **active** mode keeps pinging, keeps using its battery and keeps making monsters hear
+  it after it is put away, as long as the battery effect runs (the container stays active
+  while it holds the battery). (Derived; UNVERIFIED §13.7.)
+- The passive 10 % draw (§3) has no effect: there is no grid.
+
+### 13.3 Pings and battery
+
+Active mode with power: one ping every 121 ticks (§4). Each ping uses the item without a
+character (§4.2): the sonar's use succeeds, so the `OnUse` effect takes **1** condition from
+the contained battery (no dt) and the client plays `SonarPing.ogg` at frequency × 1.5
+(range 1000, `world-audio.md` §6). A full `batterycell` (100) lasts 100 pings = 12 100
+ticks ≈ 202 s of active mode. The item's AI target gets the ping's sector (30° when
+directional) and the sound range rule of §4 step 5 (cap 6000 ÷ zoom). The character's
+`Use` key does nothing (`characterusable="false"`; the holdable's use needs `Aim` and
+character-usable).
+
+### 13.4 The interface while equipped
+
+- Shown only while the item is in a hand slot (its only non-`Any` slots) through the
+  equipped-item path (`character-hud.md` §13.8): HUD update each tick, frame in the GUI
+  update list, gated by stun, incapacitation, hide-HUD and the campaign interface. The
+  sonar is not selectable (`canbeselected` default false), so it never opens by
+  interacting.
+- Layout: the standalone layout (no steering): control box and view as MI §8.2 inside the
+  0.4 × 0.4 frame; at 1920×1080 frame (11, 313, 768, 432), view ≈ (377, 443, 302, 302),
+  display radius R ≈ 120.8 (derived, `character-hud.md` §13.8). Controls MI §7.2 (mode
+  switch, zoom slider and wheel, directional ping ring, mineral scanner switch — present
+  because `hasmineralscanner` is true). Multiplayer: client events as §8.
+- Input: the frame takes the mouse when the cursor is over it; otherwise the character
+  acts normally (`character-hud.md` §13.8 input rules). Escape and clicks outside do not
+  close it.
+
+### 13.5 Display centre and content
+
+- **Centre** T = the item's world position (the item has a body, so never the sub's
+  position: MI §7.1) plus the display offset, which eases to 0 (no steering). For a held
+  item that is the body's current (tick) position.
+- Signal strength 1 (no transducers).
+- **Own sub outline and docking ports are never drawn** (they require not detecting sub
+  walls, MI §7.4 step 6).
+- **Inside a hull** (the item's current hull exists): every ping shows only the four
+  edges of that hull (the room), then stops: no level, no other subs, no item or creature
+  blips (MI §7.6, `sonar-level-content.md` §4.1 step 1).
+- **Outside hulls** (a diver in open water): every loaded sub's outline as line blips,
+  the own sub included (sub-wall detection drops the "connected subs are skipped" rule;
+  the ±500 px jitter applies only to the item's own sub, and a held item outside has no
+  sub); actual walls of a sub whose borders contain the ping source; the level (top,
+  bottom, walls, `sonar-level-content.md` §4); sonar-visible items and characters outside
+  hulls (MI §7.6); passive pings from AI targets; mineral clusters in active mode with the
+  scanner switch on; markers (MI §7.8).
+
+### 13.6 LED
+
+The child light (`light-component.md` §15.8): green pulse 0.5 Hz while the sonar is in
+active mode and the item's body is enabled (held, or lying loose); off in the inventory.
+
+### 13.7 Tests and checks
+
+Unit (fixture handheld sonar with a fixture battery): has power with a charged battery,
+not within 1 s after it empties; ping period 121 ticks and −1 battery condition per ping
+(no dt); the sonar keeps pinging after the item moves to an `Any` slot; display centre =
+item position for a body item inside a sub; ping inside a hull yields only that hull's
+four edges; no own-sub outline.
+
+Screenshot checks in the original:
+- S-HS1: hold the handheld sonar inside the sub at 1920×1080: frame and view rectangles
+  of §13.4; the room rectangle after a ping in active mode.
+- S-HS2: outside the sub in active mode: the own sub's outline appears as ping blips.
+- S-HS3: switch to active, put the sonar in the hotbar, wait a minute, take it back: did
+  the battery drop by ≈ 30 and did monsters react? (UNVERIFIED §13.2.)
 
 ## Ledger notes (to apply)
 

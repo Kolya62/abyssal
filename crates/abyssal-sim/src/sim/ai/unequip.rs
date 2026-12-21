@@ -7,6 +7,10 @@
 //! (finding a container: the scores, the path check), docs/specs/ai-core.md
 //! §3.9 (re-equipping what wearing the gear pushed out of its slots).
 //!
+//! Abyssal deviation (`AiTweaks::return_diving_gear`, on by default):
+//! gear goes back to the container it was taken from and is kept on
+//! instead of dropped while the bot is busy or no container is reachable.
+//!
 //! Not implemented: §7.4 step 3 (stowing other held items), relocation
 //! (§7.6, campaign only), shuttles and non-friendly subs among the
 //! keep-on reasons (no submarine types or teams yet). The container search
@@ -274,29 +278,44 @@ pub(crate) fn run(m: &mut Manager, cx: &mut Cx<'_>) {
     };
     let priority = m.current_priority();
     let me = cx.me();
+    let give_back = cx
+        .world
+        .get_resource::<super::objectives::safety::AiTweaks>()
+        .is_some_and(|t| t.return_diving_gear);
     if d.suit
         && let Some(suit) = gear::worn_of(cx.world, me, GearKind::Suit)
         && !items::has_tag(cx.world, suit, gear::INDOORS_TAG)
         && super::nav::interactable(cx.world, me, suit)
     {
-        if suffocating || priority >= DROP_PRIORITY {
+        if suffocating || (priority >= DROP_PRIORITY && !give_back) {
             items::drop_item(cx.world, me, suit);
             reequip(cx);
-        } else if stow(m, cx, suit) {
+        } else if priority >= DROP_PRIORITY {
+            // Abyssal: busy → keep it on and take it back later.
+        } else if stow(m, cx, suit, give_back) {
             return;
         }
     }
     if d.mask
         && let Some(mask) = gear::worn_of(cx.world, me, GearKind::Mask)
     {
+        // Abyssal: back where it came from before the pocket.
+        if give_back
+            && !suffocating
+            && priority < DROP_PRIORITY
+            && let Some(c) = origin_container(cx, mask)
+        {
+            add_stow(m, cx, mask, c);
+            return;
+        }
         if to_free_slot(cx, mask) {
             return;
         }
-        if suffocating || priority >= DROP_PRIORITY {
+        if suffocating || (priority >= DROP_PRIORITY && !give_back) {
             items::drop_item(cx.world, me, mask);
             reequip(cx);
-        } else {
-            stow(m, cx, mask);
+        } else if priority < DROP_PRIORITY {
+            stow(m, cx, mask, give_back);
         }
     }
 }
@@ -332,29 +351,75 @@ fn to_free_slot(cx: &mut Cx<'_>, item: Entity) -> bool {
 
 /// Stows an item: a reachable container → a move-item subobjective at the
 /// front of the current objective (returns true); none → drop it and
-/// re-equip.
-fn stow(m: &mut Manager, cx: &mut Cx<'_>, item: Entity) -> bool {
-    match find_container(cx, item) {
-        Some(container) => {
-            let uid = cx.uid();
-            let mv = Objective::new(
-                uid,
-                "move item",
-                Kind::MoveItem(Box::new(MoveItem::new(item, container, true))),
-            );
-            if let Some(c) = m.current_mut() {
-                c.add_sub(mv, true);
-                cx.brain.stow = Some(uid);
-                return true;
-            }
-            false
-        }
+/// re-equip, or with `give_back` (Abyssal) keep wearing it. With
+/// `give_back` the container it was taken from comes first.
+fn stow(m: &mut Manager, cx: &mut Cx<'_>, item: Entity, give_back: bool) -> bool {
+    let container = if give_back {
+        origin_container(cx, item).or_else(|| find_container(cx, item))
+    } else {
+        find_container(cx, item)
+    };
+    match container {
+        Some(container) => add_stow(m, cx, item, container),
+        None if give_back => false,
         None => {
             items::drop_item(cx.world, cx.me(), item);
             reequip(cx);
             false
         }
     }
+}
+
+/// Adds the move-item subobjective that puts `item` into `container` at the
+/// front of the current objective.
+fn add_stow(m: &mut Manager, cx: &mut Cx<'_>, item: Entity, container: Entity) -> bool {
+    let uid = cx.uid();
+    let mv = Objective::new(
+        uid,
+        "move item",
+        Kind::MoveItem(Box::new(MoveItem::new(item, container, true))),
+    );
+    if let Some(c) = m.current_mut() {
+        c.add_sub(mv, true);
+        cx.brain.stow = Some(uid);
+        return true;
+    }
+    false
+}
+
+/// Abyssal: the container the item was taken out of, when it still takes
+/// the item and the bot can reach it (`ai-human.md` §7.4 "Abyssal
+/// deviation").
+fn origin_container(cx: &mut Cx<'_>, item: Entity) -> Option<Entity> {
+    let c = cx
+        .world
+        .get_resource::<super::GearOrigins>()?
+        .0
+        .get(&item)
+        .copied()?;
+    if cx.brain.ignored_items.contains(&c) {
+        return None;
+    }
+    let me = cx.me();
+    let accepts = {
+        let w = &*cx.world;
+        let f = EcsFacts::new(w)?;
+        let store = w.get_resource::<Inventories>()?;
+        let (cid, iid) = (items::id_of(w, c)?, items::id_of(w, item)?);
+        let inv = *store.owned_by(cid).first()?;
+        super::nav::interactable(w, me, c) && store.container_find_slot(&f, iid, inv).is_some()
+    };
+    if !accepts {
+        return None;
+    }
+    let p = items::world_pos(cx.world, c)?;
+    let t = to_host_m(cx.world, p, cx.body.sub);
+    let node = |n: &Node| n.hull.is_some();
+    let opts = super::nav::SeekOptions {
+        node: Some(&node),
+        ..super::nav::SeekOptions::default()
+    };
+    (!cx.nav().find(t, &opts).unreachable).then_some(c)
 }
 
 /// The container score of §7.5.

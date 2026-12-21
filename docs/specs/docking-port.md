@@ -787,10 +787,12 @@ sums water and volume over the connected dynamic subs); §14 lights (`docked` pr
 Sounds and sparks come from the port's `OnUse` / `OnSecondaryUse` effects (`world-audio.md`
 §6.7 via the effect hooks).
 
-Deviations: docking hulls have no game id (the original frees theirs at once); the gap takes
-an id and frees it at once, keeps it as its `GameId` outside the id index, and draws its glow
-phase (`hull-water.md` §11; `water::runtime_gap_identity`, 2026-12-21);
-they are not drawn (the static scene holds only loaded hulls). The outside blocker (§8.5) is
+Ids: each docking hull (hull 0, then hull 1, §8.1 step 7) and then the gap take an id and
+free it at once, keep it as their `GameId` outside the id index (so all three carry the same
+first free id and occupy none), and the gap draws its glow phase (`hull-water.md` §11;
+`water::runtime_gap_identity`, 2026-12-21). The hulls' ids were missing until 2026-12-21:
+characters in a docking hull were reported in no hull, so the HUD showed the pressure warning
+in the docking corridor. Deviations: the docking hulls are not drawn (the static scene holds only loaded hulls). The outside blocker (§8.5) is
 a fixture with mask Character instead of a veto in the sub-body handler (every other pair is
 vetoed there, so the result is the same). Connected sets are recomputed for all subs on every
 dock/undock (§19 quirk 6's one-tick staleness of third subs is not reproduced). The nav

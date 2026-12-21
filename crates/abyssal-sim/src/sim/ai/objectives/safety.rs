@@ -9,17 +9,23 @@
 //! (§14.3 step 3, §14.5).
 //!
 //! The best-hull search rates every hull 0 for crew bots inside a
-//! submarine (§14.4, quirk confirmed in the shipped build), so it runs one
-//! candidate per call and ends without a hull; a crew bot inside then uses
-//! the in-room escape. The friendly-NPC path rules, the outside branch
-//! (no level yet) and the return objective are not implemented.
+//! submarine (§14.4, quirk confirmed in the shipped build), so a crew bot
+//! inside only uses the in-room escape and can drown in a flooded room it
+//! could walk out of. Abyssal deviation (user decision 2026-12-21, on by
+//! default, [`AiTweaks::crew_seeks_safe_hull`]): crew bots inside rate the
+//! candidates with the path rules the original applies to friendly NPCs and
+//! walk to the best hull. The outside branch (no level yet) and the return
+//! objective are not implemented.
 
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::Entity;
 
+use super::goto::{GoTo, GoToTarget};
 use crate::sim::ai::gear::{self, Check, GearKind, PriorityFacts};
 use crate::sim::ai::hulls;
-use crate::sim::ai::objective::{Cx, Objective};
+use crate::sim::ai::nav::SeekOptions;
+use crate::sim::ai::objective::{self, Cx, Objective};
+use crate::sim::ai::pathfinder::Node;
 use crate::sim::fire::HullFires;
 use crate::sim::water::HullState;
 
@@ -36,6 +42,45 @@ const SEARCH_INTERVAL: f32 = 3.0;
 #[derive(Debug, Clone, PartialEq, Default)]
 struct HullSearch {
     left: usize,
+    /// Rated candidates (hull, suitability), best first; empty when every
+    /// candidate rates 0 (the original's crew rule).
+    candidates: Vec<(Entity, f32)>,
+    next: usize,
+    best: Option<(Entity, f32)>,
+    all_unsafe: bool,
+}
+
+/// Abyssal's own AI settings (deviations from the original, each with a
+/// reason).
+#[derive(bevy_ecs::prelude::Resource, Debug, Clone, PartialEq)]
+pub struct AiTweaks {
+    /// Crew bots inside a submarine search for a safe hull and walk there
+    /// (the original's friendly-NPC rule, `ai-human.md` §14.4) instead of
+    /// only escaping inside their room (§23 item 1). On by default: the
+    /// original's quirk leaves bots drowning in flooded ballast tanks.
+    pub crew_seeks_safe_hull: bool,
+    /// Bots put diving gear they take off back into the container they
+    /// took it from (else the best container, §7.5), and keep wearing it
+    /// instead of dropping it when busy or when no container is reachable;
+    /// only a bot suffocating in its suit still drops it (§7.4). On by
+    /// default: the original leaves suits lying on the floor.
+    pub return_diving_gear: bool,
+    /// An idle bot standing in a room idle avoids (a wet room such as a
+    /// ballast tank, `ai-human.md` §13.2) with no path picks a new room
+    /// within about a second instead of wandering there until its 40–60 s
+    /// target timer runs out (§13.2 step 9 only shortens nothing). On by
+    /// default.
+    pub leave_forbidden_rooms: bool,
+}
+
+impl Default for AiTweaks {
+    fn default() -> Self {
+        Self {
+            crew_seeks_safe_hull: true,
+            return_diving_gear: true,
+            leave_forbidden_rooms: true,
+        }
+    }
 }
 
 /// Find safety state.
@@ -52,6 +97,12 @@ pub struct FindSafety {
     search_timer: f32,
     search: Option<HullSearch>,
     cannot_find: bool,
+    /// The safe hull found by the last finished search.
+    safe_hull: Option<Entity>,
+    /// The go-to toward the safe hull.
+    goto: Option<u64>,
+    /// The result of the last finished search.
+    found: Option<Entity>,
 }
 
 impl Default for FindSafety {
@@ -67,6 +118,9 @@ impl Default for FindSafety {
             search_timer: 0.0,
             search: None,
             cannot_find: false,
+            safe_hull: None,
+            goto: None,
+            found: None,
         }
     }
 }
@@ -200,6 +254,22 @@ impl FindSafety {
         child: &Objective,
         done: bool,
     ) -> bool {
+        if Some(child.uid) == self.goto {
+            // §14.3 step 3: completion → re-check soon; abandonment → the
+            // hull is unreachable.
+            self.goto = None;
+            if done {
+                if _cx.brain.current_safety > hulls::SAFE {
+                    self.pending_reset = true;
+                }
+            } else if let Some(h) = self.safe_hull.take()
+                && !_cx.brain.unreachable.contains(&h)
+            {
+                _cx.brain.unreachable.push(h);
+            }
+            self.search_timer = self.search_timer.min(SEARCH_SOON);
+            return true;
+        }
         if Some(child.uid) != self.gear {
             return false;
         }
@@ -219,6 +289,21 @@ impl FindSafety {
         if self.pending_reset {
             return;
         }
+        // Subobjectives can be dropped while another objective is current
+        // (a reset): forget handles that no longer exist, or the go-to is
+        // never added again and the bot hangs where it is.
+        if self
+            .goto
+            .is_some_and(|uid| !o.subs.iter().any(|s| s.uid == uid))
+        {
+            self.goto = None;
+        }
+        if self
+            .gear
+            .is_some_and(|uid| !o.subs.iter().any(|s| s.uid == uid))
+        {
+            self.gear = None;
+        }
         self.gear_step(o, cx);
         if self.gear_running(o) {
             return;
@@ -234,8 +319,35 @@ impl FindSafety {
             return;
         } else {
             self.search_timer = SEARCH_INTERVAL * cx.rand(0.9, 1.1);
-            // Crew bots inside never find a hull (§14.4).
-            self.cannot_find = true;
+            let found = self.found.take();
+            self.cannot_find = found.is_none();
+            if found.is_some() {
+                self.safe_hull = found;
+            }
+            match self.safe_hull.filter(|&h| Some(h) != cx.body.hull) {
+                Some(h) => {
+                    let aimed_elsewhere = self.goto.is_some_and(|uid| {
+                        o.subs.iter().any(|s| {
+                            s.uid == uid
+                                && !matches!(&s.kind, objective::Kind::GoTo(g)
+                                    if g.target == GoToTarget::Entity(h))
+                        })
+                    });
+                    if aimed_elsewhere {
+                        o.remove_sub(self.goto.take());
+                    }
+                    if self.goto.is_none() {
+                        let mut g = GoTo::new(GoToTarget::Entity(h), 50.0);
+                        g.speak = false;
+                        let uid = cx.uid();
+                        self.goto = Some(o.add_sub(
+                            Objective::new(uid, "goto", objective::Kind::GoTo(Box::new(g))),
+                            false,
+                        ));
+                    }
+                }
+                None => o.remove_sub(self.goto.take()),
+            }
         }
         if o.subs.iter().any(Objective::can_complete) {
             return;
@@ -279,30 +391,106 @@ impl FindSafety {
         self.gear = Some(o.add_sub(super::diving::FindDivingGear::objective(uid, kind), false));
     }
 
-    /// One step of the best-hull search (§14.4); true when finished
-    /// (always without a hull for crew bots inside).
+    /// One step of the best-hull search (§14.4); true when finished, with
+    /// the result in `found`.
     fn search_step(&mut self, cx: &mut Cx<'_>) -> bool {
         if self.search.is_none() {
-            let Some(left) = self.start_search(cx) else {
+            let Some(search) = self.start_search(cx) else {
+                self.found = None;
                 return true;
             };
-            self.search = Some(HullSearch { left });
+            self.search = Some(search);
         }
-        let Some(s) = self.search.as_mut() else {
+        let Some(mut s) = self.search.take() else {
             return true;
         };
-        // Each call examines one candidate; crew bots inside rate it 0.
-        s.left = s.left.saturating_sub(1);
-        if s.left == 0 {
-            self.search = None;
+        if s.candidates.is_empty() {
+            // Each call examines one candidate; crew bots inside rate it 0
+            // in the original.
+            s.left = s.left.saturating_sub(1);
+            if s.left == 0 {
+                self.found = None;
+                return true;
+            }
+            self.search = Some(s);
+            return false;
+        }
+        if let Some(&(h, value)) = s.candidates.get(s.next)
+            && s.best.is_none_or(|(_, b)| value > b)
+        {
+            let v = self.rate_path(cx, h, value, s.all_unsafe);
+            if v > 0.0 && s.best.is_none_or(|(_, b)| v > b) {
+                s.best = Some((h, v));
+            }
+        }
+        s.next += 1;
+        if s.next >= s.candidates.len() {
+            self.found = s.best.map(|(h, _)| h);
             return true;
         }
+        self.search = Some(s);
         false
+    }
+
+    /// The path rules of the search (§14.4, friendly-NPC branch): a hull
+    /// the bot cannot reach rates 0 and is marked unreachable; unsafe hulls
+    /// on the way lower the rating, a dangerous one zeroes it.
+    fn rate_path(&mut self, cx: &mut Cx<'_>, h: Entity, value: f32, all_unsafe: bool) -> f32 {
+        if Some(h) == cx.body.hull {
+            return value;
+        }
+        let Some(p) = super::hull_world(cx.world, h) else {
+            return 0.0;
+        };
+        let t = super::to_host_m(cx.world, p, cx.body.sub);
+        let node = |n: &Node| n.hull.is_some();
+        let end = move |n: &Node| n.hull == Some(h);
+        let opts = SeekOptions {
+            node: Some(&node),
+            end: Some(&end),
+            ..SeekOptions::default()
+        };
+        let path = cx.nav().find(t, &opts);
+        if path.unreachable {
+            if !cx.brain.unreachable.contains(&h) {
+                cx.brain.unreachable.push(h);
+            }
+            return 0.0;
+        }
+        if all_unsafe {
+            return value;
+        }
+        let me = cx.me();
+        let pos = cx.body.pos;
+        let cur_safety = cx.brain.current_safety;
+        let mut seen: Vec<Entity> = Vec::new();
+        let mut v = value;
+        for &n in &path.nodes {
+            let Some(nh) = cx.graph.nodes.get(n).and_then(|n| n.hull) else {
+                continue;
+            };
+            if Some(nh) == cx.body.hull || seen.contains(&nh) {
+                continue;
+            }
+            seen.push(nh);
+            if !cx.brain.is_unsafe(Some(nh)) {
+                continue;
+            }
+            let s = cx.brain.safety(cx.world, me, Some(nh), None, pos);
+            if s < hulls::SAFE && s < cur_safety {
+                return 0.0;
+            }
+            v -= (100.0 - s) / 4.0;
+            if v <= 0.0 {
+                return 0.0;
+            }
+        }
+        v
     }
 
     /// A new search: `None` = finished at once (no candidates, or the
     /// shortcut of §14.4 step 2), else the candidate count.
-    fn start_search(&mut self, cx: &mut Cx<'_>) -> Option<usize> {
+    fn start_search(&mut self, cx: &mut Cx<'_>) -> Option<HullSearch> {
         let sub = cx.body.sub?;
         let current = cx.body.hull;
         let hulls_list = cx.world.resource::<crate::sim::EntityOrder>().hulls.clone();
@@ -333,17 +521,47 @@ impl FindSafety {
             }
         }
         let min_height = 2.0 * cx.body.height_from_floor;
-        let n = own
+        let candidates: Vec<Entity> = own
             .iter()
-            .filter(|&&h| {
+            .copied()
+            .filter(|&h| {
                 !cx.brain.unreachable.contains(&h)
                     && cx
                         .world
                         .get::<HullState>(h)
                         .is_some_and(|s| s.rect.h as f32 >= min_height)
             })
-            .count();
-        (n > 0).then_some(n)
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let seek = current.is_some()
+            && cx
+                .world
+                .get_resource::<AiTweaks>()
+                .is_some_and(|t| t.crew_seeks_safe_hull);
+        let mut rated = Vec::new();
+        if seek {
+            let me = cx.me();
+            let pos = cx.body.pos;
+            let from = cx.body.world;
+            for &h in &candidates {
+                let list = hulls::connected(cx.world, h, 1, false);
+                let safety = cx.brain.safety(cx.world, me, Some(h), Some(&list), pos);
+                let p = super::hull_world(cx.world, h).unwrap_or(from);
+                let v = safety * super::distance_factor(from, p, 0.9, 3.0, 10_000.0, 1.0);
+                rated.push((h, v));
+            }
+            // Best first; equal ratings keep the hull order.
+            rated.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+        Some(HullSearch {
+            left: candidates.len(),
+            candidates: rated,
+            next: 0,
+            best: None,
+            all_unsafe,
+        })
     }
 
     /// The simple escape (§14.5).

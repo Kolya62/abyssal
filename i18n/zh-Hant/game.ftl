@@ -31,3 +31,14 @@ view-biome-unknown = 未知的生物群系「{ $biome }」。有效的關卡生�
 
 # review
 circuitbox-filter = 篩選
+
+# review
+pause-menu-quit-game = 退出遊戲
+# review
+pause-menu-quit-game-verification = 退出遊戲？未儲存的進度將會遺失。
+# review
+round-start-failed =
+    無法開始本回合：
+    { $error }
+
+    你的存檔未被更改。

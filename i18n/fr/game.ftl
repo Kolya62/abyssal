@@ -31,3 +31,14 @@ view-biome-unknown = Biome inconnu « { $biome } ». Identifiants de génératio
 
 # review
 circuitbox-filter = Filtre
+
+# review
+pause-menu-quit-game = Quitter le jeu
+# review
+pause-menu-quit-game-verification = Quitter le jeu ? La progression non sauvegardée sera perdue.
+# review
+round-start-failed =
+    La manche n'a pas pu démarrer :
+    { $error }
+
+    Tes sauvegardes n'ont pas été modifiées.

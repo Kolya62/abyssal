@@ -158,6 +158,11 @@ pub const COMMANDS: &[CommandDef] = &[
     ),
     c(&["killall"], "Kills every character.", true),
     c(&["killmonsters"], "Kills every monster.", true),
+    c(
+        &["ballastflora"],
+        "ballastflora infect [identifier] / ballastflora growthwarp [amount]: infects a random ballast pump of the main submarine, or makes every ballast flora grow on consecutive ticks for the next [amount] branches.",
+        true,
+    ),
     c(&["disablecrewai"], "Turns the crew AI off.", true),
     c(&["enablecrewai"], "Turns the crew AI on.", true),
     c(&["disableenemyai"], "Turns the monster AI off.", true),
@@ -452,6 +457,12 @@ pub const COMMANDS: &[CommandDef] = &[
     c(
         &["abyssal.cycle"],
         "Takes control of the next spawned character, then the free camera.",
+        true,
+    ),
+    // Temporary until outpost merchants spawn (store.md §9.1).
+    c(
+        &["abyssal.store"],
+        "abyssal.store [store key]: opens a store of the current campaign location (temporary, until outpost merchants exist).",
         true,
     ),
 ];

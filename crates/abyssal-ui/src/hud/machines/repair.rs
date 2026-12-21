@@ -307,6 +307,19 @@ pub fn skill_text(line: &RepairSkillLine, language: &str) -> String {
 }
 
 impl RepairUi {
+    /// The component a `UIHighlightAction` element id names
+    /// (`event-actions.md` §11.6; `id` lower-cased).
+    pub(crate) fn element(&self, id: &str) -> Option<NodeId> {
+        (id == "repairbutton")
+            .then(|| {
+                self.named
+                    .iter()
+                    .find(|(n, _)| *n == "repair")
+                    .map(|(_, n)| *n)
+            })
+            .flatten()
+    }
+
     /// Builds the contents (§8 tree).
     pub fn build(ui: &mut Ui, frame: NodeId, m: &RepairModel, texts: &dyn HudTexts) -> Self {
         let group = ui.group(

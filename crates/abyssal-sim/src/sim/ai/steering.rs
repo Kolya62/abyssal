@@ -11,7 +11,7 @@
 //! swim outside on their way back through a hole, where a straight seek is
 //! used.
 
-use abyssal_physics::Vec2;
+use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::Entity;
 
 use super::pathfinder::SteeringPath;
@@ -50,8 +50,10 @@ pub struct Steering {
     pub button_timer: f32,
     /// The remembered door and whether it should be open.
     pub last_door: Option<(Entity, bool)>,
-    /// Distances to the walls left and right (px), refreshed every 1 s.
-    pub wall_distances: Option<[f32; 2]>,
+    /// The wall or item-blocking bodies left and right of the character,
+    /// found by the wander rays every 1 s (§7.6); `None` before the first
+    /// cast. The distances to them are measured every update.
+    pub wander_bodies: Option<[Option<BodyHandle>; 2]>,
 }
 
 impl Steering {
@@ -71,7 +73,7 @@ impl Steering {
             wander_timer: 0.0,
             button_timer: 0.0,
             last_door: None,
-            wall_distances: None,
+            wander_bodies: None,
         }
     }
 

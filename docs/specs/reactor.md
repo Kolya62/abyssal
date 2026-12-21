@@ -248,7 +248,8 @@ Rod health: `fuelrod` 100 (default), `fulguriumfuelrod` 150, `thoriumfuelrod` 20
    and was received within the last 1 s (total game time), move the corresponding
    **target** towards it by at most 5 × dt without overshooting (and on the client move
    the slider); otherwise forget the signal target.
-3. **Correct turbine output**: if P is not nearly 0 (|P| ≤ 1e-6 counts as 0):
+3. **Correct turbine output**: if P is not nearly 0 (the default nearly-equal test against
+   0: |P| < 1e-4 counts as 0; checked independently 2026-12-21):
    C := C + clamp(Load ÷ P × 100 − C, −20, 20) × dt. (So C approaches the load
    percentage exponentially, but never faster than 20 points per second.)
 4. **Ranges** (§5) from s, C and available fuel.
@@ -364,8 +365,11 @@ therefore be re-sent at least once per second to keep control; signals sent whil
 
 ### 8.1 Failure timers (end of every non-broken update)
 
-Let cf := item condition ÷ max condition, and k := lerp(2, 1, cf) (2 at condition 0, 1
-at full condition).
+Let cf := item condition ÷ max condition, and the timer step := lerp(2 × dt, dt, cf)
+evaluated in f32 as `2dt + (dt − 2dt) × cf` (2 × dt at condition 0, dt at full condition;
+"k × dt" below means this step; computing lerp(2, 1, cf) × dt instead differs by one ulp
+at about a third of conditions and can move fire and meltdown ticks; checked
+independently 2026-12-21).
 
 1. If T > allowed temperature max: send `1` on `meltdown_warning`; unless the item is
    invulnerable to damage: meltdown timer += k × dt; if meltdown timer > meltdown delay
@@ -626,7 +630,13 @@ Scene: one `reactor1` (P = 5000), condition 100 %, one full `fuelrod` already in
 no rapid adjustment) with `PowerOn` = `AutoTemp` = true, all other state 0. Its
 `power_out` feeds a grid with a constant consumer load of 1000 kW and no other source,
 so `Load` = 1000 from the first power phase. Values below were computed with our own
-32-bit float script following this spec, ticks of 1/60 s (to be checked in the game, §19):
+32-bit float script following this spec, ticks of 1/60 s (to be checked in the game, §19).
+"All other state 0" here means the stale ranges of the first tick are the ones computed
+from A = 80 and C = 0 (optimal fission 30…60, optimal turbine ±2.5 around 0); literal zero
+ranges give tick 1 F* = 0.0667. A reactor that stood powered off on a loaded grid
+already has C ≈ 20 (`power.md` §10.2 step 4). An independent derivation from the
+reference with its own f32 script (2026-12-21) reproduced every digit of this table, and
+§17.2 and §17.3:
 
 | tick | time s | F* | F | t* | t | C | heat | T | output kW | rod cond. |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -649,7 +659,8 @@ equilibrium is F ≈ 43.75 where 1.6 F − 20 ≈ 50.
 ### 17.2 Meltdown and fire timing
 
 `reactor1`, s = 0 (allowed max 70, optimal max 60), condition 100 %: with T held at 75,
-the fire timer (≥ 20) fires on tick 1201 → one fire, timer restarts; the meltdown timer
+the fire timer (≥ 20) fires on tick 1201 → one fire, timer restarts (so 5 fires, on ticks
+1201, 2402, 3603, 4804 and 6005, come before the meltdown); the meltdown timer
 (> 120) triggers on tick 7200 (32-bit accumulation of 1/60 overshoots 120 by then) →
 meltdown. At condition 50 %, k = 1.5 (step 0.025): fire on tick 801 (13.35 s), meltdown
 on tick 4800 (80 s). Tick counts from our 32-bit script. With s = 0.5 (allowed max 80), T = 75 is not critical:

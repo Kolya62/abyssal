@@ -247,7 +247,8 @@ light or camera work.
 Level objects (triggers update and choose the active property override; physics
 bodies follow their trigger), extra walls (synced and unsynced; destructible walls),
 **[server]** level wall and level object network events at their own intervals,
-**[client]** background creatures, water scrolling, level renderer.
+**[client]** background creatures (`level-creatures.md` §12.5), water scrolling, level
+renderer.
 
 ## 3. Map entities (`MapEntity.UpdateAll`)
 
@@ -278,7 +279,7 @@ character list and appended again when the event spawns it.
 
 Formulas: `hull-water.md` §3.
 
-1. Count down the "avoid staying" timer; ballast flora update.
+1. Count down the "avoid staying" timer; ballast flora update (`ballast-flora.md` §5).
 2. **[client]** Ease the drawn water surface toward the real level (factor 10 × step);
    as a multiplayer client, apply the latest server state when its delay has passed and
    send pending console-made changes every 0.2 s. **[server]** If any client (character
@@ -514,11 +515,14 @@ and they run before items, power, water and physics of the same tick.
    speed clamp; standing on floors and water surface; hull flow forces; water forces;
    limb updates (limb Always and OnActive effects).
 4. Submarines, in load order: connected-sub refresh; layer position modifiers (the shake
-   offset uses the unsynced generator); wreck AI and turret AI; then the submarine body:
-   process its queued impacts from the previous step (level, structures, other subs,
-   limbs); clients apply server position; **[authority]** buoyancy, level edge
-   barriers and currents, other forces; the body is disabled (and its crew killed) below
-   the maximum entity depth.
+   offset uses the unsynced generator); wreck AI and turret AI; below the maximum entity
+   depth (world y < −1 000 000, level loaded, body enabled) the body is stopped and
+   disabled, its crew killed and disabled, and this sub's update ends for the tick
+   (`physics.md` §6.8.4); then the submarine body: process its queued impacts from the
+   previous step in record order (level, structures, other subs, limbs — one queue,
+   `physics.md` §6.8.6); clients apply server position; **[authority]** buoyancy, level
+   edge barriers and currents, drag, dislodge, depth damage (`physics.md` §6.4.1,
+   §6.8).
 
 ### 5.2 Collision callbacks
 

@@ -4,7 +4,8 @@
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/CircuitBox/CircuitBoxComponent.cs"
 status = "implemented"
-notes = "Abyssal: implemented (sim/wiring, hud/machines/connection_panel.rs, circuit_box.rs; wiring.md / circuit-box.md status)."
+source = "reference"
+notes = "Abyssal: implemented (sim/wiring, hud/machines/connection_panel.rs, circuit_box.rs; wiring.md / circuit-box.md status). Sub editor: component panel in editors. (spec: docs/specs/sub-editor/03-properties.md §10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/CircuitBox/CircuitBoxConnection.cs"

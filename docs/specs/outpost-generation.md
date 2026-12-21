@@ -66,7 +66,7 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
   `OrderedEnumerable.SpeedOpt.cs` (stable `OrderBy`/`ThenBy`, key evaluation, §6.4)
 - Install data (read only, 1.15.40.0): `Content/Map/Outposts/OutpostGenerationParameters.xml`,
   `Content/Map/RuinConfig.xml`, `Content/NPCPrefabs/*.xml`, `Content/Map/locationTypes.xml`,
-  all 162 `OutpostModule` and 13 `Outpost` files of `Vanilla.xml` (survey §2.6)
+  all 160 active `OutpostModule` and 13 `Outpost` files of `Vanilla.xml` (survey §2.6)
 
 ---
 
@@ -273,7 +273,9 @@ use outpost team `None`; `Abandoned` hides entity subcategories `abandonedhuman`
 
 ### 2.6 Vanilla survey (1.15.40.0)
 
-- 162 module files: 37 ruin modules (`ruin`, `ruinvault`, `RuinEntrance`, `RuinWorkshop`,
+- 160 module files (`Vanilla.xml` lists 162 `OutpostModule` entries, but two ruin dead ends,
+  `Alien_DeadEndL/R`, are inside an XML comment; checked by the install test
+  `outpost_install::vanilla_survey`): 37 ruin modules (two of them the commented-out dead ends) (`ruin`, `ruinvault`, `RuinEntrance`, `RuinWorkshop`,
   `RuinShrine`, `RuinMaze`, ruin hallways), 2 docking-port extensions, 3 end-outpost modules,
   the rest normal and abandoned outpost modules. No module contains a hidden item container
   (so the per-load hidden-container generator of `submarine-format.md` §3.3.1 never draws).
@@ -281,7 +283,7 @@ use outpost team `None`; `Abandoned` hides entity subcategories `abandonedhuman`
   **commonness 0**), `HallModuleHorizontal/Vertical_Abandoned` (abandoned only, 10), alien
   ruin hallways (`ruin`, 10). Normal outposts therefore always use the zero-weight test
   hallways (a weighted pick of one zero-weight candidate still returns it, §7.1).
-- 15 outpost parameter sets: `fallback` (6 modules, appends fillers), `outpost`,
+- 14 outpost parameter sets (checked by the install test): `fallback` (6 modules, appends fillers), `outpost`,
   `miningoutpost`, `militaryoutpost` (13), `researchoutpost` (14), `city` (16) — all with
   `appendtoreachtotalmodulecount=false`, `minhallwaylength=200`,
   `alwaysgeneratehallways=false`; `abandonedoutpost` (6, no NPCs); `tutorialoutpost`,
@@ -1345,7 +1347,9 @@ UNVERIFIED (§23).
 3. Team FriendlyNPC; create the character (human species of the info) at the point offset by
    §18.8 with radius 100, seed = 8 random characters (**unsynced** `RandomSeed`), with AI and
    a network event. Find its hull from the point. Team FriendlyNPC, prefab remembered, marked
-   as spawned by the outpost generator, recorded on the outpost info. Multiplayer with
+   as spawned by the outpost generator, recorded on the outpost info's NPC table under the
+   keys `outpostnpc`, the human prefab's identifier and every one of the prefab's tags (each
+   key a list without duplicates; `npc-interactions.md` §1.3). Multiplayer with
    non-killable NPCs → unkillable.
 4. Items: weighted pick over the prefab's item sets (synced; none → no items, no draw); for
    each `item` (×`amount`): create it at the character, equip into allowed equip slots if
@@ -1359,7 +1363,8 @@ UNVERIFIED (§23).
 5. Initialise: human AI idle behaviour = `StayInHull` with the spawn point's hull as target
    when the prefab says so and a point exists; else the prefab's behaviour plus preferred
    module types; hearing, report range, weapon search range, aim speed and accuracy. Prefabs
-   with an interaction type get the campaign interaction (campaign mode only) and, with a
+   with an interaction type get the campaign interaction — assigned **only in campaign game
+   modes** (`npc-interactions.md` §2.1) — and, with a
    point, a forced repeating "wait at this position" go-to order (close enough 100, minimum
    close-enough 200, no diving gear, does not face the target).
 
@@ -1585,3 +1590,42 @@ module are scheduled with phase 8 by `docs/ARCHITECTURE.md` §18.
   "Sub-editor test outpost. (spec: outpost-generation.md §3.5)"
 - .NET runtime `ArraySortHelper` (MIT) — note in `random.md`'s ledger entry or a new utils
   entry: "Introsort reproduced for List.Sort parity. (spec: outpost-generation.md §2.4.1)"
+
+## 26. Implementation status (Abyssal)
+
+- Data (§2): `crates/abyssal-content/src/outposts/` (parameters, module data and file order,
+  NPC sets with the §2.4.1 sort in `abyssal-core/src/dotnet_sort.rs`, location-type fields).
+  Install test `abyssal-sim/tests/outpost_install.rs::vanilla_survey` checks the survey and the
+  NPC orders of `outpost`, `city` and `militaryoutpost` against §2.4.1.
+- Generation (§3.2 step 4, §4, §4.1 without missions/server settings, §5–§12, §14, §15):
+  `crates/abyssal-sim/src/outpost/` (`select.rs` §6–§9, `build.rs` §10–§12 and §14, `hallway.rs`
+  §12.2, `mod.rs` §4–§5). Vanilla outposts of every type and all ruin parameter sets generate
+  (`vanilla_outposts_generate`, `vanilla_ruins_generate`). No parity data yet (§22).
+- Docking (§16.2 steps 2–5 and 7, §16.3), borders (§16.5.1) and the search of §16.5.2 behind
+  the `SpawnLevel` trait: `outpost/dock.rs`. §3.1 (level outposts: passes, pre-selected
+  outposts, legacy path, parameters and location type, entrance outposts), §16.1 (steps 1–9,
+  11 and the name of 12), §16.5 on the generated level (`abyssal-world/src/level/rays.rs`
+  implements `SpawnLevel` with `PickBody` rays), §16.6 (ring, tunnel connections, entrances
+  with the drop branch) and §16.7 (ids in creation order): `abyssal-world/src/level/outposts.rs`
+  (2026-12-21). Not there: §16.1 step 10 (crush depth), teams (§16.4), steering refresh, the
+  location type's `hideentitysubcategories` (item prefabs carry no subcategory yet).
+- NPCs: only the prefab list of §18.2 steps 1–3 (`outpost/npcs.rs`); character creation,
+  items and AI (§18.2 steps 4–9, §18.3–§18.5) are not implemented. §17 power-up not yet.
+- Choices where this spec leaves room (to confirm with the probe): the §11.1 pass counter is
+  checked after every pass, so a 21st pass always fails; "further left/right/higher" in §12.2
+  step 4 compares gap centres; §12.6 "linked" means the door's own link list; side names
+  (`gappositions`, `outpostsidetoattachto`) are parsed ignoring case; the docking-port
+  extension "height" of §16.3 is the module's `dimensions` height; the hallway waypoint wall
+  test of §12.2 step 14 uses wall rectangles instead of a physics ray; item static shapes in
+  §16.5.1 are approximated by a body-size box; turrets in §16.3 ignore the firing offset.
+- Not modelled on the records: door-created gaps (§10.2 step 3, never in vanilla), dropping a
+  disabled door gap's hull links (§12.6), the connection panel's temporary lock, teams
+  (§16.4), room names (§14 step 2), outpost post-load flags (§13).
+
+Campaign rounds (2026-12-21, `round-flow.md` §28): the round builder
+(`crates/abyssal-world/src/round/`) generates the start outpost of an outpost level with §3.1
+steps 1 (level seed reseed), 7–9 (§3.2 parameters with the level data's and the location
+type's forced sets and the `singleplayercampaign` filter, the location's name and factions)
+and docks the sub with §16.2; the crew uses the outpost crew points (`round-flow.md` §5.3).
+§16.1 placement in the level waits for level generation; `generate_into` (developer path)
+moved to `abyssal_world::round::outpost`.

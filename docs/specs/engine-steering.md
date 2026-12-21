@@ -413,8 +413,10 @@ this order:
 The last four only with a controlled sub. **Transducer centre**: if the item's sonar uses
 transducers, centres on them (`sonar.md`) and has any: mean of the connected transducers'
 world positions; x ÷ 100 and the level's real-world depth of that y (−y ÷ 100 without a
-level). Real-world depth (level spec): outside a campaign (−(y − level height) +
-80 000) ÷ 100; in campaigns per level data (hook).
+level). Real-world depth (level spec): outside a campaign (−(y − parameter-set height) +
+80 000) ÷ 100; in campaigns the level data's initial depth replaces 80 000
+(`sonar-level-content.md` LV-3; the parameter set's unrounded `Height`, not the level
+size).
 
 ### 10.1 Number formats (settled from the .NET 8 runtime source)
 

@@ -159,6 +159,7 @@ pub fn spawn_stream(
             channels: u16::from(channels),
             rate,
             blocks: rx,
+            played: None,
         },
         position,
         finished,

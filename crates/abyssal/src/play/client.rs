@@ -9,34 +9,31 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use abyssal_config::Settings;
 use abyssal_font::FontDef;
 use abyssal_l10n::fluent::Localizer;
 use abyssal_l10n::{TextFile, TextStore};
-use abyssal_ui::screens::host_server::{
-    HostAction, HostConfirm, HostData, HostServerPanel, ServerExecutable,
-};
-use abyssal_ui::screens::load_game::{LoadAction, LoadData, LoadGamePanel, PackageInfo};
+use abyssal_ui::screens::host_server::{HostAction, HostConfirm, HostServerPanel};
+use abyssal_ui::screens::load_game::{LoadAction, LoadData, LoadGamePanel};
 use abyssal_ui::screens::main_menu::{MainMenu, MenuAction, MenuData, MenuTexts, Panel};
 use abyssal_ui::screens::message_box::MessageBox;
 use abyssal_ui::screens::mods_menu::{ModsAction, ModsPage};
-use abyssal_ui::screens::new_game::{NewGameAction, NewGameData, NewGamePanel, StartConfirm};
+use abyssal_ui::screens::new_game::{NewGameAction, NewGamePanel, StartConfirm};
 use abyssal_ui::screens::settings_menu::{
     Confirm, SettingsAction, SettingsContext, SettingsMenu, Tab,
 };
 use abyssal_ui::screens::tutorials::TutorialInfo;
 use abyssal_ui::screens::xml_layout::XmlContext;
 use abyssal_ui::{Clipboard, InputEvent, StyleRegistry, Ui, UiDrawList, UiResources};
-use crossbeam_channel::{Receiver, TryRecvError};
+use crossbeam_channel::TryRecvError;
 use winit::event_loop::EventLoopProxy;
 
 use abyssal_content::EnablingAttempt;
-use abyssal_platform::GameInstall;
 
 use super::sound::SoundSystem;
-use super::{Content, ModsState, UserEvent, mods};
+use super::{Content, UserEvent, mods};
 
 /// What the main thread learned about the system.
 #[derive(Debug, Clone, Default)]
@@ -53,11 +50,10 @@ pub struct ClientSetup {
     pub settings_path: PathBuf,
     pub system: System,
     pub size: (u32, u32),
-    pub rate_hz: u32,
+    /// GUI updates per second, shared and changed by the settings.
+    pub rate_hz: super::GuiRate,
     /// The sound system the loading screen started (menu music, §9).
     pub sound: Option<SoundSystem>,
-    /// The debug console's `tracing` feed.
-    pub console_log: Option<abyssal_core::logging::ConsoleLog>,
 }
 
 /// Game texts of the active language plus Abyssal's own strings.
@@ -141,6 +137,8 @@ enum Purpose {
     Message(String, String),
     /// A question before starting a campaign.
     StartConfirm(StartConfirm),
+    /// A round could not be started (`round-flow.md` §25, ADR 0021 §6).
+    RoundError(String),
 }
 
 /// The system clipboard for text boxes.
@@ -176,26 +174,20 @@ struct Client {
     styles: Arc<StyleRegistry>,
     fonts: Arc<HashMap<&'static str, FontDef>>,
     install_root: Arc<Path>,
-    text_files: Vec<TextFile>,
-    tutorials: Vec<TutorialInfo>,
-    credits: Option<abyssal_xml::Element>,
+    /// The whole content: the menu reads its parts, the game screen gets it
+    /// back when a round starts (ADR 0021 §1: one client program).
+    content: Content,
     texts: Texts,
     ui: Ui,
     menu: MainMenu,
     settings_menu: Option<SettingsMenu>,
     /// Open message boxes, oldest first; only the first is shown.
     boxes: Vec<(MessageBox, Purpose)>,
-    host_data: HostData,
-    server_executables: Vec<ServerExecutable>,
     host: Option<HostServerPanel>,
-    packages: Vec<PackageInfo>,
-    save_folders: Vec<PathBuf>,
     load: Option<LoadGamePanel>,
-    new_game_data: NewGameData,
     new_game: Option<NewGamePanel>,
-    install: GameInstall,
-    /// Installed packages and the applied enabled set.
-    mods: ModsState,
+    /// Start commands for the round flow, taken by the menu loop.
+    requests: Vec<super::flow::MenuRequest>,
     /// Last enabling attempt per package manifest (`workshop-menu.md`
     /// §5.2).
     attempts: HashMap<PathBuf, EnablingAttempt>,
@@ -273,7 +265,7 @@ impl Client {
     /// Rebuilds every screen, keeping the open panel and settings tab
     /// (resolution, language or scale changes).
     fn rebuild(&mut self, size: (u32, u32), tab: Option<Tab>) -> anyhow::Result<()> {
-        let (texts, language) = Self::texts_for(&self.settings, &self.text_files);
+        let (texts, language) = Self::texts_for(&self.settings, &self.content.text_files);
         self.texts = texts;
         self.ui = Ui::new(self.resources(language), size)?;
         let panel = self.menu.panel();
@@ -281,8 +273,8 @@ impl Client {
             &mut self.ui,
             &self.texts,
             &self.settings,
-            &self.tutorials,
-            self.credits.as_ref(),
+            &self.content.tutorials,
+            self.content.credits.as_ref(),
             &self.install_root,
         );
         if let Some(c) = system_clipboard() {
@@ -310,7 +302,7 @@ impl Client {
         let Some(frame) = self.menu.panel_frame(Panel::HostServer) else {
             return;
         };
-        let mut data = self.host_data.clone();
+        let mut data = self.content.host.clone();
         data.ui_language = self.ui.resources().language.clone();
         self.host = Some(HostServerPanel::build(
             &mut self.ui,
@@ -323,13 +315,18 @@ impl Client {
     fn load_data(&self, scan: bool) -> LoadData {
         LoadData {
             records: if scan {
-                scan_saves(&self.save_folders)
+                scan_saves(&self.content.save_folders)
             } else {
                 Vec::new()
             },
-            packages: self.packages.clone(),
+            packages: self.content.packages.clone(),
             utc_offset: utc_offset(),
-            folder: self.save_folders.first().cloned().unwrap_or_default(),
+            folder: self
+                .content
+                .save_folders
+                .first()
+                .cloned()
+                .unwrap_or_default(),
         }
     }
 
@@ -347,10 +344,15 @@ impl Client {
         let Some(frame) = self.menu.panel_frame(Panel::NewGame) else {
             return;
         };
-        let mut data = self.new_game_data.clone();
+        let mut data = self.content.new_game.clone();
         data.settings = self.settings.campaign.clone();
-        data.packages = self.packages.clone();
-        data.save_folder = self.save_folders.first().cloned().unwrap_or_default();
+        data.packages = self.content.packages.clone();
+        data.save_folder = self
+            .content
+            .save_folders
+            .first()
+            .cloned()
+            .unwrap_or_default();
         self.new_game = Some(NewGamePanel::build(&mut self.ui, frame, &self.texts, data));
     }
 
@@ -368,11 +370,10 @@ impl Client {
                 }
                 NewGameAction::Confirm(c) => self.show_box(Purpose::StartConfirm(c)),
                 NewGameAction::Start(request) => {
-                    // Starting the campaign needs the game session
-                    // (`campaign-setup.md` §7.2 step 4).
-                    tracing::info!("would start a campaign: {request:?}");
-                    let body = self.texts.own("menu-not-implemented", &[]);
-                    self.show_box(Purpose::Info(body));
+                    // The round flow continues (`campaign-setup.md` §7.2
+                    // step 4, `round-flow.md` §2).
+                    self.requests
+                        .push(super::flow::MenuRequest::NewCampaign(request));
                 }
             }
         }
@@ -414,11 +415,15 @@ impl Client {
                     self.show_box(Purpose::DeleteSave(path, name));
                 }
                 LoadAction::Load { path, backup } => {
-                    // Loading the campaign needs the game session
-                    // (`save-list.md` §3.12).
-                    tracing::info!("would load {} (backup {backup:?})", path.display());
-                    let body = self.texts.own("menu-not-implemented", &[]);
-                    self.show_box(Purpose::Info(body));
+                    // `save-list.md` §3.12 step 2: read the backup, save to
+                    // the main path; the round flow continues (`round-flow.md`
+                    // §3).
+                    let load = backup.map_or_else(
+                        || path.clone(),
+                        |n| abyssal_formats::save::write::backup_path(&path, n),
+                    );
+                    self.requests
+                        .push(super::flow::MenuRequest::LoadSave { load, save: path });
                 }
             }
         }
@@ -426,7 +431,7 @@ impl Client {
 
     fn refresh_host(&mut self) {
         if let Some(h) = self.host.as_mut() {
-            h.refresh_executables(&mut self.ui, &self.texts, &self.server_executables);
+            h.refresh_executables(&mut self.ui, &self.texts, &self.content.server_executables);
         }
     }
 
@@ -451,7 +456,7 @@ impl Client {
 
     fn open_settings(&mut self, tab: Tab) {
         self.close_settings();
-        let languages = abyssal_l10n::languages(&self.text_files)
+        let languages = abyssal_l10n::languages(&self.content.text_files)
             .into_iter()
             .map(|(id, info)| (id, info.translated_name))
             .collect();
@@ -528,7 +533,7 @@ impl Client {
             return;
         };
         let data = mods::mods_data(
-            &self.mods,
+            &self.content.mods,
             &self.attempts,
             &self.ui.resources().styles.clone(),
             &self.texts,
@@ -539,7 +544,7 @@ impl Client {
     /// Rebuilds the Mods tab's lists from the applied state (refresh).
     fn repopulate_mods(&mut self, after_apply: bool) {
         let data = mods::mods_data(
-            &self.mods,
+            &self.content.mods,
             &self.attempts,
             &self.ui.resources().styles.clone(),
             &self.texts,
@@ -564,14 +569,15 @@ impl Client {
                     // §5.1 step 2: rescan; vanished packages leave the
                     // applied set (not saved).
                     let stored = self
+                        .content
                         .mods
                         .enabled
-                        .stored_list(&self.install.root, &self.mods.packages);
-                    match super::scan_mods(&self.install, &self.settings) {
+                        .stored_list(&self.content.install.root, &self.content.mods.packages);
+                    match super::scan_mods(&self.content.install, &self.settings) {
                         Ok(mut state) => {
                             if let Some(e) = abyssal_content::EnabledSet::resolve(
                                 Some(&stored),
-                                &self.install.root,
+                                &self.content.install.root,
                                 &state.packages,
                             ) {
                                 state.enabled = e;
@@ -579,15 +585,16 @@ impl Client {
                             // Load errors stay known for unchanged packages.
                             for (i, p) in state.packages.iter().enumerate() {
                                 if let Some(old) = self
+                                    .content
                                     .mods
                                     .packages
                                     .iter()
                                     .position(|o| o.manifest == p.manifest)
                                 {
-                                    state.fatal[i] = self.mods.fatal[old].clone();
+                                    state.fatal[i] = self.content.mods.fatal[old].clone();
                                 }
                             }
-                            self.mods = state;
+                            self.content.mods = state;
                             self.repopulate_mods(false);
                         }
                         Err(e) => tracing::error!("rescanning packages: {e}"),
@@ -595,11 +602,12 @@ impl Client {
                 }
                 ModsAction::AutoOrder(on) => {
                     // §5.9: stored right away with the applied list.
-                    self.mods.enabled.auto_order = on;
+                    self.content.mods.enabled.auto_order = on;
                     let stored = self
+                        .content
                         .mods
                         .enabled
-                        .stored_list(&self.install.root, &self.mods.packages);
+                        .stored_list(&self.content.install.root, &self.content.mods.packages);
                     self.settings.content_packages = Some(abyssal_launcher::to_settings(&stored));
                     if let Err(e) = self.settings.save(&self.settings_path) {
                         tracing::error!("{e}");
@@ -609,16 +617,28 @@ impl Client {
                     name,
                     core,
                     regular,
-                } => mods::save_preset(&self.mods, &self.install.root, &name, core, &regular),
+                } => mods::save_preset(
+                    &self.content.mods,
+                    &self.content.install.root,
+                    &name,
+                    core,
+                    &regular,
+                ),
                 ModsAction::ListPresets => {
-                    let presets = mods::preset_infos(&self.mods, &self.install.root, &self.texts);
+                    let presets = mods::preset_infos(
+                        &self.content.mods,
+                        &self.content.install.root,
+                        &self.texts,
+                    );
                     if let Some(page) = self.mods_page.as_mut() {
                         page.open_load_dialog(&mut self.ui, &self.texts, presets);
                     }
                 }
-                ModsAction::DeletePreset(path) => mods::delete_preset(&path, &self.install.root),
+                ModsAction::DeletePreset(path) => {
+                    mods::delete_preset(&path, &self.content.install.root)
+                }
                 ModsAction::DependencyInfo(index) => {
-                    let rows = mods::dependency_rows(&self.mods, index);
+                    let rows = mods::dependency_rows(&self.content.mods, index);
                     if let Some(page) = self.mods_page.as_mut() {
                         page.open_dependency_info(&mut self.ui, &self.texts, index, rows);
                     }
@@ -638,19 +658,23 @@ impl Client {
             return Ok(false);
         }
         let (core, regular) = page.pending(&self.ui);
-        let auto_order = self.mods.enabled.auto_order;
-        let fatal = self.mods.fatal.clone();
-        let applied =
-            abyssal_content::apply_mod_list(core, &regular, auto_order, &self.mods.packages, |i| {
-                fatal.get(i).cloned().unwrap_or_default()
-            });
+        let auto_order = self.content.mods.enabled.auto_order;
+        let fatal = self.content.mods.fatal.clone();
+        let applied = abyssal_content::apply_mod_list(
+            core,
+            &regular,
+            auto_order,
+            &self.content.mods.packages,
+            |i| fatal.get(i).cloned().unwrap_or_default(),
+        );
         for (i, attempt) in &applied.attempts {
-            if let Some(p) = self.mods.packages.get(*i) {
+            if let Some(p) = self.content.mods.packages.get(*i) {
                 self.attempts.insert(p.manifest.clone(), attempt.clone());
             }
         }
         for refused in &applied.refused {
             let name = self
+                .content
                 .mods
                 .packages
                 .get(refused.package)
@@ -664,7 +688,11 @@ impl Client {
         for note in &applied.notes {
             tracing::warn!("{note}");
         }
-        let stored = applied.stored_list(auto_order, &self.install.root, &self.mods.packages);
+        let stored = applied.stored_list(
+            auto_order,
+            &self.content.install.root,
+            &self.content.mods.packages,
+        );
         self.settings.content_packages = Some(abyssal_launcher::to_settings(&stored));
         if let Err(e) = self.settings.save(&self.settings_path) {
             tracing::error!("{e}");
@@ -676,19 +704,12 @@ impl Client {
     /// Loads the content of the new enabled set and rebuilds every screen
     /// on the Mods tab.
     fn reload_content(&mut self) -> anyhow::Result<()> {
-        let content = super::load_content(&self.install, &self.settings)?;
-        self.styles = Arc::new(content.styles);
-        self.fonts = Arc::new(content.fonts);
-        self.text_files = content.text_files;
-        self.tutorials = content.tutorials;
-        self.credits = content.credits;
-        self.host_data = content.host;
-        self.server_executables = content.server_executables;
-        self.packages = content.packages;
-        self.save_folders = content.save_folders;
-        self.new_game_data = content.new_game;
-        self.mods = content.mods;
-        self.sound.set_content(content.sounds);
+        let content = super::load_content(&self.content.install, &self.settings)?;
+        self.styles = Arc::new(content.styles.clone());
+        self.fonts = Arc::new(content.fonts.clone());
+        self.install_root = Arc::from(content.install_root.as_path());
+        self.sound.set_content(content.sounds.clone());
+        self.content = content;
         let size = self.ui.screen();
         self.rebuild(size, Some(Tab::Mods))
     }
@@ -731,6 +752,12 @@ impl Client {
                 (header, body, buttons, None)
             }
             Purpose::Info(body) => (String::new(), body.clone(), vec![t.game("Ok")], None),
+            Purpose::RoundError(error) => (
+                t.game("error"),
+                t.own("round-start-failed", &[("error", error)]),
+                vec![t.game("Ok")],
+                None,
+            ),
             Purpose::DeleteSave(_, name) => (
                 t.game("deletedialoglabel"),
                 t.game("deletedialogquestion").replace("[file]", name),
@@ -813,6 +840,7 @@ impl Client {
             }
             Purpose::Confirm(_)
             | Purpose::Info(_)
+            | Purpose::RoundError(_)
             | Purpose::ShowFolderError(..)
             | Purpose::Message(..) => {}
             Purpose::StartConfirm(_) => {
@@ -907,19 +935,55 @@ impl Client {
     }
 }
 
-/// Runs until the main thread drops its sender or the GUI asks to quit.
+/// Why the menu loop ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuExit {
+    /// The round flow left the menu (a round loads).
+    Flow,
+    /// Quit was clicked.
+    Quit,
+    /// The window closed.
+    Closed,
+    /// The client failed.
+    Failed(String),
+}
+
+/// Runs the main menu until the round flow leaves it, the window closes or
+/// the GUI asks to quit. `error` is shown in a message box first (a round
+/// that failed to start, ADR 0021 §6). The screens come back unless the
+/// client failed before it was built.
 pub fn run(
-    content: Content,
-    setup: ClientSetup,
-    input: Receiver<InputEvent>,
-    mut frames: triple_buffer::Input<super::render::Frame>,
-    proxy: EventLoopProxy<UserEvent>,
-) {
-    let result = (|| -> anyhow::Result<()> {
-        let tick = Duration::from_secs_f64(1.0 / f64::from(setup.rate_hz.max(1)));
+    screens: super::flow::Screens,
+    flow: &mut super::flow::Flow,
+    error: Option<String>,
+) -> (Option<super::flow::Screens>, MenuExit) {
+    let super::flow::Screens {
+        content,
+        settings: start_settings,
+        settings_path,
+        system,
+        size: start_size,
+        rate_hz,
+        sound: start_sound,
+        console_log,
+        input,
+        mut frames,
+        proxy,
+        view,
+    } = screens;
+    let mut slot: Option<Client> = None;
+    let result = (|| -> anyhow::Result<MenuExit> {
+        let setup = ClientSetup {
+            settings: start_settings,
+            settings_path,
+            system,
+            size: start_size,
+            rate_hz: rate_hz.clone(),
+            sound: start_sound,
+        };
+        let rate = setup.rate_hz.clone();
         let (texts, language) = Client::texts_for(&setup.settings, &content.text_files);
         // The debug console (`debug-console.md`): F3 on every screen.
-        let console_log = setup.console_log;
         let items = super::console::item_list(&content, &texts.game);
         let mut console = super::console::build(
             &content,
@@ -946,8 +1010,8 @@ pub fn run(
             .iter()
             .map(|c| c.primary().to_owned())
             .collect();
-        let styles = Arc::new(content.styles);
-        let fonts = Arc::new(content.fonts);
+        let styles = Arc::new(content.styles.clone());
+        let fonts = Arc::new(content.fonts.clone());
         let install_root: Arc<Path> = Arc::from(Path::new(&content.install_root));
         let g = &setup.settings.graphics;
         let resources = UiResources {
@@ -974,9 +1038,9 @@ pub fn run(
         let mut settings = setup.settings;
         let sound = match setup.sound {
             Some(s) => s,
-            None => SoundSystem::start(&mut settings.audio, content.sounds),
+            None => SoundSystem::start(&mut settings.audio, content.sounds.clone()),
         };
-        let mut client = Client {
+        let client = slot.insert(Client {
             sound,
             settings,
             settings_path: setup.settings_path,
@@ -984,38 +1048,51 @@ pub fn run(
             styles,
             fonts,
             install_root,
-            text_files: content.text_files,
-            tutorials: content.tutorials,
-            credits: content.credits,
+            content,
             texts,
             ui,
             menu,
             settings_menu: None,
             boxes: Vec::new(),
-            host_data: content.host,
-            server_executables: content.server_executables,
             host: None,
-            packages: content.packages,
-            save_folders: content.save_folders,
             load: None,
-            new_game_data: content.new_game,
             new_game: None,
+            requests: Vec::new(),
             attempts: HashMap::new(),
-            install: content.install,
-            mods: content.mods,
             mods_page: None,
             capture: None,
             proxy: proxy.clone(),
-        };
-        client.attempts = mods::initial_attempts(&client.mods);
+        });
+        client.attempts = mods::initial_attempts(&client.content.mods);
         client.build_new_game();
         client.build_host();
         client.build_load();
+        if let Some(e) = error {
+            client.show_box(Purpose::RoundError(e));
+        }
         let mut next = Instant::now();
         let mut last = Instant::now();
         loop {
+            // The round flow first (ADR 0021 §4: before anything else).
+            flow.poll();
+            if !matches!(
+                flow.state(),
+                super::flow::FlowState::MainMenu | super::flow::FlowState::PreparingSession
+            ) {
+                return Ok(MenuExit::Flow);
+            }
+            // While the session is prepared the menu stays drawn and
+            // animated but ignores input (ADR 0021 decision 3).
+            let blocked = flow.menu_input_blocked();
             loop {
                 match input.try_recv() {
+                    Ok(
+                        InputEvent::PointerMoved(_)
+                        | InputEvent::Wheel(_)
+                        | InputEvent::Text(_)
+                        | InputEvent::Button { .. }
+                        | InputEvent::Key { .. },
+                    ) if blocked => {}
                     Ok(InputEvent::Resized(w, h))
                         if (w, h) != client.ui.screen() && w > 0 && h > 0 =>
                     {
@@ -1048,7 +1125,7 @@ pub fn run(
                         client.ui.input(&event);
                     }
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return Ok(()),
+                    Err(TryRecvError::Disconnected) => return Ok(MenuExit::Closed),
                 }
             }
             let now = Instant::now();
@@ -1084,7 +1161,7 @@ pub fn run(
                 .update(&mut client.ui, &events, dt, &client.texts)
             {
                 match action {
-                    MenuAction::Quit => return Ok(()),
+                    MenuAction::Quit => return Ok(MenuExit::Quit),
                     MenuAction::OpenLink(url) => client.show_box(Purpose::OpenLink(url)),
                     MenuAction::TutorialWarning(target) => {
                         client.show_box(Purpose::TutorialWarning(target));
@@ -1173,6 +1250,11 @@ pub fn run(
                 client.sound.play_ui(sound);
             }
             client.sound.update(dt);
+            // Start commands go to the round flow (`campaign-setup.md` §7.2
+            // step 4, `save-list.md` §3.12).
+            for request in std::mem::take(&mut client.requests) {
+                super::flow::send_menu_request(flow, request, &client.content, &client.settings);
+            }
             let mut list = UiDrawList::new(client.ui.screen());
             client.menu.draw_background(&mut client.ui, &mut list);
             client.ui.draw(&mut list);
@@ -1182,9 +1264,10 @@ pub fn run(
                 ui: list,
                 world: None,
                 loading: false,
+                videos: Vec::new(),
             });
 
-            next += tick;
+            next += rate.tick();
             let now = Instant::now();
             match next.checked_duration_since(now) {
                 Some(wait) => std::thread::sleep(wait),
@@ -1193,5 +1276,21 @@ pub fn run(
             }
         }
     })();
-    let _ = proxy.send_event(UserEvent::Exit(result.err().map(|e| format!("{e:#}"))));
+    let exit = result.unwrap_or_else(|e| MenuExit::Failed(format!("{e:#}")));
+    let screens = slot.map(|client| super::flow::Screens {
+        size: client.ui.screen(),
+        content: client.content,
+        settings: client.settings,
+        settings_path: client.settings_path,
+        system: client.system,
+        rate_hz,
+        // The menu's music stops when the game screen takes over.
+        sound: None,
+        console_log,
+        input,
+        frames,
+        proxy,
+        view,
+    });
+    (screens, exit)
 }

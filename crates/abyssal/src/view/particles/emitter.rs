@@ -7,7 +7,7 @@
 use abyssal_content::prefabs::particles::{DrawOrder, EmitterPrefab};
 use abyssal_core::random;
 
-use super::{Env, ParticleSystem, Spawn};
+use super::{Attachment, Env, ParticleSystem, Spawn};
 
 /// Per-instance emitter timers (all start at 0).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -49,6 +49,8 @@ pub struct EmitCall {
     pub tracer: Option<[[f32; 2]; 2]>,
     /// Added to every emitted velocity.
     pub base_velocity: [f32; 2],
+    /// Moving frame the particles are drawn in (Abyssal, `super::attach`).
+    pub attach: Option<Attachment>,
 }
 
 impl EmitCall {
@@ -68,6 +70,7 @@ impl EmitCall {
             mirror: false,
             tracer: None,
             base_velocity: [0.0; 2],
+            attach: None,
         }
     }
 }
@@ -184,6 +187,7 @@ fn emit_one(
         } else {
             None
         },
+        attach: call.attach,
         ..Spawn::at(prefab, position, velocity)
     };
     let Some(slot) = system.create(env, spawn) else {

@@ -463,7 +463,7 @@ impl CharacterHealth {
     // Map
     // -----------------------------------------------------------------
 
-    fn instance(
+    pub(super) fn instance(
         &mut self,
         reg: &AfflictionPrefabs,
         prefab: usize,
@@ -484,7 +484,7 @@ impl CharacterHealth {
 
     /// Inserts into the first freed slot (most recently freed first) or at
     /// the end, like the original's dictionary (§3).
-    fn insert(&mut self, entry: Entry) -> usize {
+    pub(super) fn insert(&mut self, entry: Entry) -> usize {
         match self.free.pop() {
             Some(slot) => {
                 self.entries[slot] = Some(entry);

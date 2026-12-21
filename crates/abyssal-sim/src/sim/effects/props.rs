@@ -275,6 +275,13 @@ const COMPONENT_BAG: &[(&[&str], Bag)] = &[
         ("stressdeteriorationmultiplier", T::Float, F(1.0)),
     ),
     (&["reactor"], ("triggerinfographic", T::Bool, B(false))),
+    // Owner: `Sonar` in the tutorial data and `tutorial-runtime.md` §3.3,
+    // `Steering` in `status-effects.md` §16.9; no behaviour is specified
+    // (the default is not specified either: false).
+    (
+        &["sonar", "steering"],
+        ("useautodocking", T::Bool, B(false)),
+    ),
     (&["scanner"], ("scantimer", T::Float, F(0.0))),
 ];
 
@@ -563,6 +570,7 @@ fn read_item(world: &World, e: Entity, name: &str) -> Option<(PropType, Value)> 
             }))
         }
         "inplayersubmarine" => b(world.get::<SubIndex>(e).is_some_and(|s| s.0 == 0)),
+        "worldpositionx" => f(target::item_world_position(world, e)[0]),
         "removed" => b(false),
         "physicsbodyactive" => {
             let id = world.get::<GameId>(e)?.0;
@@ -686,9 +694,41 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
     }
     if has_part(world, e, k, Part::Machine(DevicePart::Sonar))
         && let Some(s) = world.get::<SonarState>(e)
-        && name == "zoom"
     {
-        return f(s.zoom());
+        match name {
+            "zoom" => return f(s.zoom()),
+            "currentmode" => {
+                let m = SONAR_MODES[usize::from(!s.active)];
+                return Some((PropType::Enum(SONAR_MODES), Value::Text(m.to_owned())));
+            }
+            "usedirectionalping" => return b(s.directional),
+            _ => {}
+        }
+    }
+    // Client-side interface states (`tutorial-runtime.md` §3.3, §4.5).
+    if name == "isinfographicvisible" && has_part(world, e, k, Part::Machine(DevicePart::Reactor)) {
+        return b(world
+            .get_resource::<super::ClientProps>()
+            .is_some_and(|c| c.infographic_visible.contains(&e)));
+    }
+    if name == "selecteditemidentifier"
+        && world
+            .get::<crate::sim::fabricators::FabricatorState>(e)
+            .is_some_and(|fab| fab.component == k as usize)
+    {
+        let v = world
+            .get_resource::<super::ClientProps>()
+            .and_then(|c| c.fabricator_selection.get(&e).cloned())
+            .unwrap_or_default();
+        return Some((PropType::Text, Value::Text(v)));
+    }
+    // `signal-components.md` §22: the water detector's in-water state.
+    if name == "waterdetected"
+        && let Some(parts) = world.get::<LogicParts>(e)
+        && let Some(slot) = parts.0.iter().find(|s| s.component == k as usize)
+        && let crate::sim::signals::logic::Logic::Water(w) = &slot.kind
+    {
+        return b(w.in_water);
     }
     // `ropes.md` §14: the rope timers' conditionals read whether the
     // projectile is stuck.
@@ -723,6 +763,11 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
             "docked" => return b(d.docked),
             "maindockingport" => return b(d.def.main),
             "isactive" => return b(true),
+            // `docking-port.md` §3: some port qualifies as adjacent.
+            "anotherportinproximity" => {
+                return b(crate::sim::docking::adjacent(world, e).is_some());
+            }
+            "atendexit" => return b(crate::sim::docking::at_end_exit(world, e)),
             _ => {}
         }
     }
@@ -818,9 +863,58 @@ fn read_character(world: &World, e: Entity, name: &str) -> Option<(PropType, Val
             }))
         }
         "inplayersubmarine" => b(rd.and_then(|r| r.sub) == Some(0)),
+        // Job tests (`tutorial-runtime.md` §3.3): the job identifier of the
+        // character's info; `IsMedic` matches any job whose identifier
+        // contains `medicaldoctor`. No info or no job → false.
+        "isassistant" | "iscaptain" | "isengineer" | "ismechanic" | "issecurity" | "ismedic" => {
+            let job = world.get::<crate::sim::info::Info>(e).and_then(|i| {
+                i.0.job
+                    .as_ref()
+                    .map(|j| j.identifier().to_ascii_lowercase())
+            });
+            let Some(job) = job else {
+                return b(false);
+            };
+            b(match name {
+                "isassistant" => job == "assistant",
+                "iscaptain" => job == "captain",
+                "isengineer" => job == "engineer",
+                "ismechanic" => job == "mechanic",
+                "issecurity" => job == "securityofficer",
+                _ => job.contains("medicaldoctor"),
+            })
+        }
+        // The animation controller's state (`conditionals.md` §4.2 step 4,
+        // `animation.md` §3.2).
+        "anim" => {
+            use crate::sim::characters::anim::AnimState as A;
+            let state = rd.map_or(A::None, |r| r.anim.state);
+            let i = match state {
+                A::None => 0,
+                A::Climbing => 1,
+                A::UsingItem => 2,
+                A::Struggle => 3,
+                A::Cpr => 4,
+                A::UsingItemWhileClimbing => 5,
+            };
+            Some((PropType::Enum(ANIMS), Value::Text(ANIMS[i].to_owned())))
+        }
         _ => None,
     }
 }
+
+/// `Anim` member names in declaration order (`animation.md` §3.2).
+const ANIMS: &[&str] = &[
+    "None",
+    "Climbing",
+    "UsingItem",
+    "Struggle",
+    "CPR",
+    "UsingItemWhileClimbing",
+];
+
+/// Sonar `CurrentMode` member names (`sonar.md` §2: active / passive).
+const SONAR_MODES: &[&str] = &["Active", "Passive"];
 
 /// What a write did that the caller must follow up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1078,9 +1172,26 @@ fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) 
         crate::sim::ropes::set_snapped(world, e, on);
         return done(Ok(()));
     }
-    if has_part(world, e, k, Part::Machine(DevicePart::Sonar)) && name == "zoom" {
-        let mut s = world.get_mut::<SonarState>(e)?;
-        return done(want_f32(v).map(|x| s.set_zoom(x)));
+    if has_part(world, e, k, Part::Machine(DevicePart::Sonar)) {
+        match name {
+            "zoom" => {
+                let mut s = world.get_mut::<SonarState>(e)?;
+                return done(want_f32(v).map(|x| s.set_zoom(x)));
+            }
+            "currentmode" => {
+                let Value::Text(m) = v else {
+                    return Some(Err("expected a sonar mode".into()));
+                };
+                let mut s = world.get_mut::<SonarState>(e)?;
+                s.active = m.eq_ignore_ascii_case("Active");
+                return done(Ok(()));
+            }
+            "usedirectionalping" => {
+                let mut s = world.get_mut::<SonarState>(e)?;
+                return done(want_bool(v).map(|x| s.directional = x));
+            }
+            _ => {}
+        }
     }
     match name {
         "isactive" => {

@@ -740,6 +740,13 @@ Static reactions used by outposts and NPC subs (campaign reputation is `campaign
   mule (taking an illegitimate item from a same-team character) makes the taker
   criminal. The item and its contents are marked stolen once; if noticed, the
   reputation loss is applied (`campaign` hook).
+- **Pat-downs** (find thieves loop, otherwise out of scope here): the chance that a
+  security NPC inspects a valid non-criminal target is, in a campaign with a current
+  location that has reputation, lerp(max, min, the location's normalised reputation)
+  with min/max derived from the campaign setting `PatdownProbability`
+  (`campaign-setup.md` §2.2, definitions §2.2.2; `campaign-ui/07-campaign-settings.md`);
+  otherwise 0.2. Criminal targets are always inspected (1.0); an "inspect everyone"
+  request forces 1.0 and widens the inspect distance from 200 to 400 px (criminals 500).
 - **Plant uprooted** (player taking a plant from another team's planter): reputation
   hook; characters within 1000 px who see it: the first idle one faces the offender for
   5 s and says `dialogplantuprooted`; security arrests, else call the others.
@@ -842,6 +849,16 @@ indoor path has outdoor nodes (and not immune) or passes any hull needing gear.
    - Taking the mask off: first try to put it in any free general slot; if impossible,
      the same drop / container rules as the suit (move-item without the keep-on-failure
      flag).
+   - **Abyssal deviation** (user decision 2026-12-21, setting `return_diving_gear`, on by
+     default; off = the rules above exactly): when a bot takes an item out of a container
+     it remembers that container. Removing the suit or the mask: (1) suffocating in the
+     suit → drop as above; (2) current priority ≥ 50 → keep it on for now (no drop; it is
+     taken off at a later react cycle); (3) otherwise move it into the container it came
+     from when that still has a slot for it, is interactable and reachable by an indoor
+     path, else into the §7.5 container (the mask tries its container before a free
+     general slot); (4) no container → keep it on (no drop). Reason: with the original's
+     rules suits end up lying on the floor. Not network-visible beyond ordinary item
+     moves.
 3. **Other items** (not while carrying, and only if both the current objective and its
    active subobjective allow automatic unequipping, §9.1; only inside a submarine whose
    items the bot may use, and when no diving-gear search runs): every held item that is
@@ -1322,6 +1339,12 @@ has order (of type, with predicate; forced order included), has objective or ord
 type, is order, has orders, current/forced order, active objective, first/last active
 of type, all active of type, get objective of type (first in list).
 
+Controller query **campaign interaction available**: false if the character is removed;
+for a service interaction type (not `None`, `Talk` or `Examine`) also false while the NPC
+is incapacitated or its manager's current objective is combat, find safety, extinguish
+fires, fight intruders or fix leaks; true otherwise. Used by the NPC interaction rules
+(`npc-interactions.md` §1.2; applied 2026-12-21).
+
 ## 12. Orders as data
 
 ### 12.1 `Orders.xml` format
@@ -1592,7 +1615,9 @@ outpost-module preferences (set by outpost generation and events) bias the choic
 8. A valid target on an unsuitable submarine becomes invalid. Suitable submarine: exists,
    friendly team; a non-escorted friendly NPC only in its own team's submarine or any
    outpost; everyone else only in submarines of the same team as the one it stands in.
-9. Timer rules: target invalid/absent, or current hull forbidden with finished steering →
+9. Timer rules (**finished steering** here and in step 12 = the current path exists and is
+   finished or unreachable; the path's dirty flag is not looked at, unlike the general
+   path queries of `ai-core.md` §3.5): target invalid/absent, or current hull forbidden with finished steering →
    "low" (if the timer exceeds the margin); climbing without target → low; climbing
    steeply (|target movement y| > 0.9) → "high"; swimming without target → low.
    - low: margin += 0.5 (max = minimum interval); timer := max(timer, margin). This never
@@ -1600,6 +1625,11 @@ outpost-module preferences (set by outpost generation and events) bias the choic
    - high: timer := max(timer, minimum interval); margin := 0.
    - normal: timer := minimum interval if there is a target and the bot is swimming,
      else U(min, max); margin := 0.
+    - **Abyssal deviation** (user decision 2026-12-21, setting `leave_forbidden_rooms`, on
+      by default): in a forbidden current hull (e.g. a wet ballast tank) with no path at all
+      (a finished task reset it) and not searching, timer := min(timer, 1 s), so the bot
+      picks a new room soon instead of wandering there for up to 40–60 s; off = the rule
+      above exactly (it never shortens a running timer).
 10. Timer ≤ 0: on the first such tick collect candidate hulls (§13.3) and mark searching;
     on the next tick, with candidates: pick one by weight (unsynced weighted random); find
     a path (indoor nodes only; no unsafe hull other than the current one; end node in the
@@ -1608,8 +1638,9 @@ outpost-module preferences (set by outpost generation and events) bias the choic
     low, stop; else select the hull's AI target, take the path, set normal, stop
     searching. No candidates → set high, stop searching.
 11. Timer −= dt.
-12. No target or no path → wander (§13.5). Else navigate: at the target hull with a
-    finished path → if climbing, stop and let go of the ladder when within half the impact
+12. No target or no path → wander (§13.5). Else navigate: at the target hull with
+    finished steering (step 9; a pending re-plan does not stop the arrival, otherwise the
+    bot keeps seeking the hull's centre and turns back and forth on the spot) → if climbing, stop and let go of the ladder when within half the impact
     tolerance of the floor; otherwise wander. Not there → path-seek the hull (indoor
     nodes; end node not on ladders/stairs; unreachable → reset steering).
 
@@ -1759,6 +1790,13 @@ Each call examines the next candidate:
   - **otherwise → 0** (all non-friendly-NPC bots, and outpost airlock modules). Crew
     bots inside a submarine therefore never pick a hull. The shipped 1.15.40.0 build
     does the same (checked in its compiled code, §14.5); see §23 item 1.
+  - **Abyssal deviation** (user decision 2026-12-21, setting `crew_seeks_safe_hull`, on by
+    default): crew bots inside use the path rules above as well (indoor nodes; unreachable
+    → 0 and marked unreachable; unsafe hulls on the path lower or zero the rating), and
+    §14.3 step 3 then adds the go-to to the best hull. Reason: with the original's rule a
+    bot without gear in a flooded room it could walk out of (e.g. a ballast tank) stays
+    there. Off → the original's behaviour exactly. Not network-visible (AI runs on the
+    server only).
 - **Bot outside**: airlock hull → 100 (airlock flag); otherwise, while no airlock was
   found yet, a hull with a traversable (or accessible) door to the outside → 100;
   × distance factor (§9.3 helper from (bot x, its hull's y or its own y), 0.2 at
@@ -1882,7 +1920,10 @@ custom priority getter, else an override value, else the order priority (orders)
     allowed outside), or level nodes / submarine-and-ruin nodes (outside, not allowed
     outside, depending on the controller's use-level-waypoints flag), plus the extra
     filter. Outside without "use pathing outside": seek straight (weight 10) + avoidance
-    (15) when swimming. Otherwise: inside the target hull with a finished path → stop;
+    (15) when swimming. Otherwise: inside the target hull with a finished path → stop
+    (only when the target **is** that hull; the path itself must be finished, its dirty
+    flag is not looked at; any other target is path-sought, and once the path is done
+    the seek points straight at it);
     else path-seek the target (start node on the bot's side, end/node filters,
     visibility check for item and character targets). Outside without a usable path →
     scooter toward the target or manual steering straight at it + avoidance (weight 2);
@@ -1901,7 +1942,8 @@ interact with it (`interaction.md`, linked items not checked); character target 
 completed when the bot can interact with it while selecting it (the selection is undone
 at once); anything else → completed.
 
-Close enough: inside the target hull with a finished path → yes. Climbing along a ladder
+Close enough: inside the target hull with a finished path → yes (the target is the hull
+itself; dirty flag not looked at, as in §15.2 step 12). Climbing along a ladder
 node of an unfinished path that is not at its end: no while the target is above, while
 passing a hatch (not above the floor), or for a non-pickable item target. With the
 non-euclidean option and not swimming: |Δy| ≤ CE and |Δx| ≤ CE. Else distance (from the
@@ -2369,7 +2411,8 @@ an order), the security officer extinguishes, the medic hides in the burning med
    modules is written so that every bot allowed to change submarine (all except friendly
    NPCs) gets 0 for every candidate while inside. Crew find safety therefore never walks
    to another room; it only uses the in-room escape. Combat and rescue, which call the same
-   search, inherit it. The shipped build does the same (§14.5).
+   search, inherit it. The shipped build does the same (§14.5). Abyssal changes this for
+   find safety by default (§14.4 "Abyssal deviation"); combat and rescue keep the quirk.
 2. Visible hulls may contain the current hull twice (§4.1), weighting its water twice.
 3. The connected-hull "search depth" counts discovered hulls, not depth (§4.5).
 4. The hull-safety cache ignores the flags and list of the caller (§4.3).
@@ -2638,9 +2681,9 @@ friendliness for team/species), `objective.rs` (§9 framework), `objectives/loop
 update with the removal-skip quirk, sort with the runtime's sort reproduced up to 16
 elements, current selection, wait timer, controller reset, set order with
 affirmative/negative reply, self-dismissal; §12.4 order → objective), `objectives/
-idle.rs` (§13 without spacing, chairs and cleanup), `safety.rs` (§14: priority,
-accumulation and the in-room escape; the best-hull search is the as-written zero for
-crew bots), `goto.rs` (§15 without scooters and holes; gear: see below). Reports (§5.1–§5.3: fire,
+idle.rs` (§13 without chairs and cleanup), `safety.rs` (§14: priority,
+accumulation, the in-room escape and, with the Abyssal setting, the best-hull search with
+the path rules and the go-to; setting off = the as-written zero for crew bots), `goto.rs` (§15 without scooters and holes; gear: see below). Reports (§5.1–§5.3: fire,
 leaks, broken devices, intruders, the one-bot-per-call hand-off, crew-wide active
 orders with the report line) and player reports (§5.4). Crew integration
 (`sim/crew/mod.rs` AI hooks): orders, control switch reset, report feed,
@@ -2671,6 +2714,16 @@ from there stood still forever (install test `reported_junction_box_is_repaired_
 failed this way). Go-to close enough for item targets follows §15.1 (interact distance +
 half the larger side, at least the minimum: operate 50, get item 100); distances can be
 measured from the aim source (used by fix leak, `ai-objectives.md` §2.2).
+
+Play-testing fixes (2026-12-21, from the user's runs with the per-second bot trace
+`RUST_LOG=info,ai_trace=debug`): finished steering of idle (§13.2 steps 9 and 12) and the
+go-to's "inside the target hull" (§15.2 step 12, §15.3) no longer require a clean path and
+the latter applies only to hull targets (a bot kept turning at a hull centre while a
+re-plan was pending); spacing between standing idle bots (§13.5 steps 2–3); the climbing
+close-enough rules (hatch, static item) of §15.3; the Abyssal best-hull setting (§14.4).
+The Abyssal gear-return setting (§7.4). Install tests: `bot_returns_a_suit_to_its_locker`,
+`bot_leaves_a_flooded_ballast_tank`, `reactor_operator_repairs_when_also_ordered_to`,
+`a_seen_broken_device_is_reported_and_repaired`.
 
 Idle fix (2026-12-21): the §13.2 step 9 "low" rule now applies only while the timer exceeds
 the margin; before, it raised the timer every tick so idle bots never picked a target hull

@@ -44,7 +44,8 @@ struct Texts(TextStore);
 
 impl HudTexts for Texts {
     fn text(&self, tag: &str) -> Option<String> {
-        self.0.get(tag).map(abyssal_l10n::unescape)
+        // Pinned: the interface rebuilds its texts every frame (texts.md §3.2).
+        self.0.get_pinned(tag).map(abyssal_l10n::unescape)
     }
 }
 
@@ -129,6 +130,8 @@ pub struct MachineView {
     panel_items: Vec<EntityId>,
     /// The last tick the sonar read explosions for.
     sonar_tick: u64,
+    /// The round's generated level (the sonar's level lines).
+    level: Option<Arc<abyssal_world::level::Level>>,
     /// Connection panel and circuit box state (`wiring.md`,
     /// `circuit-box.md`).
     wiring: wiring::WiringUi,
@@ -196,9 +199,15 @@ impl MachineView {
             steering_sprites: HashMap::new(),
             panel_items: Vec::new(),
             sonar_tick: 0,
+            level: None,
             wiring: wiring::WiringUi::new(own.tr("circuitbox-filter")),
             repair: repair::RepairClient::default(),
         })
+    }
+
+    /// Sets the round's generated level (the sonar draws its walls).
+    pub fn set_level(&mut self, level: Option<Arc<abyssal_world::level::Level>>) {
+        self.level = level;
     }
 
     /// Feeds one window event.
@@ -371,6 +380,44 @@ impl MachineView {
                 0.5,
                 0.5,
             );
+        }
+    }
+
+    /// Flashes the components an event's `UIHighlightAction` names
+    /// (`event-actions.md` §11.6); true when one matched.
+    pub fn highlight_element(&mut self, id: &str) -> bool {
+        self.hud.highlight_element(id)
+    }
+
+    /// Client states the tutorial conditionals read
+    /// (`tutorial-runtime.md` §3.3, §4.5): the open reactor's infographic
+    /// (opened when an event wrote `TriggerInfographic`, its visibility
+    /// written back) and the open fabricator's selected recipe. `last` is
+    /// the reactor whose visibility was set true last (to clear it).
+    pub fn sync_client_states(&mut self, sim: &mut Simulation, last: &mut Option<EntityId>) {
+        let reactor = self.hud.reactor_infographic();
+        if let Some((item, shown)) = reactor {
+            let id = EntityId(item);
+            if !shown && sim.take_infographic_trigger(id) {
+                self.hud.show_reactor_infographic();
+            }
+        }
+        let now = self
+            .hud
+            .reactor_infographic()
+            .filter(|(_, shown)| *shown)
+            .map(|(item, _)| EntityId(item));
+        if *last != now {
+            if let Some(old) = *last {
+                sim.set_reactor_infographic_visible(old, false);
+            }
+            if let Some(new) = now {
+                sim.set_reactor_infographic_visible(new, true);
+            }
+            *last = now;
+        }
+        if let Some((item, target)) = self.hud.fabricator_selection(self.model.as_ref()) {
+            sim.set_fabricator_selection(EntityId(item), target.as_deref());
         }
     }
 
@@ -1397,7 +1444,7 @@ impl MachineView {
             .map(|x| (x.position, x.range, x.damaging, x.emp))
             .collect();
         self.sonar_tick = now;
-        let pings = so.pings[..so.active_pings.min(so.pings.len())]
+        let pings: Vec<SonarPingView> = so.pings[..so.active_pings.min(so.pings.len())]
             .iter()
             .map(|p| SonarPingView {
                 state: p.state,
@@ -1415,8 +1462,25 @@ impl MachineView {
                 ];
                 self.steering_sprites.insert(prefab, s);
             }
+            // `sonar-level-content.md` §9: deeper than both crush depths
+            // − 500 m in a level.
+            let pressure = sub.and_then(|s| {
+                let level = sim.level()?;
+                let crush = *sim
+                    .world()
+                    .get_resource::<abyssal_sim::sim::sub_level::SubDepths>()?
+                    .crush
+                    .get(s)?;
+                level.at_cosmetic_damage_depth(sub_pos[1], crush).then(|| {
+                    abyssal_ui::hud::machines::PressureWarning {
+                        damage_depth: level.at_damage_depth(sub_pos[1], crush),
+                        crush_depth: crush,
+                    }
+                })
+            });
             Some(SteeringView {
                 powered: has_power(sim, item, sk),
+                pressure,
                 autopilot: st.autopilot(),
                 maintain: st.position.filter(|_| st.maintain_pos),
                 input: st.steering_input(),
@@ -1430,6 +1494,36 @@ impl MachineView {
                 component: panel_k,
             })
         });
+        // `sonar-level-content.md` §4.1 step 3: the level's lines for the
+        // active pings (not for a sonar that detects sub walls, which
+        // stays inside its hull).
+        let level_lines = match &self.level {
+            Some(level) if !pings.is_empty() && !so.detect_submarine_walls => {
+                let live = |i: usize| {
+                    let wall = level.extra_walls.get(i)?;
+                    if wall.body.is_static {
+                        return None;
+                    }
+                    let t = sim.level_body_transform(wall.body_id?)?;
+                    Some((
+                        abyssal_world::level::Vec2::new(t.position[0], t.position[1]),
+                        !t.enabled,
+                    ))
+                };
+                let q = abyssal_world::level::Vec2::new(sub_pos[0], sub_pos[1]);
+                abyssal_world::level::sonar::sonar_lines(level, q, so.range() / so.zoom(), &live)
+                    .into_iter()
+                    .map(|l| abyssal_ui::hud::machines::SonarLevelLine {
+                        a: l.a,
+                        b: l.b,
+                        line_step: l.line_step,
+                        z_step: l.z_step,
+                        destructible: l.destructible,
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         Some(PanelKind::Sonar(Box::new(SonarModel {
             powered: has_power(sim, item, k),
             active: so.active,
@@ -1447,6 +1541,7 @@ impl MachineView {
             sprites,
             steering,
             explosions,
+            level_lines,
         })))
     }
 

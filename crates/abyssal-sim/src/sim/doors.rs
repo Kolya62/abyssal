@@ -50,6 +50,9 @@ pub struct DoorState {
     pub stuck: f32,
     /// Welded flag.
     pub is_stuck: bool,
+    /// Jammed (§6.3: blocks like a weld, not saved; set by the ballast
+    /// flora's defence).
+    pub jammed: bool,
     /// Open flag: the logical target.
     pub open: bool,
     /// Open amount 0…1.
@@ -88,6 +91,7 @@ impl DoorState {
             cooldown_timer: 0.0,
             stuck: 0.0,
             is_stuck: false,
+            jammed: false,
             open: false,
             amount: 0.0,
             broken: false,
@@ -280,7 +284,7 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
             }
             return None;
         }
-        if door.open && door.is_stuck {
+        if door.open && (door.is_stuck || door.jammed) {
             // §4.2: an open welded door keeps its amount and its gap.
             return Some(door.open);
         }
@@ -375,8 +379,8 @@ pub(crate) fn door_signal(world: &mut World, e: Entity, name: &str, signal: &Sig
     let Some(mut door) = world.get_mut::<DoorState>(e) else {
         return;
     };
-    // Jamming (§6.3) does not exist yet.
-    if door.is_stuck {
+    // Welded or jammed (§6.3).
+    if door.is_stuck || door.jammed {
         return;
     }
     match name {
@@ -414,6 +418,7 @@ mod tests {
             cooldown_timer: 0.0,
             stuck: 0.0,
             is_stuck: false,
+            jammed: false,
             open: false,
             amount: 0.0,
             broken: false,

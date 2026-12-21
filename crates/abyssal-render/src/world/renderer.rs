@@ -275,6 +275,65 @@ struct Uploaded {
     wall_damage: wgpu::Buffer,
 }
 
+/// A scene texture.
+#[derive(Debug)]
+pub(super) enum Slot {
+    /// Not referenced yet (lazy loading).
+    Unloaded,
+    /// On the GPU, with its bind group.
+    Loaded(Texture, wgpu::BindGroup),
+    /// The file could not be loaded (reported once; its sprites are skipped).
+    Missing,
+}
+
+impl Slot {
+    /// True until a load was tried.
+    pub(super) fn is_unloaded(&self) -> bool {
+        matches!(self, Self::Unloaded)
+    }
+}
+
+/// How the world renderer loads textures
+/// (`docs/adr/0023-texture-pipeline.md`).
+#[derive(Debug, Clone)]
+pub struct TextureOptions {
+    /// Decoding, BC7 compression and its cache.
+    pub loader: crate::TextureLoader,
+    /// Load a scene texture when something first draws it (otherwise all
+    /// at once when the scene arrives, as before).
+    pub lazy: bool,
+    /// With lazy loading: load the scene's other textures in the
+    /// background, a few per frame, so later first uses do not wait.
+    pub prefetch: bool,
+    /// Textures decoded at once before they are uploaded and freed.
+    pub chunk: usize,
+}
+
+impl Default for TextureOptions {
+    fn default() -> Self {
+        Self {
+            loader: crate::TextureLoader::uncompressed(),
+            lazy: true,
+            prefetch: true,
+            chunk: rayon::current_num_threads().max(1),
+        }
+    }
+}
+
+impl TextureOptions {
+    /// The pipeline before `docs/adr/0023-texture-pipeline.md`: every scene
+    /// texture decoded at once as RGBA8, then uploaded. Render checks
+    /// compare against it.
+    pub fn reference() -> Self {
+        Self {
+            loader: crate::TextureLoader::uncompressed(),
+            lazy: false,
+            prefetch: false,
+            chunk: usize::MAX,
+        }
+    }
+}
+
 /// Screen-sized targets.
 #[derive(Debug)]
 struct Targets {
@@ -342,7 +401,13 @@ pub struct WorldRenderer {
     /// Light volumes of shadow-casting lights (§4.4).
     volume: wgpu::RenderPipeline,
     white: (Texture, wgpu::BindGroup),
-    textures: Vec<Option<(Texture, wgpu::BindGroup)>>,
+    /// Scene textures by [`WorldScene::textures`] index, loaded when first
+    /// referenced (`docs/adr/0023-texture-pipeline.md`).
+    textures: Vec<Slot>,
+    /// How textures are loaded.
+    options: TextureOptions,
+    /// Background loads of scene textures not referenced yet.
+    prefetch: super::texture_slots::Prefetch,
     uploaded: Option<Uploaded>,
     targets: Option<Targets>,
     /// This frame's particles (`particles.md` §8.4).
@@ -356,6 +421,8 @@ pub struct WorldRenderer {
     glows: super::overlay::FrameSprites,
     /// Debug lines over the finished image (console debug drawing).
     debug: super::overlay::DebugPass,
+    /// The level walls (`crate::level`), drawn into the background.
+    level: crate::level::LevelPass,
 }
 
 fn blend(src: wgpu::BlendFactor, dst: wgpu::BlendFactor) -> wgpu::BlendState {
@@ -564,6 +631,15 @@ fn begin<'e>(
 impl WorldRenderer {
     /// Creates the pipelines; `surface` is the window's format.
     pub fn new(gpu: &GpuContext, surface: wgpu::TextureFormat) -> Self {
+        Self::with_textures(gpu, surface, TextureOptions::default())
+    }
+
+    /// As [`Self::new`], loading textures as `options` say.
+    pub fn with_textures(
+        gpu: &GpuContext,
+        surface: wgpu::TextureFormat,
+        options: TextureOptions,
+    ) -> Self {
         let device = &gpu.device;
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world texture"),
@@ -1022,7 +1098,13 @@ impl WorldRenderer {
             })
         };
         let white_group = make_group(&white_texture.view, &linear);
-        let screen_fx = super::screen_fx::ScreenFx::new(gpu, &texture_layout, TARGET, surface);
+        let screen_fx = super::screen_fx::ScreenFx::new(
+            gpu,
+            &texture_layout,
+            TARGET,
+            surface,
+            options.loader.clone(),
+        );
         Self {
             texture_layout,
             storage_layout,
@@ -1062,13 +1144,21 @@ impl WorldRenderer {
             volume,
             white: (white_texture, white_group),
             textures: Vec::new(),
+            prefetch: super::texture_slots::Prefetch::default(),
             uploaded: None,
             targets: None,
             particles: ParticleBuffer::default(),
-            characters: super::character_pass::CharacterPass::new(gpu, &one_uniform, TARGET),
+            characters: super::character_pass::CharacterPass::new(
+                gpu,
+                &one_uniform,
+                TARGET,
+                options.loader.clone(),
+            ),
             screen_fx,
+            options,
             glows: super::overlay::FrameSprites::default(),
             debug: super::overlay::DebugPass::new(gpu, surface),
+            level: crate::level::LevelPass::new(gpu),
         }
     }
 
@@ -1094,44 +1184,31 @@ impl WorldRenderer {
         })
     }
 
-    /// Loads the scene's textures (decoded in parallel) and uploads its
-    /// buffers; builds the light volumes.
+    /// Loads the scene's textures that its static parts draw (all of them
+    /// without lazy loading) and uploads its buffers; builds the light
+    /// volumes.
     fn upload(&mut self, gpu: &GpuContext, scene: &Arc<WorldScene>) {
-        let decoded: Vec<Option<image::RgbaImage>> = {
-            use rayon::prelude::*;
-            scene
-                .textures
-                .par_iter()
-                .map(|path| {
-                    match std::fs::read(path.as_ref())
-                        .map_err(|e| e.to_string())
-                        .and_then(|b| {
-                            image::load_from_memory(&b)
-                                .map(image::DynamicImage::into_rgba8)
-                                .map_err(|e| e.to_string())
-                        }) {
-                        Ok(img) => Some(img),
-                        Err(e) => {
-                            tracing::warn!("{}: {e}", path.display());
-                            None
-                        }
-                    }
-                })
-                .collect()
-        };
-        self.textures = decoded
-            .into_iter()
-            .zip(&scene.textures)
-            .map(|(img, path)| {
-                img.map(|img| {
-                    let (w, h) = img.dimensions();
-                    let texture =
-                        Texture::from_rgba(gpu, w, h, img.as_raw(), &path.display().to_string());
-                    let group = self.group(gpu, &texture.view, &self.linear);
-                    (texture, group)
-                })
-            })
+        let texture_start = std::time::Instant::now();
+        self.textures = std::iter::repeat_with(|| Slot::Unloaded)
+            .take(scene.textures.len())
             .collect();
+        self.prefetch = super::texture_slots::Prefetch::default();
+        let wanted: Vec<u32> = if self.options.lazy {
+            super::texture_slots::static_textures(scene)
+        } else {
+            (0..scene.textures.len() as u32).collect()
+        };
+        self.load_textures(gpu, scene, wanted);
+        tracing::info!(
+            "scene textures: {} of {} loaded at the start ({:.1} MiB) in {:.0} ms",
+            self.textures
+                .iter()
+                .filter(|t| matches!(t, Slot::Loaded(..)))
+                .count(),
+            scene.textures.len(),
+            self.scene_texture_memory().bytes as f64 / (1024.0 * 1024.0),
+            texture_start.elapsed().as_secs_f64() * 1000.0,
+        );
         let lists = [
             SpriteList::upload(gpu, "back structures", &scene.lists.back_structures),
             SpriteList::upload(gpu, "back", &scene.lists.back),
@@ -1197,13 +1274,14 @@ impl WorldRenderer {
         let vertices: usize = volumes.draws.iter().map(|d| d.1.len()).sum();
         let (los_segments, los_ends) = los_buffers(gpu, scene, &door_applied, &[]);
         tracing::info!(
-            "world scene: {} textures, {} sprites, {} lights ({} light volumes, {} vertices, \
-             built in {:.1} ms)",
+            "world scene: {} textures, {} sprites in {} texture runs, {} lights ({} light \
+             volumes, {} vertices, built in {:.1} ms)",
             scene.textures.len(),
             scene.lists.back_structures.len()
                 + scene.lists.back.len()
                 + scene.lists.walls.len()
                 + scene.lists.front.len(),
+            lists.iter().map(|l| l.runs.len()).sum::<usize>(),
             scene.lights.len(),
             volumes.draws.len(),
             vertices,
@@ -1295,8 +1373,7 @@ impl WorldRenderer {
         );
         let stencil = scene
             .wall_stencil
-            .and_then(|t| self.textures.get(t as usize))
-            .and_then(Option::as_ref)
+            .and_then(|t| self.loaded(t))
             .map_or(&self.white.0.view, |(t, _)| &t.view);
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("wall damage"),
@@ -1532,8 +1609,7 @@ impl WorldRenderer {
             .uploaded
             .as_ref()
             .and_then(|u| u.scene.bump_texture)
-            .and_then(|i| self.textures.get(i as usize))
-            .and_then(Option::as_ref)
+            .and_then(|i| self.loaded(i))
             .map_or(&self.white.0.view, |(t, _)| &t.view);
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("water"),
@@ -1571,10 +1647,120 @@ impl WorldRenderer {
         if texture == WHITE_TEXTURE {
             return &self.white.1;
         }
-        self.textures
-            .get(texture as usize)
-            .and_then(Option::as_ref)
-            .map_or(&self.white.1, |(_, g)| g)
+        self.loaded(texture).map_or(&self.white.1, |(_, g)| g)
+    }
+
+    /// A loaded scene texture and its bind group.
+    fn loaded(&self, texture: u32) -> Option<(&Texture, &wgpu::BindGroup)> {
+        match self.textures.get(texture as usize) {
+            Some(Slot::Loaded(t, g)) => Some((t, g)),
+            _ => None,
+        }
+    }
+
+    /// GPU memory of the loaded scene textures.
+    fn scene_texture_memory(&self) -> crate::TextureMemory {
+        let mut memory = crate::TextureMemory::default();
+        for t in &self.textures {
+            if let Slot::Loaded(texture, _) = t {
+                memory.add(texture);
+            }
+        }
+        memory
+    }
+
+    /// Loads the scene textures in `wanted` that are not loaded yet, in
+    /// index order: files are read and decoded on the worker pool a chunk
+    /// at a time and uploaded on this thread, and each chunk's texels are
+    /// freed (staging memory too) before the next is decoded.
+    fn load_textures(&mut self, gpu: &GpuContext, scene: &WorldScene, wanted: Vec<u32>) {
+        use rayon::prelude::*;
+        let todo = super::texture_slots::unloaded(&self.textures, wanted);
+        if todo.is_empty() {
+            return;
+        }
+        let chunk = self.options.chunk.max(1);
+        for indices in todo.chunks(chunk) {
+            let decoded: Vec<_> = indices
+                .par_iter()
+                .map(|&i| {
+                    let path = &scene.textures[i as usize];
+                    (i, self.options.loader.read(path.as_ref()))
+                })
+                .collect();
+            for (i, texels) in decoded {
+                self.store(gpu, scene, i, texels);
+            }
+            if chunk < todo.len() {
+                super::texture_slots::flush_uploads(gpu);
+            }
+        }
+    }
+
+    /// Uploads one decoded scene texture into its slot.
+    fn store(
+        &mut self,
+        gpu: &GpuContext,
+        scene: &WorldScene,
+        index: u32,
+        texels: Result<crate::Texels, crate::TextureLoadError>,
+    ) {
+        let Some(path) = scene.textures.get(index as usize) else {
+            return;
+        };
+        let slot = match texels {
+            Ok(texels) => {
+                tracing::trace!(
+                    "scene texture {index}: {} {:?}{}",
+                    path.display(),
+                    texels.size(),
+                    if texels.is_bc7() { " BC7" } else { "" }
+                );
+                let texture = Texture::from_texels(gpu, &texels, &path.display().to_string());
+                drop(texels);
+                let group = self.group(gpu, &texture.view, &self.linear);
+                Slot::Loaded(texture, group)
+            }
+            Err(e) => {
+                tracing::warn!("{}: {e}", path.display());
+                Slot::Missing
+            }
+        };
+        if let Some(s) = self.textures.get_mut(index as usize) {
+            *s = slot;
+        }
+    }
+
+    /// Makes sure every scene texture this frame draws is loaded, then
+    /// takes finished background loads and starts new ones.
+    fn prepare_textures(&mut self, gpu: &GpuContext, frame: &WorldFrame) {
+        if !self.options.lazy {
+            return;
+        }
+        let scene = Arc::clone(&frame.scene);
+        let wanted = super::texture_slots::frame_textures(frame);
+        let missing = super::texture_slots::unloaded(&self.textures, wanted);
+        if !missing.is_empty() {
+            let started = std::time::Instant::now();
+            let count = missing.len();
+            self.load_textures(gpu, &scene, missing);
+            tracing::debug!(
+                "{count} scene texture(s) loaded on first use in {:.1} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        if self.options.prefetch {
+            for (i, texels) in self
+                .prefetch
+                .take_ready(super::texture_slots::PREFETCH_PER_FRAME)
+            {
+                if matches!(self.textures.get(i as usize), Some(Slot::Unloaded)) {
+                    self.store(gpu, &scene, i, texels);
+                }
+            }
+            self.prefetch
+                .start(&scene, &self.textures, &self.options.loader);
+        }
     }
 
     fn draw_list(
@@ -1728,12 +1914,7 @@ impl WorldRenderer {
         pass.set_vertex_buffer(0, buffer.slice(..));
         for (texture, range) in list.runs {
             // Sprites whose texture failed to load are skipped.
-            if *texture != WHITE_TEXTURE
-                && self
-                    .textures
-                    .get(*texture as usize)
-                    .is_none_or(Option::is_none)
-            {
+            if *texture != WHITE_TEXTURE && self.loaded(*texture).is_none() {
                 continue;
             }
             pass.set_bind_group(1, self.texture_bind(*texture), &[]);
@@ -1883,6 +2064,25 @@ impl WorldRenderer {
         pass.draw(0..3, 0..1);
     }
 
+    /// Loads textures from now on with `loader` (a settings change);
+    /// loaded textures stay as they are.
+    pub fn set_texture_loader(&mut self, loader: crate::TextureLoader) {
+        self.characters.set_loader(loader.clone());
+        self.screen_fx.set_loader(loader.clone());
+        self.options.loader = loader;
+    }
+
+    /// GPU memory of the textures loaded so far (scene, characters,
+    /// screen effects).
+    pub fn texture_memory(&self) -> crate::TextureMemory {
+        let mut memory = self.scene_texture_memory();
+        memory.add(&self.white.0);
+        memory
+            + self.characters.texture_memory()
+            + self.screen_fx.texture_memory()
+            + self.level.texture_memory()
+    }
+
     /// Records the world frame into `encoder`, ending with the composed image
     /// in `surface` (cleared first). `size` is the surface size.
     pub fn render(
@@ -1993,6 +2193,7 @@ impl WorldRenderer {
         }
         self.update_sub_placement(gpu, frame);
         self.update_door_shadows(gpu, frame);
+        self.prepare_textures(gpu, frame);
         self.update_dynamic_lights(gpu, frame);
         self.particles.upload(gpu, &frame.particles);
         self.characters.prepare(gpu, &frame.characters);
@@ -2002,6 +2203,13 @@ impl WorldRenderer {
         );
         self.debug
             .prepare(gpu, &frame.debug_lines, &frame.camera, size);
+        self.level.prepare(
+            gpu,
+            frame.level.as_ref(),
+            &frame.camera,
+            size,
+            &self.options.loader,
+        );
         let (Some(up), Some(t)) = (&self.uploaded, &self.targets) else {
             return;
         };
@@ -2071,7 +2279,12 @@ impl WorldRenderer {
         }
         // 4. Light map (§4.5).
         if frame.lighting {
-            let mut pass = begin(encoder, "light map", &t.lightmap.view, Some(scene.ambient));
+            let ambient = frame
+                .level
+                .as_ref()
+                .and_then(|l| l.ambient)
+                .unwrap_or(scene.ambient);
+            let mut pass = begin(encoder, "light map", &t.lightmap.view, Some(ambient));
             self.draw_lights(&mut pass, up, up.behind.clone());
             self.draw_dynamic_lights(&mut pass, up, true);
             // Additive water particles (§4.5 step 3, first additive group).
@@ -2155,6 +2368,8 @@ impl WorldRenderer {
             );
             // The level-less biome background (§3.5).
             self.draw_particles(&mut pass, 8, &self.sprite_alpha, &self.camera_group);
+            // The level walls (§3.4).
+            self.level.draw(&mut pass);
             // Water particles behind subs (`particles.md` §8.4).
             self.draw_particles(&mut pass, 0, &self.sprite_alpha, &self.camera_group);
             self.draw_particles(&mut pass, 1, &self.sprite_additive, &self.camera_group);

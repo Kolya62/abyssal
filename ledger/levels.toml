@@ -3,4 +3,6 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Levels/Level.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Level wall network events (server write, client read). (spec: docs/specs/level-generation.md §24.3)"

@@ -1024,6 +1024,33 @@ exact Mods tab steps: `workshop-menu.md`.
 - Children added to the list itself instead of its content frame are a programming
   error in the original (exception); Abyssal rejects them the same way.
 
+#### 10.7.4 Carousel options
+
+Optional list-box flags, all off by default; vanilla turns them all on only for the
+upgrade-store category lists (with no list style, scroll bar hidden and never
+auto-hidden, children not clipped to the list, item spacing 8, "play sound on select"
+on). Full rules: `campaign-ui/README.md` S7 (applied here 2026-12-21).
+- **Smooth scroll**: scrolling to an element approaches it over several updates
+  (speed = clamp(|d| × 0.1, 5, 100) px per update, d = target top − content top;
+  snaps when |d| < speed or while the scroll bar is dragged).
+- **Clamp scroll to elements** (with smooth scroll): one wheel notch selects the
+  previous (wheel up) or next (wheel down) focusable visible element, with the select
+  sound, and scrolls to it, instead of scrolling freely.
+- **Pad bottom**: the total scroll size grows by (list height − last child height), so
+  the last element can reach the top.
+- **Select top**: unless a scroll target is pending, the first child whose
+  (top − content top) ÷ its height > −0.1 is selected (keyboard focus, no sound);
+  selected children become unfocusable, the others focusable; clicking a child scrolls
+  to it first, then selects it (with sound).
+- **Fade elements**: each visible child's colours (and every descendant's; text colour
+  for text blocks) are lerped toward transparent by a fade amount computed from its
+  distance above the content top or below the content's vertical centre (exact formula
+  and quirk in S7).
+- Related component flag **glow on select** (any component, off by default; used by the
+  upgrade-store category buttons): in the selected state the component keeps its normal
+  colour (not the selected colour) and the style's `UIGlow` sprite is drawn over its
+  rectangle in the selected colour.
+
 ### 10.8 Dropdown
 
 - Structure: the dropdown (focusable, cursor `Hand`, own style default `GUIDropDown`)
@@ -1048,6 +1075,23 @@ exact Mods tab steps: `workshop-menu.md`.
   same style on top; **UNVERIFIED**, compare a closed dropdown screenshot with a
   single-draw rendering). Disabling the dropdown disables its list, not its
   button.
+- **Multi-select**: the items are tick boxes; the button label is the ticked items'
+  texts joined with `, ` (empty when nothing is ticked); ticking or unticking an item,
+  and ticking one from code, runs the dropdown's after-change handler. Used by the sub editor's save dialog
+  (`sub-editor/05-sub-info-and-load.md` §1, applied 2026-12-21).
+
+#### 10.8.1 Number input
+
+Specified in `campaign-setup.md` §5.4 (structure, steps, button visibility); in addition
+(`sub-editor/05-sub-info-and-load.md` §1): while typing, the input reports the **live,
+unclamped** value on every text change; clamping to min/max happens only on Enter or
+focus loss (and when the ± buttons step). Character-editor use: `character-editor/04-params-panel.md` §3.4.
+
+#### 10.8.2 Colour picker
+
+Only the sub editor uses one (a draggable `Vote`-type message box with a colour area,
+OK and Cancel); layout and behaviour: `sub-editor/03-properties.md`
+§3.7.
 
 ### 10.9 Text box
 
@@ -1107,7 +1151,10 @@ Visual and layout rules only; editing behaviour is summarised.
   so `Warning` is on top; if the newest box is a "draw on top" box it is added last. Closing
   removes it immediately (animated types slide out first).
 - `InGame`/`Tutorial`/`Hint`: animated slide-in boxes used in game (not needed for the
-  menus); `InGame` auto-closes after 15 s when not hovered.
+  menus); `InGame` auto-closes after 15 s when not hovered. The `InGame`/`Tutorial`
+  layout, slide animation, close key and queueing are specified in
+  `tutorial-runtime.md` §4.2; event conversations (`npc-interactions.md` §8.1) and
+  notices share the same one-shown-per-type queue (applied 2026-12-21).
 
 ### 10.11 Custom component, progress bar
 

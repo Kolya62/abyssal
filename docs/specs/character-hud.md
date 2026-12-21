@@ -255,7 +255,10 @@ in the GUI draw (§4.3 step 6c). Optional for Abyssal (debug only).
 Each frame the game screen adds, in this order (later = drawn on top, gets the mouse
 first):
 1. the selected item's (and the selected secondary item's) active interface frames, if C
-   can interact with them; then each equipped item's (INT §14, IH §4);
+   can interact with them; then each equipped item's (INT §14, IH §4) — for the
+   controlled character this adds frames only for an equipped item that is also selected
+   or is the target of a remote controller C holds or selected; the `drawhudwhenequipped`
+   frames come in step 3 (§13.8);
 2. the game session: game mode UI (crew manager: command frame with order key 1, then the
    crew area/chat frame; campaign UI), tab menu, objective lists, the top-left button group,
    network lobby pop-ups, the death prompt (§17);
@@ -898,7 +901,8 @@ timer T (0 … 2).
   - **texts** (unless item highlights are disabled or an item is being dragged to the
     world, IH §8.11): rebuilt when marked or when the `ContextualCommand` key state
     changed. Lines (`GetHUDTexts`):
-    1. name (rich text stripped of markup); identity cards and items tagged
+    1. name (rich text stripped of markup; the prefab's name text, whose random variant
+       is picked once per session, `texts.md` §3.2); identity cards and items tagged
        `despawncontainer` append " (name)" from their `name:<value>` tag; a dropped stack
        appends " x<count>" (INV dropped stacks); colour `gui.TextColorNormal`;
     2. if the item's campaign interaction blocks other interactions:
@@ -1032,8 +1036,8 @@ Callers (hooks; their logic is in the named specs):
 | detaching a level resource (`repair-tool.md` §9.3) | repair tool | detach timer / duration; only for `showhealthbar` prefabs; requested on the **controlled** character when it is the user or can see the tool (spectators too) | Red → Green | `progressbar.deattaching` | 100 × 20 |
 | melee/projectile hit on an item with `showhealthbar` | item | condition / max | `HealthBarColorLow` → `High` | item name if `shownameinhealthbar` | 100 × 20 |
 | attached scanner | scanner | scan timer / duration | Red → Green | `progressbar.scanning` | 100 × 20 |
-| planter (growth/health) | planter | plant state | caller's | caller's | 100 × 20 |
-| ballast flora root under attack (same hull) | behaviour | health / max | `HealthBarColorLow` → `High` | the flora's display name | 100 × 20 |
+| watering / fertilizing a planter (`growables.md` §9.1, §17) | planter | water / max water, or fertilizer / capacity; position = planter draw position + (10 × GUI scale, 0) + slot offset | `Blue` → `Blue` / `SaddleBrown` → `SaddleBrown` | `progressbar.watering` / `progressbar.fertilizing` | 100 × 20 |
+| ballast flora root under attack or regenerating (same hull; `ballast-flora.md` §15) | behaviour | health / max | `HealthBarColorLow` → `High` | the flora's display name | 100 × 20 |
 
 **Walls (structures).** The repair-tool row above is the **only** source of a wall bar.
 A wall section shows a bar exactly while C's own repair tool (welder, plasma cutter, any
@@ -1168,7 +1172,9 @@ distance alpha (max 450) × 0.7, the order's symbol, `gui.Red`, half scale, alph
 ### 11.6 Interaction icons (§4.4 step 3d)
 
 - Characters with a campaign interaction type: style `CampaignInteractionIcon.<type>`;
-  skipped when dead or incapacitated; visible range starts at 500 in C's hull, else 100;
+  skipped when dead or incapacitated; no "interaction allowed" check (that check applies to
+  the bubble of §12.3 only); drawn in offset mode at the character's **draw position**
+  (main limb, not the head; `npc-interactions.md` §6.3); visible range starts at 500 in C's hull, else 100;
   for `Examine`: only within 500 units with a clear line (level ignored), range [−100, 500];
   label = the character's title; alpha = lerp(0.3, 1, 1 − inverseLerp(1000, 3000, d)) ×
   the style colour.
@@ -1212,7 +1218,9 @@ the stairs). Position = draw position + (0, HUD info height).
   `Disguised` when there is no controlled character and the display name differs), or
   with a title and not team 1: newline + title. Font measured; position = (pos.x, pos.y −
   5 − 5 / zoom) − size / 2 / zoom, snapped to whole screen pixels; campaign interaction
-  bubble (style `CampaignInteractionBubble.<type>`, if interactable) at head + (−35, −25),
+  bubble (style `CampaignInteractionBubble.<type>`, if interactable) at head + (−35, −25)
+  in the y-down draw space, i.e. 35 world units left and 25 **up** (`npc-interactions.md`
+  §6.2),
   scale 30 / width / zoom × g, style colour × alpha (name colour = style colour); pet status
   icon (`PetIcon.<state>`) likewise (no × g); text drawn at scale 1 / zoom: black at
   +(1 / zoom, 1 / zoom), then name colour × name alpha.
@@ -1241,7 +1249,8 @@ the stairs). Position = draw position + (0, HUD info height).
 - **Pass B** (§4.4 step 6): for each non-`Any` slot of C holding an item (each item once
   even when it occupies several slots): every component with `drawhudwhenequipped`
   (attachable holdables and name tags force it on) draws its HUD — regardless of the
-  active list.
+  active list. The interface **frames** of the same components are shown through the GUI
+  update list (§4.2 step 3), not by this pass: §13.8.
 - Base HUD drawing of every component: its HUD overlay (`<HUDOverlay>` sprite or
   `<HUDOverlayAnimated>` sheet at `animspeed` frames per unpaused second; vanilla: the
   camera overlay of the periscope-like camera item) centred on the screen and stretched to
@@ -1277,6 +1286,17 @@ cells), `crosshairscale` (default 1; vanilla 0.2, flare/other launchers 0.5).
   rope: crosshair (unless suppressed) at its position, white, or white × 0.2 while
   reloading (reload timer > 0); pointer at the mouse with its scale; both around the
   sprite origin (centre by default). Debug: barrel cross.
+- Consequence (derived from the maths above and `holdable.md` §6.2): the two parts are
+  concentric only when the barrel line passes through the cursor. A settled aim points
+  the item along the line from the aim source (shoulder height) to the cursor, while the
+  barrel sits off that line by the item's `aimpos`/`barrelpos` offsets and the holding
+  shoulder, so the crosshair stays off the pointer by the cursor's distance from the
+  barrel line (× zoom), perpendicular to the aim; while the cursor or the view moves it
+  also trails by the rotation smoothing. Both parts must come from the same frame (the
+  barrel pose and camera of the frame drawn, the cursor of that frame). **UNVERIFIED**
+  size of the settled offset in the original: aim a rifle, shotgun, stun gun and machine
+  pistol at a point ~300 px right of the character at shoulder height and measure the
+  cross–ring offset (Abyssal at zoom 1.3: ≈ 5, 8, 9 and 6 px, crosshair above the cursor).
 - **No other HUD**: handheld weapons have no ammo counter, condition bar or charge bar
   outside the inventory slot (ammo/condition: IH §5.3); charging shows only particles
   and the charge sound (HW, `world-audio.md`).
@@ -1355,7 +1375,7 @@ goggles: range 3000, red overlay (176, 0, 0, 120), no texts, dead hidden; botani
   in px / sprite size × (0.5 n1 + 2)). Visual noise only; exact noise reproduction is not
   required (§22).
 - Plant info panel (`showplantinfo`): a GUI panel for the focused or selected powered
-  planter (hook; planter spec).
+  planter (`growables.md` §16).
 
 ### 13.7 Controllers, remote controllers, turrets (hooks)
 
@@ -1365,6 +1385,81 @@ goggles: range 3000, red overlay (176, 0, 0, 120), no texts, dead hidden; botani
   `sonarnosignal` in LargeFont, `gui.Red`, background black × 0.66, centred at
   (W / 2, 0.3 H).
 - Remote controller: forwards HUD update and draw to its current target item.
+
+### 13.8 Equipped-item interfaces (`drawhudwhenequipped`)
+
+Which item interfaces show while an item is only held or worn (not selected). Derived from
+`C/Characters/CharacterHUD.cs`, `C/Items/Item.cs`, `S/Screens/GameScreen.cs`.
+
+**Equipped** = the item is in one of C's slots whose type is not `Any` (hands, head,
+headset, clothes, bag, card, health interface; `inventory.md` §6.9 "has equipped").
+A component takes part when its `drawhudwhenequipped` is true (prefab attribute, not
+saved; forced on for attachable holdables and name tags).
+
+Three independent parts, each with its own gates:
+
+1. **HUD update** (each tick, §4.1 step 1; GLP §2 step 8): for every equipped item of C
+   the item builds its active list (INT §14.2) with the **equipped** branch — candidate
+   components are those with `drawhudwhenequipped` whose should-draw hook passes —, keeps
+   only the highest `hudpriority` > 0 if any, sorts by `hudlayer`, re-lays out the frames
+   when the list changed (MI §2.4), then runs each active component's HUD update (sonar
+   blips and pings, mini map refresh, terminal input, crosshair position, …). Gates: only
+   that C exists; no incapacitation or HUD gate (an update while stunned still happens).
+2. **Frames in the GUI update list** (each frame, §4.2 step 3): for every slot of C that
+   is not `Any` and holds an item, every component of that item with
+   `drawhudwhenequipped` adds its interface frame (if it has one). Not filtered by the
+   active list or the should-draw hook. Gates: GUI not disabled, C not incapacitated, C's
+   stun ≤ 0, campaign interface closed, hide-HUD off. An item in two slots (two-handed)
+   adds its frames twice; the list keeps the first position.
+3. **Draw pass B** (§4.4 step 6): for every non-`Any` slot holding an item (each item
+   once), every component with `drawhudwhenequipped` runs its HUD draw (base overlay of
+   §13.1, then component draws: crosshair §13.3, sprayer §13.4, attach prompt §13.5, status
+   HUD §13.6). Gates: hide-HUD off, campaign interface closed, C's HUD drawn (§3).
+
+The item's own GUI hook adds nothing for an equipped item that C has not selected (except
+the target of a remote controller C holds or selected, §13.7), so pass A (§13.1) only
+draws selectable components of **selected** items; equipped items reach the screen
+through parts 2 and 3.
+
+**Input rules** (derived):
+- The frames are ordinary GUI components: they take the mouse when it is over them
+  (GL §5, update-list order). While the cursor is over any GUI component, `Attack` and
+  `Shoot` read as not held (INT §2.2 step 3) and the camera offset is frozen; elsewhere
+  the held items are used, aimed and thrown as usual. The camera zooms with the wheel only
+  when no GUI component is under the mouse, so the wheel over a sonar view zooms the
+  sonar instead (MI §7.2).
+- None of the selected-item rules apply: the camera offset is not reset, the cursor is
+  not pinned, Escape and clicking outside do not close the frame (INT §14.3). The frame
+  stays while the item stays equipped and disappears with the gates above (stun, hide-HUD,
+  campaign UI, item moved to an `Any` slot or dropped).
+- Frames of different equipped items are laid out independently (overlap avoidance is per
+  item, MI §2.4); a selected item's frames and an equipped item's frames can overlap.
+- Dragging and the saved frame offset (`lockguiframeposition`, `guiframeoffset`) work as
+  for selected items (MI §2.2–§2.3).
+
+**Vanilla equipped interfaces** (survey of `drawhudwhenequipped`, vanilla + H&H):
+
+| Component | Items | Frame | What shows while equipped |
+|---|---|---|---|
+| `Sonar` | `handheldsonar`, `ruinscanner` | 0.4 × 0.4, CenterLeft, offset (0.006, −0.01), no style | sonar display and controls (`sonar.md` §13) |
+| `MiniMap` | `handheldstatusmonitor`, `handhelditemfinder` (CenterLeft), `handheldelectricalmonitor` (CenterRight) | 0.4 × 0.4, `ItemUI` | status monitor views (`status-monitor.md`) |
+| `Terminal` | `handheldterminal` (0.35², Center, `ItemUI`), books and notes (`bookofchalices*`, `honkmotherianscriptures*`, `researcherscribble*`, `safeandsoundsecurity101`; H&H letters, guide, scribble) | per item (`Parchment`, `Paper`, `Scribble1`, …) | terminal (MI §13); they are also `canbeselected` |
+| `CustomInterface` | `sonarbeacon`, `radiojammer` (CenterLeft), `timeddetonator` (CenterLeft, also selectable), `clownexosuit` (BottomCenter) | `ItemUI` | buttons/tick boxes/fields (MI §12) |
+| `ItemCatalog` (H&H) | `decorationcatalog`, `devicecatalog` | 0.3 × 0.7, TopRight | DLC (no spec) |
+| `RangedWeapon` | firearms, launchers | none | crosshair (§13.3), only in a hand |
+| `StatusHUD` | `healthscanner`, goggles, `advancedsyringegun`, `thermaleyes` | none | §13.6 |
+| `Sprayer` | `sprayer` | none | §13.4 |
+| `RemoteController` | `reactorpda` | none | forwards to its target (§13.7) |
+| `LinkToolComponent` (H&H) | `linktool` | none | DLC (no spec) |
+| attachable `Holdable` (forced) | wall-attachable items | none | attach prompt §13.5 |
+
+**Worked example** (handheld sonar in the right hand, 1920×1080, GUI scale 1): parts 1–3
+run each tick/frame; the sonar frame (11, 313, 768, 432) — CenterLeft, x = 0.006 × 1920,
+centre y = 540 − 0.01 × 1080 — holds the standalone sonar layout (MI §8.2); the view is
+the 302-px square (0.7 × 432) at the frame's bottom right shifted left by 0.13 × 768 ≈ 100
+px: ≈ (377, 443, 302, 302), display radius R ≈ 120.8 (derived; screenshot check S-HS1 in
+`sonar.md` §13.7). Clicking the mode switch with the mouse over it does not fire a held
+weapon in the other hand.
 
 ---
 
@@ -1705,6 +1800,11 @@ same camera (masking the world where noted). Each scene lists the regions to com
     icons shifted down by 93 px.
 22. Repeat scenes 1, 2, 5 at 2560 × 1440 and 2560 × 1080 (ultrawide shrink, U1) and with
     `hudscale` 0.75 / 1.25.
+23. **Equipped interfaces** (§13.8): handheld sonar in the right hand (frame (11, 313, 768,
+    432), view ≈ (377, 443, 302, 302)); handheld status monitor in the left hand (CenterLeft
+    0.4 × 0.4) with the sonar in the right (both frames, overlapping); stunned → both
+    frames gone; hotbar → gone. Unit: the three parts and their gates, two-handed items
+    added once, mouse over a frame blocks `Shoot`.
 
 ---
 
@@ -1862,6 +1962,8 @@ Deviations and hooks:
   cabinet and a wall in the original and compare the cursor sprites.
 - **U7** All derived pixel positions of §2.3, §7.3 and §15 (rounding of stretched layouts).
   Check: the screenshot scenes of §23.2.
+- **U11** Equipped-interface gates and rectangles (§13.8): frames hidden while stunned but
+  the sonar keeps updating; rectangle of the handheld sonar frame. Check: scene 23.
 
 ## Decisions for the user
 

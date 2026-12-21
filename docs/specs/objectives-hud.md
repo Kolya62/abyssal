@@ -106,7 +106,9 @@ existing one → nothing.
   cleared and the frame rebuilt.
 - **Round end**: only the info box and video are closed; the list itself stays (it is
   invisible outside the game screen) until the next round start.
-- Tutorials also reset the list when they start and clear the running content.
+- Tutorials also reset the list when they start and clear the running content. The
+  tutorial death flow and quitting a tutorial do **not** clear the list; only the next
+  start does (`tutorial-runtime.md`; applied 2026-12-21).
 
 ## 3. Layout and appearance
 
@@ -285,6 +287,10 @@ tests in `abyssal-ui` `hud/crew/tests.rs` (`objective_states`). The corner stays
 `play --sub` (Decision 1). Until the debug console exists, the environment variable
 `ABYSSAL_OBJECTIVES` runs operations at start, e.g.
 `ABYSSAL_OBJECTIVES="add:a,add:b/a,complete:b,fail:a,remove:a"` (`CrewView::debug_objectives`).
+
+2026-12-21: the list follows the events engine (`ObjectiveList::sync` from the engine's
+`EventUi::Objectives`, `crates/abyssal/src/view/events.rs`); message-box segments (§2.2) reopen
+their box when clicked (`connect_message_box`, `clickable_at`, `Select`).
 
 Done: §1 segments, §2.1 add / add-if-not-found / complete / fail / remove, sub-objective
 order, §3.1 rows (spacing from the `Font` height of `T`), §3.2 slide-in, §3.3 fade-out

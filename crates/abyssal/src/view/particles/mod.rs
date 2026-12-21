@@ -14,17 +14,19 @@
 //! outside one in world coordinates; the coordinate quirks of §6.10, §6.11,
 //! §7.2–§7.4 depend on that.
 
+pub mod attach;
 pub mod draw;
 pub mod emitter;
 pub mod fire;
 pub mod gaps;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use abyssal_content::prefabs::particles::{DrawOrder, ParticlePrefab, ParticlePrefabs};
 use abyssal_core::random::{self, MtRandom};
 use abyssal_sim::sim::FlowView;
 
+pub use attach::{AnchorPose, Attachment};
 pub use emitter::EmitterState;
 
 // Matches original behaviour: constants of particles.md §1.1.
@@ -312,6 +314,8 @@ pub struct Particle {
     pub high_quality: bool,
     /// Draw order (the creation argument).
     pub draw_order: DrawOrder,
+    /// Moving frame the particle is drawn in (Abyssal, [`attach`]).
+    pub attach: Option<Attachment>,
 }
 
 impl Particle {
@@ -351,6 +355,7 @@ impl Particle {
             collision_ignore: 0.0,
             high_quality: false,
             draw_order: DrawOrder::Default,
+            attach: None,
         }
     }
 
@@ -389,6 +394,8 @@ pub struct Spawn {
     pub lifetime_multiplier: f32,
     /// Hitscan tracer points.
     pub tracer: Option<[[f32; 2]; 2]>,
+    /// Moving frame to draw the particle in (origin in world coordinates).
+    pub attach: Option<Attachment>,
 }
 
 impl Spawn {
@@ -404,6 +411,7 @@ impl Spawn {
             collision_ignore: 0.0,
             lifetime_multiplier: 1.0,
             tracer: None,
+            attach: None,
         }
     }
 }
@@ -429,6 +437,8 @@ pub struct ParticleSystem {
     pub rng: MtRandom,
     /// Unknown names already reported (log rate limit, §2.6).
     reported: HashSet<String>,
+    /// Current poses of the frames particles are attached to ([`attach`]).
+    anchors: HashMap<abyssal_sim::EntityId, AnchorPose>,
 }
 
 impl ParticleSystem {
@@ -442,6 +452,7 @@ impl ParticleSystem {
             next_serial: 0,
             rng: MtRandom::from_u32(seed),
             reported: HashSet::new(),
+            anchors: HashMap::new(),
         };
         system.set_limit(limit);
         system
@@ -603,7 +614,8 @@ impl ParticleSystem {
         if !p.emitters.is_empty() {
             let serial = p.serial;
             let mut emitters = std::mem::take(&mut p.emitters);
-            let (position, hull, rotation, size) = (p.position, p.hull, p.rotation, p.size);
+            let (position, hull, rotation, size, attach) =
+                (p.position, p.hull, p.rotation, p.size, p.attach);
             let parent = p.prefab;
             for (k, state) in emitters.iter_mut().enumerate() {
                 let Some(em) = self.prefabs.prefabs[parent].sub_emitters.get(k).cloned() else {
@@ -618,6 +630,10 @@ impl ParticleSystem {
                     size_multiplier,
                     particle_rotation: rotation,
                     hull_guess: hull,
+                    // Abyssal: children share the parent's frame; its
+                    // stored origin goes through creation like the
+                    // stored position does.
+                    attach,
                     ..emitter::EmitCall::new(dt, position)
                 };
                 emitter::emit(self, env, &em, state, &call);
@@ -721,10 +737,14 @@ fn init(p: &mut Particle, prefab: &ParticlePrefab, env: &Env, s: &Spawn, rng: &m
     let [lo, hi] = prefab.size_change;
     p.size_change = [lo[0] + (hi[0] - lo[0]) * f, lo[1] + (hi[1] - lo[1]) * f];
     p.changes_size = p.size_change[0].abs() > 1e-4 || p.size_change[1].abs() > 1e-4;
-    // 8.
+    // 8. An attachment's origin is stored in the same frame (Abyssal).
+    p.attach = s.attach;
     if let Some(h) = p.hull.and_then(|h| env.hulls.get(h)) {
         let off = env.offset(h.sub);
         position = [position[0] - off[0], position[1] - off[1]];
+        if let Some(a) = &mut p.attach {
+            a.origin = [a.origin[0] - off[0], a.origin[1] - off[1]];
+        }
     }
     // 9.
     p.position = position;

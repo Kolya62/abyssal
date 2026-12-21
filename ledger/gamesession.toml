@@ -3,14 +3,17 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/CargoManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/store/sellable.rs"
+source = "reference"
+notes = "Sellable items of the character, selling, sold-entity confirmation. (spec: docs/specs/store.md §6) Abyssal 2026-12-21: sellable item rule and the Sell / Sell-from-sub lists (store/sellable.rs over the item scan of abyssal-sim sim/trade.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/CrewManager.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/crew/"
 source = "reference"
-notes = "Signals: single-player radio chat transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: partial (crew-and-orders.md): crew list, switching, command interface, reports, active orders; no AI, target minimap or contextual orders. Abyssal: reactor/steering shortcuts, portrait in the wheel centre, crewmenuopen persisted, can-report team check."
+notes = "Signals: single-player radio chat transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: partial (crew-and-orders.md): crew list, switching, command interface, reports, active orders; no AI, target minimap or contextual orders. Abyssal: reactor/steering shortcuts, portrait in the wheel centre, crewmenuopen persisted, can-report team check. Crew save element: docs/specs/save-format.md §5.9 (read/write in crates/abyssal-formats/src/save/session/character.rs). Tutorial mode: no hints / no bot conversations / switch and hidden list. (spec: docs/specs/tutorial-runtime.md §3.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/Data/CampaignMetadata.cs"
@@ -26,52 +29,65 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/CampaignMode.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Overlay show/hide, NPC tab opening. (spec: docs/specs/campaign-ui/README.md S1) ShowCampaignUI side effects, immediate delivery rule, NPC store opening. (spec: docs/specs/store.md §5.2, §9.1) NPC menu interaction → campaign interface tab, chat box handling. (spec: docs/specs/npc-interactions.md §4.2, §5) End-round button, fuel and outpost safety checks, summary screen with background round start, transition overlay. (spec: docs/specs/round-flow.md §7.6, §8, §11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/MultiPlayerCampaign.cs"
 status = "todo"
+source = "reference"
+notes = "Campaign interaction distance 250 / client store close 225. (spec: docs/specs/npc-interactions.md §5.3, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/SinglePlayerCampaign.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/session/"
+notes = "Save data: docs/specs/save-format.md §5.2, §8.1. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. New campaign, first level, transitions. (spec: campaign-map.md §5.4, §10.3) Overlay pause and close input. (spec: docs/specs/campaign-ui/README.md S1) Campaign interface close keys, pause only on the map tab, controls disabled while shown. (spec: docs/specs/npc-interactions.md §5.2–§5.3) Session creation, initial level, initial camera, level transition, per-tick mode update, game over, campaign end, save element order. (spec: docs/specs/round-flow.md §2–§8, §10, §13, §15) Abyssal (partial, round-flow §28): new campaign and loaded save sessions, initial level data, on-load save, pause-menu exits in crates/abyssal-world/src/{session,round,flow}/; transitions, game over, campaign end, initial camera sequence todo."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/TestGameMode.cs"
 status = "studying"
 source = "reference"
-notes = "Random non-endzone biome for the level-less background and ambient light. (spec: docs/specs/world-rendering.md §3.5)"
+notes = "Random non-endzone biome for the level-less background and ambient light. (spec: docs/specs/world-rendering.md §3.5) Sub-editor test outpost. (spec: outpost-generation.md §3.5) Round-end callback back to the editor (spec: docs/specs/pause-menu.md §7.3; not reachable: no sub editor yet). Sub editor: round end returns to the editor. (spec: docs/specs/sub-editor/01-screen.md §18) Round-end callback back to the editor. (spec: docs/specs/pause-menu.md §7.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/Tutorials/Tutorial.cs"
 status = "studying"
 source = "reference"
-notes = "Tutorial sub in god mode, walls indestructible. (spec: docs/specs/wall-damage.md §2)"
+notes = "Tutorial sub in god mode, walls indestructible. (spec: docs/specs/wall-damage.md §2) Runtime: start, loader, update, completion, death, restart. (spec: docs/specs/tutorial-runtime.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/Tutorials/TutorialMode.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Tutorial game mode. (spec: docs/specs/tutorial-runtime.md §2.4, §3.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameSession.cs"
-status = "todo"
+status = "studying"
 source = "reference"
-notes = "Abyssal: tab menu toggle, keys and talent dot implemented (tab-menu.md §2)."
+notes = "Abyssal: tab menu toggle, keys and talent dot implemented (tab-menu.md §2). Talent dot rules. (spec: docs/specs/talents/02-trees-and-unlocking.md §8) Tutorial-mode round start differences and tab menu. (spec: docs/specs/tutorial-runtime.md §2.5, §3.4) Round summary holder. (spec: docs/specs/round-flow.md §5.2, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/HintManager.cs"
 status = "todo"
+source = "reference"
+notes = "Tutorial mode: no hints / no bot conversations / switch and hidden list. (spec: docs/specs/tutorial-runtime.md §3.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/MedicalClinic.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/ObjectiveManager.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/crew/objectives.rs"
 source = "reference"
-notes = "Abyssal: list only (objectives-hud.md); debug hook ABYSSAL_OBJECTIVES until the console exists."
+notes = "Abyssal: list only (objectives-hud.md); debug hook ABYSSAL_OBJECTIVES until the console exists. Info box and video hook. (spec: docs/specs/tutorial-runtime.md §4.6) Fed by the events engine (ObjectiveList::sync) and message-box rows that reopen their box (2026-12-21)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/PvPMode.cs"
@@ -84,15 +100,20 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/RoundSummary.cs"
 status = "implemented"
-notes = "Abyssal: tab-menu parts implemented (tab-menu.md)."
+source = "reference"
+notes = "Abyssal: tab-menu parts implemented (tab-menu.md). Summary frame layout, crew rows, placement, game-over buttons. (spec: docs/specs/campaign-ui/05-round-summary.md) Round summary frame, header choice and crew status todo. (spec: docs/specs/round-flow.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/UpgradeManager.cs"
 status = "todo"
+source = "reference"
+notes = "NPC speech. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §3.8) Upgrade refusal line and sound. (spec: docs/specs/npc-interactions.md §4.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/CargoManager.cs"
 status = "todo"
+source = "reference"
+notes = "Multiplayer pointer only. (spec: docs/specs/store.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/CrewManager.cs"
@@ -138,41 +159,49 @@ notes = "Abyssal: implemented in sim/supplies/ (initial-supplies.md §19)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/CargoManager.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/store/trade.rs"
 source = "reference"
-notes = "Abyssal: cargo crate creation for start items (hook for delivery)."
+notes = "Abyssal: cargo crate creation for start items (hook for delivery). Save data: docs/specs/save-format.md §5.12. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Crates, purchase transaction, sellable items, delivery to sub/character, ID cards, cargo save/load. (spec: docs/specs/store.md §5–§7, §11) Abyssal 2026-12-21: crates, purchase, sale, round-end stock update, cargo list and the cargo element (crates/abyssal-world/src/store/trade.rs); delivery to the sub and to a character in crates/abyssal-sim/src/sim/supplies/cargo.rs and sim/trade.rs. Not yet: ID card initialisation of buyers, the Cargo interaction icon, plugin hooks."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/CrewManager.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/crew/"
 source = "reference"
-notes = "Abyssal: partial: test-mode crew init, membership, orders, quick assignment, speech queue; AI hooks only."
+notes = "Abyssal: partial: test-mode crew init, membership, orders, quick assignment, speech queue; AI hooks only. Crew save element and reserve bench flag: docs/specs/save-format.md §5.9 (read/write in crates/abyssal-formats/src/save/session/character.rs). Tutorial mode: no hints / no bot conversations / switch and hidden list. (spec: docs/specs/tutorial-runtime.md §3.4) Campaign: crew limit 16, round init, outpost crew points, fire, rename todo. (spec: docs/specs/round-flow.md §5.3, §16) Abyssal: campaign round init with saved infos, outpost crew points, last controlled (crates/abyssal-world/src/round/)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/CampaignMetadata.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-formats/src/save/session/campaign.rs"
+source = "reference"
+notes = "Save data: docs/specs/save-format.md §5.10. Abyssal: stored values, types, clamps and save element implemented (crates/abyssal-formats/src/save/session/campaign.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/Factions.cs"
 status = "implemented"
-notes = "Abyssal: tab-menu parts implemented (tab-menu.md)."
+source = "reference"
+notes = "Abyssal: tab-menu parts implemented (tab-menu.md). Reputation lives in Metadata reputation.faction.*: docs/specs/save-format.md §5.10. Faction fields used by the map, recovery per world step. (spec: campaign-map.md §2.4, §9.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/Reputation.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: prefab attributes, normalised value, tiers and colours (abyssal-content/src/factions.rs); gain/loss rules are campaign."
+notes = "Abyssal: prefab attributes, normalised value, tiers and colours (abyssal-content/src/factions.rs); gain/loss rules are campaign. Reputation lives in Metadata reputation.faction.*: docs/specs/save-format.md §5.10."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/Wallet.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-formats/src/save/session/campaign.rs"
+source = "reference"
+notes = "Save data: docs/specs/save-format.md §5.14. Abyssal: stored values, types, clamps and save element implemented (crates/abyssal-formats/src/save/session/campaign.rs). Runtime paying/receiving. (spec: docs/specs/store.md §8) Clamp and deduct rules. (spec: docs/specs/round-flow.md §17) Abyssal: new campaign balance and sub price deduction (crates/abyssal-world/src/session/). Abyssal 2026-12-21: store paying/receiving with the clamp (crates/abyssal-world/src/store/trade.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CampaignMode.cs"
 status = "studying"
 source = "reference"
-notes = "Bought hull repair sets wall damage of the main and docked player subs to 0 without events; repair cost min(damage × 0.1, 600). (spec: docs/specs/wall-damage.md §4.5, §8)"
+notes = "Bought hull repair sets wall damage of the main and docked player subs to 0 without events; repair cost min(damage × 0.1, 600). (spec: docs/specs/wall-damage.md §4.5, §8) Save data: docs/specs/save-format.md §5.2, §5.4, §5.8, §8.2. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Random faction, transitions, world steps per round, end of campaign. (spec: campaign-map.md §3.7, §10) Abyssal: random faction in crates/abyssal-world/src/map/rules.rs; the rest todo. SaveCreatures effective rule incl. hostile monsters in the player sub. (spec: docs/specs/level-creatures.md §11; docs/specs/save-format.md §5.8) TryPurchase, UpdateStoreStock, crate clearing, save-and-quit store steps. (spec: docs/specs/store.md §7, §8) Interaction types, hostility/blocking rules, NPC interaction handler and wait routine, menu interaction assignment. (spec: docs/specs/npc-interactions.md §1–§4) Transitions, leaving sub, subs left behind, mode start and end, save-and-quit, campaign end, hiring, creatures at round start. (spec: docs/specs/round-flow.md §5.4, §7.4–§7.5, §9.1, §14.1, §15, §16.1) Abyssal: mode start partial (on-load save, crew spawn; round-flow §28). Abyssal 2026-12-21: TryPurchase / UpdateStoreStock / crate clearing as Trade::purchase / end_round (crates/abyssal-world/src/store/trade.rs); round-start delivery (store/campaign.rs deliver_round_cargo, called from round/mod.rs §5.4 step 3a)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CampaignModePresets.cs"
@@ -186,7 +215,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/Campa
 status = "implemented"
 rust = "crates/abyssal-config/src/campaign.rs"
 source = "reference"
-notes = "Fields, parsing, config attributes, initial money; settings window in crates/abyssal-ui/src/screens/campaign_settings.rs. (spec: docs/specs/campaign-setup.md §2.2, §5)"
+notes = "Fields, parsing, config attributes, initial money; settings window in crates/abyssal-ui/src/screens/campaign_settings.rs. (spec: docs/specs/campaign-setup.md §2.2, §5) Save element: docs/specs/save-format.md §5.3 (read/write in crates/abyssal-formats/src/save/session/campaign.rs). Effects table. (spec: docs/specs/campaign-ui/07-campaign-settings.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CharacterCampaignData.cs"
@@ -200,11 +229,13 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/GameMode.cs"
 status = "studying"
 source = "reference"
-notes = "Per-tick update: crew manager, mode-specific, plugin hooks. (spec: docs/specs/game-loop.md §2.1)"
+notes = "Per-tick update: crew manager, mode-specific, plugin hooks. (spec: docs/specs/game-loop.md §2.1) Start/end hooks in the round flow. (spec: docs/specs/round-flow.md §5.4, §9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/GameModePreset.cs"
 status = "todo"
+source = "reference"
+notes = "Preset `tutorial`. (spec: docs/specs/tutorial-runtime.md §2.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/MissionMode.cs"
@@ -213,6 +244,8 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/MultiPlayerCampaign.cs"
 status = "todo"
+source = "reference"
+notes = "Campaign interaction distance 250 / client store close 225. (spec: docs/specs/npc-interactions.md §5.3, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/PvPMode.cs"
@@ -220,28 +253,35 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/TestGameMode.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: test crew construction (see character-info.md §10.1). (spec: docs/specs/sub-editor/01-screen.md §18.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/Tutorials/TutorialPrefab.cs"
 status = "studying"
 rust = "crates/abyssal-ui/src/screens/tutorials.rs"
 source = "reference"
-notes = "Menu list: identifiers, order, banners, overrides; running tutorials todo. (spec: docs/specs/tutorials.md)"
+notes = "Menu list: identifiers, order, banners, overrides; running tutorials todo. (spec: docs/specs/tutorials.md) Runtime fields: docs/specs/tutorial-runtime.md §2."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameSession.cs"
 status = "studying"
 source = "reference"
-notes = "Round-start order of sub loading only. (spec: docs/specs/submarine-format.md) Game loop: Per-tick session update order: round time, events, game mode, missions last to first. (spec: docs/specs/game-loop.md §2.1)"
+rust = "crates/abyssal-world/src/round/"
+notes = "Round-start order of sub loading only. (spec: docs/specs/submarine-format.md) Game loop: Per-tick session update order: round time, events, game mode, missions last to first. (spec: docs/specs/game-loop.md §2.1) Save data: docs/specs/save-format.md §5.1, §7, §9. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/mod.rs); runtime behaviour not. PlaceSubAtInitialPosition, docking-port extension. (spec: outpost-generation.md §16.2–§16.3) Abyssal: steps 2–5 and 7 with the extension implemented (sim/outpost/dock.rs; Humpback docks to a generated outpost, install test); refusal rules, ballast and maintain-position hooks and the level spawn search todo. Tutorial-mode round start differences and tab menu. (spec: docs/specs/tutorial-runtime.md §2.5, §3.4) Round start, level initialisation, round end, mission end order, previous-save reload. (spec: docs/specs/round-flow.md §5, §9, §13.2) Abyssal: round start on a staging world (ADR 0021) partial: sub, level (generated with its outposts, sub placed per §16.2), crew, supplies; missions/NPCs/events hooks (round-flow §28)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/HireManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "(spec: campaign-map.md §9.3) (spec: docs/specs/campaign-ui/02-crew-hiring.md §1, §10) Hire price with talent multiplier, 6 hireables, pending-hire rename. (spec: docs/specs/round-flow.md §16.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/MedicalClinic.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/ReadyCheck.cs"
@@ -250,7 +290,11 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/SlideshowPrefab.cs"
 status = "todo"
+source = "reference"
+notes = "Used at campaign start and end. (spec: docs/specs/round-flow.md §6.2, §15)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/UpgradeManager.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Save data: docs/specs/save-format.md §5.13. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Displayed level, purchase order, swap/cancel/uninstall, linked groups. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §1, §3.8, §4.4) Upgrade refusal line and sound. (spec: docs/specs/npc-interactions.md §4.2)"

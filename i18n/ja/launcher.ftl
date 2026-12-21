@@ -103,7 +103,7 @@ diag-settings-file = 設定ファイル
 # review
 about-version = バージョン { $version }
 # review
-about-licence = ライセンス: GNU GPL 3.0 以降（Steamworks SDK に関する追加許可付き）。
+about-licence = ライセンス: GNU GPL 3.0 以降（Steamworks SDK および MOD（Barotrauma 用 MOD と Abyssal 用 MOD）に関する追加許可付き）。
 # review
 about-disclaimer = Abyssal は非公式のファンプロジェクトです。FakeFish、Undertow Games、Daedalic Entertainment が制作、承認、サポートしているものではありません。オリジナル版のゲームファイルは含まれておらず、ゲーム本体が必要です。
 # review
@@ -150,3 +150,5 @@ gfx-frame-limit = 垂直同期オフ時のフレームレート上限（0 = 無�
 gfx-abyssal-extras = Abyssal の追加設定
 # review
 settings-need-install = これはゲーム本体の設定で、表示にはゲームのテキストを使います。先にゲームのインストール先を選択してください。
+# review
+play-intro-videos = 起動時にイントロ動画を再生する

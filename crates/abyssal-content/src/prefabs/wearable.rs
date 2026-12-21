@@ -8,14 +8,16 @@
 //! attributes and their item defaults), `docs/specs/map-entity-prefabs.md`
 //! §2.5 (texture paths: bare file names of wearable sprites get the item
 //! file's folder, §7 counts them among the places that prepend a folder),
-//! `docs/specs/world-audio.md` §8.4 (the sprite's step `sound`).
+//! `docs/specs/world-audio.md` §8.4 (the sprite's step `sound`),
+//! `docs/specs/inventory-hud.md` §9.4.1 (the skill modifiers the item
+//! tooltip lists).
 
 use std::path::Path;
 use std::sync::Arc;
 
 use abyssal_xml::Element;
 
-use super::attrs::{bool_or, str_or, vec2_or};
+use super::attrs::{bool_or, f32_or, str_or, vec2_or};
 use super::sprite::{TextureContext, texture_path};
 use crate::characters::LimbType;
 use crate::characters::appearance::{WearableSprite, limb_type_attr};
@@ -58,6 +60,11 @@ pub struct WearableDef {
     /// The `<damagemodifier>` children in document order
     /// (`character-health.md` §5.5.1).
     pub damage_modifiers: Vec<crate::damage_modifier::DamageModifier>,
+    /// The `<skillmodifier>` children (`inventory-hud.md` §9.4.1):
+    /// (`skillidentifier` trimmed, summed `skillvalue`). Identifiers are
+    /// compared ignoring case; the list keeps the order and casing of each
+    /// identifier's first appearance.
+    pub skill_modifiers: Vec<(String, f32)>,
     /// Content errors of the modifiers.
     pub errors: Vec<String>,
 }
@@ -72,10 +79,23 @@ pub fn parse_wearable(el: &Element, component: usize, ctx: TextureContext<'_>) -
         .collect();
     let mut errors = Vec::new();
     let damage_modifiers = crate::damage_modifier::DamageModifier::children(el, &mut errors);
+    let mut skill_modifiers: Vec<(String, f32)> = Vec::new();
+    for c in el.children.iter().filter(|c| c.is("skillmodifier")) {
+        let id = str_or(c, "skillidentifier").trim();
+        let value = f32_or(c, "skillvalue", 0.0);
+        match skill_modifiers
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(id))
+        {
+            Some((_, sum)) => *sum += value,
+            None => skill_modifiers.push((id.to_owned(), value)),
+        }
+    }
     WearableDef {
         component,
         sprites,
         damage_modifiers,
+        skill_modifiers,
         errors,
     }
 }
@@ -169,6 +189,33 @@ mod tests {
         assert!(!b.can_be_hidden_by_other_wearables);
         assert!(b.hide_other_wearables);
         assert_eq!(b.sound.as_deref(), Some("footstep_armor_heavy"));
+    }
+
+    #[test]
+    fn skill_modifiers_sum_per_identifier() {
+        let w = parse(
+            r#"<Wearable>
+                 <SkillModifier skillidentifier=" Helm " skillvalue="5"/>
+                 <skillmodifier skillidentifier="weapons" skillvalue="2.5"/>
+                 <damagemodifier afflictionidentifiers="Burn ,x" damagemultiplier="0.5"/>
+                 <skillmodifier skillidentifier="HELM" skillvalue="-1"/>
+                 <skillmodifier skillvalue="3"/>
+               </Wearable>"#,
+        );
+        assert_eq!(
+            w.skill_modifiers,
+            vec![
+                ("Helm".to_owned(), 4.0),
+                ("weapons".to_owned(), 2.5),
+                (String::new(), 3.0),
+            ]
+        );
+        let m = &w.damage_modifiers[0];
+        assert_eq!(m.identifiers, vec!["burn".to_owned(), "x".to_owned()]);
+        assert_eq!(
+            m.written_identifiers,
+            vec!["Burn".to_owned(), "x".to_owned()]
+        );
     }
 
     #[test]

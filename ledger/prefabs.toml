@@ -5,7 +5,7 @@
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/IImplementsVariants.cs"
 status = "studying"
 source = "reference"
-notes = "Item variant merge; ModDir rewrite for cross-package parents. (spec: docs/specs/map-entity-prefabs.md §1.5)"
+notes = "Item variant merge; ModDir rewrite for cross-package parents. (spec: docs/specs/map-entity-prefabs.md §1.5) Character editor: copied variant characters keep the merged element. (spec: docs/specs/character-editor/06-wizard.md §6.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/Prefab.cs"
@@ -17,7 +17,7 @@ notes = "Empty identifier throws (fails the package). (spec: docs/specs/map-enti
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/PrefabCollection.cs"
 status = "studying"
 source = "reference"
-notes = "(partial) uint identifier from MD5 fold, collision increment, override keeps the key. (spec: docs/specs/afflictions.md §1.3)"
+notes = "(partial) uint identifier from MD5 fold, collision increment, override keeps the key. (spec: docs/specs/afflictions.md §1.3) Ordered enumeration sorts location types and biomes by identifier (inverted type check). (spec: campaign-map.md §2.7) Abyssal: map/content.rs cmp_identifier and numeric ids with the collision bump. Sub editor: enumeration order is a hash-map order, random per run. (spec: docs/specs/sub-editor/01-screen.md §1, Decision 1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Prefabs/PrefabSelector.cs"

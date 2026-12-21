@@ -8,10 +8,12 @@
 //! - `ledger sync`: refreshes `ledger/*.toml` from the reference source
 //!   (`ABYSSAL_REFERENCE_SRC`), keeping existing statuses and notes.
 //! - `license-check`: every source file carries the GPL-3.0-or-later header.
+//! - `pgo`: profile-guided `dist` build of the game (needs `ABYSSAL_GAME_DIR`).
 
 mod i18n;
 mod ledger;
 mod license;
+mod pgo;
 
 use std::path::PathBuf;
 
@@ -29,7 +31,8 @@ fn main() -> Result<()> {
         ["i18n-check"] => i18n::check(&root),
         ["ledger", "sync"] => ledger::sync(&root),
         ["license-check"] => license::check(&root),
-        _ => bail!("usage: cargo xtask <i18n-check | ledger sync | license-check>"),
+        ["pgo"] => pgo::run(&root),
+        _ => bail!("usage: cargo xtask <i18n-check | ledger sync | license-check | pgo>"),
     }
 }
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-written test fixture (Abyssal): module "a" with a door on its left gap and a hole in its ids (5). -->
+<Submarine name="FixModuleA" type="OutpostModule" flags="a" gappositions="Left, Right" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-100,100,200,200"/>
+  <Structure ID="2" name="w" identifier="wall" rect="-116,116,232,16"/>
+  <Structure ID="3" name="w" identifier="wall" rect="-116,-100,232,16"/>
+  <Gap ID="4" rect="-104,50,8,100" horizontal="true"/>
+  <Item ID="6" name="" identifier="door" rect="-104,50,8,100" linked="4"><Door IsOpen="False"/></Item>
+  <Gap ID="7" rect="96,50,8,100" horizontal="true"/>
+  <WayPoint ID="8" x="-96" y="-76" spawn="Path" gap="4" linkedto0="9"/>
+  <WayPoint ID="9" x="84" y="-76" spawn="Path" gap="7" linkedto0="8"/>
+</Submarine>

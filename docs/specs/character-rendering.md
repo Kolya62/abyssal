@@ -242,7 +242,10 @@ or just in front of the left arm: right hand → right upper arm depth + depth o
 2·s, raised to at least (each worn sprite depth on that arm + s), then lowered to at most
 (head depth + offset − s); left hand → left upper arm depth + offset − 2·s, lowered to at
 most (worn depth − s), then raised to at least (head depth + offset + s). The item spec owns
-the rest.
+the rest: `item-sprites.md` §6.10 (held items are drawn at the **interpolated** body
+transform like the limbs, mirrored by the body facing; holdables worn on the head or in a
+clothes slot use their own item depth, are drawn at the tick pose, and are not drawn while
+a wearable of the same item is active).
 
 ---
 

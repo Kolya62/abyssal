@@ -96,17 +96,20 @@ impl Graph {
     pub fn build(raw: Vec<RawWaypoint>) -> Self {
         let mut nodes: Vec<Node> = Vec::new();
         let mut links: Vec<Vec<EntityId>> = Vec::new();
+        // First node of each id (level graphs have thousands of nodes).
+        let mut by_id: std::collections::HashMap<EntityId, usize> =
+            std::collections::HashMap::new();
         for w in raw {
-            if nodes.iter().any(|n| n.id == w.node.id) {
+            if by_id.contains_key(&w.node.id) {
                 continue;
             }
+            by_id.insert(w.node.id, nodes.len());
             nodes.push(w.node);
             links.push(w.links);
         }
-        let index = |id: EntityId, nodes: &[Node]| nodes.iter().position(|n| n.id == id);
         for i in 0..nodes.len() {
             for &l in &links[i].clone() {
-                let Some(j) = index(l, &nodes) else {
+                let Some(&j) = by_id.get(&l) else {
                     continue;
                 };
                 if j == i {

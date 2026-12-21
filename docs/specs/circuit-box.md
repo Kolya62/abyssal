@@ -566,6 +566,16 @@ item's name in the large font, white on black, then per editable component a hor
 line and a property editor. Recreated when another component becomes the shown one;
 removed when none of my components is selected.
 
+Which components and properties (applied 2026-12-21 from `sub-editor/03-properties.md`
+§10): the item's components in order, skipping holdable components, and — outside an
+editor screen — components that do not allow in-game editing; a component is listed
+only if it has an in-game-editable property or a conditionally editable property whose
+condition is currently true. Each list is built with the **editor** property set when
+the current screen is an editor and the in-game set otherwise, shows no component title,
+dims default values, and is **read-only while the box is locked**; component-specific
+panel additions run after each list. If the lists have no field at all the frame is
+hidden. In the sub editor, commits record undo entries for the internal components.
+
 ### 8.8 HUD layer
 
 - Other players' cursors (multiplayer, §8.9): the default cursor sprite tinted with their

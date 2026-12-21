@@ -194,7 +194,8 @@ const ITEMS: &str = r#"<Items>
           <Conditional TargetContainer="true" TargetGrandparent="true" NeedsAir="true"/>
         </StatusEffect>
       </Containable>
-    </ItemContainer></Item>
+    </ItemContainer>
+    <Holdable slots="RightHand+LeftHand"/></Item>
   <Item identifier="mask" tags="diving,lightdiving"><Sprite texture="m.png" sourcerect="0,0,32,32"/>
     <Wearable limbtype="Head" slots="Any,Head"><sprite texture="m.png" limb="Head" sourcerect="0,0,8,8"/></Wearable>
     <ItemContainer capacity="1" maxstacksize="1" hideitems="true">
@@ -276,6 +277,11 @@ fn condition(sim: &Simulation, id: EntityId) -> f32 {
 /// A walker wearing `wear` with a tank of condition `tank` inside, in a
 /// hull without oxygen for `seconds`: (oxygen, tank condition).
 fn wear(wear: &str, tank: f32, seconds: u32) -> (f32, f32) {
+    run(wear, tank, seconds, false)
+}
+
+/// As [`wear`]; with `hold`, the gear is carried in both hands instead.
+fn run(wear: &str, tank: f32, seconds: u32, hold: bool) -> (f32, f32) {
     let chars = characters();
     let mut sim = build();
     let ch = sim
@@ -284,7 +290,12 @@ fn wear(wear: &str, tank: f32, seconds: u32) -> (f32, f32) {
     assert!(sim.create_character_inventory(&chars, ch, ""));
     let gear = sim.spawn_item_in_inventory(ch, wear).expect("gear");
     let t = sim.spawn_item_in_container(gear, 0, "tank").expect("tank");
-    assert!(sim.equip_item(ch, gear), "equip {wear}");
+    if hold {
+        let hands = [abyssal_content::prefabs::inventory::slot::HANDS];
+        assert!(sim.put_in_character(ch, gear, Some(&hands), Some(ch)));
+    } else {
+        assert!(sim.equip_item(ch, gear), "equip {wear}");
+    }
     if tank < 100.0 {
         let world = sim.world_mut();
         let e = world
@@ -325,4 +336,14 @@ fn empty_tank_suffocates() {
     let (oxygen, tank) = wear("suit", 0.0, 30);
     assert!(oxygen < 0.0, "oxygen {oxygen}");
     assert_eq!(tank, 0.0);
+}
+
+/// A suit carried in both hands is equipped through its holdable but not
+/// worn (`inventory.md` §6.9): no `OnWearing` effects, so its tank neither
+/// gives oxygen nor drains.
+#[test]
+fn held_suit_tank_gives_nothing() {
+    let (oxygen, tank) = run("suit", 100.0, 30, true);
+    assert!(oxygen < 0.0, "oxygen {oxygen}");
+    assert_eq!(tank, 100.0);
 }

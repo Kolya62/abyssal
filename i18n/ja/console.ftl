@@ -141,6 +141,8 @@ console-clipboard-failed = クリップボードを使えませんでした: { $
 # review
 console-overlay-fps = FPS: { $fps }
 # review
+console-overlay-physics = 物理: { $rate }
+# review
 console-debug-wall-damage = ダメージ: { $percent }%
 # review
 console-overlay-frame = フレーム: { $avg } ms（最大 { $max } ms）
@@ -188,3 +190,39 @@ console-enemyai-disabled = モンスターAIを無効にしました
 console-monster-restrictions = モンスターの標的制限: { $set }
 # review
 console-monster-restrictions-bad = 「{ $value }」は標的制限ではありません（None、PlayerCharacters、PlayerSubmarines をカンマ区切りで指定）。
+
+# Video playback (docs/specs/video-playback.md §11.2).
+# review
+video-open-failed = 動画 { $path } を再生できませんでした: { $reason }
+# review
+video-intro-failed = イントロ動画 { $path } の再生に失敗しました。このセッションではイントロ動画をオフにします。
+# review
+video-dlc-ending-failed = Home & Harbor のエンディング動画 { $path } を読み込めませんでした。
+# review
+video-not-found = 動画が見つかりません: { $path }
+# review
+video-decode-error = 動画 { $path }: フレーム { $frame } をデコードできませんでした。次のキーフレームを待ちます。
+# review
+video-reason-not-found = ファイルが見つかりません
+# review
+video-reason-container = WebM/Matroska ファイルではありません
+# review
+video-reason-no-video = 映像トラックがありません
+# review
+video-reason-codec = 未対応の映像コーデック { $codec }
+# review
+video-reason-file-too-large = ファイルが大きすぎます
+# review
+video-reason-picture-too-large = 画像が大きすぎます
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = ポンプ { $pump } が区画 { $hull } で { $prefab } に感染しました。
+# review
+console-ballastflora-no-pump = 感染させられるバラストフローラのないバラストポンプがありません。
+# review
+console-ballastflora-unknown = バラストフローラ「{ $name }」はありません。
+# review
+console-ballastflora-growthwarp = バラストフローラの成長加速: 次の { $amount } 本の枝が連続したティックで成長します。
+# review
+console-ballastflora-usage = 使い方: ballastflora infect [識別子] | ballastflora growthwarp [数]

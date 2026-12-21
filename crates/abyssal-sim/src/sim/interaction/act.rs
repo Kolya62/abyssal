@@ -593,8 +593,8 @@ pub(crate) fn door_toggle(
     if toggle_when_clicked {
         d.cooldown_timer = d.toggle_cooldown;
     }
-    // Jamming does not exist yet.
-    if d.is_stuck {
+    // Welded or jammed (`doors.md` §6.3).
+    if d.is_stuck || d.jammed {
         d.cooldown_timer = 1.0;
         emit(world, InteractionEvent::DoorFailed { item });
         return false;

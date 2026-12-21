@@ -24,7 +24,7 @@
 mod apply;
 mod env;
 mod lists;
-mod props;
+pub(crate) mod props;
 pub(crate) mod target;
 pub(crate) mod triggers;
 
@@ -429,6 +429,19 @@ pub struct ItemFx {
 #[derive(Resource, Debug, Default)]
 pub struct PropBags(pub HashMap<(Target, String), Value>);
 
+/// Client-side interface states that single-player conditionals read
+/// (`tutorial-runtime.md` §3.3, §4.5): written by the local HUD every
+/// frame through [`crate::Simulation::set_reactor_infographic_visible`]
+/// and [`crate::Simulation::set_fabricator_selection`].
+#[derive(Resource, Debug, Default)]
+pub struct ClientProps {
+    /// Reactors whose infographic overlay is shown (`IsInfographicVisible`).
+    pub infographic_visible: HashSet<Entity>,
+    /// The target item identifier of each fabricator's selected recipe
+    /// (`SelectedItemIdentifier`).
+    pub fabricator_selection: HashMap<Entity, String>,
+}
+
 /// Messages already reported (property errors repeat every tick).
 #[derive(Resource, Debug, Default)]
 pub struct ReportedErrors(pub HashSet<String>);
@@ -545,6 +558,7 @@ pub fn build(world: &mut World, prefabs: &MapPrefabs) {
     world.insert_resource(EffectLists::default());
     world.insert_resource(EffectHooks::default());
     world.insert_resource(PropBags::default());
+    world.insert_resource(ClientProps::default());
     world.insert_resource(ReportedErrors::default());
     world.insert_resource(target::HullRects(super::signals::logic::hull_rects(world)));
     world.insert_resource(props::PrefabAttributes {

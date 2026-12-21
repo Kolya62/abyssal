@@ -141,6 +141,8 @@ console-clipboard-failed = 無法使用剪貼簿：{ $error }
 # review
 console-overlay-fps = FPS：{ $fps }
 # review
+console-overlay-physics = 物理：{ $rate }
+# review
 console-debug-wall-damage = 損傷：{ $percent }%
 # review
 console-overlay-frame = 影格：{ $avg } 毫秒（最大 { $max } 毫秒）
@@ -188,3 +190,39 @@ console-enemyai-disabled = 怪物 AI 已停用
 console-monster-restrictions = 怪物目標限制：{ $set }
 # review
 console-monster-restrictions-bad = 「{ $value }」不是目標限制（請使用 None、PlayerCharacters、PlayerSubmarines，以逗號分隔）。
+
+# Video playback (docs/specs/video-playback.md §11.2).
+# review
+video-open-failed = 無法播放影片 { $path }：{ $reason }
+# review
+video-intro-failed = 片頭影片 { $path } 播放失敗；本次執行將關閉片頭影片。
+# review
+video-dlc-ending-failed = 無法載入 Home & Harbor 結局影片 { $path }。
+# review
+video-not-found = 找不到影片：{ $path }
+# review
+video-decode-error = 影片 { $path }：無法解碼第 { $frame } 格；等待下一個關鍵格。
+# review
+video-reason-not-found = 找不到檔案
+# review
+video-reason-container = 不是 WebM/Matroska 檔案
+# review
+video-reason-no-video = 沒有影片軌道
+# review
+video-reason-codec = 不支援的影片編解碼器 { $codec }
+# review
+video-reason-file-too-large = 檔案過大
+# review
+video-reason-picture-too-large = 畫面過大
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+# review
+console-ballastflora-infected = 水泵 { $pump } 已在艙室 { $hull } 被 { $prefab } 感染。
+# review
+console-ballastflora-no-pump = 沒有可感染的、無壓艙植物的壓艙水泵。
+# review
+console-ballastflora-unknown = 不存在壓艙植物「{ $name }」。
+# review
+console-ballastflora-growthwarp = 壓艙植物加速生長：接下來的 { $amount } 根枝條在連續的幀中生長。
+# review
+console-ballastflora-usage = 用法：ballastflora infect [識別碼] | ballastflora growthwarp [數量]

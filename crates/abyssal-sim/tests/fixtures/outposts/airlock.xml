@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-written test fixture (Abyssal): an airlock module with gaps on the right and top. -->
+<Submarine name="FixAirlock" type="OutpostModule" flags="airlock" allowattachto="any" gappositions="Right, Top" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-100,100,200,200"/>
+  <Structure ID="2" name="w" identifier="wall" rect="-116,116,232,16"/>
+  <Structure ID="3" name="w" identifier="wall" rect="-116,-100,232,16"/>
+  <Gap ID="4" rect="96,50,8,100" horizontal="true"/>
+  <Gap ID="5" rect="-50,104,100,8" horizontal="false"/>
+  <WayPoint ID="6" x="84" y="-76" spawn="Path" gap="4" linkedto0="7"/>
+  <WayPoint ID="7" x="-8" y="96" spawn="Path" gap="5" linkedto0="6"/>
+  <WayPoint ID="9" x="0" y="0" spawn="Human" tags="airlockspawn"/>
+</Submarine>

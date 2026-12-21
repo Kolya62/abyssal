@@ -581,9 +581,11 @@ Read from the reference so phase 5 can be specified without new study; implement
 
 `<Price baseprice increaselow increasehigh>`: `baseprice` int, default −1 → if the module
 does not suppress warnings: warning and **1000**; with `suppresswarnings` it stays −1.
-`increaselow` / `increasehigh` via §5.2 (missing → 1). Buy price for level `n` (the store
-passes the level being bought — phase-5 UI spec): `lerp` = `n / maxlevel` (the base
-`maxlevel`; `n` itself when `maxlevel` is 0); multiplier = `lerp(low, high, lerp)`;
+`increaselow` / `increasehigh` via §5.2 (missing → 1). Buy price for level `n`: the store
+and the purchase pass the **current** (displayed) level `n`, not the level being bought,
+so the price of the next level uses `lerp` = `n / maxlevel` (the base `maxlevel`; `n`
+itself when `maxlevel` is 0) — the first level costs `baseprice` × (1 + `increaselow`/100)
+before adjustments (`campaign-ui/03-upgrades-shipyard.md` §3.4, applied 2026-12-21); multiplier = `lerp(low, high, lerp)`;
 `price += price × multiplier / 100`; then the location's mechanical cost adjustment of
 the truncated price; × campaign `ShipyardPriceMultiplier`; × (1 − max crew stat
 `ShipyardBuyMultiplierAffiliated`) when the location's faction is positively affiliated;
@@ -593,9 +595,11 @@ has price 0.
 ### 13.2 Resource costs
 
 `<ResourceCost item="<tags/ids>" amount="<int, default 0>" levels="<range, default 0-99>">`:
-applies when the **current** level lies in `levels` (inclusive range); needs `amount`
-items matching any of `item` (identifier or prefab tag) among the items on the player and
-in allowed subs; taken (removed) on purchase.
+applies when the **level being bought** (current + 1) lies in `levels` (inclusive range):
+both the affordability check and the removal on purchase pass the new level
+(`campaign-ui/03-upgrades-shipyard.md` §3.7, applied 2026-12-21); needs `amount` items
+matching any of `item` (identifier or prefab tag) among the items on the player and in
+allowed subs; taken (removed) on purchase.
 
 ### 13.3 Purchases and round start
 

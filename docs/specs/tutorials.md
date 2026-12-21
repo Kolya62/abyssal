@@ -4,7 +4,7 @@ Target: game version 1.15.40.0, reference commit 0ff1b79. Describes the `Tutoria
 content type (the tutorial definitions), the texts that name and describe each
 tutorial, the order of the tutorial list, the player's completed-tutorial list in
 `config_player.xml`, and the tutorial banner. Scope is what the main menu's Tutorials
-panel needs; running a tutorial is out of scope and only listed as pointers (§7).
+panel needs; running a tutorial is specified in **`tutorial-runtime.md`** (§7).
 Written in our own words; no code copied. "Derived" = follows from reading the code
 and the data, not yet seen in the running game.
 
@@ -322,39 +322,22 @@ duplicates the panel content (`main-menu.md` §5.5); Abyssal rebuilds cleanly.
 
 The start button starts the tutorial of the selected entry; with no selection it does
 nothing. Starting leaves the main menu through the loading screen. Everything after
-that is out of scope (§7).
+that is in `tutorial-runtime.md` (§7).
 
-## 7. Running a tutorial (out of scope; pointers)
+## 7. Running a tutorial
 
-A later `tutorial-mode.md` spec will need, at least:
+Specified in **`tutorial-runtime.md`**: the session and game mode (`tutorial` preset), the
+level, submarine and forced start outpost (§2), the player character from `CharacterInfo` and
+the `startingitemtags` filter (§2.6–§2.7), the scripted event start and the event actions the
+vanilla tutorials use (§2.9, §3.3), restrictions (`allowcharacterswitch`,
+`disablebotconversations`, god mode, indestructible outpost walls, §3.4), the tutorial UI (§4),
+completion and the end message (§5; storage stays in §4 here), death (§6), quitting (§7), sounds
+(§8), videos (§9) and step-by-step walkthroughs of `basic` and `roles` (§10).
 
-- Game mode preset `tutorial` (single-player); session with the tutorial's submarine
-  (`submarinepath`), forced start outpost (`outpostpath`), level from `levelseed` and
-  the level generation parameters named by `levelparams` (identifier lookup; biome =
-  first biome that allows those parameters, else the first biome; if the parameters do
-  not exist, a level from the seed alone). Sources: `C/GameSession/GameModes/Tutorials/Tutorial.cs`,
-  `C/GameSession/GameModes/Tutorials/TutorialMode.cs`.
-- The scripted event named by `ScriptedEvent identifier`, looked up among all event
-  prefabs (`RandomEvents` files; vanilla `Content/Tutorials/TutorialEvents.xml`); a
-  missing event is an error only at run time. Source: `S/Events/EventSet.cs`.
-- The player character from `CharacterInfo` (job, species, variant, skills), spawned at
-  a human spawn point of the start outpost; items without one of the
-  `startingitemtags` removed from the inventory; the ID card gets extra access tags. A
-  definition without `CharacterInfo` is not handled by the original when starting
-  (derived); Abyssal must report an error instead of crashing.
-- World tweaks: main submarine invulnerable, outpost walls indestructible, doors cannot
-  be welded, door item requirements cleared unless locked; oxygen never below a
-  minimum; `allowcharacterswitch`; `disablebotconversations` stops idle crew chatter.
-- End message flow (§4.4) with text keys `tutorial.<id>.completed`, `restart`,
-  `campaigncontinue`, `pausemenuquit`; death flow with `Tutorial.TryAgainHeader`,
-  `Tutorial.TryAgain`, `Yes`, `No`.
-- Tutorial segment, highlight and objective event actions, and the objective UI
-  (`C/GameSession/ObjectiveManager.cs`, `S/Events/EventActions/`).
-- Outpost generation: outpost files whose path equals any tutorial's `outpostpath` are
-  never chosen as random outposts (the "include tutorial outposts" option of the
-  original has no effect). Vanilla lists `BasicsTutorial.sub` and `TutorialOutpost.sub`
-  as `Outpost` entries for this reason. Source: `S/Map/Outposts/OutpostGenerator.cs`.
-- Analytics design events on completion and death (`gameanalytics.md`, when written).
+Two corrections to earlier pointers of this section: the door requirement clearing of the
+original runs before any submarine is loaded and therefore never changes a door
+(`tutorial-runtime.md` §2.2); a definition without `CharacterInfo` fails the start with a
+reported error in Abyssal (§2.6).
 
 ## 8. Vanilla data (1.15.40.0)
 

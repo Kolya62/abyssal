@@ -367,3 +367,24 @@ fn set_active_is_set_state() {
     assert!(s.sim.deliver_signal(s.upper, "set_active", "0"));
     assert!(!s.port(s.upper).docked && !s.port(s.lower).docked);
 }
+
+/// §8.1 step 7, §12: each docking hull takes an id and frees it at once, so
+/// both carry the first free id (reported in the snapshot, so a character
+/// in a docking hull is in a hull), and neither occupies it.
+#[test]
+fn docking_hulls_carry_a_freed_id() {
+    let mut s = scene(0.0, "", 100);
+    let loaded: Vec<EntityId> = s.sim.snapshot().hulls.iter().map(|h| h.id).collect();
+    assert_eq!(loaded.len(), 2);
+    s.sim.dock_ports(s.lower, s.upper);
+    s.lock();
+    let hulls = s.sim.snapshot().hulls;
+    assert_eq!(hulls.len(), 4, "{hulls:?}");
+    let docking: Vec<&abyssal_sim::sim::HullSnapshot> =
+        hulls.iter().filter(|h| !loaded.contains(&h.id)).collect();
+    assert_eq!(docking.len(), 2, "{hulls:?}");
+    assert_eq!(docking[0].id, docking[1].id, "the same freed id");
+    assert_eq!((docking[0].sub, docking[1].sub), (1, 0));
+    // Freed: the id resolves to nothing.
+    assert_eq!(s.sim.hull_oxygen_fraction(docking[0].id), None);
+}

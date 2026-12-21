@@ -16,15 +16,17 @@ use abyssal_config::Settings;
 use abyssal_font::{FontDef, ResolvedFont};
 use abyssal_l10n::{TextFile, TextStore};
 use abyssal_platform::GameInstall;
+use abyssal_ui::screens::intro::{IntroConditions, IntroSequence, SkipInput, intro_queue};
 use abyssal_ui::screens::loading::{
     CloseInput, LoadingScreen, PointerState, StartupProgress, should_close,
 };
-use abyssal_ui::{InputEvent, MouseButton, UiDrawList};
+use abyssal_ui::{InputEvent, Key, MouseButton, UiDrawList};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
 use super::Content;
 use super::render::Frame;
-use super::sound::SoundSystem;
+use super::sound::{SoundContent, SoundSystem};
+use super::video::{ClientVideo, Videos};
 
 /// An unattended run (screenshots, scripted input) whose loading has not
 /// finished by then fails with an error (watchdog).
@@ -128,6 +130,14 @@ pub struct StartupOptions {
     /// Test hook (`ABYSSAL_LOADING_SCREENSHOT=1`): stay at 100 % and let
     /// the screenshot count these frames.
     pub hold_for_screenshot: bool,
+    /// `--skip-intro` / `-skipintro` (`video-playback.md` §7.5).
+    pub skip_intro: bool,
+    /// An Abyssal-only start that skips the main menu (`--sub`, `--save`):
+    /// no intro videos (`video-playback.md` §7.5).
+    pub quick_start: bool,
+    /// Test hook (`ABYSSAL_INTRO_SCREENSHOT=1`): play the intros in an
+    /// unattended run and let the screenshot count their frames.
+    pub intro_screenshot: bool,
 }
 
 /// What the screen hands to the next one.
@@ -140,6 +150,10 @@ pub struct Started {
     pub size: (u32, u32),
     /// The sound system if it was started here.
     pub sound: Option<SoundSystem>,
+    /// The screen itself: in-game loads reuse it (`loading-screen.md`
+    /// §2.3), and the test mode keeps it up until its round is shown
+    /// (ADR 0021 §8).
+    pub screen: LoadingScreen,
 }
 
 /// Resolves a font slot for the screen.
@@ -179,7 +193,7 @@ pub fn startup(
     mut settings: Settings,
     settings_path: PathBuf,
     mut size: (u32, u32),
-    rate_hz: u32,
+    rate_hz: super::GuiRate,
     input: &Receiver<InputEvent>,
     frames: &mut triple_buffer::Input<Frame>,
     options: StartupOptions,
@@ -205,7 +219,7 @@ pub fn startup(
                 let _ = tx.send(LoadEvent::Done(Box::new(result)));
             })?;
     }
-    let tick = Duration::from_secs_f64(1.0 / f64::from(rate_hz.max(1)));
+    let rate = rate_hz.clone();
     let wait = options.wait_for_key && !options.unattended;
     let language = |s: &Settings| {
         abyssal_l10n::fluent::effective_language(s.language.as_deref())
@@ -220,6 +234,17 @@ pub fn startup(
     let mut clicked = false;
     let mut mouse = [0.0f32; 2];
     let mut focused = true;
+    // Intro videos (`video-playback.md` §7): queued now, or after the
+    // first-launch language picker when it may be shown (§7.1).
+    let mut videos = Videos::new(settings.language.as_deref());
+    let mut intro: IntroSequence<ClientVideo> = IntroSequence::default();
+    let mut intro_pending =
+        options.start_sound && !intro_queue(intro_conditions(&settings, options), 0.0).is_empty();
+    let picker_possible = settings.language.is_none()
+        && (abyssal_l10n::fluent::detected_system_language().is_none()
+            || std::env::var_os("ABYSSAL_LANGUAGE_PICKER").is_some());
+    let mut skip_key = false;
+    let mut mouse_held = false;
     let started = Instant::now();
     let mut last = Instant::now();
     let mut next = Instant::now();
@@ -239,8 +264,17 @@ pub fn startup(
                         screen.resize(size);
                     }
                     Ok(InputEvent::Key {
-                        key, pressed, code, ..
+                        key,
+                        pressed,
+                        code,
+                        repeat,
                     }) => {
+                        // §7.3 step 2: Escape, Space or Enter skips an intro.
+                        // Space arrives as a named key, not a character, so
+                        // it is recognised by its physical key code.
+                        if pressed && !repeat && is_skip_key(&key, code.as_deref()) {
+                            skip_key = true;
+                        }
                         let name = code.unwrap_or_else(|| format!("{key:?}"));
                         if pressed {
                             held.insert(name);
@@ -250,8 +284,13 @@ pub fn startup(
                     }
                     Ok(InputEvent::Button {
                         button: MouseButton::Left,
-                        pressed: false,
-                    }) => clicked = true,
+                        pressed,
+                    }) => {
+                        mouse_held = pressed;
+                        if !pressed {
+                            clicked = true;
+                        }
+                    }
                     Ok(InputEvent::PointerMoved(p)) => mouse = p,
                     Ok(InputEvent::Focused(f)) => {
                         focused = f;
@@ -282,7 +321,7 @@ pub fn startup(
                     ui_data = Some((fonts, text_files));
                 }
                 Ok(LoadEvent::Done(result)) => match *result {
-                    Ok(mut c) => {
+                    Ok(c) => {
                         // First launch without a usable language (§7):
                         // never in unattended runs.
                         if settings.language.is_none()
@@ -297,10 +336,7 @@ pub fn startup(
                             screen.show_picker(entries);
                         }
                         if options.start_sound && !screen.picker_shown() {
-                            sound = Some(SoundSystem::start(
-                                &mut settings.audio,
-                                std::mem::take(&mut c.sounds),
-                            ));
+                            start_sound(&mut sound, &mut settings, c.sounds.clone());
                         }
                         content = Some(c);
                     }
@@ -312,8 +348,8 @@ pub fn startup(
         }
         if let Some(e) = &error {
             // §12: the screen stays with the error until a key or click
-            // quits (unattended: at once).
-            if options.unattended || clicked || !held.is_empty() {
+            // quits (unattended: at once); not while intros play.
+            if options.unattended || (!intro.active() && (clicked || !held.is_empty())) {
                 anyhow::bail!("{e}");
             }
         }
@@ -334,12 +370,70 @@ pub fn startup(
             if options.start_sound
                 && let Some(c) = content.as_mut()
             {
-                sound = Some(SoundSystem::start(
-                    &mut settings.audio,
-                    std::mem::take(&mut c.sounds),
-                ));
+                start_sound(&mut sound, &mut settings, c.sounds.clone());
             }
         }
+        // §7.1: queue the intros once no language picker can come first.
+        if intro_pending
+            && !screen.picker_shown()
+            && (!picker_possible || content.is_some() || settings.language.is_some())
+        {
+            intro_pending = false;
+            let queue = intro_queue(
+                intro_conditions(&settings, options),
+                settings.audio.sound_volume,
+            );
+            if !queue.is_empty() {
+                if sound.is_none() {
+                    // The sound system starts before content loading ends
+                    // (§7.1); the content's sounds follow when loaded.
+                    let early = content
+                        .as_ref()
+                        .map(|c| c.sounds.clone())
+                        .unwrap_or_default();
+                    start_sound(&mut sound, &mut settings, early);
+                }
+                intro = IntroSequence::new(queue);
+            }
+        }
+        if intro.active() {
+            let input = SkipInput {
+                key_pressed: skip_key,
+                mouse_held,
+                focused,
+            };
+            let root = &root;
+            let now = started.elapsed().as_secs_f64();
+            if let Some(failure) =
+                intro.update(now, input, |e| videos.open(root.join(e.path), e.gain))
+            {
+                // §7.4: intros off for this session (saved only when the
+                // settings are saved), queue emptied.
+                settings.diagnostics.enable_splash_screen = false;
+                let path = root.join(failure.path).display().to_string();
+                tracing::error!(
+                    "{}",
+                    videos.message(
+                        "video-open-failed",
+                        &[("path", &path), ("reason", &failure.reason)]
+                    )
+                );
+                tracing::error!(
+                    "{}",
+                    videos.message("video-intro-failed", &[("path", &path)])
+                );
+            }
+            if let Some(v) = intro.current() {
+                videos.report(v);
+            }
+            if intro.active() {
+                // The close rule and the error exit ignore input used to
+                // skip intros.
+                clicked = false;
+            }
+        }
+        skip_key = false;
+        videos.service(sound.as_ref().and_then(SoundSystem::engine));
         let mut s = f32::from_bits(state.load(Ordering::Relaxed));
         if content.is_some() && !screen.picker_shown() {
             s = 100.0;
@@ -348,7 +442,8 @@ pub fn startup(
         let now = Instant::now();
         let dt = now.duration_since(last);
         last = now;
-        if let Some(snd) = sound.as_mut() {
+        // §7.2: the music is not updated while intros are active.
+        if let Some(snd) = sound.as_mut().filter(|_| !intro.active()) {
             snd.update(dt.as_secs_f32());
         }
         // One tick at most per frame; the close rule runs in ticks (§2.1).
@@ -363,7 +458,9 @@ pub fn startup(
                 },
             );
             clicked = false;
+            // §7.2: the screen cannot close while intros are active.
             if close
+                && !intro.active()
                 && !options.hold_for_screenshot
                 && error.is_none()
                 && let Some(content) = content.take()
@@ -373,6 +470,7 @@ pub fn startup(
                     settings,
                     size,
                     sound,
+                    screen,
                 }));
             }
         }
@@ -383,6 +481,27 @@ pub fn startup(
             );
         }
         let mut list = UiDrawList::new(size);
+        // §7.2: while intros are active only the intro is drawn.
+        if intro.active() && settings.diagnostics.enable_splash_screen {
+            intro.draw(&mut list);
+            frames.write(Frame {
+                ui: list,
+                world: None,
+                loading: !options.intro_screenshot,
+                videos: intro
+                    .current()
+                    .and_then(ClientVideo::source)
+                    .into_iter()
+                    .collect(),
+            });
+            next += rate.tick();
+            let now = Instant::now();
+            match next.checked_duration_since(now) {
+                Some(w) => std::thread::sleep(w),
+                None => next = now,
+            }
+            continue;
+        }
         screen.draw(&mut list, mouse);
         if let Some(e) = &error {
             draw_error(
@@ -401,8 +520,165 @@ pub fn startup(
             // Screenshots count only the next screen's frames, unless the
             // test hook holds this one at 100 %.
             loading: !(options.hold_for_screenshot && screen.state >= 100.0),
+            videos: Vec::new(),
         });
-        next += tick;
+        next += rate.tick();
+        let now = Instant::now();
+        match next.checked_duration_since(now) {
+            Some(w) => std::thread::sleep(w),
+            None => next = now,
+        }
+    }
+}
+
+/// Whether intros may be queued (`video-playback.md` §7.1, §7.5).
+fn intro_conditions(settings: &Settings, options: StartupOptions) -> IntroConditions {
+    IntroConditions {
+        enabled: settings.diagnostics.enable_splash_screen,
+        skip_requested: options.skip_intro,
+        unattended: options.unattended && !options.intro_screenshot,
+        quick_start: options.quick_start || !options.start_sound,
+    }
+}
+
+/// Starts the sound system with `sounds`, or gives an already started one
+/// (started early for the intros) its content.
+fn start_sound(sound: &mut Option<SoundSystem>, settings: &mut Settings, sounds: SoundContent) {
+    match sound {
+        Some(s) => s.set_content(sounds),
+        None => *sound = Some(SoundSystem::start(&mut settings.audio, sounds)),
+    }
+}
+
+/// How an in-game load ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundLoad {
+    /// The round was shown: the flow runs it.
+    Shown,
+    /// The flow left the load (the build failed: main menu).
+    Left,
+    /// The window closed.
+    Closed,
+}
+
+/// The in-game loading screen of a round build (`loading-screen.md` §2.3,
+/// ADR 0021 §4 "Progress", §5): no percentage while the build job runs,
+/// 100 once the round is installed, then the close rule (a key in the
+/// campaign; never in unattended runs, whose input is left for the game).
+/// `open` = open it anew (new tip and background); the test mode keeps the
+/// startup screen as it is.
+pub fn round(
+    screens: &mut super::flow::Screens,
+    flow: &mut super::flow::Flow,
+    screen: &mut LoadingScreen,
+    open: bool,
+    wait_for_key: bool,
+    closing: &AtomicBool,
+) -> RoundLoad {
+    use super::flow::FlowState;
+    let unattended = screens.view.unattended;
+    let wait = wait_for_key && !unattended;
+    if open {
+        let language =
+            abyssal_l10n::fluent::effective_language(screens.settings.language.as_deref())
+                .original
+                .to_owned();
+        let content = &screens.content;
+        apply_ui(
+            screen,
+            &content.fonts,
+            &content.text_files,
+            &language,
+            screens.size,
+            &screens.settings,
+            &content.install_root,
+        );
+        screen.repick_tip(&tips(&TextStore::build(&content.text_files, &language)));
+        screen.open_for_round(wait, None);
+    }
+    let rate = screens.rate_hz.clone();
+    let mut held: HashSet<String> = HashSet::new();
+    let mut clicked = false;
+    let mut focused = true;
+    let mut mouse = [0.0f32; 2];
+    let mut last = Instant::now();
+    let mut next = Instant::now();
+    loop {
+        if closing.load(Ordering::Relaxed) {
+            return RoundLoad::Closed;
+        }
+        flow.poll();
+        let ready = match flow.state() {
+            FlowState::LoadingRound { ready, .. } => ready,
+            _ => return RoundLoad::Left,
+        };
+        if !unattended {
+            loop {
+                match screens.input.try_recv() {
+                    Ok(InputEvent::Resized(w, h)) if w > 0 && h > 0 => {
+                        screens.size = (w, h);
+                        screen.resize(screens.size);
+                    }
+                    Ok(InputEvent::Key {
+                        key, pressed, code, ..
+                    }) => {
+                        let name = code.unwrap_or_else(|| format!("{key:?}"));
+                        if pressed {
+                            held.insert(name);
+                        } else {
+                            held.remove(&name);
+                        }
+                    }
+                    Ok(InputEvent::Button {
+                        button: MouseButton::Left,
+                        pressed: false,
+                    }) => clicked = true,
+                    Ok(InputEvent::PointerMoved(p)) => mouse = p,
+                    Ok(InputEvent::Focused(f)) => focused = f,
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return RoundLoad::Closed,
+                }
+            }
+        }
+        if ready {
+            // The round is installed and the scene follows at once
+            // (`loading-screen.md` §2.3 step 4).
+            screen.state = 100.0;
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(last);
+        last = now;
+        if screen.clock.frame(dt.as_secs_f64()) && ready {
+            let close = should_close(
+                screen.state,
+                wait,
+                CloseInput {
+                    key_held: !held.is_empty(),
+                    clicked,
+                    focused,
+                },
+            );
+            clicked = false;
+            if close {
+                return match flow.command(super::flow::FlowCommand::RoundShown) {
+                    Ok(()) => RoundLoad::Shown,
+                    Err(e) => {
+                        tracing::warn!("{e}");
+                        RoundLoad::Left
+                    }
+                };
+            }
+        }
+        let mut list = UiDrawList::new(screens.size);
+        screen.draw(&mut list, mouse);
+        screens.frames.write(Frame {
+            ui: list,
+            world: None,
+            loading: true,
+            videos: Vec::new(),
+        });
+        next += rate.tick();
         let now = Instant::now();
         match next.checked_duration_since(now) {
             Some(w) => std::thread::sleep(w),
@@ -461,6 +737,14 @@ fn draw_error(
     );
 }
 
+/// An intro skip key (`video-playback.md` §7.3 step 2): Escape, Enter or
+/// Space (by its physical code or as a typed space).
+fn is_skip_key(key: &Key, code: Option<&str>) -> bool {
+    matches!(key, Key::Escape | Key::Enter)
+        || matches!(key, Key::Character(c) if c == " ")
+        || code == Some("Space")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,7 +765,7 @@ mod tests {
             Settings::default(),
             std::env::temp_dir().join("abyssal-loading-test.toml"),
             (640, 360),
-            240,
+            crate::play::GuiRate::new(240),
             &rx,
             &mut frames,
             options,
@@ -494,7 +778,24 @@ mod tests {
         unattended: true,
         start_sound: false,
         hold_for_screenshot: true,
+        skip_intro: false,
+        quick_start: false,
+        intro_screenshot: false,
     };
+
+    #[test]
+    fn space_escape_and_enter_skip_an_intro() {
+        use abyssal_ui::Key;
+        // winit reports Space as a named key: our key name is `Other`, the
+        // physical code is "Space".
+        assert!(is_skip_key(
+            &Key::Other("Named(Space)".into()),
+            Some("Space")
+        ));
+        assert!(is_skip_key(&Key::Escape, Some("Escape")));
+        assert!(is_skip_key(&Key::Enter, None));
+        assert!(!is_skip_key(&Key::Character("a".into()), Some("KeyA")));
+    }
 
     /// A broken install ends an unattended start with an error at once
     /// instead of a screen that never closes.

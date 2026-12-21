@@ -629,6 +629,14 @@ allowed slots, distinct. Remove the exact `Any` combination. Put with §6.4 (no 
 allow replacing intact limbs). Job items also clear the item's *unequip automatically*
 flag (AI hook).
 
+Consequence (derived; install survey): an item that is held through a `Holdable` but also
+has a `Wearable` is put only into the wearable's slots. The vanilla two-handed guns with
+`<Holdable slots="RightHand+LeftHand">` and `<Wearable slots="Bag">` (`grenadelauncher`,
+`hmg`, `scrapcannon`, `autoshotgun`, `assaultrifle`, `nucleargun`, `arcemitter`) spawn
+equipped **on the back** (bag slot), not in the hands, like a diving suit spawns worn. The
+player takes them into both hands by picking them up (§7.1: the `Holdable` comes first in
+component order) or with the quick action *equip* (§12.3).
+
 ### 6.11 Health interface and prosthetic slots (hooks)
 
 Items in health-interface slots are never swapped (§4.7), never moved out to make room
@@ -915,7 +923,7 @@ the *take half* input, the stack minus its first ⌊n/2⌋ items (the higher-con
   first failure or when the count reaches the item's max stack size in that inventory.
 - Into the world over a focused container that can take the first item, or over a
   character (drag-and-drop give, server setting `AllowDragAndDropGive`; always allowed in
-  single player): planters plant one seed (planter spec); otherwise each item in turn:
+  single player): planters plant one seed (`growables.md` §4.3); otherwise each item in turn:
   the container's automatic put, else the character's §6.4 with `[Any]`; stop at the first
   failure.
 - Into the world otherwise: every dragged item is dropped (§8.1, dropper = controlled
@@ -1220,6 +1228,25 @@ is interacted with first → §7.3 → §6.7 with `[OuterClothes]`: the list has
 on swap with the new one (tag `diving`, §4.9) → the worn suit is dropped → §6.4 wears the
 new suit.
 
+(c) Carrying a suit (derived from §6.4–§6.9, §7.3, §12.3 and `inventory-hud.md` §8.5):
+picked from the floor with the `Holdable`'s key (`pickkey="Use"`) → §6.7 with
+`[RightHand+LeftHand]` → held in both hands (slots 5 and 6); its `Wearable` is not equipped
+(not in slot 4), so its `OnWearing` effects and those of its container do not run. Picked
+with the `Wearable`'s key (`Select`) → worn. A double click or the equip button on a worn
+or held suit always resolves to *equip* (two `Pickable`-derived components) and moves it to
+the other place (from the last slot down: slot 6 when worn, slot 4 when held). Dropped onto
+a hand slot → §6.6 limb branch → both hands; onto slot 4 → worn. Dropped onto an empty
+general (hotbar) slot: the suit has no `Any` combination, so the drop is redirected to the
+automatic put with its allowed slots `[OuterClothes, RightHand+LeftHand]`: worn while slot 4
+is empty (§6.4 step 6 puts it first); with a suit already worn (which cannot move to a
+general slot) → held in both hands. Empty hand slots are hidden in the HUD
+(`inventory-hud.md` §2.10), so a drop onto empty hands is not possible there.
+
+(d) Body armour (`Wearable slots="Any,OuterClothes"`, no `Holdable`) dropped onto a hotbar
+slot stays there unworn (§6.6 step 3); its number key or a double click resolves to *equip*
+(worn, removed from the general slot); a double click on the worn armour resolves to
+*unequip* (back to the first free general slot).
+
 ### 16.3 Stacking order
 
 A slot holds flares with conditions [0, 0] (broken, stackable among broken); a full flare
@@ -1363,9 +1390,16 @@ stack size attributes, pickable components), `crates/abyssal-content/src/charact
 (`mod.rs` store, stacking rules, place/remove/force, put at slot, swap, drop, combine;
 `character.rs` §6–§7.3; `ecs.rs` facts, events, `Simulation` API). Tests: unit tests in
 `sim/inventory/tests.rs` (§16.1 revolver, two-handed crate and missing hand, §16.2 (a)
-suit swap, §16.3 stacking, §3.2 table, swap restore, D1, combine, handcuffs when full,
-self containment), `crates/abyssal-sim/tests/inventory.rs` (pick, equip, put into a
-container, drop through the API).
+suit swap, §16.2 (c) suit worn or held, (d) armour in the hotbar, §16.3 stacking, §3.2
+table, swap restore, D1, combine, handcuffs when full, self containment),
+`crates/abyssal-sim/tests/inventory.rs` (pick, equip, put into a container, drop through
+the API), `crates/abyssal-sim/tests/worn_containers.rs` (a held suit's tank does nothing),
+`crates/abyssal-sim/tests/wear_or_hold_install.rs` (§16.2 (c), (d) with the vanilla
+`divingsuit` and `bodyarmor`, ignored), `crates/abyssal-sim/tests/weapons.rs` and
+`weapons_install.rs` (§6.10 consequence: two-handed guns with a bag wearable are worn when
+spawned equipped and held in both hands by §12.3 *equip* / §7.1 pick, and fire). "Worn" (wearable active: `OnWearing`, worn
+containers, sprites) is `Inventories::is_worn` / `worn_items` (§6.9 `Wearable` rule), not
+"equipped".
 
 Implemented: §2.1–§2.4 (the waterproof chain is not), §3.1–§3.4, §3.5 for spawn checks,
 §4.1–§4.9 with decision D1 (b): leftovers go back into their source slot with a log
@@ -1375,7 +1409,9 @@ component equip effects are hooks); §6.11 health-interface rules in swap and fr
 to the dropper's collider); §9.1–§9.2; §10.4 removal with re-equip; §12.1 take amounts.
 API on `Simulation`: `create_character_inventory`, `pick_item`, `put_in_character`,
 `put_in_container`, `put_item_at`, `combine_items`, `drop_item`, `unequip_item`,
-`equip_item`, `take_from_slot`, `inventory_hooks`, `inventory_snapshot`; the snapshot
+`equip_item` (§6.10: spawn equipped; may wear rather than hold), `hold_item` (into the
+hands as a player does: an item not in the inventory is put there with §6.4 first, then
+§12.3 *equip*; true when then held), `take_from_slot`, `inventory_hooks`, `inventory_snapshot`; the snapshot
 lists occupied slots of non-empty containers and every character inventory. §12.2–§12.3
 (slot drops, world drops, quick actions) are in `sim/inventory/player.rs`, called by the
 inventory interface (`inventory-hud.md`, Implementation status).

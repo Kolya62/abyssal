@@ -26,7 +26,7 @@ use super::sonar::{SonarState, TRANSDUCER_DATA, TransducerState};
 use super::steering::{self, SteeringState, fixed4};
 use crate::entities::{EntityKind, Item};
 use crate::sim::inventory::Inventories;
-use crate::sim::power::math::{lerp, trunc_i32};
+use crate::sim::power::math::trunc_i32;
 use crate::sim::power::{ConsumerKind, FireRequest, PowerNet, PoweredKind, Role};
 use crate::sim::signals::text::{float_text, parse_float};
 use crate::sim::signals::{self, Signal};
@@ -666,7 +666,7 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
         .map_or(0.0, ItemCondition::ratio);
     let (meltdown, fire) = match world.get_mut::<ReactorState>(e) {
         // `InvulnerableToDamage` is not loaded yet: never invulnerable.
-        Some(mut r) => r.failure_timers(dt, lerp(2.0, 1.0, ratio), false),
+        Some(mut r) => r.failure_timers(dt, ratio, false),
         None => return,
     };
     if meltdown {

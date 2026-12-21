@@ -31,3 +31,14 @@ view-biome-unknown = 不明なバイオーム「{ $biome }」。有効なレベ�
 
 # review
 circuitbox-filter = フィルター
+
+# review
+pause-menu-quit-game = ゲームを終了
+# review
+pause-menu-quit-game-verification = ゲームを終了しますか？保存されていない進行状況は失われます。
+# review
+round-start-failed =
+    ラウンドを開始できませんでした:
+    { $error }
+
+    セーブデータは変更されていません。

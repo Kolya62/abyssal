@@ -4,7 +4,7 @@
 //! Worked examples and test plan of `docs/specs/particles.md` (§13, §16)
 //! and `docs/specs/gap-particles.md` (§13, §17), on hand-written prefabs.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 use std::path::PathBuf;
 
 use abyssal_content::prefabs::particles::{
@@ -16,7 +16,7 @@ use abyssal_xml::Document;
 use super::draw::{CALLS, Filter, vertex_color};
 use super::emitter::{EmitCall, EmitterState, emit};
 use super::gaps::GapEmitter;
-use super::{Env, EnvGap, EnvHull, ParticleSystem, Spawn};
+use super::{AnchorPose, Attachment, Env, EnvGap, EnvHull, ParticleSystem, Spawn};
 
 const STEP: f32 = 1.0 / 60.0;
 
@@ -745,4 +745,150 @@ fn exits_density_and_idle() {
     e.gaps[0].smoothed = [400.0, 0.0];
     emit_once(&mut s, &mut ge, &mut e, STEP);
     assert_eq!(s.count(), 0, "the timer started again");
+}
+
+// --- Abyssal: attached particles (particles.md §6.2 note, turrets.md §13) --
+
+/// Creates `name` at `at` with velocity `v` in the frame of `attach`.
+fn spawn_attached(
+    s: &mut ParticleSystem,
+    env: &Env,
+    name: &str,
+    at: [f32; 2],
+    v: [f32; 2],
+    attach: Attachment,
+) -> usize {
+    let prefab = s.prefab_index(name).expect("prefab");
+    let spawn = Spawn {
+        attach: Some(attach),
+        ..Spawn::at(prefab, at, v)
+    };
+    s.create(env, spawn).expect("created")
+}
+
+#[test]
+fn attached_particle_turns_with_the_barrel() {
+    let e = env(Vec::new(), Vec::new());
+    let mut s = system(100);
+    let turret = EntityId(7);
+    // Barrel pivot (100, 50) pointing right (rotation 0, `turrets.md`
+    // §3.1); a flash at the barrel tip 40 px along it, moving 60 px/s
+    // along the shot.
+    let pivot = [100.0, 50.0];
+    s.set_anchor(
+        turret,
+        AnchorPose {
+            origin: pivot,
+            rotation: 0.0,
+        },
+    );
+    let attach = Attachment {
+        anchor: turret,
+        origin: pivot,
+        rotation: Some(0.0),
+    };
+    let tip = [140.0, 50.0];
+    let a = spawn_attached(&mut s, &e, "plain", tip, [60.0, 0.0], attach);
+    let b = spawn(&mut s, &e, "plain", tip, [60.0, 0.0]);
+    let serial = |s: &ParticleSystem, i: usize| s.particle(i).expect("live").serial;
+    let (sa, sb) = (serial(&s, a), serial(&s, b));
+    // One tick of its own motion: 1 px along the barrel.
+    s.update(&e, STEP, 100);
+    // The barrel turns 90° clockwise (now pointing down) and the
+    // submarine carries the pivot 10 px right.
+    s.refresh_anchors(|id| {
+        (id == turret).then_some(AnchorPose {
+            origin: [110.0, 50.0],
+            rotation: FRAC_PI_2,
+        })
+    });
+    s.interpolate(1.0);
+    let find = |serial: u64| s.live().find(|p| p.serial == serial).expect("live");
+    let (pos, rot) = s.placed(find(sa), &e);
+    // 41 px along the barrel, which now points down from (110, 50).
+    assert!(
+        close(pos[0], 110.0, 1e-3) && close(pos[1], 9.0, 1e-3),
+        "{pos:?}"
+    );
+    assert!(close(rot, FRAC_PI_2, 1e-6), "{rot}");
+    // The particle's own simulation is unchanged.
+    assert!(close(find(sa).position[0], 141.0, 1e-3));
+    // An unattached particle stays where it was emitted.
+    let (pos, rot) = s.placed(find(sb), &e);
+    assert!(
+        close(pos[0], 141.0, 1e-3) && close(pos[1], 50.0, 1e-3),
+        "{pos:?}"
+    );
+    assert_eq!(rot, 0.0);
+}
+
+#[test]
+fn attachment_frames_hulls_fixed_firing_and_children() {
+    // A hull of a submarine whose `Position` is (1000, 0): the stored
+    // (hidden) frame is world − (1000, 0).
+    let mut e = env(vec![hull([-100, 100, 400, 200], 0.0)], Vec::new());
+    e.sub_offset = vec![[1000.0, 0.0]];
+    let mut s = system(100);
+    let turret = EntityId(3);
+    let pose = |x: f32, r: f32| AnchorPose {
+        origin: [x, 0.0],
+        rotation: r,
+    };
+    s.set_anchor(turret, pose(1000.0, 0.0));
+    let turning = Attachment {
+        anchor: turret,
+        origin: [1000.0, 0.0],
+        rotation: Some(0.0),
+    };
+    let i = spawn_attached(&mut s, &e, "plain", [1020.0, 0.0], [0.0; 2], turning);
+    let p = s.particle(i).expect("live");
+    assert_eq!(p.hull, Some(0));
+    assert_eq!(p.attach.map(|a| a.origin), Some([0.0, 0.0]), "hidden frame");
+    let si = p.serial;
+    // A fixed firing position: the particle follows the pivot only.
+    let fixed = Attachment {
+        rotation: None,
+        ..turning
+    };
+    let j = spawn_attached(&mut s, &e, "plain", [1020.0, 0.0], [0.0; 2], fixed);
+    let sj = s.particle(j).expect("live").serial;
+    s.set_anchor(turret, pose(1005.0, PI));
+    s.interpolate(1.0);
+    let find = |serial: u64| s.live().find(|p| p.serial == serial).expect("live");
+    let (pos, rot) = s.placed(find(si), &e);
+    assert!(
+        close(pos[0], 985.0, 1e-3) && close(pos[1], 0.0, 1e-3),
+        "{pos:?}"
+    );
+    assert!(close(rot, PI, 1e-6));
+    let (pos, rot) = s.placed(find(sj), &e);
+    assert!(
+        close(pos[0], 1025.0, 1e-3) && close(pos[1], 0.0, 1e-3),
+        "{pos:?}"
+    );
+    assert_eq!(rot, 0.0);
+    // Sub-emitted particles share their parent's frame.
+    let mut s = system(100);
+    let e = env(Vec::new(), Vec::new());
+    s.set_anchor(turret, pose(0.0, 0.0));
+    let at_origin = Attachment {
+        origin: [0.0, 0.0],
+        ..turning
+    };
+    spawn_attached(&mut s, &e, "spawner", [10.0, 0.0], [0.0; 2], at_origin);
+    for _ in 0..30 {
+        s.update(&e, STEP, 100);
+    }
+    assert!(s.count() > 1);
+    assert!(s.live().all(|p| p.attach == Some(at_origin)));
+    // Once every attached particle is gone, the frame is forgotten.
+    let mut s = system(100);
+    s.set_anchor(turret, pose(0.0, 0.0));
+    spawn_attached(&mut s, &e, "short", [0.0; 2], [0.0; 2], at_origin);
+    for _ in 0..10 {
+        s.update(&e, STEP, 100);
+    }
+    assert_eq!(s.count(), 0);
+    s.refresh_anchors(|_| Some(pose(1.0, 1.0)));
+    assert!(s.anchors.is_empty());
 }

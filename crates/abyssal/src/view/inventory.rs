@@ -29,7 +29,8 @@ struct Texts(TextStore);
 
 impl HudTexts for Texts {
     fn text(&self, tag: &str) -> Option<String> {
-        self.0.get(tag).map(abyssal_l10n::unescape)
+        // Pinned: the interface rebuilds its texts every frame (texts.md §3.2).
+        self.0.get_pinned(tag).map(abyssal_l10n::unescape)
     }
 }
 
@@ -89,6 +90,20 @@ fn description(prefab: &ItemPrefab, texts: &dyn HudTexts) -> String {
     texts
         .text(&format!("EntityDescription.{key}"))
         .unwrap_or_else(|| ui.description.clone())
+}
+
+/// The `Wearable` tooltip lines of an item prefab (`inventory-hud.md` §9.4).
+fn equipment_lines(
+    prefab: &ItemPrefab,
+    afflictions: &abyssal_content::afflictions::AfflictionPrefabs,
+    texts: &dyn HudTexts,
+) -> Vec<abyssal_ui::hud::inventory::EquipmentLine> {
+    let name = |id: &str| {
+        afflictions
+            .get(id)
+            .map(|p| abyssal_ui::hud::character::window::affliction_name(p, texts))
+    };
+    abyssal_ui::hud::inventory::equipment::wearable_lines(&prefab.wearables, &name, texts)
 }
 
 fn bytes(c: [u8; 4]) -> Color {
@@ -417,6 +432,9 @@ pub struct InventoryView {
     hud_locked: bool,
     /// The operated turret's HUD (`turret-hud.md`).
     turret: Option<abyssal_ui::hud::inventory::turret::TurretHud>,
+    /// Affliction prefabs: labels of the equipment lines
+    /// (`inventory-hud.md` §9.4.2 step 5).
+    afflictions: Arc<abyssal_content::afflictions::AfflictionPrefabs>,
 }
 
 impl InventoryView {
@@ -499,6 +517,7 @@ impl InventoryView {
             hud_hidden: false,
             hud_locked: false,
             turret: None,
+            afflictions: Arc::clone(&content.characters.afflictions),
         })
     }
 
@@ -584,6 +603,11 @@ impl InventoryView {
     /// The items being dragged.
     pub fn dragging(&self) -> bool {
         !self.hud.dragged().is_empty()
+    }
+
+    /// Drops every drag without moving anything (`pause-menu.md` §3.1).
+    pub fn cancel_drag(&mut self) {
+        self.hud.cancel_drag();
     }
 
     /// Is a container window open?
@@ -1043,11 +1067,10 @@ impl InventoryView {
         } else {
             color
         };
-        let mut text = description(prefab, &self.texts);
+        let mut counts: Vec<(String, usize)> = Vec::new();
         if ui.show_contents_in_tooltip
             && let Some(c) = &container
         {
-            let mut counts: Vec<(String, usize)> = Vec::new();
             for &x in c.slots.iter().flatten() {
                 let name = prefab_of(sim, EntityId(x))
                     .and_then(|p| prefabs.items.get(p))
@@ -1058,14 +1081,8 @@ impl InventoryView {
                     None => counts.push((name, 1)),
                 }
             }
-            for (name, n) in counts {
-                text.push_str("\n    ");
-                text.push_str(&name);
-                if n > 1 {
-                    text.push_str(&format!(" x{n}"));
-                }
-            }
         }
+        let equipment = equipment_lines(prefab, &self.afflictions, &self.texts);
         Some(HudItem {
             id: id.0,
             identifier: prefab.identifier.clone(),
@@ -1095,7 +1112,9 @@ impl InventoryView {
                 .any(|c| c.name.eq_ignore_ascii_case("quality")),
             illegitimate: false,
             container,
-            description: text,
+            description: description(prefab, &self.texts),
+            equipment,
+            contents: counts,
             package: None,
         })
     }
@@ -1136,6 +1155,24 @@ mod tests {
         fn text(&self, tag: &str) -> Option<String> {
             self.0.get(tag).map(|s| (*s).to_owned())
         }
+    }
+
+    /// A name key defined twice (vanilla Russian does this for the diving
+    /// suit locker): the name drawn every frame keeps one variant.
+    #[test]
+    fn item_name_keeps_one_variant() {
+        let file = abyssal_l10n::TextFile::from_element(
+            &abyssal_xml::Document::parse(
+                r#"<infotexts language="Russian"><EntityName.t>a</EntityName.t><entityname.t>b</entityname.t></infotexts>"#,
+            )
+            .unwrap()
+            .root,
+        );
+        let texts = Texts(TextStore::build([&file], "Russian"));
+        let prefab = crate::view::items::tests::empty_prefab();
+        let first = item_name(&prefab, &texts);
+        assert!(first == "a" || first == "b");
+        assert!((0..64).all(|_| item_name(&prefab, &texts) == first));
     }
 
     #[test]

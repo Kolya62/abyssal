@@ -18,8 +18,9 @@
 //! joint owner (the port whose dock ran) holds the joint and everything
 //! the lock creates ([`Created`]); the partner holds only its door body.
 //! Docking hulls and gaps are ordinary [`HullState`] / [`GapState`]
-//! entities without a game id (the original takes their ids and frees them
-//! at once, `docking-port.md` §12).
+//! entities whose game id was taken and freed at once (`docking-port.md`
+//! §8.1 step 7, §12): they carry the number but stay out of the id index,
+//! so they never occupy an id.
 
 pub mod placement;
 pub mod rules;
@@ -129,6 +130,33 @@ impl DockingPort {
 /// The ports in creation order (§1).
 #[derive(Resource, Debug, Default, Clone)]
 pub struct DockingPorts(pub Vec<Entity>);
+
+/// The level's end outpost: the submarine index that `AtEndExit` tests
+/// against (`tutorial-runtime.md` §3.3). Absent or `None` without a level
+/// (the test mode): no port is at the end exit.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EndOutpost(pub Option<usize>);
+
+/// `AtEndExit` of port `p`: its submarine is docked to the level's end
+/// outpost (some port of `p`'s submarine is docked to a port of that
+/// outpost).
+pub(crate) fn at_end_exit(world: &World, p: Entity) -> bool {
+    let Some(end) = world.get_resource::<EndOutpost>().and_then(|e| e.0) else {
+        return false;
+    };
+    let Some(sub) = sub_of(world, p) else {
+        return false;
+    };
+    let Some(ports) = world.get_resource::<DockingPorts>() else {
+        return false;
+    };
+    ports.0.iter().any(|&q| {
+        sub_of(world, q) == Some(sub)
+            && world
+                .get::<DockingPort>(q)
+                .is_some_and(|d| d.docked && d.partner.and_then(|o| sub_of(world, o)) == Some(end))
+    })
+}
 
 /// Per submarine: the submarines it is docked to and its own port docked
 /// to each, in insertion order (`ConnectedDockingPorts`, §11).
@@ -516,7 +544,7 @@ fn offset_from(world: &World, p: Entity) -> [f32; 2] {
 }
 
 /// §3 for port `p`.
-fn adjacent(world: &World, p: Entity) -> Option<Entity> {
+pub(crate) fn adjacent(world: &World, p: Entity) -> Option<Entity> {
     let ports = world.get_resource::<DockingPorts>()?.0.clone();
     let me = ports.iter().position(|&x| x == p)?;
     let candidates: Vec<rules::PortCandidate> = ports
@@ -893,7 +921,24 @@ fn relink_after_hull_change(world: &mut World) {
 // Docking hulls (§8)
 // ---------------------------------------------------------------------------
 
+/// An id for a docking hull: taken and freed at once (§8.1 step 7,
+/// `submarine-format.md` §4.4). `None` when the id space is full.
+fn freed_id(world: &mut World) -> Option<EntityId> {
+    let mut ids = world.resource_mut::<super::walls::Ids>();
+    match ids.0.take_first_free(1) {
+        Ok(id) => {
+            ids.0.free(id);
+            Some(id)
+        }
+        Err(e) => {
+            tracing::warn!("docking hull: {e}");
+            None
+        }
+    }
+}
+
 fn spawn_hull(world: &mut World, sub: usize, rect: Rect, wet: bool) -> Entity {
+    let id = freed_id(world);
     let volume = rect.w as f32 * rect.h as f32;
     let record = Hull {
         water: 0.0,
@@ -901,14 +946,19 @@ fn spawn_hull(world: &mut World, sub: usize, rect: Rect, wet: bool) -> Entity {
         is_wet_room: wet,
         room_name: String::new(),
         ambient_light: [0; 4],
+        ballast_flora: None,
     };
-    let e = world
-        .spawn((
-            HullState::from_record(&record, &rect, sub),
-            SubIndex(sub),
-            LocalRect(rect),
-        ))
-        .id();
+    let mut spawned = world.spawn((
+        HullState::from_record(&record, &rect, sub),
+        SubIndex(sub),
+        LocalRect(rect),
+    ));
+    // The hull lookup reports characters' hulls by game id (the HUD's
+    // pressure warning, sound muffling): a docking hull needs one.
+    if let Some(id) = id {
+        spawned.insert(GameId(id));
+    }
+    let e = spawned.id();
     world.resource_mut::<EntityOrder>().hulls.push(e);
     if let Some(mut rects) = world.get_resource_mut::<super::effects::target::HullRects>() {
         rects.0.push(super::machines::hulls::HullRect {

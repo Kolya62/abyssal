@@ -165,6 +165,22 @@ like (used to sanity-check fixtures):
   further from the tail at the engine side), linked as a loop, plus exit links from
   outer doors and hatches.
 
+This list is a summary. The full generator (every pass and constant) is
+`sub-editor/04-hulls-gaps-waypoints.md` §8; details the summary leaves out:
+- a hull gets floor nodes only when one of five downward floor rays (centre and ±0.2,
+  ±0.4 of the width) hits a wall or platform; hulls narrower than 150 px get a single
+  centred node;
+- floor nodes standing over stairs are removed (they would become stair points); stair
+  end nodes sit at top + 32 / bottom + 100 depending on the stair direction;
+- the ladder start height is 110 px above the **centre** of the ground body found under
+  the ladder, not above the ray hit point;
+- horizontal gap nodes link within a (150, 70) window for room-to-room gaps of non-ruins
+  and (1000, 1000) otherwise; vertical gap nodes exist only for outer openings at least
+  50 px wide;
+- ruins and outpost modules get **no** outside ring; ring nodes are pulled 1–3 m off the
+  walls (subs tagged `Shuttle`: always 1 m).
+(Applied 2026-12-21 from the sub editor findings.)
+
 Humpback (241 waypoints): 227 path nodes (99 outside the hulls — the ring), 13 `Human`
 spawn points with jobs and ID card tags, 1 `Cargo`; 16 ladder nodes on 5 ladders; 13 gap
 nodes (8 doors, 5 hatches; the 5 hatch nodes also carry their ladder); degrees: 192 nodes
@@ -756,8 +772,12 @@ are in (right leg, else left leg, else the character's).
     character (feet within 25 px below the gap bottom, centre not above its top) and
     that leads to another hull of the same sub at least 400 px wide (wander angle := 0);
     no such gap → reset and return;
-  - otherwise distances to the hull's left and right edges, replaced every 1 s by the
-    distance to the first wall or item-blocking body hit by 10 m rays left and right;
+  - otherwise distances to the hull's left and right edges, each replaced by the
+    horizontal distance to the **position (origin) of a remembered body**: every 1 s
+    10 m rays left and right remember the first wall or item-blocking body each hits
+    (or none); the distances to the remembered bodies (or to the hull edges where none)
+    are measured again on every update, so a step away from a wall ends as soon as the
+    bot is clear (measuring once per second would keep it pushing for up to a second);
     both < avoid distance: if they differ by more than half the avoid distance step
     toward the wider side, else stand still (with "stay still"); one side close → step
     away with speed clamp((avoid − dist) ÷ avoid, 0.25, 1) (wander angle 0 going right,
@@ -1180,6 +1200,18 @@ None.
 
 ## Implementation status (2026-12-21)
 
+**Level waypoints (2026-12-21)**: the character path finder's graph (`sim/ai/graph.rs`) now
+takes every path waypoint of the generated level after the loaded subs' waypoints (Abyssal
+order; it only breaks ties, §3.1): sub-less nodes at their world position, outpost ring nodes
+in the outpost's frame, links to ruin/outpost entrance waypoints, and the obstructed
+connections of `level-generation.md` §21.5 (§2.8). `Graph::build` indexes ids with a map.
+So bots that are outside already path along tunnels and into outposts through these nodes;
+inside, the go-to's node filter keeps them on hull nodes unless they may go outside. Not
+yet: the §8.2 obstacle check and its "use level waypoints" node filter, §8.3 entering
+through holes, the blocked cave nodes of §3.3, docking obstruction, the outdoor steering
+avoidance (§6.4) — so a bot outside may pick level nodes where the original would use the
+sub's outdoor ring.
+
 Code: `sim/ai/graph.rs` (graph from the `.sub`: path nodes, hulls, stairs probe,
 `ladders`/`gap` links remapped by the loader, door of the gap), `sim/ai/pathfinder.rs`
 (§3.1 graph, §4.3–§4.6 start/end node choice and search, §5 steering path; pure,
@@ -1201,4 +1233,5 @@ Not yet: obstacle avoidance ray casts (§6.4), obstructed connections and dockin
 (§2.8), blocked cave nodes (§3.3), floor-gap traversability (§2.2), the swimming
 skip-ahead (§7.1 step 3.1), bots outside (§8), the button side and motion-sensor
 rules of the door access penalty (§4.8 uses the access without the button filter),
-wall rays of the indoor wander (hull edges are used), level waypoints.
+level waypoints. The indoor wander's wall rays are done (2026-12-21: bodies remembered
+every 1 s, distances measured every update).

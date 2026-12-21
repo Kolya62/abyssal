@@ -599,7 +599,7 @@ hit).
 | `RemoteController` | – | base, then finds its target |
 | `CircuitBox` | – | refused while its holdable is detached; else base |
 | `PowerTransfer`, `PowerContainer`, `MiniMap` | succeed when there is a picker | base |
-| `Planter` | planting/harvest (planter spec) | base; flags switch with placement |
+| `Planter` | planting/uprooting (`growables.md` §4) | base; flags switch with placement (`growables.md` §4.1) |
 | `Repairable` | – | base (always selectable), gated by required tools (§13) |
 
 ---
@@ -1162,6 +1162,12 @@ Each tick before the characters update (`game-loop.md` §2 step 8), for the sele
 
 Vanilla consequence: with a screwdriver equipped, any selection of a command device shows
 only its connection panel and repair interface (priority 10).
+
+"Equipped item" here means an item in a non-`Any` slot of the controlled character; for it
+the active list drives only the HUD update. Its frames are put on screen by the character
+HUD for every `drawhudwhenequipped` component, with their own gates and input rules
+(`character-hud.md` §13.8: handheld sonar, handheld monitors, terminals and books,
+beacons, jammers, detonators). None of §14.3 applies to them.
 
 ### 14.3 Cursor, camera and closing
 

@@ -297,3 +297,86 @@ fn limb_colours_and_auto_selection() {
     let h = health(Vec::new());
     assert_eq!(limbs::auto_select(&r, &h, &ind), Some(1));
 }
+
+/// §13.3 regression: the HUD update runs on the model built before the
+/// frame's ticks (the previous frame's camera, and the barrel aimed at the
+/// previous frame's cursor); the model is then moved to this frame (camera
+/// and barrel after the ticks, aimed at this frame's cursor) and drawn. The
+/// crosshair must be placed from the drawn model: placed in the update it
+/// trails the pointer by a frame whenever the cursor or the view moves
+/// (here the cursor moves 16 px and the camera 7 px per frame).
+#[test]
+fn crosshair_is_placed_with_the_drawn_frame() {
+    let Some(mut ui) = ui() else {
+        return;
+    };
+    let mouse = [1250.0, 420.0];
+    let cell = |x: f32, y: f32| crate::hud::inventory::Icon {
+        texture: Arc::from(std::path::Path::new("crosshairs.png")),
+        source: [x, y, 256.0, 256.0],
+        origin: [0.5, 0.5],
+    };
+    // A frame's model: the barrel 300 px left of and 80 px below the cursor
+    // on screen, its line through `aimed` (the cursor of that frame).
+    let frame = |camera_x: f32, aimed: [f32; 2]| {
+        let camera = HudCamera {
+            position: [camera_x, 200.0],
+            zoom: 1.3,
+            screen: [1920.0, 1080.0],
+        };
+        let barrel = camera.to_world([mouse[0] - 300.0, mouse[1] + 80.0]);
+        let target = camera.to_world(aimed);
+        let mut model = model_with(health(Vec::new()));
+        model.camera = camera;
+        model.crosshair = Some(CrosshairModel {
+            crosshair: Some(cell(0.0, 256.0)),
+            pointer: Some(cell(256.0, 256.0)),
+            scale: 0.2,
+            barrel,
+            rotation: (target[1] - barrel[1]).atan2(target[0] - barrel[0]),
+            spread: 2.0f32.to_radians(),
+            reloading: false,
+            active: true,
+            pointer_at_cursor_scale: false,
+        });
+        model
+    };
+    let mut hud = CharacterHud::new(1920, 1080, 1.0, 1.0, 46);
+    let input = CharHudInput {
+        mouse,
+        dt: 1.0 / 60.0,
+        ..CharHudInput::default()
+    };
+    let out = hud.update(
+        &mut ui,
+        &frame(1000.0, [mouse[0] - 15.0, mouse[1] + 6.0]),
+        &input,
+    );
+    assert!(out.hide_cursor, "an active crosshair hides the cursor");
+    let drawn = frame(1007.0, mouse);
+    struct NoTexts;
+    impl HudTexts for NoTexts {
+        fn text(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+    let mut list = UiDrawList::new((1920, 1080));
+    hud.draw_prompts(&mut ui, &mut list, &drawn, &NoTexts);
+    let centres: Vec<[f32; 2]> = list
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            crate::draw::DrawCmd::Quad { dst, .. } => {
+                Some([dst[0] + dst[2] / 2.0, dst[1] + dst[3] / 2.0])
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(centres.len(), 2, "crosshair and pointer");
+    for q in centres {
+        assert!(
+            (q[0] - mouse[0]).abs() < 0.01 && (q[1] - mouse[1]).abs() < 0.01,
+            "not concentric with the cursor: {q:?}"
+        );
+    }
+}

@@ -284,13 +284,23 @@ Vanilla (data): all with cooldown 60 s.
 ## 3. Manager state and lifecycle
 
 State: the level; the settings in use; the generator and the **round seed**; pending event
-sets (ordered list); selected events per set (map set → list, insertion ordered); active
+sets (ordered list); selected events per set (map set → list with the .NET `Dictionary` slot
+order, see the correction below); active
 events (list); finished events (set); non-repeatable identifiers registered this round;
 queued events (queue); queued identifiers for the next round (queue, saved); current,
 target and music intensity; event threshold; cooldown; timers (intensity, distance), the
 distance travelled, path length; crew-away flags and timers; the manager's own round
 duration; cumulative monster strength per area (main path, ruins, wrecks, caves; debug and
 statistics only); the event log; "enabled" (debug console toggle); "events initialised".
+
+**Correction (source: `level-creatures.md` §3.10).** The selected-events map is a .NET
+`Dictionary`: it is enumerated in slot order, which is insertion order only while nothing was
+removed. Removing a key frees its slot; the next **new** key takes the most recently freed slot
+(LIFO free list) and is enumerated at that position; adding events to an existing key never
+moves it; clearing resets all slots. `CreateEvents(S)` removes S's entry first, so when S's
+re-creation yields no event and a later set adds the next new key, that set is initialised (and
+gets its entity ids) earlier than insertion order says. Reproduce with a slot vector plus a
+LIFO free list.
 
 Calls (owners in `round-flow.md` / `game-loop.md`):
 
@@ -454,6 +464,16 @@ outpost's, else the default commonness.
      (manager's generator), create an instance (failure → skip), set the filter, append.
      Then for each child set that is valid for the level and the location (§4.4), create
      its events (recursively, in order).
+
+**Correction (source: `level-creatures.md` §3.9).** Per-ruin, per-cave and per-wreck sets
+repeat the whole body once per area, but the spawn filter i is given only to events created
+**directly** in that set. Events created by its child sets get **no** filter (they may appear
+at any ruin/cave/non-Thalamus wreck, picked when they first update). Each recursive
+`CreateEvents(child)` first forgets that child's events, so a child run again for the next
+area **replaces** its earlier events (a random child keeps whichever grandchildren were
+picked; picking the same grandchild again replaces it, different ones accumulate). The draws
+of every run still happen, in order: two wrecks both rolling `husks` give one husk group,
+placed at one of the two wrecks.
 
 All draws in this section and §4.3 come from the manager's generator, in exactly this order;
 they define which monsters appear and must match the original for parity.
@@ -968,6 +988,8 @@ Disallowed → nothing. Reset timer running (§10.6) → count it down and retur
        someone is near; in a submarine position: visible → **disallowed** (the creatures must
        not appear in view), return; not in a submarine → stop checking.
      - nobody near → wait.
+     - **Correction (source: `level-creatures.md` §4):** ruin spawn positions never get the
+       line-of-sight checks above (a ruin is not a submarine position for this test).
      - Line of sight: physics ray from one point to the other against walls; bodies of other
        submarines are ignored; a non-platform structure that casts shadows, or a door item
        that is neither broken nor open, blocks.
@@ -991,6 +1013,10 @@ Disallowed → nothing. Reset timer running (§10.6) → count it down and retur
      - (Analytics event for vanilla monsters: not reproduced.)
 3. **Spawn ready**: no monsters → finish. All monsters dead → with a reset time, start the
    reset timer; else finish.
+   **Correction (source: `level-creatures.md` §10):** "spawn ready" is set only by the delayed
+   spawn of the **last** monster. If that monster was removed before its delayed spawn ran,
+   the spawn is skipped, the event never becomes ready and therefore never finishes or resets.
+   Reproduce.
 
 ### 10.5 Interaction with missions
 
@@ -1419,3 +1445,55 @@ Apply to `ledger/events.toml` (status → `studying`, note "spec: docs/specs/eve
 - `S/Traitors/TraitorEvent.cs` (traitors ledger) — append "Scripted-event base only. (spec:
   events.md §9.7)"
 - `DLC/Home & Harbor/SharedSource/Events/*.cs` (if tracked) — "(spec: event-actions.md §12)"
+
+## 21. Implementation status (Abyssal, 2026-12-21)
+
+Code: content in `crates/abyssal-content/src/events/` (`mod.rs` registries and loading,
+`prefab.rs`, `set.rs`, `actions.rs`); runtime in `crates/abyssal-sim/src/sim/events/`
+(`mod.rs` manager and API, `runner.rs` §9.5 runner and the action protocol, `targets.rs` §9.4,
+`world.rs` entity queries, `conversation.rs`, `actions.rs`). Placement follows §16 (the
+manager is a resource of the simulation; content in `abyssal-content`), not the `abyssal-world`
+line of `docs/ARCHITECTURE.md` §4: the actions need the simulation's crate-internal APIs, and
+the level/campaign parts that belong to `abyssal-world` are left as inputs (below). The
+`ARCHITECTURE.md` line should be reconciled by the coordinator.
+
+Done:
+- §2 content: `RandomEvents` and `EventManagerSettings` files, overrides and `Clear`, standalone
+  and inline prefabs of every kind, sets with every attribute and inheritance, child set and
+  inline prefab identifiers, unnamed root sets (fatal in a core package), reference entries,
+  commonness overrides, event count overrides, the all-prefab registry (§2.5), event sprite
+  identifiers, settings ordered by difficulty. Collection order = load order.
+- §9 scripted events: structure (§9.2, `OnRoundEndAction` separately, `StatusEffect` errors,
+  traitor data elements skipped), load-time label checks, the runner with the jump rules
+  (§9.5), targets, predicates, the cache and its invalidation (§9.4), round-end actions
+  (§9.3, `Simulation::run_round_end_actions`).
+- §5.1 steps 10–11, §5.7–§5.8, §11.1–§11.3: active and queued events (one queued event
+  activated per tick, uninitialised), finish registration per prefab, `TriggerEventAction`
+  queueing, activation by identifier (`Simulation::start_event`, the console's
+  `triggerevent`), cancel, the next-round queue (held by the manager, not saved yet).
+- The manager runs at the start of every tick, before the schedule (module docs).
+
+Not yet (need the level, campaign or multiplayer):
+- §4 round start (settings choice, round seed, set selection, `CreateEvents`), §5.2–§5.6
+  gates, §6 intensity, §7 progress and crew-away, §8 history, §13 saves, §14 network.
+- §10 monster, artifact and malfunction events: instances are created but do nothing.
+- §9.1 destination requirements (no campaign map), §9.6 location variables (empty).
+- §12 event log UI and persistence (entries are kept by the manager and sent to the client).
+
+Tests: `cargo test -p abyssal-content --lib events`, `cargo test -p abyssal-sim --lib events`,
+`cargo test -p abyssal-sim --test events`; install: `cargo test -p abyssal-content --test
+events_install -- --ignored --nocapture` (every vanilla/DLC prefab loads; unsupported actions
+per prefab) and `cargo test --release -p abyssal-sim --test events_install -- --ignored
+--nocapture` (the 148 tutorial events: unsupported actions and unreadable properties per
+event; `tutorial_basic_1` opens its first conversation on Selkie + BasicsTutorial).
+Headless runs: `abyssal run-event --event <id> --sub <sub> [--sub <sub>…] [--ticks N]
+[--auto]`; in the window: `abyssal play --sub <sub> --event <id>` (what the event shows is
+logged with `RUST_LOG=abyssal_sim=info` until the HUD draws it).
+
+The four `level-creatures.md` corrections (§3 slot order, §4.5 child-set filters, §10.3 ruin
+line of sight, §10.4 last-creature stall) apply to set selection and monster events, which are
+not implemented yet; the slot-ordered map for the selected events exists
+(`sim/events/selected.rs`, tested) for the set-selection code.
+
+Spec findings: the outpost NPC table key of §9.4.2 is not stated (Abyssal keys registered
+NPCs by human prefab identifier); `TagAction` `humanprefabidentifier` uses the same table.

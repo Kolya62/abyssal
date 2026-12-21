@@ -550,8 +550,8 @@ its ray (§17).
 0`: planters of the tool's submarine that are placed, aligned with the spray point
 (horizontally inside the planter rect, the planter below the spray point and within
 `range`, no blocking body between) — or, for bots, the planter their operate objective
-targets — receive water/fertilizer per second. Watering skips planters in water. Owned by
-the gardening spec (later); listed so the component does not drop it.
+targets — receive water/fertilizer per second. Watering skips planters in water. What the
+planter does with it (dilution, progress bars): `growables.md` §9.1.
 
 ### 6.7 Fire starting
 
@@ -586,7 +586,8 @@ without an owner → false.
    attacker = user)` (`wall-damage.md` §4.1, §5: authority only, skill gain for repairs,
    gaps, holes, AI reaction, karma, missions).
 9. If it leaked from outside before and no longer does: the user's talent trigger
-   "repaired outside leak". (No user → the original would fail here; unreachable with
+   "repaired outside leak" (ability effect type `OnRepairedOutsideLeak`, no ability
+   object; `talents/03-abilities.md` §5). (No user → the original would fail here; unreachable with
    vanilla content because every user-less tool damages walls. Abyssal skips the trigger.)
 10. Neighbours: for `i = −1, +1`: if (section is 1 and `i = −1`) or (section is the
     second-to-last and `i = +1`) or (the neighbour's length is in (0, 28.8) px) →
@@ -679,7 +680,7 @@ state (deterioration delay, stress, fixer).
 ### 7.5 Ballast flora
 
 A flora branch body: the flora takes `firedamage × dt` of fire-type damage to that branch
-from the user (ballast flora spec, later). Returns false.
+from the user (`ballast-flora.md` §10.1, §10.3). Returns false.
 
 ### 7.6 Damage to the wielder
 
@@ -952,7 +953,7 @@ Disabled-by-ranged-weapon and equip rotation rules apply as for weapons.
   the item path also drains the extinguisher and runs the 2nd component).
 - Combat: `combatpriority` and medium usability (a tool unusable in the bot's current
   medium scores 0) in weapon choice (`ai-objectives.md` combat section).
-- Gardening operation (planters) belongs to the gardening spec.
+- Gardening operation (planters): `growables.md` §9.1 (planter side); bot gardening: AI specs (`growables.md` §25 item 13).
 - Door weld/cut damage alerts crew AI (§7.4 step 5); wall damage alerts through
   `wall-damage.md` §5 step 9.
 

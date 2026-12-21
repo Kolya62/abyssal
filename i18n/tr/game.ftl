@@ -31,3 +31,14 @@ view-biome-unknown = Bilinmeyen biyom "{ $biome }". Geçerli seviye oluşturma t
 
 # review
 circuitbox-filter = Filtre
+
+# review
+pause-menu-quit-game = Oyundan çık
+# review
+pause-menu-quit-game-verification = Oyundan çıkılsın mı? Kaydedilmemiş ilerleme kaybolacak.
+# review
+round-start-failed =
+    Tur başlatılamadı:
+    { $error }
+
+    Kayıtların değiştirilmedi.

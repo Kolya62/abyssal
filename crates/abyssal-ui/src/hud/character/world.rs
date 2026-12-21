@@ -609,4 +609,99 @@ mod tests {
         assert!((p.position[0] - 960.0).abs() < 1e-3 && (p.position[1] - 140.0).abs() < 1e-3);
         assert!((p.pointer_scale - 1.0).abs() < 1e-6);
     }
+
+    /// A crosshair sheet cell (hand-written fixture: 256 × 256 cells, the
+    /// default centre origin).
+    fn cell(x: f32, y: f32, w: f32, h: f32) -> crate::hud::inventory::Icon {
+        crate::hud::inventory::Icon {
+            texture: std::sync::Arc::from(std::path::Path::new("crosshairs.png")),
+            source: [x, y, w, h],
+            origin: [0.5, 0.5],
+        }
+    }
+
+    /// The centres of the drawn quads, in drawing order.
+    fn quad_centres(list: &UiDrawList) -> Vec<[f32; 2]> {
+        list.cmds
+            .iter()
+            .filter_map(|c| match c {
+                crate::draw::DrawCmd::Quad { dst, .. } => {
+                    Some([dst[0] + dst[2] / 2.0, dst[1] + dst[3] / 2.0])
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// §13.3: with the barrel line through the cursor (a settled aim) the
+    /// crosshair and the pointer are drawn concentric at the cursor, for
+    /// every vanilla `crosshairscale`, zoom, spread and aim direction, and
+    /// for sprites of different sizes.
+    #[test]
+    fn a_settled_aim_draws_crosshair_and_pointer_concentric() {
+        let mouse = [1310.0, 377.0];
+        for zoom in [0.8f32, 1.0, 1.3, 2.0] {
+            let camera = HudCamera {
+                position: [5000.0, -3000.0],
+                zoom,
+                screen: [1920.0, 1080.0],
+            };
+            for barrel_screen in [[960.0f32, 540.0], [1500.0, 700.0], [100.0, 90.0]] {
+                // World y is up: the aim angle from the barrel to the cursor.
+                let barrel = camera.to_world(barrel_screen);
+                let target = camera.to_world(mouse);
+                let rotation = (target[1] - barrel[1]).atan2(target[0] - barrel[0]);
+                for (scale, spread, cross, pointer) in [
+                    (
+                        0.15f32,
+                        0.0f32,
+                        cell(0.0, 256.0, 256.0, 256.0),
+                        cell(256.0, 256.0, 256.0, 256.0),
+                    ),
+                    (
+                        0.2,
+                        10.0,
+                        cell(0.0, 256.0, 256.0, 256.0),
+                        cell(256.0, 256.0, 256.0, 256.0),
+                    ),
+                    (
+                        0.22,
+                        6.0,
+                        cell(256.0, 0.0, 256.0, 256.0),
+                        cell(0.0, 0.0, 256.0, 256.0),
+                    ),
+                    (
+                        0.5,
+                        50.0,
+                        cell(0.0, 0.0, 120.0, 64.0),
+                        cell(0.0, 0.0, 33.0, 77.0),
+                    ),
+                ] {
+                    let c = CrosshairModel {
+                        crosshair: Some(cross),
+                        pointer: Some(pointer),
+                        scale,
+                        barrel,
+                        rotation,
+                        spread: spread.to_radians(),
+                        reloading: false,
+                        active: true,
+                        pointer_at_cursor_scale: false,
+                    };
+                    let size = c.crosshair.as_ref().map(|i| [i.source[2], i.source[3]]);
+                    let place = place_crosshair(&c, &camera, mouse, size);
+                    let mut list = UiDrawList::new((1920, 1080));
+                    draw_crosshair(&mut list, &c, &place, mouse);
+                    let centres = quad_centres(&list);
+                    assert_eq!(centres.len(), 2);
+                    for q in centres {
+                        assert!(
+                            (q[0] - mouse[0]).abs() < 0.01 && (q[1] - mouse[1]).abs() < 0.01,
+                            "zoom {zoom}, barrel {barrel_screen:?}, scale {scale}: {q:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

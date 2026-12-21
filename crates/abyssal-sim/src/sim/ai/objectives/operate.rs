@@ -159,6 +159,9 @@ impl Operate {
             o.abandon = true;
             return 0.0;
         }
+        if crate::sim::ballast_flora::claimed_by_flora(cx.world, self.item) {
+            return 0.0;
+        }
         if !o.is_order
             && self.component.is_none()
             && cx

@@ -11,6 +11,7 @@
 //! calls run the simulation's inventory operations (§10).
 
 mod draw;
+pub mod equipment;
 pub mod layout;
 pub mod model;
 #[cfg(test)]
@@ -25,6 +26,7 @@ use abyssal_content::prefabs::inventory::slot;
 use crate::color::Color;
 use crate::rect::Rect;
 use crate::ui::UiSound;
+pub use equipment::EquipmentLine;
 use layout::{
     CharLayout, Grid, HudAreas, Metrics, SlotGeom, SubLayout, SubParams, character_positions,
     character_slot, inflate, int, intersects, item_grid, offset, union,
@@ -437,6 +439,15 @@ impl InventoryHud {
     /// Items being dragged.
     pub fn dragged(&self) -> &[ItemId] {
         &self.dragged
+    }
+
+    /// Drops every drag without moving anything: the dragged items and a
+    /// dragged inventory (opening the pause menu, `pause-menu.md` §3.1).
+    pub fn cancel_drag(&mut self) {
+        self.dragged.clear();
+        self.dragging_slot = None;
+        self.sub_drag = None;
+        self.window_drag = None;
     }
 
     /// The mouse was on the inventory in the last update.

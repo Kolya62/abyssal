@@ -744,8 +744,9 @@ following, which are still todo or approximated:
 - the filter box hides its pen icon in favour of the clear button (UNVERIFIED);
 - keyboard up/down in the list, tooltips as rich text and the header min-height rule
   are approximated (the header is a fixed 30 px row);
-- loading (§3.12) stops with a "not implemented yet" notice until the game session
-  exists.
+- loading (§3.12) sends `LoadSave` to the round flow (2026-12-21, ADR 0021,
+  `round-flow.md` §28); a backup is read from `.<name>.save.bk<N>` and saved to the
+  main path.
 
 ## 6. Data references
 

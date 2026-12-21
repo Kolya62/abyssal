@@ -53,7 +53,7 @@ diag-copy-report = Copy system report
 diag-copied = Copied to the clipboard
 diag-settings-file = Settings file
 about-version = Version { $version }
-about-licence = Licence: GNU GPL 3.0 or later, with an additional permission for the Steamworks SDK.
+about-licence = Licence: GNU GPL 3.0 or later, with additional permissions for the Steamworks SDK and for mods (Barotrauma mods and Abyssal mods).
 about-disclaimer = Abyssal is an unofficial fan project. It is not made, approved or supported by FakeFish, Undertow Games or Daedalic Entertainment. It contains no original game files and needs your own copy of the game.
 about-source = Source code
 settings-broken = Your settings file was broken and has been reset: { $error }
@@ -77,3 +77,4 @@ lang-auto = System language ({ $name })
 gfx-frame-limit = Frame rate limit when vertical sync is off (0 = unlimited)
 gfx-abyssal-extras = Abyssal extras
 settings-need-install = These are the game's own settings and use its texts. Select the game install first.
+play-intro-videos = Play intro videos at startup

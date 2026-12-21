@@ -315,6 +315,8 @@ fn multi(
         let special = f.is_sensor() || f.filter().categories & category::REPAIRABLE_WALL != 0;
         match fix::owner_of(world, solver, f.body()) {
             Owner::Structure(_) if special && def.repair_through_holes => false,
+            // Vine tiles only for tools with fire damage (§6.3 step 1).
+            Owner::FloraBranch(_) => def.fire_damage > 0.0,
             Owner::Unknown if special => false,
             Owner::Item(e) if e == item => false,
             _ => true,
@@ -414,6 +416,7 @@ fn single(
         let special = f.is_sensor() || f.filter().categories & category::REPAIRABLE_WALL != 0;
         match fix::owner_of(world, solver, f.body()) {
             Owner::Structure(_) if special && def.repair_through_holes => false,
+            Owner::FloraBranch(_) => def.fire_damage > 0.0,
             Owner::Item(e) if e == item => false,
             Owner::Item(e) => {
                 if !def.hit_items {

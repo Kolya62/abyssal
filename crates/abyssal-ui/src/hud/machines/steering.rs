@@ -63,6 +63,16 @@ fn boxed(ui: &mut Ui, frame: NodeId, layout: Layout, style: StyleRef<'_>) -> (No
 }
 
 impl SteeringUi {
+    /// The component a `UIHighlightAction` element id names
+    /// (`event-actions.md` §11.6; `id` lower-cased).
+    pub(crate) fn element(&self, id: &str) -> Option<NodeId> {
+        match id {
+            "steeringmodeswitch" => Some(self.switch),
+            "maintainpostickbox" => Some(self.radios[0]),
+            _ => None,
+        }
+    }
+
     /// Builds the contents (§6.3–§6.4).
     #[allow(clippy::too_many_lines)]
     pub fn build(

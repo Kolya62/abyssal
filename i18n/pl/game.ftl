@@ -31,3 +31,14 @@ view-biome-unknown = Nieznany biom „{ $biome }”. Prawidłowe identyfikatory 
 
 # review
 circuitbox-filter = Filtr
+
+# review
+pause-menu-quit-game = Wyjdź z gry
+# review
+pause-menu-quit-game-verification = Wyjść z gry? Niezapisany postęp zostanie utracony.
+# review
+round-start-failed =
+    Nie udało się rozpocząć rundy:
+    { $error }
+
+    Twoje zapisy nie zostały zmienione.

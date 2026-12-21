@@ -250,7 +250,8 @@ impl LoopObj {
             &self.kind,
             t,
             &cx.brain.visible,
-        )
+        ) && !(matches!(self.kind, LoopKind::Repair { .. })
+            && super::tasks::repaired_by_another(cx, t))
     }
 
     fn child(&self, o: &Objective, cx: &mut Cx<'_>, t: Entity) -> Option<Objective> {
@@ -514,6 +515,7 @@ pub fn valid_target(
                 && world
                     .get::<HullFires>(t)
                     .is_some_and(|f| !f.real.is_empty())
+                && !crate::sim::ballast_flora::hull_has_flora(world, t, sub)
         }
         LoopKind::Repair { skill, .. } => {
             super::tasks::repair_target_valid(world, me, sub, t, skill.as_deref(), true)
@@ -530,6 +532,16 @@ pub fn valid_target(
             if world
                 .get::<ItemCondition>(t)
                 .is_some_and(|c| c.value <= 0.0)
+                || crate::sim::ballast_flora::claimed_by_flora(world, t)
+            {
+                return false;
+            }
+            // Not auto-controlled (`ai-objectives.md` §6): a pump driven by
+            // signals (e.g. a water detector) is left to its circuit, or the
+            // bot and the circuit keep switching it back and forth.
+            if world
+                .get::<PumpState>(t)
+                .is_some_and(|p| p.is_auto_controlled())
             {
                 return false;
             }

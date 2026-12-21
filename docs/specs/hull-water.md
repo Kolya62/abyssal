@@ -218,7 +218,7 @@ step 7). It is cleared only by the hull update (§3, step 11). The renderer read
   read only by AI, the minimap, campaign flooding checks, event/spawn selection. **No
   effect on water, oxygen or pressure.**
 - Airlock flag, room name, ambient light, decals, painted sections, ballast flora (the
-  flora has its own update in the hull update; out of scope).
+  flora has its own update in the hull update; `ballast-flora.md` §5).
 
 ### 2.11 Fires (hooks only)
 
@@ -232,7 +232,7 @@ fire spec.
 
 Hulls update in hull-list order before walls and gaps (`game-loop.md` §3, §3.1). Steps:
 
-1. Count down the AI "avoid staying" timer; update ballast flora.
+1. Count down the AI "avoid staying" timer; update ballast flora (`ballast-flora.md` §5).
 2. Side-specific part: **[client]** ease the draw surface (§2.5); as a multiplayer client
    apply received status (§12) and send console edits. **[server]** status events (§12).
 3. Oxygen −= 0.3 × dt (through the setter: clamped at 0).
@@ -381,7 +381,10 @@ Linking (§4.3) runs:
   positions, so this first result is provisional;
 - when the gap's rect is set (editor resize) or the gap is **moved** (including the
   load-time move by the hidden position and submarine flips), unless it has "disable hull
-  rechecks";
+  rechecks". An editor resize re-links when the rect changes, **before** the orientation
+  is recomputed from the new rect at the end of the resize (horizontal = width < height);
+  that orientation change does not re-link, so the links computed with the old
+  orientation stay until the next re-link (`sub-editor/04-hulls-gaps-waypoints.md` §5.2);
 - in the gap's map-loaded step, unless "disable hull rechecks";
 - in the global **re-link of all gaps** (`Gap.UpdateHulls`): for every gap in gap-list
   order, first drop links to removed hulls (also for "disable hull rechecks" gaps), then
@@ -707,8 +710,9 @@ that already ran this tick (shuffled order matters, §11).
   open outside gaps.
 - The level only enters through **damage depth**: the submarine is at damage depth when a
   level is loaded, the submarine has a body, and its real-world depth exceeds both the
-  level's crush depth and the submarine's own crush depth (depth formulas: later
-  submarine/level spec). Then lethal pressure builds with 100 instead of 15. A gap without a
+  level's crush depth and the submarine's own crush depth (real-world depth:
+  `level-generation.md` §25; sub crush depth and the cosmetic variant: `physics.md`
+  §6.8.5). Then lethal pressure builds with 100 instead of 15. A gap without a
   submarine never counts as at damage depth.
 - The outside collider (§5.2 step 3) only raycasts with a level loaded; without one it
   stays as it was (initially disabled).
@@ -763,7 +767,7 @@ Hull (0, 100, 200, 100), V = 20 000, empty. Wall-damage gap, horizontal,
 - **Items** (item stage, after gaps): pumps move water; pumping into an overfull hull
   raises its pressure height by 30 × dt, and adds lethal pressure 15 × dt only for pumps
   with `CanCauseLethalPressure` (no vanilla pump has it; `pumps-vents-oxygen.md` §3).
-  Vents and oxygen generators add oxygen, growables add oxygen.
+  Vents and oxygen generators add oxygen, growables add oxygen (`growables.md` §11).
 - **Round start**: ballast neutralisation sets ballast hull water; wreck flooding at level
   generation sets water with the server-and-client stream (level spec).
 - **Bodies**: items get `smoothed force / max(distance² / 1000, 1) × dt` from every open
@@ -798,7 +802,7 @@ server (no authority checks in the water code).
 - Hulls are server-serialisable entities. A **status** event carries: oxygen % (clamped to
   0..100, ranged 8-bit), water volume (raw 32-bit float), fire count (0..16) and per fire
   normalised x, y and width (8-bit each). Other hull events: background sections, decals,
-  ballast flora.
+  ballast flora (`ballast-flora.md` §19).
 - **[server]** Status events are created only if some client's character or spectator
   position is within 20 000 px of the hull (hulls with freed ids — docking hulls — never):
   when water changed by > 10 % of the volume, oxygen by > 5 points or the fire count
@@ -925,6 +929,11 @@ the in-game debug console):
   (§10).
 
 ## 18. Implementation status (Abyssal)
+
+2026-12-21: §8.5 damage depth: `sim/level.rs` `DamageDepth` is refreshed every tick before
+the hulls (level loaded, sub body, real-world depth of the sub's world y deeper than the
+level's crush depth and the sub's own, the smallest `CrushDepth` of its body walls that are
+not indestructible); room-to-outside gaps of such a sub build lethal pressure with 100.
 
 Glow phase (§11, 2026-12-21): `GapState::glow_phase`. Loaded gaps draw it right after the
 unsynced stream is created, one `Value()` each in gap-list order (they are the stream's first

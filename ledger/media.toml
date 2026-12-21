@@ -3,8 +3,12 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Media/Video.Internal.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Spec: docs/specs/video-playback.md §3-§6. The native webm_mem_playback library (BSD-3) is replaced by the pure-Rust abyssal-video crate (docs/adr/0022-video-playback.md; rusty_vp9 chosen by the benchmark gate); behaviour reference only, not ported. Implemented: crates/abyssal-video (demux, VP8/VP9 decode threads, Opus audio thread, clock, schedule). Every frame of the five install videos is bit-exact with FFmpeg (tests/install.rs). (spec: docs/specs/video-playback.md §3–§6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Media/Video.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Spec: docs/specs/video-playback.md §3-§6 (open, schedule, BT.601 conversion, texture, audio start). Design: docs/adr/0022-video-playback.md. Implemented: crates/abyssal-video (open, schedule §4.2, frame dropping §4.3, restart §4.4, errors §11), abyssal-render src/video.rs (video-yuv pass, bit-exact with the CPU reference §5.1), crates/abyssal/src/play/video.rs (wiring). (spec: docs/specs/video-playback.md §3–§6)"

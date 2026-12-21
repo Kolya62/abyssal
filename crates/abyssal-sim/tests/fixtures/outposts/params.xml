@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-written test fixture (Abyssal): generation parameters for the fixture modules. -->
+<OutpostGenerationParameters>
+  <OutpostConfig identifier="fixture" totalmodulecount="3" appendtoreachtotalmodulecount="false" minhallwaylength="200" alwaysgeneratehallways="true" maxwaterpercentage="50" minwaterpercentage="10">
+    <modulecount flag="airlock" count="1"/>
+    <modulecount flag="a" count="1" order="1"/>
+    <modulecount flag="b" count="1" order="2"/>
+  </OutpostConfig>
+  <OutpostConfig identifier="fillers" totalmodulecount="5" minhallwaylength="200">
+    <modulecount flag="airlock" count="1"/>
+    <modulecount flag="a" count="1"/>
+    <modulecount flag="b" count="1" probability="0.5"/>
+  </OutpostConfig>
+</OutpostGenerationParameters>

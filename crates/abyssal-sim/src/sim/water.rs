@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use abyssal_core::random;
 use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Query, Res, ResMut, Resource};
 use bevy_ecs::schedule::Schedule;
+use bevy_ecs::system::SystemState;
 
 use super::fire::FireParams;
 use super::{EntityOrder, TickSet, Unsynced};
@@ -36,6 +37,7 @@ const WAVE_DAMPING: f32 = 0.02;
 /// Water may reach this multiple of the volume.
 pub const MAX_COMPRESS: f32 = 1.05;
 const PRESSURE_BUILD_UP: f32 = 15.0;
+const DAMAGE_DEPTH_BUILD_UP: f32 = 100.0;
 const PRESSURE_DROP: f32 = 10.0;
 const MAX_GAP_FORCE: f32 = 500.0;
 const ROOM_HORIZONTAL: f32 = 300.0;
@@ -566,61 +568,99 @@ pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems(update_gaps.in_set(TickSet::Gaps));
 }
 
-/// §3: every hull in list order.
-fn update_hulls(
-    order: Res<EntityOrder>,
-    mut hulls: Query<&mut HullState>,
-    gaps: Query<&GapState>,
-    mut fires: FireParams,
-) {
+/// The system parameters of one hull's update.
+type HullParams = (
+    Res<'static, EntityOrder>,
+    Query<'static, 'static, &'static mut HullState>,
+    Query<'static, 'static, &'static GapState>,
+    FireParams<'static, 'static>,
+);
+
+/// §3: every hull in list order. A hull that is the root of a ballast
+/// flora runs the flora first (§3 step 1, `ballast-flora.md` §5), which
+/// needs the whole world, so the hull steps go through a cached system
+/// state.
+fn update_hulls(world: &mut bevy_ecs::world::World, state: &mut SystemState<HullParams>) {
     let dt = STEP;
-    fires.begin_tick();
-    for &e in &order.hulls {
-        match hulls.get_mut(e) {
-            Ok(mut h) => h.update_air(dt),
-            Err(_) => continue,
-        }
-        // Step 4: fake, then real fires (`fire.md` §4.1).
-        fires.update_hull(e, dt, &order, &mut hulls, &gaps);
-        let (go_on, list) = match hulls.get_mut(e) {
-            Ok(mut h) => (h.update_water(dt), h.gaps.clone()),
-            Err(_) => continue,
+    let roots = super::ballast_flora::root_hulls(world);
+    if roots.is_empty() {
+        let Ok((order, mut hulls, gaps, mut fires)) = state.get_mut(world) else {
+            return;
         };
-        if !go_on {
+        fires.begin_tick();
+        for &e in &order.hulls {
+            update_hull(e, dt, &order, &mut hulls, &gaps, &mut fires);
+        }
+        return;
+    }
+    if let Ok((_, _, _, mut fires)) = state.get_mut(world) {
+        fires.begin_tick();
+    }
+    let list = world.resource::<EntityOrder>().hulls.clone();
+    for e in list {
+        if roots.contains(&e) {
+            super::ballast_flora::update_hull(world, e);
+        }
+        let Ok((order, mut hulls, gaps, mut fires)) = state.get_mut(world) else {
+            continue;
+        };
+        update_hull(e, dt, &order, &mut hulls, &gaps, &mut fires);
+    }
+}
+
+/// §3 for one hull (after the ballast flora).
+fn update_hull(
+    e: Entity,
+    dt: f32,
+    order: &EntityOrder,
+    hulls: &mut Query<&mut HullState>,
+    gaps: &Query<&GapState>,
+    fires: &mut FireParams,
+) {
+    match hulls.get_mut(e) {
+        Ok(mut h) => h.update_air(dt),
+        Err(_) => return,
+    }
+    // Step 4: fake, then real fires (`fire.md` §4.1).
+    fires.update_hull(e, dt, order, hulls, gaps);
+    let (go_on, list) = match hulls.get_mut(e) {
+        Ok(mut h) => (h.update_water(dt), h.gaps.clone()),
+        Err(_) => return,
+    };
+    if !go_on {
+        return;
+    }
+    for g in list {
+        let Ok(gap) = gaps.get(g) else { continue };
+        if !gap.is_room_to_room() || gap.links[0] != e || !gap.horizontal {
             continue;
         }
-        for g in list {
-            let Ok(gap) = gaps.get(g) else { continue };
-            if !gap.is_room_to_room() || gap.links[0] != e || !gap.horizontal {
-                continue;
-            }
-            let open = gap.open_value();
-            if open <= 0.0 {
-                continue;
-            }
-            let (low, high) = (gap.rect.bottom() as f32, gap.rect.y as f32);
-            let other = gap.links[1];
-            if other == e {
-                if let Ok(mut h) = hulls.get_mut(e) {
-                    let s = h.surface;
-                    if (low..=high).contains(&s) {
-                        couple_self(&mut h);
-                    }
+        let open = gap.open_value();
+        if open <= 0.0 {
+            continue;
+        }
+        let (low, high) = (gap.rect.bottom() as f32, gap.rect.y as f32);
+        let other = gap.links[1];
+        if other == e {
+            if let Ok(mut h) = hulls.get_mut(e) {
+                let s = h.surface;
+                if (low..=high).contains(&s) {
+                    couple_self(&mut h);
                 }
-                continue;
             }
-            let Ok([mut a, mut b]) = hulls.get_many_mut([e, other]) else {
-                continue;
-            };
-            let (s1, s2) = (a.surface, b.surface);
-            if !(low..=high).contains(&s1) || !(low..=high).contains(&s2) {
-                continue;
-            }
-            couple(&mut a, &mut b, (s1 - s2) * open);
+            continue;
         }
-        if let Ok(mut h) = hulls.get_mut(e) {
-            h.update_after_coupling(dt);
+        let Ok([mut a, mut b]) = hulls.get_many_mut([e, other]) else {
+            continue;
+        };
+        let (s1, s2) = (a.surface, b.surface);
+        if !(low..=high).contains(&s1) || !(low..=high).contains(&s2) {
+            continue;
         }
+        couple(&mut a, &mut b, (s1 - s2) * open);
+    }
+    if let Ok(mut h) = hulls.get_mut(e) {
+        h.update_after_coupling(dt);
     }
 }
 
@@ -665,9 +705,11 @@ fn update_gaps(
     order: Res<EntityOrder>,
     frames: Res<SubFrames>,
     mut rng: ResMut<Unsynced>,
+    depth: Option<Res<super::level::DamageDepth>>,
     mut hulls: Query<&mut HullState>,
     mut gaps: Query<&mut GapState>,
 ) {
+    let depth: &[bool] = depth.as_deref().map_or(&[], |d| d.0.as_slice());
     for mut g in &mut gaps {
         g.water_moved = 0.0;
         g.emission = None;
@@ -676,7 +718,7 @@ fn update_gaps(
     random::shuffle(&mut rng.0, &mut shuffled);
     let mut emitting = 0;
     for e in shuffled {
-        update_gap(e, &frames, &mut hulls, &mut gaps, &mut emitting);
+        update_gap(e, &frames, depth, &mut hulls, &mut gaps, &mut emitting);
     }
 }
 
@@ -688,6 +730,7 @@ fn len2(v: [f32; 2]) -> f32 {
 fn update_gap(
     e: Entity,
     frames: &SubFrames,
+    depth: &[bool],
     hulls: &mut Query<&mut HullState>,
     gaps: &mut Query<&mut GapState>,
     emitting: &mut u32,
@@ -740,7 +783,8 @@ fn update_gap(
         equalize_oxygen(&gap, frames, hulls, dt);
         room_to_room(&mut gap, frames, hulls, dt);
     } else {
-        room_to_outside(e, &mut gap, frames, hulls, gaps, dt);
+        let at_depth = depth.get(gap.sub).copied().unwrap_or(false);
+        room_to_outside(e, &mut gap, frames, at_depth, hulls, gaps, dt);
     }
     // Step 8.
     gap.flow_force = gap
@@ -987,6 +1031,7 @@ fn room_to_outside(
     e: Entity,
     gap: &mut GapState,
     frames: &SubFrames,
+    at_damage_depth: bool,
     hulls: &mut Query<&mut HullState>,
     gaps: &mut Query<&mut GapState>,
     dt: f32,
@@ -994,8 +1039,13 @@ fn room_to_outside(
     let origin = gap.links[0];
     let max_flow = gap.outside_amount(dt);
     let ratio = STEP / dt;
-    // Without a level the submarine is never at damage depth (§8.5).
-    let build_up = PRESSURE_BUILD_UP;
+    // §8.5: 100 instead of 15 while the gap's submarine is at damage depth
+    // (never without a level).
+    let build_up = if at_damage_depth {
+        DAMAGE_DEPTH_BUILD_UP
+    } else {
+        PRESSURE_BUILD_UP
+    };
     let lethal = {
         let Ok(mut h) = hulls.get_mut(origin) else {
             return;
@@ -1425,6 +1475,7 @@ mod tests {
                 is_wet_room: false,
                 room_name: String::new(),
                 ambient_light: [0; 4],
+                ballast_flora: None,
             },
             &rect,
             0,

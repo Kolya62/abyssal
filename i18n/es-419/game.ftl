@@ -31,3 +31,14 @@ view-biome-unknown = Bioma desconocido "{ $biome }". Identificadores de generaci
 
 # review
 circuitbox-filter = Filtro
+
+# review
+pause-menu-quit-game = Salir del juego
+# review
+pause-menu-quit-game-verification = ¿Salir del juego? Se perderá el progreso no guardado.
+# review
+round-start-failed =
+    No se pudo iniciar la ronda:
+    { $error }
+
+    Tus partidas guardadas no se modificaron.

@@ -50,6 +50,16 @@ The root element name is **not checked**. Vanilla uses `contentpackage`, the DLC
 `ContentPackage`, and the game writes `contentpackage` (`ModProject.ToXDocument`). A
 document with no root element cannot be loaded at all (see §6).
 
+The game's own package writer (used by the sub editor, the character editor and the
+item-assembly save) writes only `name`, `modversion` (if not empty), `corepackage`,
+`steamworkshopid` (if any), `gameversion`, `altnames` (if any), `expectedhash` and
+`installtime` (the editors always discard both before writing, so they never appear),
+`AccentColor` and `steamappid` (if set), in that order. `AccentColor` is written with that
+exact name in the colour debug text form `{R:r G:g B:b A:a}` (read back case-insensitively
+as `accentcolor`, which must therefore accept that form, `xml-reading.md` §4). It **drops**
+`modicon`, `requiresfreshsave` and `checksteamappownership`, so re-saving a package from an
+editor loses them. Full rules: `sub-editor/06-saving.md` §2.5.2.
+
 Root attributes (looked up case-insensitively, see `xml-reading.md`):
 
 | Attribute | Type | Default | Meaning |
@@ -330,7 +340,7 @@ names.
 |---|---|---|
 | `Afflictions` | yes | |
 | `BackgroundCreaturePrefabs` | | not synced; hash blank |
-| `BallastFlora`, `MapCreature` | yes | |
+| `BallastFlora`, `MapCreature` | yes | roots `BallastFloraBehavior` / `BallastFloraBehaviors` only (`ballast-flora.md` §1.1) |
 | `BeaconStation` | yes | submarine file, raw-byte hash |
 | `CaveGenerationParameters` | yes | |
 | `Character` | yes | |

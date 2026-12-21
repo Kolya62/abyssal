@@ -288,7 +288,10 @@ Not needed for the first level-less view; summary for later:
   depth), plus the level flash colour.
 - Clear to the biome `BackgroundColor`, background sprites (§3.5), background level
   objects, water particles, background particles, level walls, mid level objects; the
-  level foreground objects are drawn in step 6. Details belong to a level-rendering spec.
+  level foreground objects are drawn in step 6. Full rules (order, wall materials and
+  textures, backdrop, water particles, barriers, flash, ambient arithmetic incl. byte
+  truncation and the one-frame light-map lag): `level-rendering.md` §3–§11 (applied
+  2026-12-21).
 - The level renderer scrolls the water distortion (`WavePos`) by the water particle
   velocity (with level trigger flows); **without a level `WavePos` never changes**, so
   water distortion is static in world space (derived).
@@ -321,9 +324,8 @@ than `<Biomes>`; `<Override>` children replace entries of other packages; identi
 `identifier`, else the element name; `biomes` = comma list): `AmbientLightColor`,
 `BackgroundColor`, `BackgroundTextureColor` (defaults above), `WaterParticleColor`
 (default white), `WaterParticleScale` (default 1), `WaterParticleVelocity` (default
-`0,10`: **UNVERIFIED**, chosen because every vanilla entry that writes it, except the
-hydrothermal and end-zone ones, writes `0,10`; check the default in the running game by a
-test-mode screenshot sequence of a Great Sea entry, or in the data-format documentation),
+`0,10`, the attribute's own default in `S/Map/Levels/LevelGenerationParams.cs`; settled
+2026-12-21 by `level-rendering.md` §2.1 (applied 2026-12-21)),
 and the sprites `<Background>`, `<BackgroundTop>`, `<WaterParticles>` (texture paths
 relative to the install, whole texture when no `sourcerect`).
 
@@ -369,19 +371,24 @@ level-less view with the default colours (ADR 0010), i.e. practically black. Odd
 
 The sub editor does not use the game screen passes:
 
-1. If editor lighting is on (toolbar toggle, off by default): render the light map
+1. If editor lighting is on (the `lighting` tick box of the editor's visibility panel,
+   "ShowLighting", off by default, and the light manager's lighting enabled): render the light map
    (§4.5) without a wall obstructor target, so walls are blacked out by drawing the
    damageable walls directly through the damage shader's solid-colour variant.
 2. Clear the backbuffer to `subeditorbackground` (default `13,37,69`).
-3. Background images (user reference images), back structures (depth ≥ 0.9 or background
-   sprite), all other below-water entities and painted colours, damageable walls **without**
-   the damage shader, over-water entities, placement previews, selection, grid.
+3. Background images (user reference images; only outside image editing mode), back
+   structures (depth ≥ 0.9 or background sprite), all other below-water entities and
+   painted colours, damageable walls **without** the damage shader, over-water entities,
+   placement previews, selection, grid. In image editing mode the background images are
+   drawn **here instead**, after batch D (over the sub), together with their outlines and
+   the edit-mode caption (`sub-editor/01-screen.md` §14).
 4. If lighting is on: the light map multiplied over the backbuffer (Multiplicative).
 5. HUD.
 
 No water, no LOS, no post-processing. Ambient light in the editor is the loaded level's
 ambient if any, otherwise `(3, 3, 3, 3)` (nearly black outside hulls). Lights inside hidden
-containers or only visible when worn are given a transparent colour in the editor.
+containers or only visible when worn are given a transparent colour in the editor
+(in the game, worn items' lights do shine: `light-component.md` §5.3).
 
 ## 4. Lighting
 
@@ -407,8 +414,13 @@ Parameters (from a `<light>` / `LightComponent` element; names are data-format f
 Item lights set the effective colour to `lightcolor × brightness` (all channels,
 clamped), where brightness follows power: unpowered-consumption lights are 1;
 otherwise it eases toward `min(voltage, 1)` by 0.1 per update, with random zaps to 0 at
-low voltage. Off or broken lights are disabled. Lights in hidden containers or worn
-items are off.
+low voltage. Off or broken lights are disabled. Where the item is decides too: lights of
+items inside containers that hide their items, or inside another item in a character's
+inventory, or in a hotbar/bag slot, are off; lights of **worn** items are **on** (a
+holdable worn in a head or clothes slot, and lights nested in a worn wearable's sprite,
+which follow the limb). Full rules, transform (offset, rotation, mirroring, cone
+textures, bodies followed per frame) and update order: `light-component.md` (§5.3 is the
+case table; it supersedes the earlier "worn items are off" summary here).
 
 Effective range for the culling test: `TextureRange` (= range × (1 + max |origin − 0.5|)
 for override textures), or larger if the light sprite or tiled target size reaches
@@ -441,8 +453,10 @@ A shadow-casting light draws a mesh covering the area visible from the light wit
 square of half-size `TextureRange` (+5 when an override texture's origin is within 5 % of
 its edge), centred on the light position shifted by the rotated texture origin offset.
 
-**Occluders** are convex hulls (§4.7). For each submarine (and the level), hulls whose
-bounding box intersects the light circle are candidates; directional lights also drop
+**Occluders** are convex hulls (§4.7). For each submarine (and the entities without one),
+hulls whose bounding box intersects the light circle are candidates (level walls, extra
+walls and level objects never create hulls: light passes through them, `level-rendering.md`
+§4.4, applied 2026-12-21); directional lights also drop
 hulls entirely behind them. Only hull edges facing the light are used.
 
 **Visibility polygon** (described as rules, not as the original's code):
@@ -917,7 +931,10 @@ space and indoor surface sines are frozen (derived; verify in test mode).
 
 Chosen per frame from:
 
-- Chromatic aberration: setting on (default) → base strengths `(−0.02, −0.01, 0)` for
+- Chromatic aberration (only the base share is gated by the setting; the level and
+  character shares below are added either way, `C/Screens/GameScreen.cs`,
+  `level-rendering.md` §11.1, applied 2026-12-21): setting on (default) → base strengths
+  `(−0.02, −0.01, 0)` for
   R, G, B; level renderer adds `(−0.03, −0.015, 0) × levelStrength`; a controlled
   character adds afflictions' `(−0.03, −0.015, 0) × strength` and, with the radial
   distortion setting, `−radialDistortStrength` on all channels.
@@ -955,8 +972,10 @@ viewer from the controlled character's health, `character-hud.md` §8.5).
   Otherwise the aberration-only pass or a plain copy as before.
 - Aberration: base `(−0.02, −0.01, 0)`, afflictions `(−0.03, −0.015, 0) × strength`,
   `−radial` on every channel (when the `radialdistortion` setting is on), all only while
-  the chromatic aberration setting is on (reading of "setting on →"; UNVERIFIED whether
-  affliction aberration also shows with the setting off).
+  the chromatic aberration setting is on (reading of "setting on →"; settled 2026-12-21 from
+  `C/Screens/GameScreen.cs`: only the base share is gated, the affliction, radial and level
+  shares apply with the setting off — Abyssal's gating is a difference to fix, applied
+  2026-12-21).
 - `WavePos` is 0 without a level, so the distortion offset is 0.
 - Not yet: positional distortions (no gameplay source yet), the level's aberration share.
 
@@ -1112,6 +1131,16 @@ Install-dependent checks are `#[ignore]` and read `ABYSSAL_GAME_DIR`.
 - **Q4**: The sub editor starts with lighting off, like the original. Keep that default?
 
 ## 15. Implementation status (Abyssal)
+
+**With a level** (2026-12-21): §3.4 partly — the level walls are drawn into the background
+target after the biome background (`abyssal-render/src/level/`, mesh data from
+`level-generation.md` §19, order and blending Abyssal's choice: `level-generation.md` §33),
+and the light map is cleared to the biome ambient with its HLS lightness scaled by the
+§3.4 depth factor (`abyssal/src/view/level.rs`; the LOS colour still uses the undarkened
+ambient). Not drawn yet: background and mid/front level objects, background particles, the
+level flash, `WavePos` scrolling.
+The differences from the now-written level spec are listed in `level-rendering.md` §20
+(applied 2026-12-21).
 
 Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.wgsl`,
 `light.wgsl`, `water.wgsl`, `los.wgsl`; `abyssal play --sub <name>`):

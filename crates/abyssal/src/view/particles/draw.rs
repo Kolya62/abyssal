@@ -188,11 +188,7 @@ fn quad(
         scale = [scale[0] * s, scale[1] * s];
     }
     let c = vertex_color(p.color, p.color_multiplier);
-    let mut pos = p.draw_position;
-    if let Some(h) = p.hull.and_then(|h| env.hulls.get(h)) {
-        let off = env.offset(h.sub);
-        pos = [pos[0] + off[0], pos[1] + off[1]];
-    }
+    let (pos, rotation) = system.placed(p, env);
     let frame = p.frame.min(sprite.frames.len().saturating_sub(1));
     let src = *sprite.frames.get(frame)?;
     Some(SceneSprite {
@@ -201,7 +197,7 @@ fn quad(
             pivot: pos,
             offset: [-sprite.origin[0] * scale[0], -sprite.origin[1] * scale[1]],
             size: [src[2] * scale[0], src[3] * scale[1]],
-            rotation: p.draw_rotation,
+            rotation,
             light: 0.0,
             src,
             color: c.map(|v| f32::from(v) / 255.0),

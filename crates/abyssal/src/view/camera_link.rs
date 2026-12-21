@@ -129,6 +129,16 @@ impl CameraLink {
             });
             camera.submarine_impact(hit.impact, spin);
         }
+        // Level side bounds push and crush-depth wall damage on the
+        // controlled character's sub (§11).
+        let own_sub = controlled
+            .and_then(|id| sim.character(id))
+            .and_then(|(_, rd)| rd.sub);
+        for (sub, shake) in sim.take_level_camera_shakes() {
+            if Some(sub) == own_sub {
+                camera.shake_at_least(shake);
+            }
+        }
         let mut input = CameraInput {
             direction: ui.direction,
             fast: ui.fast,

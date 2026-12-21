@@ -286,6 +286,17 @@ fn run(world: &mut World, x: &Explosion<'_>) {
             crate::sim::walls::ranged_damage(world, &r);
         }
     }
+    // 5. Ballast flora (§9.7, `ballast-flora.md` §10.2).
+    if def.ballast_flora_damage > 0.0 {
+        crate::sim::ballast_flora::explosion(
+            world,
+            x.position,
+            range,
+            def.ballast_flora_damage,
+            def.distance_falloff,
+            attacker,
+        );
+    }
     // 6. EMP, 7. item repair.
     if def.emp_strength > 0.0 {
         emp(

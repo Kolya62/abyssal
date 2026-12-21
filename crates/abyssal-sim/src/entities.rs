@@ -271,6 +271,19 @@ pub struct Hull {
     pub room_name: String,
     /// Ambient light inside (default transparent → black).
     pub ambient_light: [u8; 4],
+    /// The saved `<BallastFloraBehavior>` child (`ballast-flora.md` §18.3),
+    /// loaded by the simulation; the first one when there are several.
+    pub ballast_flora: Option<Box<SavedFlora>>,
+}
+
+/// A hull's saved ballast flora element and the runtime ids of the item
+/// ids it names (`ballast-flora.md` §18.3, `submarine-format.md` §4.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedFlora {
+    /// The element as saved.
+    pub element: Element,
+    /// File id → runtime id of every `claimed` and `ClaimedTarget id`.
+    pub ids: Vec<(i64, EntityId)>,
 }
 
 impl Hull {

@@ -21,14 +21,16 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/FileSelection.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "In-game open-file dialog: layout, drive list, folder rules, listing, filter and file types, live folder watch, selection and keys, result path, platform differences, sounds. (spec: docs/specs/file-browser.md) Callers: sub editor preview Browse (spec: docs/specs/sub-editor/05-sub-info-and-load.md §6.1), character editor texture (spec: docs/specs/character-editor/06-wizard.md §5.1)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUI.cs"
 status = "studying"
 rust = "crates/abyssal-font/src/scale.rs"
 source = "reference"
-notes = "UI scale factors done; the rest of GUI.cs not yet (spec: docs/specs/ui-style.md) Abyssal: PreventElementOverlap, indicator lights and digital display helpers implemented for machine interfaces (machine-interfaces.md)."
+notes = "UI scale factors done; the rest of GUI.cs not yet (spec: docs/specs/ui-style.md) Abyssal: PreventElementOverlap, indicator lights and digital display helpers implemented for machine interfaces (machine-interfaces.md). Pause menu (toggle, layout, entries per mode, verification prompt, colours), settings overlay container, input-blocking rule, toggle prevention, persisting-element order: implemented in crates/abyssal-ui/src/screens/pause_menu.rs (spec: docs/specs/pause-menu.md). Sub editor: pause menu entries in the editor and test round. (spec: docs/specs/sub-editor/01-screen.md §18.2, §21) Sub editor: dragged prefab cursor icon. (spec: docs/specs/sub-editor/02-entity-editing.md §2.5) Sub editor: component labels. (spec: docs/specs/sub-editor/03-properties.md §2) Sub editor: point field, line width truncation, HUD message, Arrow/UIGlowCircular, re-select fires. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §3.1, §5.6, §7.5, §9.1) Sub editor: confirmation box (file drop), HUD message sound. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §7, §16) Character editor: editor field helpers (enum, rectangle, vector rows), pause-menu quit for editors. (spec: docs/specs/character-editor/06-wizard.md §3, 01-screen.md §2.3) Indicator offset mode as seen for interaction icons. (spec: docs/specs/npc-interactions.md §6.3) Pause menu in tutorial mode. (spec: docs/specs/tutorial-runtime.md §7.1) Pause menu: toggle, layout, entries per mode, verification prompt, colours, settings overlay container, input-blocking rule, toggle prevention, persisting-element order. Abyssal: crates/abyssal-ui/src/screens/pause_menu.rs. (spec: docs/specs/pause-menu.md) Pause-menu campaign exits. (spec: docs/specs/round-flow.md §14) Abyssal: Retry, Save and Quit, Main Menu through the round flow."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIButton.cs"
@@ -46,14 +48,16 @@ notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIColorPicker.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: colour picker. (spec: docs/specs/sub-editor/03-properties.md §3.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIComponent.cs"
 status = "studying"
 rust = "crates/abyssal-ui/src/ui.rs"
 source = "reference"
-notes = "States, colour/sprite fades, draw order, mouse-on, tooltips done; XML loader, flash, glow, animations todo. (spec: docs/specs/gui-layout.md)"
+notes = "States, colour/sprite fades, draw order, mouse-on, tooltips done; XML loader, flash, glow, animations todo. (spec: docs/specs/gui-layout.md) Sub editor: flash default colour and duration. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §1) Sub editor: fade-out used by the Autosaved label. (spec: docs/specs/sub-editor/06-saving.md §7.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIContextMenu.cs"
@@ -78,7 +82,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIDropDown.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/ui.rs"
 source = "reference"
-notes = "Multi-select and keyboard navigation todo. (spec: docs/specs/gui-layout.md)"
+notes = "Multi-select and keyboard navigation todo. (spec: docs/specs/gui-layout.md) Sub editor: point field, line width truncation, HUD message, Arrow/UIGlowCircular, re-select fires. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §3.1, §5.6, §7.5, §9.1) Sub editor: multi-select labels and handlers. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIDualScrollArea.cs"
@@ -110,7 +114,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIListBox.cs"
 status = "studying"
 rust = "crates/abyssal-ui/src/ui.rs, crates/abyssal-ui/src/ui/list_box.rs"
 source = "reference"
-notes = "Vertical lists, clipping, wheel, item states, selection modes (single/multiple/shift), drag modes with insertion index and group moves, hide-dragged outline, drag hand-over between lists, double click done; grid, keyboard focus and arrow keys, smooth scroll, drag cursor todo. (spec: docs/specs/gui-layout.md §10.7)"
+notes = "Vertical lists, clipping, wheel, item states, selection modes (single/multiple/shift), drag modes with insertion index and group moves, hide-dragged outline, drag hand-over between lists, double click done; grid, keyboard focus and arrow keys, smooth scroll, drag cursor todo. (spec: docs/specs/gui-layout.md §10.7) Sub editor: point field, line width truncation, HUD message, Arrow/UIGlowCircular, re-select fires. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §3.1, §5.6, §7.5, §9.1) Carousel options. (spec: docs/specs/campaign-ui/README.md S7; docs/specs/gui-layout.md §10.7.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIMessage.cs"
@@ -121,14 +125,14 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIMessageBox.cs"
 status = "studying"
 rust = "crates/abyssal-ui/src/screens/message_box.rs"
 source = "reference"
-notes = "Default type layout, sizing, button column; other types and Enter todo. (spec: docs/specs/gui-layout.md)"
+notes = "Default type layout, sizing, button column; other types and Enter todo. (spec: docs/specs/gui-layout.md) Used by the character editor. (spec: docs/specs/character-editor/) Conversation box restyle, background icon placement and fade. (spec: docs/specs/npc-interactions.md §8.1) InGame/Tutorial layout, animation, close key, queue. (spec: docs/specs/tutorial-runtime.md §4.2) Tutorial/InGame types for events implemented in crates/abyssal-ui/src/hud/events/ (message_box.rs, conversation.rs): layout, slide, one shown per type, close button/key/conditions, conversation dialog with options, continue arrow, event sprite."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUINumberInput.cs"
 status = "studying"
 rust = "crates/abyssal-ui/src/screens/campaign_settings.rs"
 source = "reference"
-notes = "Composite in the campaign settings window (external buttons, hold repeat, F1). Standalone component todo. (spec: docs/specs/campaign-setup.md §5.4)"
+notes = "Composite in the campaign settings window (external buttons, hold repeat, F1). Standalone component todo. (spec: docs/specs/campaign-setup.md §5.4) Sub editor: plus/minus button visibility. (spec: docs/specs/sub-editor/03-properties.md §3.2) Sub editor: live unclamped value reporting, clamp on Enter/focus loss, steps. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §1) Character editor: default float step, ± visibility, clamping on set. (spec: docs/specs/character-editor/04-params-panel.md §3.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIPrefab.cs"
@@ -165,28 +169,28 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIStyle.cs"
 status = "studying"
 rust = "crates/abyssal-ui/src/style.rs"
 source = "reference"
-notes = "Component styles, colours and sprite slots done; sprite sheets and cursors todo. (spec: docs/specs/ui-style.md)"
+notes = "Component styles, colours and sprite slots done; sprite sheets and cursors todo. (spec: docs/specs/ui-style.md) Sub editor: point field, line width truncation, HUD message, Arrow/UIGlowCircular, re-select fires. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §3.1, §5.6, §7.5, §9.1) Item frame margin. (spec: docs/specs/campaign-ui/README.md S3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITextBlock.cs"
 status = "studying"
 rust = "crates/abyssal-ui/src/text.rs"
 source = "reference"
-notes = "Layout, wrap, auto-scale, alignment done; rich text, shadow, outline, truncation todo. (spec: docs/specs/gui-layout.md)"
+notes = "Layout, wrap, auto-scale, alignment done; rich text, shadow, outline, truncation todo. (spec: docs/specs/gui-layout.md) Auto-scale-and-normalize also used by the pause menu (pause-menu.md §5.2). Auto-scale-and-normalize used by the pause menu. (spec: docs/specs/pause-menu.md §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITextBox.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/ui/text_box.rs"
 source = "reference"
-notes = "Focus, caret, editing keys, mouse selection, undo, max length, masking, overflow shift, pen icon, flash. IME composition and clear button todo. (spec: docs/specs/host-server-menu.md §8.1, docs/specs/gui-layout.md)"
+notes = "Focus, caret, editing keys, mouse selection, undo, max length, masking, overflow shift, pen icon, flash. IME composition and clear button todo. (spec: docs/specs/host-server-menu.md §8.1, docs/specs/gui-layout.md) Sub editor: text set always reports a change. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §1, §4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUITickBox.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/ui.rs"
 source = "reference"
-notes = "Radio groups todo. (spec: docs/specs/gui-layout.md)"
+notes = "Radio groups todo. (spec: docs/specs/gui-layout.md) Sub editor: tick box callbacks (return value ignored). (spec: docs/specs/sub-editor/05-sub-info-and-load.md §6.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/Graph.cs"
@@ -194,14 +198,16 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/HRManagerUI.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Crew tab layout, rows, sorting, pending, validate, fire, rename dialog, preview. (spec: docs/specs/campaign-ui/02-crew-hiring.md) Crew limit, hire validation, fire and rename rules (data). (spec: docs/specs/round-flow.md §16)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/HUDLayoutSettings.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/machines/"
 source = "reference"
-notes = "Close rule for item interfaces implemented (machine-interfaces.md); the rest of the HUD layout todo."
+notes = "Close rule for item interfaces implemented (machine-interfaces.md); the rest of the HUD layout todo. Sub editor: opened-item closing rule. (spec: docs/specs/sub-editor/03-properties.md §7.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/IMEPreviewText.cs"
@@ -211,11 +217,13 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/LoadingScreen.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: implemented (loading-screen.md §17; abyssal-ui/src/screens/loading.rs, play/loading.rs, readout from Barotrauma.dll per ADR 0018)."
+notes = "Abyssal: implemented (loading-screen.md §17; abyssal-ui/src/screens/loading.rs, play/loading.rs, readout from Barotrauma.dll per ADR 0018). Intro videos (splash screens): implemented per docs/specs/video-playback.md §7 (abyssal-ui/src/screens/intro.rs, play/loading.rs). (spec: docs/specs/video-playback.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/MedicalClinicUI.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Clinic tab layout, crew entries, pop-up, pending list. (spec: docs/specs/campaign-ui/04-medical-clinic.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/MultiGraph.cs"
@@ -223,7 +231,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ParamsEditor.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Params panel frame and list. (spec: docs/specs/character-editor/04-params-panel.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/RectTransform.cs"
@@ -245,11 +255,16 @@ notes = "Abyssal: implemented (chat.md §10)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/Store.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/store/mod.rs"
+source = "reference"
+notes = "Store screen. (spec: docs/specs/store.md §9, §10) Abyssal 2026-12-21: store screen (layout, tabs, categories, filter, sorting, rows, deal groups, crate rows with number inputs, confirm boxes, sounds); client model in crates/abyssal/src/view/store.rs. Screenshot parity (store.md §16.3) not done."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/SubmarineSelection.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Shipyard and switch terminal screens. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/TabMenu.cs"
@@ -261,7 +276,7 @@ notes = "Abyssal: implemented (tab-menu.md): crew, submarine, character tabs; mi
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/TalentMenu.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: stat panel, footer and locked tree layout (tab-menu.md §8); talent rules are phase 5."
+notes = "Abyssal: stat panel, footer and locked tree layout (tab-menu.md §8); talent rules are phase 5. Talents: selection, showcase popups, apply, reset/refund popup. (spec: docs/specs/talents/06-ui.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/UISprite.cs"
@@ -272,11 +287,15 @@ notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/UpgradeStore.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Upgrade tab: upgrades, customize (item swaps), maintenance, sub preview, tooltip. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §2–§7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/VideoPlayer.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Spec: docs/specs/video-playback.md §9 (playback, loop) and docs/specs/tutorial-runtime.md §4.6 (layout, buttons). Implemented: abyssal-ui/src/hud/events/video_panel.rs (layout, OK/Back vs Escape, loop, black area, path quirk), crates/abyssal/src/play/video.rs (open_panel_video, restart), developer view play --video-panel. The info box that opens it in tutorials is not built yet. (spec: docs/specs/video-playback.md §9; docs/specs/tutorial-runtime.md §4.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/VotingInterface.cs"
@@ -284,4 +303,6 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/Widget.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Sub editor: widget input/draw for the transform widget. (spec: docs/specs/sub-editor/02-entity-editing.md §5.2–5.3) Sub editor: turret limit widgets. (spec: docs/specs/sub-editor/03-properties.md §5.1) Character editor handles: selection, hover, drag margins, drawing. (spec: docs/specs/character-editor/02-ragdoll-editing.md §1)"

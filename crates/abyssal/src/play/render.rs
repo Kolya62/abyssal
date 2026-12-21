@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use abyssal_render::world::{WorldFrame, WorldRenderer};
+use abyssal_render::world::{TextureOptions, WorldFrame, WorldRenderer};
 use abyssal_render::{GpuContext, GpuOptions, WindowSurface, wgpu};
 use abyssal_ui::{UiDrawList, UiRenderer};
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -27,6 +27,9 @@ pub struct Frame {
     /// A loading-screen frame: not counted for `--screenshot`
     /// (`loading-screen.md` §13).
     pub loading: bool,
+    /// Videos whose pictures the GUI may draw (`TextureKey::Video`); a
+    /// video missing from the list is released (ADR 0022).
+    pub videos: Vec<Arc<abyssal_video::VideoSource>>,
 }
 
 /// Messages from the main thread.
@@ -41,6 +44,9 @@ pub enum RenderMsg {
         /// Frame limit without vsync (0 = unlimited).
         frame_limit: u32,
     },
+    /// The `compresstextures` setting changed: textures loaded from now
+    /// on follow it, loaded ones stay (`docs/adr/0023-texture-pipeline.md`).
+    TextureCompression(bool),
 }
 
 /// Settings the render thread needs.
@@ -54,6 +60,14 @@ pub struct RenderSetup {
     pub screenshot: Option<PathBuf>,
     /// Frames drawn before the screenshot.
     pub screenshot_frame: u32,
+    /// The `compresstextures` setting (BC7 through Abyssal's cache).
+    pub compress_textures: bool,
+}
+
+/// Abyssal's BC7 texture cache folder (`docs/adr/0023-texture-pipeline.md`):
+/// in the user's cache folder, never in the install.
+fn texture_cache_dir() -> Option<PathBuf> {
+    dirs::cache_dir().map(|d| d.join("abyssal").join("textures"))
 }
 
 /// Runs until the main thread drops its sender. Reports errors and the
@@ -79,7 +93,9 @@ fn render_loop(
     messages: Receiver<RenderMsg>,
     proxy: &EventLoopProxy<UserEvent>,
 ) -> anyhow::Result<()> {
+    let started = Instant::now();
     let (gpu, surface) = GpuContext::new(Arc::clone(&setup.window), &setup.options)?;
+    let gpu_ready = started.elapsed();
     let mut surface = WindowSurface::new(
         &gpu,
         Arc::clone(&setup.window),
@@ -88,10 +104,20 @@ fn render_loop(
         setup.screenshot.is_some(),
     );
     let mut ui = UiRenderer::new(&gpu, surface.format())?;
+    tracing::info!(
+        "render thread: GPU opened in {:.0} ms, GUI renderer created in {:.0} ms",
+        gpu_ready.as_secs_f64() * 1000.0,
+        (started.elapsed() - gpu_ready).as_secs_f64() * 1000.0
+    );
     let mut world: Option<WorldRenderer> = None;
+    let mut textures = texture_options(&gpu, setup.compress_textures);
     let mut drawn = 0_u32;
     let mut last_frame = Instant::now();
     let mut counted = (0_u32, Instant::now());
+    let mut stats = FrameStats::default();
+    let check = std::env::var_os("ABYSSAL_RENDER_CHECK").is_some();
+    let mut previous_ui: Option<UiDrawList> = None;
+    let mut videos = super::video::RenderVideos::default();
     loop {
         loop {
             match messages.try_recv() {
@@ -102,6 +128,12 @@ fn render_loop(
                     }
                     setup.vsync = vsync;
                     setup.frame_limit = frame_limit;
+                }
+                Ok(RenderMsg::TextureCompression(on)) => {
+                    textures.loader.set_compress(on, &gpu, texture_cache_dir());
+                    if let Some(w) = &mut world {
+                        w.set_texture_loader(textures.loader.clone());
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
@@ -116,6 +148,7 @@ fn render_loop(
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
+        videos.update(&gpu, &mut ui, &frame_data.videos);
         ui.prepare(&gpu, list);
         let clear = list.clear;
         let Some(frame) = surface.acquire(&gpu) else {
@@ -131,8 +164,19 @@ fn render_loop(
                 label: Some("frame"),
             });
         if let Some(w) = &frame_data.world {
-            let renderer = world.get_or_insert_with(|| WorldRenderer::new(&gpu, surface.format()));
+            let renderer = world.get_or_insert_with(|| {
+                let started = Instant::now();
+                let renderer =
+                    WorldRenderer::with_textures(&gpu, surface.format(), textures.clone());
+                tracing::info!(
+                    "world renderer (pipelines) created in {:.0} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+                renderer
+            });
+            let recording = Instant::now();
             renderer.render(&gpu, &mut encoder, w, &view, (width, height));
+            stats.recorded(recording.elapsed());
         }
         let load = if frame_data.world.is_some() {
             wgpu::LoadOp::Load
@@ -167,16 +211,37 @@ fn render_loop(
         if (!list.cmds.is_empty() || frame_data.world.is_some()) && !frame_data.loading {
             drawn += 1;
         }
+        if frame_data.world.is_some() && !frame_data.loading {
+            stats.world_frame();
+        }
+        if drawn == 1 && !stats.first_frame {
+            stats.first_frame = true;
+            tracing::info!("first frame drawn");
+        }
         // Some frames first, so textures are uploaded and scripted input ran.
         if let Some(path) = setup
             .screenshot
             .as_ref()
             .filter(|_| drawn == setup.screenshot_frame)
         {
+            let memory = world
+                .as_ref()
+                .map(WorldRenderer::texture_memory)
+                .unwrap_or_default();
+            stats.report(memory, ui.texture_memory());
+            if let Some(previous) = previous_ui.as_ref().filter(|_| check) {
+                gui_check(previous, list);
+            }
+            if let Some(w) = &frame_data.world {
+                render_check(&gpu, surface.format(), &textures, w, (width, height));
+            }
             let rgba = abyssal_render::read_rgba(&gpu, &frame.texture)?;
             image::save_buffer(path, &rgba, width, height, image::ExtendedColorType::Rgba8)?;
             tracing::info!("screenshot saved to {}", path.display());
             let _ = proxy.send_event(UserEvent::Exit(None));
+        }
+        if check && drawn + 1 == setup.screenshot_frame {
+            previous_ui = Some(list.clone());
         }
         setup.window.pre_present_notify();
         gpu.queue.present(frame);
@@ -193,5 +258,160 @@ fn render_loop(
             tracing::debug!("render: {:.0} frames/s", f64::from(counted.0) / elapsed);
             counted = (0, Instant::now());
         }
+    }
+}
+
+/// How the world renderer loads textures. `ABYSSAL_TEXTURES=reference`
+/// selects the pipeline before ADR 0023 (all scene textures at once, RGBA8)
+/// for measurements and render checks.
+fn texture_options(gpu: &GpuContext, compress: bool) -> TextureOptions {
+    if std::env::var("ABYSSAL_TEXTURES").is_ok_and(|v| v == "reference") {
+        tracing::info!("textures: reference pipeline (ABYSSAL_TEXTURES=reference)");
+        return TextureOptions::reference();
+    }
+    TextureOptions {
+        loader: abyssal_render::TextureLoader::new(gpu, compress, texture_cache_dir()),
+        ..TextureOptions::default()
+    }
+}
+
+/// `ABYSSAL_RENDER_CHECK=1` with `--screenshot`: draws the screenshot's
+/// world frame offscreen with fresh renderers (the pipeline before ADR
+/// 0023, the current one without compression, the current one) and logs
+/// how they differ (`docs/adr/0023-texture-pipeline.md` §6).
+fn render_check(
+    gpu: &GpuContext,
+    format: wgpu::TextureFormat,
+    current: &TextureOptions,
+    frame: &WorldFrame,
+    size: (u32, u32),
+) {
+    use abyssal_render::world::{ImageDiff, render_offscreen};
+    if std::env::var_os("ABYSSAL_RENDER_CHECK").is_none() {
+        return;
+    }
+    let draw = |options: TextureOptions| render_offscreen(gpu, format, options, frame, size);
+    let uncompressed = TextureOptions {
+        loader: abyssal_render::TextureLoader::uncompressed(),
+        ..current.clone()
+    };
+    match (
+        draw(TextureOptions::reference()),
+        draw(uncompressed),
+        draw(current.clone()),
+    ) {
+        (Ok(reference), Ok(lazy), Ok(now)) => {
+            tracing::info!(
+                "render check: current pipeline without compression vs reference: {}",
+                ImageDiff::of(&reference, &lazy)
+            );
+            tracing::info!(
+                "render check: current pipeline (compression {}) vs reference: {}",
+                if current.loader.compresses() {
+                    "on"
+                } else {
+                    "off"
+                },
+                ImageDiff::of(&reference, &now)
+            );
+        }
+        (a, b, c) => tracing::warn!("render check failed: {:?}", [a.err(), b.err(), c.err()]),
+    }
+}
+
+/// `ABYSSAL_RENDER_CHECK=1`: the GUI draw commands of the frame before the
+/// screenshot against the screenshot's (a static HUD must not move between
+/// frames).
+fn gui_check(previous: &UiDrawList, now: &UiDrawList) {
+    let changed: Vec<(usize, &abyssal_ui::DrawCmd)> = now
+        .cmds
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| previous.cmds.get(*i) != Some(*c))
+        .collect();
+    tracing::info!(
+        "GUI check: {} of {} draw commands differ from the previous frame (previous had {})",
+        changed.len(),
+        now.cmds.len(),
+        previous.cmds.len()
+    );
+    for (i, cmd) in changed.iter().take(5) {
+        let text = format!("{cmd:?}");
+        let before = format!("{:?}", previous.cmds.get(*i));
+        tracing::info!(
+            "GUI check: command {i}: {} -> {}",
+            before.chars().take(200).collect::<String>(),
+            text.chars().take(200).collect::<String>()
+        );
+    }
+}
+
+/// Render-thread measurements for `--screenshot` runs (`AGENTS.md` §4):
+/// when the first world frame was drawn and how long world frames took.
+#[derive(Debug, Default)]
+struct FrameStats {
+    /// The first counted frame was logged.
+    first_frame: bool,
+    last: Option<Instant>,
+    /// Durations of world frames after the first, in milliseconds.
+    times: Vec<f64>,
+    /// CPU time recording the world frame (texture loads included), ms.
+    record: Vec<f64>,
+}
+
+impl FrameStats {
+    /// Counts one drawn world frame.
+    fn world_frame(&mut self) {
+        let now = Instant::now();
+        match self.last {
+            Some(last) => self.times.push((now - last).as_secs_f64() * 1000.0),
+            None => tracing::info!("first world frame drawn"),
+        }
+        self.last = Some(now);
+    }
+
+    /// Counts the CPU time of recording one world frame.
+    fn recorded(&mut self, time: Duration) {
+        self.record.push(time.as_secs_f64() * 1000.0);
+    }
+
+    /// Logs the frame times, texture memory and the process's resident
+    /// memory.
+    fn report(&self, world: abyssal_render::TextureMemory, ui: abyssal_render::TextureMemory) {
+        let mut sorted = self.times.clone();
+        sorted.sort_by(f64::total_cmp);
+        let at = |q: f64| {
+            sorted
+                .get(((sorted.len() as f64 - 1.0) * q).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let mean = sorted.iter().sum::<f64>() / sorted.len().max(1) as f64;
+        // Linux only; elsewhere the line says "?".
+        let rss = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("VmRSS:").map(|v| v.trim().to_owned()))
+            })
+            .unwrap_or_else(|| "?".to_owned());
+        let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+        let mut record = self.record.clone();
+        record.sort_by(f64::total_cmp);
+        let record_mean = record.iter().sum::<f64>() / record.len().max(1) as f64;
+        let record_max = record.last().copied().unwrap_or(0.0);
+        tracing::info!(
+            "frame stats: {} world frames, mean {mean:.2} ms, median {:.2} ms, p95 {:.2} ms, \
+             max {:.2} ms; world recording mean {record_mean:.3} ms, max {record_max:.1} ms; \
+             world textures {} ({:.1} MiB), GUI textures {} ({:.1} MiB); resident memory {rss}",
+            sorted.len(),
+            at(0.5),
+            at(0.95),
+            at(1.0),
+            world.count,
+            mib(world.bytes),
+            ui.count,
+            mib(ui.bytes),
+        );
     }
 }

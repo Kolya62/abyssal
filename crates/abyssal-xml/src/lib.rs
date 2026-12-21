@@ -8,8 +8,11 @@
 //! content (and mods written for it) does not use consistent case.
 
 pub mod color;
+pub mod format;
+pub mod lossless;
 mod tree;
 pub mod values;
 pub mod variant;
 
+pub use lossless::{RawDocument, RawElement};
 pub use tree::{Document, Element, XmlError};

@@ -50,6 +50,7 @@ struct Blip {
 enum BlipKind {
     Default,
     Disruption,
+    Destructible,
     LongRange,
 }
 
@@ -69,6 +70,12 @@ impl BlipKind {
                 Color::rgba(254, 68, 19, 255),
                 Color::rgba(255, 220, 62, 255),
                 Color::WHITE,
+            ],
+            Self::Destructible => vec![
+                t,
+                Color::rgba(94, 114, 73, 204),
+                Color::rgba(255, 236, 151, 204),
+                Color::rgba(242, 243, 194, 204),
             ],
             Self::LongRange => vec![t, t, Color::rgba(254, 68, 19, 204), t],
         }
@@ -105,6 +112,8 @@ pub struct SonarUi {
     scanner_switch: Option<NodeId>,
     warning: NodeId,
     tip: Option<NodeId>,
+    /// The pressure warning (§6.6, `sonar-level-content.md` §9).
+    pressure_warning: Option<NodeId>,
     blips: Vec<Blip>,
     /// Last state of each ping slot (a lower state = a new ping).
     last_states: Vec<f32>,
@@ -115,7 +124,7 @@ pub struct SonarUi {
     time: f64,
     nudge: Nudge,
     mouse: [f32; 2],
-    texts: [String; 4],
+    texts: [String; 6],
 }
 
 fn rel_aspect(ui: &Ui) -> f32 {
@@ -197,6 +206,113 @@ fn point_blips(
     out
 }
 
+/// The line routine (`sonar-level-content.md` §4.4) of an active ping
+/// from the transducer centre (Q = T): range L = range ÷ Z, no disruptions
+/// yet (§3.7). Adds blips to `blips`; `rand` is the client's U(0, 1).
+fn level_line_blips(
+    line: &super::model::SonarLevelLine,
+    g: &PingGeometry,
+    range: f32,
+    zoom: f32,
+    strength: f32,
+    blips: &mut Vec<Blip>,
+    rand: &mut dyn FnMut() -> f32,
+) {
+    let z_ = zoom.max(f32::EPSILON);
+    let s = g.scale;
+    let r_disp = g.radius;
+    let a_step = line.line_step / z_;
+    let mut b_step = line.z_step / z_;
+    let l_prime = range / z_ * s;
+    let (a, b) = (line.a, line.b);
+    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    if len <= 0.0 || a_step <= 0.0 {
+        return;
+    }
+    let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    let t = g.center;
+    let jitter = 150.0 / z_;
+    let m = (200.0 / z_).trunc();
+    let mut x = 0.0;
+    while x < len {
+        // 1. Throttle: RandInt(blip count) > 500.
+        let count = blips.len();
+        let throttled = count > 0 && ((rand() * count as f32) as usize) > 500;
+        if !throttled {
+            let point = [a[0] + u[0] * x, a[1] + u[1] * x];
+            let e_t = [point[0] - t[0], point[1] - t[1]];
+            let e_t_len = e_t[0].hypot(e_t[1]);
+            // 2. Farther than the range from T, whatever the zoom.
+            let near = e_t_len * s / z_ <= r_disp;
+            // 3. The annulus in unzoomed display units (inclusive).
+            let e = [e_t[0] * s / z_, e_t[1] * s / z_];
+            let d2 = e[0] * e[0] + e[1] * e[1];
+            if near && d2 >= g.prev * g.prev && d2 <= g.current * g.current && e_t_len > 0.0 {
+                let dir = [e_t[0] / e_t_len, e_t[1] / e_t_len];
+                let d = d2.sqrt();
+                let mut alpha = strength * (1.5 + 0.5 * rand());
+                let mut z = 0.0f32;
+                let kind = if line.destructible {
+                    BlipKind::Destructible
+                } else {
+                    BlipKind::Default
+                };
+                while z < r_disp - e_t_len * s {
+                    let ang = rand() * TAU;
+                    let pos = [
+                        point[0] + ang.cos() * jitter + dir[0] * z / s,
+                        point[1] + ang.sin() * jitter + dir[1] * z / s,
+                    ];
+                    let fade = alpha * (1.0 - d / l_prime);
+                    // Visible: inside the display and the sector.
+                    let v = [(pos[0] - t[0]) * s, (pos[1] - t[1]) * s];
+                    let mut visible = v[0] * v[0] + v[1] * v[1] <= r_disp * r_disp;
+                    if let Some(sd) = g.sector {
+                        let w = [pos[0] - t[0], pos[1] - t[1]];
+                        let diff =
+                            (w[1].atan2(w[0]) - sd[1].atan2(sd[0]) + PI).rem_euclid(TAU) - PI;
+                        visible &= diff.abs() <= SECTOR;
+                    }
+                    if !visible {
+                        z += b_step;
+                        continue;
+                    }
+                    let scale = 1.0 + (d + z) / r_disp;
+                    let jit = [rand(), rand() * 2.0 - 1.0];
+                    let blip = Blip::new(pos, fade, scale, kind, jit);
+                    blips.retain(|o| {
+                        !(o.fade < blip.fade
+                            && (o.pos[0] - pos[0]).abs() < m
+                            && (o.pos[1] - pos[1]).abs() < m)
+                    });
+                    blips.push(blip);
+                    // b' keeps growing over the whole line (§4.4).
+                    b_step += 0.5 / z_;
+                    alpha = if z == 0.0 {
+                        (alpha - 0.5).min(1.5)
+                    } else {
+                        alpha - 0.1
+                    };
+                    if alpha < 0.0 {
+                        break;
+                    }
+                    z += b_step;
+                }
+            }
+        }
+        x += a_step * (0.8 + 0.4 * rand());
+    }
+}
+
+/// xorshift64*: client-only randomness (blip jitter, distortion).
+fn next_rand(state: &mut u64) -> f32 {
+    *state ^= *state >> 12;
+    *state ^= *state << 25;
+    *state ^= *state >> 27;
+    let v = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+    (v >> 40) as f32 / (1u64 << 24) as f32
+}
+
 /// The keyboard steering state (§6.6): accumulation level c and the carried
 /// nudge k, in steering-input units.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -252,6 +368,18 @@ fn gradient(t: f32, colors: &[Color]) -> Color {
 }
 
 impl SonarUi {
+    /// The component a `UIHighlightAction` element id names
+    /// (`event-actions.md` §11.6; `id` lower-cased).
+    pub(crate) fn element(&self, id: &str) -> Option<NodeId> {
+        match id {
+            "passivesonarindicator" => Some(self.passive_light),
+            "activesonarindicator" => Some(self.active_light),
+            "sonarmodeswitch" => Some(self.mode_switch),
+            "directionalsonarframe" => Some(self.directional_switch),
+            _ => None,
+        }
+    }
+
     /// Builds the contents: with steering the §6.2 layout, else the sonar
     /// monitor layout of §8.2.
     #[allow(clippy::too_many_lines)]
@@ -493,6 +621,26 @@ impl SonarUi {
             ui.set_visible(tip, false);
             tip
         });
+        // The pressure warning (§6.6): a child of the steering area, red
+        // `SubHeadingFont`, centred, on a black × 0.8 background.
+        let pressure_warning = with_steering.then(|| {
+            let w = ui.text(
+                Some(view),
+                Layout::rel(0.5, 0.25)
+                    .anchor(Anchor::Center)
+                    .pivot(Anchor::TopCenter),
+                "",
+                Alignment::CENTER,
+                StyleRef::Named("GUITextBlock"),
+            );
+            ui.set_text_options(w, Some("SubHeadingFont"), false, None);
+            let red = named(ui, "Red", xna("Red"));
+            ui.set_text_color(w, red);
+            ui.set_color(w, Color::rgba(0, 0, 0, 204));
+            ui.set_focusable(w, false);
+            ui.set_visible(w, false);
+            w
+        });
         let mut s = Self {
             component,
             view,
@@ -505,6 +653,7 @@ impl SonarUi {
             scanner_switch,
             warning,
             tip,
+            pressure_warning,
             blips: Vec::new(),
             last_states: Vec::new(),
             sector_fade: 0.0,
@@ -519,6 +668,8 @@ impl SonarUi {
                 t("SonarSignalWeak"),
                 t("SteeringNoPowerTip"),
                 t("SteeringAutoPilotMaintainPosTip"),
+                t("SteeringDepthWarning"),
+                t("SteeringDepthWarningLow"),
             ],
         };
         // On load the slider is set from the zoom.
@@ -530,13 +681,23 @@ impl SonarUi {
         s
     }
 
+    /// The line routine (`sonar-level-content.md` §4.4) of an active ping.
+    fn level_line(
+        &mut self,
+        line: &super::model::SonarLevelLine,
+        g: &PingGeometry,
+        range: f32,
+        zoom: f32,
+        strength: f32,
+    ) {
+        let mut state = self.rng;
+        let mut rand = || next_rand(&mut state);
+        level_line_blips(line, g, range, zoom, strength, &mut self.blips, &mut rand);
+        self.rng = state;
+    }
+
     fn rand(&mut self) -> f32 {
-        // xorshift64*: client-only randomness (blip jitter, distortion).
-        self.rng ^= self.rng >> 12;
-        self.rng ^= self.rng << 25;
-        self.rng ^= self.rng >> 27;
-        let v = self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
-        (v >> 40) as f32 / (1u64 << 24) as f32
+        next_rand(&mut self.rng)
     }
 
     /// Named elements for layout tests.
@@ -741,6 +902,11 @@ impl SonarUi {
                 current: radius * p.state / m.zoom,
                 sector: p.directional.then_some(p.direction),
             };
+            // `sonar-level-content.md` §4.1 step 3: the level before the
+            // point blips.
+            for line in &m.level_lines {
+                self.level_line(line, &geo, m.range, m.zoom, ACTIVE_PING_STRENGTH);
+            }
             let mut rand = || self.rand();
             let made = point_blips(&m.contacts, &geo, ACTIVE_PING_STRENGTH, &mut rand);
             for (pos, fade, scale) in made {
@@ -803,7 +969,24 @@ impl SonarUi {
             }
         }
         if !sv.powered {
+            // Without power the warnings freeze in their last state.
             return;
+        }
+        // Pressure warning: blinks on during 0.8 s of every second.
+        if let Some(w) = self.pressure_warning {
+            let blink = self.time.rem_euclid(1.0) < 0.8;
+            match sv.pressure.filter(|_| blink) {
+                Some(p) => {
+                    let text = if p.damage_depth {
+                        self.texts[4].clone()
+                    } else {
+                        self.texts[5].replace("[crushdepth]", &(p.crush_depth as i32).to_string())
+                    };
+                    ui.set_text(w, &text);
+                    ui.set_visible(w, true);
+                }
+                None => ui.set_visible(w, false),
+            }
         }
         let mouse = ctx.input.mouse;
         let view = ui.rect(self.view);
@@ -1116,6 +1299,51 @@ mod tests {
     /// active ping gives fade 2, scale 0.5, exactly 5 px away; a 70-mass
     /// simplified creature gives fade 2 and scale 2; a 0.05-mass limb fade
     /// and scale 0.1.
+    #[test]
+    fn level_line_walks_the_ping_annulus() {
+        use super::super::model::SonarLevelLine;
+        // Display radius 500 for range 10 000 at zoom 1: S = 0.05.
+        let g = PingGeometry {
+            center: [0.0, 0.0],
+            scale: 0.05,
+            radius: 500.0,
+            prev: 0.0,
+            current: 250.0,
+            sector: None,
+        };
+        // A wall 4000 px below the transducer, 8000 px long.
+        let line = SonarLevelLine {
+            a: [-4000.0, -4000.0],
+            b: [4000.0, -4000.0],
+            line_step: 350.0,
+            z_step: 3.0,
+            destructible: true,
+        };
+        let mut blips = Vec::new();
+        let mut state = 7u64;
+        let mut rand = || next_rand(&mut state);
+        level_line_blips(&line, &g, 10_000.0, 1.0, 2.0, &mut blips, &mut rand);
+        assert!(!blips.is_empty());
+        for b in &blips {
+            assert_eq!(b.kind, BlipKind::Destructible);
+            // Inside the display, below the transducer (columns go
+            // outward from the wall), fade ≤ p × 2 (α starts at p × U(1.5, 2)).
+            assert!(b.pos[0].hypot(b.pos[1]) * 0.05 <= 500.0 + 1e-3);
+            assert!(b.pos[1] < -4000.0 + 151.0);
+            assert!(b.fade <= 4.0 && b.scale >= 1.0);
+        }
+        // Points beyond the current radius (5000 px world) make nothing:
+        // a line 6000 px away stays empty.
+        let far = SonarLevelLine {
+            a: [-1000.0, -6000.0],
+            b: [1000.0, -6000.0],
+            ..line
+        };
+        let mut none = Vec::new();
+        level_line_blips(&far, &g, 10_000.0, 1.0, 2.0, &mut none, &mut rand);
+        assert!(none.is_empty());
+    }
+
     #[test]
     fn point_blip_worked_examples() {
         use super::super::model::SonarContact;

@@ -29,6 +29,7 @@
 
 pub mod container;
 pub mod instance;
+pub mod saved;
 pub mod tick;
 
 use std::collections::HashMap;
@@ -184,6 +185,7 @@ pub(crate) fn add_systems(schedule: &mut Schedule) {
         apply_crew_hits
             .in_set(TickSet::Physics)
             .after(super::sub_contact::submarine_impacts)
+            .after(crate::sim::sub_level::submarine_level_update)
             .before(super::step_physics),
     );
 }
@@ -436,6 +438,8 @@ pub(crate) struct Pass {
     time: f64,
     /// Blood decals of this pass's bleeding hits (`decals.md` §7).
     blood: Vec<crate::sim::decals::BloodSplat>,
+    /// The loaded level (real-world depth, maximum entity depth).
+    level: Option<crate::sim::level::LevelInfo>,
 }
 
 /// The blood decals of a container's noted bleeding hits (§5.5 step 4):
@@ -521,6 +525,9 @@ impl Pass {
             events: Vec::new(),
             time: game_time(world),
             blood: Vec::new(),
+            level: world
+                .get_resource::<crate::sim::level::LevelState>()
+                .map(|l| l.info),
         }
     }
 
@@ -547,16 +554,36 @@ impl Pass {
         body.time = self.time;
         let mut out = HealthOut::default();
         h.set_stun_strength(&reg, ch.stun);
+        // The character's world y (collider, else first limb): the
+        // real-world depth of §12.1 and the maximum entity depth of §7.1.
+        let world_y = rd
+            .collider()
+            .map(|c| c.body)
+            .or_else(|| rd.limbs.first().map(|l| l.body))
+            .and_then(|b| solver.body(b))
+            .map(|b| b.position().y * SIM_TO_DISPLAY + env.sub_position(rd.sub)[1]);
+        let depth = match (self.level, world_y) {
+            (Some(l), Some(y)) => l.real_world_depth(y),
+            _ => DEPTH_WITHOUT_LEVEL,
+        };
+        // §7.1 step 1: below the level's maximum entity depth → kill
+        // (cause Pressure).
+        if self.level.is_some()
+            && world_y.is_some_and(|y| y < crate::sim::level::MAX_ENTITY_DEPTH)
+            && !h.dead
+        {
+            h.kill(
+                &reg,
+                CauseOfDeath {
+                    kind: CauseOfDeathType::Pressure,
+                    affliction: None,
+                    killer: None,
+                },
+                &mut out,
+            );
+        }
         let hull = ch.hull.and_then(|e| self.air.get(&e).copied());
-        h.update_pressure(
-            &reg,
-            rng,
-            &body,
-            hull.as_ref(),
-            DEPTH_WITHOUT_LEVEL,
-            dt,
-            &mut out,
-        );
+        h.update_pressure(&reg, rng, &body, hull.as_ref(), depth, dt, &mut out);
         if !h.dead {
             if h.needs_oxygen(body.in_water) {
                 let air = ch.hull.and_then(|e| self.air.get_mut(&e).map(|a| (e, a)));

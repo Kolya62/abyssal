@@ -77,6 +77,19 @@ fn group(ui: &mut Ui, parent: NodeId, layout: Layout, horizontal: bool, anchor: 
 }
 
 impl ReactorUi {
+    /// The component a `UIHighlightAction` element id names
+    /// (`event-actions.md` §11.6; `id` lower-cased).
+    pub(crate) fn element(&self, id: &str) -> Option<NodeId> {
+        match id {
+            "autotempswitch" => Some(self.auto_switch),
+            "powerbutton" => Some(self.power_button),
+            "fissionrateslider" => Some(self.fission_slider),
+            "turbineoutputslider" => Some(self.turbine_slider),
+            "closebutton" => self.infographic.as_ref().map(|(_, c)| *c),
+            _ => None,
+        }
+    }
+
     /// Builds the contents inside `frame` (§5.2).
     #[allow(clippy::too_many_lines)]
     pub fn build(ui: &mut Ui, frame: NodeId, m: &ReactorModel, texts: &dyn HudTexts) -> Self {
@@ -594,6 +607,17 @@ impl ReactorUi {
         nodes.push(close);
         ui.recompute();
         self.infographic = Some((nodes, close));
+    }
+
+    /// The infographic overlay is shown (`IsInfographicVisible`,
+    /// `tutorial-runtime.md` §4.5).
+    pub(crate) fn infographic_shown(&self) -> bool {
+        self.infographic.is_some()
+    }
+
+    /// Opens the infographic for an event's `TriggerInfographic`.
+    pub(crate) fn show_infographic(&mut self, ui: &mut Ui) {
+        self.open_infographic(ui);
     }
 
     /// Closes the infographic.

@@ -11,8 +11,11 @@ publish.workspace = true
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+md-5 = "0.11.0"
 pollster = "1.0.3"
 rayon = "1.12.0"
+# Pinned: the version is part of the BC7 cache key (`texture_load::BC7_ENCODER`).
+texture-compressor = { version = "=0.2.4", features = ["parallel"] }
 thiserror = "2.0.21"
 tracing = "0.1.45"
 wgpu = "30"
@@ -22,4 +25,6 @@ winit = "0.30"
 workspace = true
 
 [dev-dependencies]
+abyssal-video = { path = "../abyssal-video" }
+bcdec_rs = "0.2.1"
 naga = { version = "30", features = ["wgsl-in"] }

@@ -61,6 +61,9 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - `S/Map/Levels/DestructibleLevelWall.cs`, `C/Map/Levels/DestructibleLevelWall.cs`
 - `S/ProcGen/Voronoi.cs`, `S/ProcGen/VoronoiElements.cs` (third-party Fortune sweep-line
   code; see "Decisions for the user")
+- .NET 8 runtime (MIT): `List.Sort` introsort (via `outpost-generation.md` §2.4.1) and the
+  x86-64 double-to-int conversion; install: `Barotrauma.runtimeconfig.json`,
+  `Barotrauma.deps.json` (bundled runtime pack `win-x64/8.0.0`)
 - `S/ContentManagement/ContentFile/LevelGenerationParametersFile.cs`,
   `S/ContentManagement/ContentFile/CaveGenerationParametersFile.cs`
 - `S/Serialization/SerializableProperty/SerializableProperty.cs` (default-then-attribute
@@ -690,6 +693,20 @@ Debug assertions only (no effect): finite, inside the level, not closer than √
 
 ## 10. Voronoi graph and cells
 
+**Implementation status.** The third-party solver part of §10.1 is ported (decision §31
+item 1 (b)) in `crates/abyssal-core/src/voronoi/`: `Voronoi::new(min_distance)` (1.0 for
+levels, 0.5 for the campaign map) and `Voronoi::generate(sites, bounds) ->
+Result<Vec<GraphEdge>, VoronoiError>`, with `sites` as double points in input order,
+`bounds` the box (`Bounds { min_x, max_x, min_y, max_y }`, swapped when reversed) and each
+`GraphEdge { p1, p2, site1, site2 }` holding **double** end points and the two sites as
+**input indices**; an empty site list gives `VoronoiError::NoSites`. The game's own
+additions are implemented from this section in `crates/abyssal-world/src/level/graph.rs`
+and `queries.rs` (2026-12-21): the rounding of every end point coordinate to float at
+emission (§10.1 Emission), the area variant (§10.1), the game's graph-edge record (float
+points, sites, cell 1 / cell 2, the flags solid, outside level, next to cave / main path /
+side path), the cell record (site, edges, cell type, translation, island, destructible,
+does damage, body vertices; the body comes with §18) and §10.2–§10.4. See §33.
+
 ### 10.1 The solver (Fortune's sweep line)
 
 The graph is computed by Fortune's sweep-line algorithm in the form of the public
@@ -700,20 +717,69 @@ for how it may be obtained). Behaviour:
 
 - **Input**: arrays of site x and y (double) and a box [minX, maxX] × [minY, maxY]
   (swapped if given reversed). For the main graph the box is [0, W] × [0, H]. A minimum
-  site distance of **1.0** is used (below).
+  site distance of **1.0** is used (below). The campaign map passes a list of float points,
+  each coordinate widened to double (`campaign-map.md` §4.5).
+- **Empty input**: the original reads the first site while computing the extent, so an
+  empty site list throws (index out of range) out of the graph call, and the level or map
+  generation that called it fails with that exception. The callers keep the list non-empty
+  in practice: the main level sites (§9) always include grid points next to the main path
+  (never thinned) and the §2.2 clamps keep the interval at most half the level size, so the
+  grid has points; abyss island cave sites (§11.1 step 3.4) exist whenever the island size
+  is positive on both axes (only a modded `AbyssIslandSizeMin`/`Max` of 0 or less on an
+  axis gives none); the campaign map has 180 sites in vanilla and none only with degenerate
+  map parameters (`campaign-map.md` §4.2–§4.3). Abyssal's solver returns an error for an
+  empty list; the caller reports it as a level (or map) generation error and produces no
+  level (or map), like the original, without a panic. A single site is valid and gives no
+  edges.
 - **Preparation**: one site record per input (with its input index), sorted ascending by
-  y, then by x (comparison of doubles; distinct sites assumed — exact duplicates would
-  be ordered by the runtime's unstable sort, UNVERIFIED §30). xmin/xmax/ymin/ymax over
-  the input, deltax = xmax − xmin, deltay = ymax − ymin, q =
-  trunc(√(n + 4)).
-- **Priority queue** of circle (vertex) events: 4·q hash buckets; bucket
-  index = trunc((priority y − ymin) ÷ deltay × size) clamped to [0, size − 1], and the lowest
-  non-empty bucket is tracked. Each event stores the vertex and `priority y` = vertex.y +
-  distance from the vertex to the site it was found against. Within a bucket events are
-  ordered by priority y ascending, ties by vertex x ascending (a new event goes **after** equal
-  ones). The minimum is the head of the lowest non-empty bucket.
+  y, then by x (comparison of doubles; equal coordinates compare as equal) with the .NET 8
+  `List.Sort` introsort (unstable; `outpost-generation.md` §2.4.1), so the relative order of
+  exactly duplicated sites is that introsort's, which is deterministic. Duplicates cannot
+  occur in the level's site sets (main sites are at least 10 apart, §9 step 4; island cave
+  sites are integers jittered by [−200, 199] on a 500 grid, so at least 101 apart); the
+  map's sites could coincide only by an exact float coincidence. xmin/xmax/ymin/ymax over
+  the input, deltax = xmax − xmin, deltay = ymax − ymin, q = trunc(√(n + 4)).
+- **Site identity**: the solver makes exactly one site record per input entry; graph edges
+  refer to these records, nothing merges records with equal coordinates (no value equality
+  is defined on them), and every later consumer compares sites by record identity (§10.2
+  cell lookup, the area variant's shift-back below). Record identity is therefore the same
+  thing as the input index: Abyssal's port, which reports an edge's sites as input indices,
+  is equivalent, and two inputs with equal coordinates stay two distinct sites. A site's
+  coordinate as seen through an edge is its input coordinate (for the area variant, after
+  the shift-back below).
+- **Priority queue** of circle (vertex) events: 4·q hash buckets; bucket index = the double
+  (priority y − ymin) ÷ deltay × size converted to int (rule below) and clamped to
+  [0, size − 1]; the lowest non-empty bucket is tracked (lowered whenever a bucket index is
+  computed, on insert and on delete, and raised past empty buckets when the minimum is
+  read). Each event stores the vertex and `priority y` = vertex.y + distance from the
+  vertex to the site it was found against. Within a bucket events are ordered by priority y
+  ascending, ties by vertex x ascending: an insert walks past the entries whose priority y
+  is smaller, or equal with a strictly smaller vertex x, and stops at the first other one, so
+  a new event equal to existing ones in **both** priority y and x goes **before** them. The
+  minimum is the head of the lowest non-empty bucket.
+- **Bucket index conversion** (event queue and beach line): the scaled double is converted
+  to a 32-bit int the way the shipped runtime (.NET 8 on x86-64, see below) does: truncation
+  toward zero when the value lies inside the int range; NaN, ±infinity and every value
+  outside the int range give **int.MinValue**, which the clamp then sends to bucket 0.
+  Where this matters:
+  - beach line when all sites share x (deltax = 0): every lookup computes 0 ÷ 0 = NaN →
+    bucket 0. (A saturating conversion also maps NaN to 0, so there is no runtime
+    difference here.) Lookups are made only at site positions, which lie in [xmin, xmax],
+    so the beach-line index cannot overflow otherwise;
+  - event queue when all sites share y (deltay = 0) or all share x: never reached, because
+    all bisectors are then parallel, no two half-edges intersect and no event is queued;
+  - event queue with an event far above the sites (nearly collinear sites give a huge
+    circle; a small deltay makes it easier) whose scaled value exceeds 2³¹ − 1: the shipped
+    runtime puts it in **bucket 0**, so it is popped before the events in higher buckets,
+    which changes the output. A saturating conversion (.NET 9 and later on x86-64, any .NET
+    on ARM64) would put it in the last bucket instead. Abyssal reproduces the int.MinValue
+    rule. The shipped Windows build of 1.15.40.0 runs its own bundled .NET 8.0.0 runtime for
+    win-x64 (`Barotrauma.runtimeconfig.json`: `net8.0`; `Barotrauma.deps.json`: runtime
+    pack `win-x64/8.0.0`). That the JIT uses the truncating conversion in these two
+    formulas, and which runtime and architecture the Linux and macOS builds ship, is
+    UNVERIFIED (§30 item 8).
 - **Beach line**: a doubly linked list of half-edges between sentinels; 2·q
-  hash buckets indexed by trunc((x − xmin) ÷ deltax × size) clamped. Lookup of the
+  hash buckets indexed by (x − xmin) ÷ deltax × size, converted (rule above) and clamped. Lookup of the
   half-edge left of a point: take the bucket's entry (deleted entries are cleared and
   treated as empty), else search outward at distance 1, 2, … (left first, then right) for
   a non-empty bucket. If the found half-edge is the left sentinel, or is not the right
@@ -780,19 +846,41 @@ for how it may be obtained). Behaviour:
   semantics, including division by zero). The result becomes a **graph edge** with float
   end points (each coordinate rounded from double once), site 1 = the edge's first site,
   site 2 = its second site. Graph edges are appended in emission order.
-- **Area variant** (abyss islands, §11.2): sites are first shifted by −(area.x, area.y),
-  the box is [0, area.width] × [0, area.height], and afterwards every graph edge's points
-  are shifted back by +(area.x, area.y) (float) and every site that appears in an edge is
-  shifted back once (double).
+- **Zero-length border edges**: the drop test looks only at the axis that is computed from
+  the line, never at the clamped axis. In the a = 1 case, when both y values end up clamped
+  to the same side (both end points known and beyond the same y side, or one known end point
+  beyond the side its unknown partner defaults to: point 1 defaults to minY, point 2 to
+  maxY), y1 = y2 and therefore x1 = x2; unless that x is outside [minX, maxX] (then both are,
+  and the edge is dropped) the edge is **emitted** as a zero-length edge, a single point on
+  the line y = minY or y = maxY. The other case is the same with the axes exchanged (a point
+  on x = minX or x = maxX). Such edges are part of the output (order and count) and are
+  skipped only by the consumers: §10.2 step 2 (squared length < 0.001, before any cell is
+  made for their sites) and `campaign-map.md` §4.6 step 1 (equal end points, before any
+  draw).
+- **Area variant** (abyss islands, §11.1 step 3.4): sites are first shifted by
+  −(area.x, area.y) (double), the box is [0, area.width] × [0, area.height], and afterwards
+  every graph edge's points are shifted back by +(area.x, area.y) (float addition to the
+  float points) and every site that appears in at least one emitted edge is shifted back
+  once (double), i.e. once per distinct site record — once per distinct input index —
+  however many edges carry it. Sites that appear in no edge keep the shifted coordinates,
+  but nothing can reach them (cells are made only from edge sites, §10.2). The original
+  subtracts in place in the caller's coordinate arrays and never restores them; its only
+  caller (§11.1) passes fresh copies of its site lists and never uses them afterwards (and
+  the solver copies its input again before sorting), so the in-place shift has no visible
+  effect: Abyssal must leave the caller's sites unchanged and needs no restore step. The
+  island sites are integers, so (x − area.x) + area.x is exact in double and every cell's
+  site equals its input site; in general the round trip is computed as written, in double.
 
 ### 10.2 Cells from graph edges (`GraphEdgesToCells`)
 
 Inputs: graph edges, borders rectangle B, grid cell size 2000.
 
 1. A grid of ceil(B.width ÷ 2000) × ceil(B.height ÷ 2000) buckets (float division).
-2. For each graph edge in order: skip it if its squared length < 0.001 (float). For site
+2. For each graph edge in order: skip it if its squared length < 0.001 (float); this drops
+   the zero-length border edges of §10.1 before anything is done for their sites. For site
    1 then site 2: bucket = (floor((site.x − B.x0) ÷ 2000), floor((site.y − B.y0) ÷ 2000))
-   clamped into the grid; look for a cell with that site (same site object) in the bucket;
+   clamped into the grid; look for a cell with that site (same site record, i.e. same input
+   index, §10.1 Site identity; equal coordinates are not enough) in the bucket;
    if none, create a cell for the site and append it to the bucket and to the cell list.
    Fill the edge's cell 1, or cell 2 if cell 1 is taken; append the edge to the cell's
    edge list.
@@ -902,7 +990,9 @@ retry's reseed does not matter either, because stage 8 resets.
       [that cell]).
    4. Cave: sites for x from area x0 while < x1 step 500 (outer), y from y0 while < y1
       step 500 (inner): (x + `R(−200, 200)`, y + `R(−200, 200)`) (200 excluded; no
-      closeness filter). Solver area variant (§10.1) over the island rectangle; cells
+      closeness filter; the sites are integers at least 101 apart, so never duplicated). Solver
+      area variant (§10.1, minimum site distance 1.0) over the island rectangle; the site
+      lists are not used again afterwards, and every cell's site equals its drawn site; cells
       (§10.2) with the island rectangle as borders and a local grid. Shape it: from the
       last cell to the first, with xd = (site.x − centre.x) ÷ (w × 0.5) and yd =
       (site.y − centre.y) ÷ (h × 0.5) in double, if yd < 0 then xd += xd·|yd|; remove the
@@ -1235,6 +1325,10 @@ For each batch, §19. Then `Check(LevelBodies)`.
 
 ## 19. Render meshes [client]
 
+How these meshes are drawn (grouping by texture pair, order relative to the extra walls,
+materials, colours, textures at draw time, culling): `level-rendering.md` §7 (applied
+2026-12-21).
+
 ### 19.1 Level wall batches
 
 Per batch, with that batch's cave (if any), three vertex sets (z = 0.9 for all):
@@ -1263,18 +1357,24 @@ lengths. For each **solid** edge:
    point 1, and t1 = min(t1, its length ÷ 2); if solid → −normalize(this edge's normal +
    its normal relative to its own cell (or this cell)), invalid → −this normal, and t1 =
    min(t1, its length, this cell's own left neighbour's length); no neighbour →
-   normalize(centre − point 1). Then t1 = min(t1, |point 1 − cell centre|). Right side
-   likewise with point 2.
+   normalize(cell centre − point 1) — the cell's own centre, not the bounding-box centre of
+   step 0 (settled 2026-12-21, applied 2026-12-21). Then t1 = min(t1, |point 1 − cell
+   centre|). Right side likewise with point 2.
 4. An invalid (NaN) normal: remove the cell's **body** from the world (the whole batch
    body) and clear the cell's body reference; stop processing this cell's edges. This is a
    client-only change to physics (UNVERIFIED how often it happens, §30).
 5. UV: u1, u2 = angle of (point − box centre) wrapped to [0, 2π); if u1 − u2 > π, u1 −=
    2π; repeat count = max(trunc(circumference ÷ 2 ÷ `WallEdgeTextureWidth`), 1); u ← u ÷
    2π × repeat; if (u2 − u1) × texture width < 0.1 × edge length, u2 = u1 + length ÷ 2 ÷
-   texture width.
+   texture width. "Texture width" is the level parameter set's `WallEdgeTextureWidth`
+   (also for cave batches), never the edge texture's pixel width (settled 2026-12-21,
+   applied 2026-12-21).
 6. "Do not expand through": for every other edge whose normal does not point the same
-   way (dot ≤ 0): unless it is the left (right) neighbour, clamp t1 (t2) to the distance to
-   where the segment point → point + normal × t crosses it.
+   way (dot ≤ 0): unless it is the left (right) neighbour — the neighbour as finally chosen
+   in step 1, which may belong to the adjacent cell; this cell's own neighbour edge is then
+   **not** skipped and can clamp t to 0 at the shared point before step 7 raises it again
+   (literal behaviour confirmed 2026-12-21, applied 2026-12-21) — clamp t1 (t2) to the
+   distance to where the segment point → point + normal × t crosses it.
 7. t1 = max(t1, min(100, inward)), t2 likewise.
 8. Two triangles: (p1 − nL·out, p2 − nR·out, p1 + nL·t1) and (p1 + nL·t1, p2 − nR·out,
    p2 + nR·t2), outer vertices with the outer colour and v = 0, inner ones with the inner
@@ -1285,8 +1385,9 @@ lengths. For each **solid** edge:
 Each extra wall with a body builds: wall triangles in its colour (z 0.9) with texture
 coordinates position ÷ `WallTextureSize`; edge strips with the edge amounts, its colour,
 z = 0.9, or for destructible walls a z drawn *unsynced* from [0.9, 1.0); textures = the
-level's `Wall`/`WallEdge` sprites. Coordinates are relative to the wall's body (drawn with
-its transform).
+level's `Wall`/`WallEdge` sprites as stored with the mesh — at draw time destructible walls
+use `DestructibleWall`/`DestructibleWallEdge` instead (`level-rendering.md` §7.4, applied
+2026-12-21). Coordinates are relative to the wall's body (drawn with its transform).
 
 ## 20. Ice spires (stage 17)
 
@@ -1378,7 +1479,8 @@ both ways (`ai-pathfinding.md` §2.8). Then `Check(Outposts)`.
    `Check(PlaceLevelObjects)`.
 6. Level resources (`level-resources.md` §3; it resets first). Every outpost sub is
    powered up (outposts spec; not in the tutorial on clients). `Check(GenerateItems)`.
-7. Client: background creatures (amount `BackgroundCreatureAmount`, unsynced; later spec).
+7. Client: background creatures (amount `BackgroundCreatureAmount`; drawn from the
+   client-only stream, not the synced one): `level-creatures.md` §12 (spawning §12.3).
 8. Every solid cell's edges drop their site references (sites are no longer needed).
 9. Map-entity "map loaded" initialisation for all entities without a submarine (e.g. ruin
    items).
@@ -1460,6 +1562,9 @@ wall, 1 = all moving walls.
 
 ## 25. What other systems read from the level
 
+Drawing of the level (ambient with depth, background, walls, barriers at the top and bottom,
+flash, water scroll): `level-rendering.md` (applied 2026-12-21).
+
 - **Size** W, H; `IsPositionWithinBounds` (0 ≤ x ≤ W and 0 ≤ y ≤ H); **above the level**
   = y > H.
 - **Start/end positions and exits** (§23); exit distance 6000; "close to start/end" =
@@ -1471,7 +1576,7 @@ wall, 1 = all moving walls.
 - **Depth**: real-world depth of y (metres) = (−(y − `Height` param) + 80 000) × 0.01
   outside campaigns, (−(y − `Height` param) + initial depth) × 0.01 in a campaign. Note:
   it uses the parameter set's `Height`, not the rounded level height H (they differ when
-  `Height` is not a multiple of 2000; `sonar-level-content.md` LV-3 should say so).
+  `Height` is not a multiple of 2000; `sonar-level-content.md` LV-3 says so).
   Crush depth (§2.1).
 - **Cells**: the grid (§10.4), all cells, cells near a point, closest cell, "position
   inside a wall" (= inside the closest cell), too-close cells; the extra walls and the
@@ -1488,9 +1593,10 @@ wall, 1 = all moving walls.
   data's), level type, end biome, biome.
 - **Noise**: level generation itself uses no noise; only the level object stage does
   (`perlin-noise.md` §4).
-- Constants: grid cell 2000; max entity depth −1 000 000 (entities are disabled below it);
+- Constants: grid cell 2000; max entity depth −1 000 000 (world y; entities are disabled below it, `physics.md` §6.8.4);
   shaft height 1000; outside-bounds current margins 30 000 / 150 000 / hard limit 200 000
-  (physics spec §6.4); default real-world crush depth 3500 m.
+  (the last two measured beyond the first, i.e. 180 000 and 230 000 px from the level's
+  side edge; `physics.md` §6.8.2); default real-world crush depth 3500 m.
 
 ## 26. Entities created by generation (id order)
 
@@ -1529,6 +1635,10 @@ Level walls, cells and bodies are not entities.
 
 ## 28. Left for later specs
 
+- **Background creatures** (client-only visuals; stage 23) — specced in
+  `level-creatures.md` §12: content, commonness, spawning from the client-only stream
+  (§12.3), update (§12.5) and drawing (§12.6).
+
 - **Level objects and triggers** — specced in `level-objects.md`: placement
   (`LevelObjectManager`, prefabs, spawn positions on edges, clustering noise, nest
   objects), triggers and currents, object grid, sonar flags — stage 21 and
@@ -1542,8 +1652,8 @@ Level walls, cells and bodies are not entities.
 - **Wrecks, Thalamus, corpses and beacon stations** — specced in
   `level-ruins-wrecks.md` §3–§7: `SpawnSubOnPath` placement, wreck selection, flooding,
   wreck AI creation draws, corpses, beacon creation and preparation.
-- **Level rendering** (`level-rendering.md`): background, wall shaders, water particles,
-  flashes, ambient light, destructible wall sprites.
+- **Level rendering** — specced in `level-rendering.md` (2026-12-21): background, wall
+  materials, water particles, flashes, ambient light, destructible wall sprites, barriers.
 - **Background creatures**, **creatures and events** (monster spawns use positions of
   interest; events spec), **missions** (`AdjustLevelData`, resources for missions).
 - **Campaign map** (location seeds, connection length, biome, difficulty), **save
@@ -1568,8 +1678,15 @@ Level walls, cells and bodies are not entities.
   unclamped" rule, the crossing avoidance.
 - Jagged line, random chunk, gift wrap, counter-clockwise sort, segment/line/rectangle
   tests including the edge cases (collinear, touching).
+- Voronoi solver (§10.1) on hand-made site sets: empty list → error (no panic), one site →
+  no edges; the event-queue tie rule (an event equal in priority y and x goes before the
+  existing ones); the int.MinValue bucket rule for NaN, ±infinity and out-of-range values;
+  all sites on one row or one column; a site set whose clipped edges collapse to points on
+  the border (emitted, then skipped by §10.2); two inputs with equal coordinates staying
+  distinct sites; the area variant shifting each distinct site back once and leaving the
+  caller's sites unchanged.
 - `GraphEdgesToCells` border handling on hand-made graph edges: corner cells, the
-  "skip rest of edge" and "overwrite p2" cases.
+  "skip rest of edge" and "overwrite p2" cases; zero-length edges skipped.
 - `GeneratePath` on a small hand-made cell graph (scores, short-edge penalty, revisits).
 - `RoundCell` on a square cell with a scripted RNG (draw count = interior points; rejected
   points still consume draws).
@@ -1579,8 +1696,11 @@ Level walls, cells and bodies are not entities.
 ### 29.2 Seed parity (needs the install)
 
 1. **Voronoi parity** (no game state needed): the probe (below) calls the shipped
-   solver with fixed site sets (regular grid, jittered grid, collinear, near-duplicate,
-   2-site and 3-site cases, an area-variant case) and stores the graph edges (points as
+   solver with fixed site sets (regular grid — many cocircular events with equal priority
+   and x, which exercises the tie rule —, jittered grid, collinear on a row and on a column,
+   nearly collinear with a far event (§30 item 8), near-duplicate and exact duplicate,
+   sites whose edges collapse on the border, 2-site and 3-site cases, an area-variant case)
+   and stores the graph edges (points as
    float bit patterns, site indices) as JSON fixtures written by our tool. Abyssal's solver
    must match edge for edge, in order.
 2. **Stage oracle**: for a list of (seed, parameter set, size, mirror, with/without main
@@ -1618,9 +1738,10 @@ game data is stored: fixtures hold only numbers produced by our tool.
 1. Whether the shipped 1.15.40.0 build matches reference commit 0ff1b79 in `Level.cs`,
    `CaveGenerator.cs`, `Voronoi.cs`, `LevelData.cs`, `LevelGenerationParams.cs`. Check:
    compare method IL (probe) or the check values against the probe.
-2. Behaviour of the solver for exactly duplicated sites (possible only in abyss island
-   site sets, which have no closeness filter): the runtime's unstable sort decides their
-   order. Check: probe with duplicate sites.
+2. (Settled.) Exactly duplicated sites are ordered by the .NET 8 `List.Sort` introsort
+   (§10.1 Preparation), which is deterministic and reproduced by Abyssal; they cannot occur
+   in level site sets at all (island cave sites are integers at least 101 apart). The
+   duplicate case of §29.2.1 stays as a regression check.
 3. How often the client's invalid-normal branch (§19.2 step 4) removes a batch body in
    vanilla levels. Check: probe on the client assembly over many seeds, count removals.
 4. `sinf` vs correctly rounded single sine in rounding (§18.2 step 3.1) and double cos/sin
@@ -1632,6 +1753,20 @@ game data is stored: fixtures hold only numbers produced by our tool.
 7. Whether a client that joins with a different numeric id order of mod prefabs fails the
    check values — expected yes (the `LevelGenParams` value is the numeric id). Check:
    multiplayer test with mods.
+8. **Bucket index conversion** (§10.1): that the shipped .NET 8.0.0 win-x64 JIT converts the
+   two bucket formulas with the truncating instruction (NaN and out-of-range values →
+   int.MinValue → bucket 0), and which runtime and architecture the Linux and macOS builds
+   of 1.15.40.0 ship (if one of them runs on ARM64 or on .NET 9+, its conversion saturates
+   and the original's own platforms can disagree on far events). Checks: (a) build a site
+   set with ordinary events spread over the middle buckets (sites over a y range of about
+   100) plus a nearly collinear triple at the bottom, e.g. (0, 0), (100, −1e−7), (200, 0),
+   whose event priority (about 10¹¹) scales past 2³¹ − 1 while those events are queued;
+   first confirm with Abyssal's solver that the int.MinValue rule and a saturating rule
+   give different edge lists for it (otherwise adjust the set), then have the probe call
+   the shipped solver on it: its output must equal the int.MinValue variant;
+   (b) read the runtime pack and `tfm` in `Barotrauma.deps.json` /
+   `Barotrauma.runtimeconfig.json` of the Linux and macOS depots, and whether the macOS
+   build has an arm64 slice.
 
 ## 31. Decisions for the user
 
@@ -1649,11 +1784,21 @@ game data is stored: fixtures hold only numbers produced by our tool.
      MIT/BSD library (the Fortune notice is not one of the named licences, so this needs
      your decision), excluding the game's own additions;
    - (c) clean-room from §10 only (highest risk of an ordering mismatch).
+
+   **Decided by the user 2026-12-21: (b).** The third-party parts of the two files are ported
+   closely under their permissive notices (Fortune/AT&T, O'Sullivan, Pan, Joukhadar; BSD-2
+   James Humphreys), every notice kept verbatim in the ported files and listed in
+   `THIRD_PARTY_NOTICES.md`, the licences recorded in the ledger. Because the reference
+   repository has no per-file history, the third-party parts are identified by comparing
+   the two files with the public upstream versions (the Joukhadar C# port and its
+   ancestors); everything not in upstream counts as the game's own code and is **not**
+   ported: its behaviour is specified in §10 in our own words and implemented from the
+   spec like any other game code.
 2. **Probe scope.** Running the shipped dedicated-server assembly headless in a developer
    probe to obtain level vectors (§29.2) goes beyond the `random.md` §9.4 reflection calls.
    It is a test tool, never part of Abyssal's runtime; confirm it is acceptable.
 
-## 32. Ledger notes to apply
+## 32. Ledger notes (applied 2026-12-21)
 
 - `Barotrauma/BarotraumaShared/SharedSource/Map/Levels/Level.cs` — studying; append:
   "Generation pipeline, stage order, reseeds and check values, positions, tunnels,
@@ -1693,8 +1838,10 @@ game data is stored: fixtures hold only numbers produced by our tool.
 - `Barotrauma/BarotraumaShared/SharedSource/ProcGen/Voronoi.cs`,
   `Barotrauma/BarotraumaShared/SharedSource/ProcGen/VoronoiElements.cs` — studying;
   licence: third-party Fortune/AT&T permissive notice (+ BSD-2 Humphreys notice in
-  `VoronoiElements.cs`) with game additions; porting route pending the user's decision.
-  "(spec: docs/specs/level-generation.md §10)"
+  `VoronoiElements.cs`) with game additions. Third-party solver part ported under §31 item
+  1 (b) to `crates/abyssal-core/src/voronoi/` (implemented); game additions (float points,
+  area variant, cells, edge flags) still to implement from the spec. "(spec:
+  docs/specs/level-generation.md §10)"
 - `Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/LevelGenerationParametersFile.cs`,
   `.../CaveGenerationParametersFile.cs` — studying: "File structure (biomes, sets,
   override, clear; Cave/CaveGenerationParameters). (spec: docs/specs/level-generation.md
@@ -1704,4 +1851,141 @@ game data is stored: fixtures hold only numbers produced by our tool.
   CompareCW/CCW, LineSegmentToPointDistanceSquared. (spec: docs/specs/level-generation.md
   §5.4, §8.3, §10.6, §18.6)"
 - `docs/specs/sonar-level-content.md` LV-3 (finding for that spec): the real-world depth
-  uses the parameter set's `Height`, not the rounded level height.
+  uses the parameter set's `Height`, not the rounded level height. (Applied 2026-12-21 to
+  LV-3 and `engine-steering.md` §10.)
+
+## 33. Implementation status (Abyssal)
+
+Code: `crates/abyssal-world/src/level/` (2026-12-21), written from this spec only.
+`generate_geometry` runs stages 1–13 of §3.2 and stops after `Check(VoronoiGen3)`;
+`build_level` (`round.rs`) runs the whole pipeline (stages 1–23) and is the API of the round
+flow (ADR 0021): `build_level(&RoundContent, &RoundRequest, &mut World, &mut SyncedStreams) ->
+BuiltLevel` (level with geometry, body descriptions, meshes, waypoints with entity ids,
+positions of interest, start/end; the start/end outposts; the main sub placed per
+`outpost-generation.md` §16.2). The round creates the level bodies in its physics world with
+`abyssal_sim::PhysicsScene::add_level_body` (`abyssal-sim/src/level_bodies.rs`) in
+`Level::bodies` order; runtime walls are `level::runtime::LevelWalls`.
+
+Implemented: §2.1 level data (connection, location and `CreateRandom` constructors, crush
+depth; the campaign map uses the same constructor fields and parameter choice; the XML form is
+read and written by `map::save`, `map::LevelData::to_generation_data` resolves it per item 4),
+§2.2 parameter sets with defaults, document-order clamps and numeric ids (`LevelGenContent`,
+incl. `<Override>`, `<Clear>`, `<Biomes>`; shared with the campaign map), §2.3 `GetRandom`
+(one implementation for both, generic over the stream), §2.4 biome fields (incl. the map's
+zones and end-location count), §2.5 cave parameters and the cave pick, §3.2 every stage, reset
+and check value, §4–§16 as before, stage 14 (ruins, `level-ruins-wrecks.md` §2.1, with the
+outpost generator of `abyssal-sim`), §17, §18 (solid edges, rounding, client/server batches,
+`GeneratePolygons` for batches and extra walls, §18.4), §19 (batch and extra wall meshes,
+client only), §20, §21 (ruin waypoints, tunnels to parents, outposts per
+`outpost-generation.md` §3.1–§3.3/§16.1/§16.6, obstruction; rays with the game's `PickBody`
+rules on a physics world of the placed subs and level bodies, `rays.rs`), §22 (barriers, sea
+floor wall with the link quirk, the `GetCells` sea floor rule), §23 steps 1–2, 4–5 (level
+objects, `level-objects.md` §4.2–§4.7), 8, 11, §24 (moving walls, damage, destroy, fragments
+with the split rule, hit points, the §24.3 values: wall index and damage byte, 16-bit move
+state, the 5 s timer; framing is the network layer's), §25 queries incl. "inside a wall" and
+the real-world depth, §26 entity ids (assigned in creation order before every other entity
+creation or removal; removed ring waypoints free theirs).
+
+**In rounds** (2026-12-21): `abyssal-world/src/round/level.rs` builds the level on the round's
+staging world (campaign rounds and the test mode's `play --level`), then installs it into the
+simulation: every enabled body of `Level::bodies` through `PhysicsScene::add_level_body`, in
+order interleaved with the generated submarines' bodies as the original creates them (see
+"Body creation order" below), `LevelInfo` (W, H, the
+parameter `Height`, `BottomPos`, the campaign's initial depth; real-world depth §25), and the
+§24 runtime walls as the simulation's level-stage hook (`RuntimeWalls`, its own copy of the
+level whose cell translations follow the bodies). The client draws the §19 meshes
+(`abyssal-render/src/level/`, `abyssal/src/view/level.rs`): per batch the solid fill, then the
+inner textured wall, then the edges; then all extra wall triangles, then their edges; textures
+repeat; colours are straight alpha. That order and the blending are Abyssal's choice (needed:
+a level-rendering spec from `LevelRenderer.cs`, which would also cover level objects, the
+background particles and the level's light occluders). Destructible walls use the level's
+`Wall`/`WallEdge` as §19.3 says, although the biome files also define `DestructibleWall` and
+`DestructibleWallEdge` sprites (check in the level-rendering spec).
+
+Not yet: wrecks and the beacon station (§23 step 3, `level-ruins-wrecks.md` §3–§5, §7: the
+resets are made, nothing is placed, so `TopAndBottom` is only right when no beacon is
+wanted), level resources (§23 step 6: the reset is made, no items, so `GenerateItems` is only
+right without resources), outpost power-up, background creatures, map-loaded init, the
+object grid and depth jitter of `level-objects.md` §4.8, nest objects §4.9, crush depths
+(`level-ruins-wrecks.md` §2.2), the component part of the ruin flip in mirrored levels
+(`submarine-format.md` §7.2: only entity rects are mirrored), teams of outposts (§16.4) and the
+location type's `hideentitysubcategories` (item prefabs have no subcategory yet).
+
+Tests: unit tests in the module (§29.1 items for parameters, choice, level data, §4, §6.1,
+§6.2, §7, path nodes, jagged line, random chunk, gift wrap, CCW order, segment / line /
+rectangle tests, `GraphEdgesToCells` border cases, the area variant, `GeneratePath`,
+`RoundCell` draw count, fragments split, the §24.3 value encoding, the sea floor wall links
+and the `GetCells` rule), fixture pipeline tests that derive every check value from the MT
+stream and the traced draw counts of each stage (stages 1–13 and 14–23 incl. a level object
+placement), determinism, mirroring and invariants, batch/mesh consistency. Install tests:
+`tests/level_install.rs` (stages 1–13, every vanilla set), `tests/level_round_install.rs`
+(the whole pipeline with Humpback over every vanilla parameter set, three seeds, mirrored
+and not: no errors, every check value drawn, bodies and meshes, objects placed, entity ids
+unique, tunnels connected, outposts reachable from the main path, main path passable for
+the sub, determinism). Debug output: `cargo run --release -p abyssal-world --example
+level_dump -- --seed S --params ID [--sub Humpback] [--geometry-only] --out level.svg`
+(walls, extra walls, tunnels, waypoints with obstructed links, ruins, outposts, start/end).
+Seed parity with the original (§29.2) is UNVERIFIED: no probe vectors exist.
+
+**Body creation order (2026-12-21)**: generation records for every submarine it loads
+(ruins at stage 14, outposts at stage 18) the number of level bodies that existed then
+(`Level::submarine_body_slots`); `abyssal_sim::level_bodies::body_order` turns that into the
+creation order (subs loaded before the level, then level bodies with the generated subs
+between them) and `Simulation::with_level` (via `round::level::build_simulation`) builds the
+physics world in that order: main sub → stage-13 destructible cave walls → ruins → floating
+ice → wall batches → spires → outposts → top barrier, sea floor wall, bottom barrier. Tests:
+`body_order_interleaves_generated_submarines`, `level_bodies_are_created_in_the_original_order`
+(abyssal-sim), install test `body_creation_order_interleaves_outposts`. The older
+`round::level::install` (level bodies after every sub body) remains for tools only.
+
+Points the spec leaves open at the float level (implementation choice, UNVERIFIED; check
+with the stage oracle of §29.2): the jagged-line midpoint is `(a + b) × 0.5` (§8.3); the
+axis-aligned crossing is `a1 + (line − a1) × slope`, slope = Δother ÷ Δaxis (§10.6); the
+mean of a vertex list is the float sum times the reciprocal of the count (§10.3); an edge
+centre is `(p1 + p2) × 0.5`; "within d" in §10.4 is a strict `<`; the `[Serialize]` type of
+each §2.2/§2.5 attribute (int, float, point, vector) is inferred from its use; a waypoint
+"at a position" (§16, §21.3) has the 6 × 6 rectangle (trunc x − 3, trunc y + 3), and the
+intermediate points of §16 carry no cave link; §18.2's interior point fraction is
+`k as f32 / n as f32` and the triangle centroid of step 7 is `(p1 + p2 + point) × (1/3)`;
+§19.2 "no neighbour" uses the cell's (untranslated) centre and "texture width" is
+`WallEdgeTextureWidth`; the destructible z of §19.3 uses a local generator (unsynced, free
+per §27); fragment centroids and their random vector of length 0.5 are drawn as an angle.
+
+Spec questions raised by the implementation (for the spec author; implemented as stated):
+
+1. §2.3 step 9 says all-zero weights give "none"; `random.md` §3.5 says r = 0 ≤ 0 returns
+   the first object. Implemented as `random.md`.
+2. §5.3 "candidate `I(count)`": read as the candidate count (the side tunnel count could
+   index past the list).
+3. §7 step 3: "Then if start − end < 10 000, start = 0" inside the > 30 000 branch can never
+   fire (the shift is at most half the height). Implemented inside the branch as written;
+   if it belongs after the whole chain it fires for `SeaFloorDepth` in (−16 000, −6 000].
+4. §13 steps 1–2 with `NoLevelGeometry` (vanilla `endlocationoutpost`, which also has
+   `BottomHoleProbability` 1): implemented as "all §10.2 cells Removed, empty solid list,
+   so no hole draws and no holes"; the other order would turn many cells into holes.
+5. §16.1 step 3: "Stop examining that candidate's edges" read as ending the intersection
+   scan after the first hit, while the short-edge neighbour removal visits all edges; the
+   candidate snapshot is not re-filtered.
+6. §11.1 step 3.1: an island accepted on the 20th try is not created (the loop stops).
+7. §2.2: the 1.15.40.0 install has 36 parameter sets (6 biome files and `Biomes.xml`), not
+   40.
+8. §19.2 step 3: "no neighbour → normalize(centre − point 1)" does not say which centre (the
+   bounding box centre of step 0 or the cell centre used two lines later); step 5's
+   "texture width" may be the `WallEdgeTextureWidth` parameter or the edge sprite's texture.
+   Implemented with the cell centre and the parameter (client meshes only). **Answered
+   2026-12-21** (`level-rendering.md` §7.6, §19.2 here): both are right.
+9. §19.2 step 6 skips "the left (right) neighbour" — when the neighbour was taken from the
+   adjacent cell, this cell's own neighbour edge is not skipped and clamps t to 0 at the
+   shared point (then raised to min(100, inward) by step 7). Implemented literally; confirm.
+   **Answered 2026-12-21**: literal is right (§19.2 step 6).
+10. §18.3: the original overwrites the batch body's user data with each cell; Abyssal tags
+    batch bodies `LEVEL_CELL_TAG | last processed cell` and extra wall bodies with their wall
+    index (`abyssal-sim/src/level_bodies.rs`), which only changes what the user data holds.
+11. Not a spec issue, a test note: with unknown start/end locations, §3.2 step 4 of
+    `outpost-generation.md` draws the outpost parameters from every set, so a connection
+    level can get `endoutpostentrance` (a 27 000 × 34 000 px end-level structure) as its start
+    outpost and an outpost level a unique outpost (`tormsdale`, 156 000 px wide borders for
+    seed `1537834231`, which looks too large and should be checked in `abyssal-sim`'s outpost
+    generator). `level_round_install` therefore passes plain `outpost` locations.
+
+

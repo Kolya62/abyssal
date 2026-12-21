@@ -848,7 +848,7 @@ in subs).
 
 Prefabs: `label` — defaults (black text, no padding, no scrolling, wraps); `textdisplay` —
 `scrollable true`, `padding 10,5,10,12`, `textcolor 1,1,1,1` (white), inputs `set_text`,
-`set_color` (its light component, light spec), `set_text_color`; `numberdisplay` — padding
+`set_color` (its light component, `light-component.md`), `set_text_color`; `numberdisplay` — padding
 5,5,5,5, text scale 0.6, not scrollable, ignores localization.
 
 Vanilla instances (Content/Submarines): 244; text tags such as `label.batteryarray` (11),
@@ -889,7 +889,8 @@ Handler replaces the generic one (`signals.md` §7.1): no `toggle`/`set_active`.
   / 2) in world space, plus (scroll offset + scroll padding, 0) when not editing.
 - Editor: the text block is rebuilt when the item's scale or rect changes; scrolling labels
   show the text cut to the rect width.
-- `textdisplay` also has a light component with range 0 and a lit overlay sprite (light spec).
+- `textdisplay` also has a light component with range 0 and a lit overlay sprite
+  (`light-component.md` §9.4).
 
 ### 6.5 Scrolling [client] (Items stage, while active)
 
@@ -1169,7 +1170,7 @@ counting items per component. Owner = the spec that specifies the component's be
 | `Holdable` | 6 291 | 23 | **none yet** — holdable/attach spec (attach/detach, wall attachment, deattach timing; parts in `inventory.md`, `interaction.md`, `handheld-weapons.md` §2) |
 | `ConnectionPanel` | 4 554 | 23 | `wiring.md` (parallel session) |
 | `Wire` | 3 825 | 23 | `wiring.md` (parallel session) |
-| `LightComponent` | 2 054 | 23 | **partial** — rendering in `world-rendering.md`, voltage flicker in `power.md` §5.2; component logic (on/off and colour signals, blink/pulse, network) needs a lights spec |
+| `LightComponent` | 2 054 | 23 | `light-component.md` (component logic, placement, per-frame light); rendering in `world-rendering.md` §4; signals `signal-components.md` §20 |
 | `ItemContainer` | 1 171 | 23 | `item-containers.md` |
 | `Repairable` | 1 134 | 23 | `repair.md` |
 | `Vent` | 479 | 21 | `pumps-vents-oxygen.md` |
@@ -1207,13 +1208,13 @@ counting items per component. Owner = the spec that specifies the component's be
 | `InheritConditionFromLinkedWall` | 8 | 4 | this spec §4.4 |
 | `Pickable` | 6 | 1 | `inventory.md` |
 | `SonarTransducer` | 4 | 4 | `sonar.md` |
-| `Growable` | 4 (Winterhalter seeds) | 1 | **none yet** — planter/botany spec |
+| `Growable` | 4 (Winterhalter seeds) | 1 | `growables.md` |
 | `PowerDistributor` | 2 | 2 | `power.md` §9 |
 | `InfestableVentComponent` (DLC) | 113 elements | 10 | Home & Harbor DLC spec (later); ignored without the DLC (§7) |
 | `ConditionalResourceGeneratorComponent` (DLC) | 11 elements | 11 | Home & Harbor DLC spec (later); its type is **not** in the reference repo's DLC folder (which has the base and creature generators only), so its behaviour needs the DLC assembly (AGENTS.md §2.1, decompilation with a ledger reason) |
 
-Not covered by any spec yet: `Holdable` (attach part), `RepairTool`, `Growable`, `MiniMap`,
-the `LightComponent` logic, and the DLC components.
+Not covered by any spec yet: `Holdable` (attach part), `RepairTool`, `MiniMap`,
+and the DLC components. (`LightComponent`: `light-component.md`, 2026-12-21.)
 
 ---
 
@@ -1363,7 +1364,7 @@ dropped overshoot, index wrap, visible part); top-left at (x − w/2, y + h/2); 
 sprite depth − 0.0001, drawn with the per-frame item sprites (lit, hidden by LOS like items),
 not when the item is in an inventory. Glyphs are rasterised on the client thread with the
 original's font metrics into atlas pages, uploaded by the renderer as generated textures. The
-label's editor parts and the `textdisplay` light overlay (light spec) are not done.
+label's editor parts and the `textdisplay` light overlay (`light-component.md`) are not done.
 
 Arc drawing (2026-12-21, §2.13, §2.5; `view/misc_items.rs` `arc_quads`,
 `MiscVisuals::arc_sprites`): while `Simulation::discharge_arcs` reports a discharger, every

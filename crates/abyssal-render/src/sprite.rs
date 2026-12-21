@@ -295,6 +295,38 @@ impl SpriteRenderer {
         TextureId(self.textures.len() - 1)
     }
 
+    /// Replaces a registered texture (e.g. a finished video's picture by a
+    /// 1 × 1 one, so its memory is freed); the id stays valid.
+    pub fn replace_texture(&mut self, gpu: &GpuContext, id: TextureId, texture: Texture) {
+        if id.0 >= self.textures.len() {
+            return;
+        }
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprite texture"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.textures[id.0] = (texture, group);
+    }
+
+    /// The registered textures' GPU memory.
+    pub fn texture_memory(&self) -> crate::TextureMemory {
+        let mut memory = crate::TextureMemory::default();
+        for (texture, _) in &self.textures {
+            memory.add(texture);
+        }
+        memory
+    }
+
     /// The registered texture.
     pub fn texture(&self, id: TextureId) -> Option<&Texture> {
         self.textures.get(id.0).map(|(t, _)| t)

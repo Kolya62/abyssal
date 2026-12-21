@@ -138,6 +138,9 @@ pub struct ItemViews {
     /// Decorative sprite states per item.
     states: HashMap<EntityId, Vec<DecoState>>,
     blink: BlinkTimers,
+    /// Items with an external highlight (event `HighlightAction`,
+    /// `item-sprites.md` §17.2 step 4), in the order they were set.
+    external: Vec<EntityId>,
     /// Static scene sprites of each item (highlight of the parts that stay
     /// in the scene).
     static_parts: HashMap<EntityId, Vec<SceneSprite>>,
@@ -211,6 +214,7 @@ impl ItemViews {
             loaded,
             states: HashMap::new(),
             blink: BlinkTimers::new(),
+            external: Vec::new(),
             static_parts: HashMap::new(),
             scene_textures: Vec::new(),
             dims: RefCell::new(HashMap::new()),
@@ -479,6 +483,13 @@ impl ItemViews {
             .or_insert_with(|| Indicator::of(prefab))
     }
 
+    /// The items with an external highlight (events); they join the
+    /// highlight map after the focused item (`item-sprites.md` §17.2).
+    pub fn set_external_highlights(&mut self, items: &[EntityId]) {
+        self.external.clear();
+        self.external.extend_from_slice(items);
+    }
+
     /// This frame's item sprites and highlight map; textures are
     /// registered with `register` (frame texture ids).
     pub fn frame(
@@ -547,10 +558,15 @@ impl ItemViews {
         out.back.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         out.front.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         // The highlight map (§17.2–§17.3).
-        let entries = highlight::entries(
-            highlights_allowed(sim, prefabs, inputs.controlled, inputs.held),
-            inputs.interaction,
-        );
+        let allowed = highlights_allowed(sim, prefabs, inputs.controlled, inputs.held);
+        let mut entries = highlight::entries(allowed, inputs.interaction);
+        if allowed {
+            for id in &self.external {
+                if !entries.contains(id) {
+                    entries.push(*id);
+                }
+            }
+        }
         if !entries.is_empty() {
             let k = highlight::pulse(inputs.time);
             let mut hl = HighlightFrame {

@@ -3,10 +3,16 @@
 
 //! Save archives (`.save`): the container, the session header, save
 //! records, save times, folders and backups.
-//! Rules: `docs/specs/save-list.md` §1–§2.
+//! Rules: `docs/specs/save-list.md` §1–§2; writing, the session model and
+//! whole saves: `docs/specs/save-format.md` ([`write`], [`session`],
+//! [`archive`]).
 //!
 //! Every read failure is reported as an error or "no root"; nothing here
 //! panics on a broken file (Abyssal deviation, §5).
+
+pub mod archive;
+pub mod session;
+pub mod write;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -31,6 +37,9 @@ pub enum SaveError {
     /// A length field is out of range or the archive is truncated.
     #[error("the save file may be corrupted: {0}")]
     Corrupt(String),
+    /// An entry name longer than 255 UTF-16 code units (`save-format.md` §3.2).
+    #[error("entry name longer than 255 characters: {0:?}")]
+    NameTooLong(String),
 }
 
 /// One file inside an archive.
@@ -334,7 +343,7 @@ pub fn save_name(path: &Path) -> String {
 }
 
 /// Splits `selectedcontentpackagenames` on `|` not preceded by `\`.
-fn split_package_names(value: &str) -> Vec<String> {
+pub(crate) fn split_package_names(value: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut prev = None;

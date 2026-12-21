@@ -61,8 +61,9 @@ Path abbreviations: `C/` = `Barotrauma/BarotraumaClient/ClientSource/`,
   `DLC/Home & Harbor/Content/Texts/<Language>/*.xml`,
   `Content/SplashScreens/*.webm` (only to name what is not played)
 
-**Decided (user):** Abyssal shows **no intro videos**. The loading screen is shown
-exactly as in the original otherwise (§10).
+**Decided (user, 2026-12-21):** Abyssal plays the intro videos as the original does
+(`video-playback.md` §7; superseding the earlier "no intro videos" decision). The loading
+screen is shown exactly as in the original otherwise (§10).
 
 Out of scope: the in-round campaign level transition fade and round summary
 (`SinglePlayerCampaign.DoLevelTransition`; own spec later), the server lobby's random
@@ -126,8 +127,9 @@ From `game-loop.md` §1.3, made precise here:
    files are loaded on their own, the language picker (§7) is shown and the load thread
    waits until a language is picked; those text files are unloaded again and the choice
    is saved to the config.
-3. The sound system is created (`audio.md` §5.10). In the original the intro videos are
-   queued here (§10; not in Abyssal).
+3. The sound system is created (`audio.md` §5.10). The intro videos are queued here
+   (§10, `video-playback.md` §7.1; Abyssal loads content in parallel from the start and
+   starts the sound system early when intros are queued).
 4. Content packages load (§3.1). Within each package, UI style and text files load
    first, so fonts and texts become available early: until the first UI style file has
    loaded no text is drawn at all; until a text file containing tips has loaded no tip
@@ -165,7 +167,7 @@ Checked once per tick while open, before coroutines step. The screen closes when
 of these hold:
 
 - state ≥ 100;
-- no intro video is playing or queued (§10; always true in Abyssal);
+- no intro video is playing or queued (§10, `video-playback.md` §7.2);
 - either the wait flag is off, **or** (at least one keyboard key is currently **held**
   — any key, including modifiers — **or** the primary mouse button was *clicked*
   (released) in this tick, `gui-layout.md`) **and** the game window has focus.
@@ -459,11 +461,12 @@ Original, for reference only:
   1.5 s after its start. A playback error disables the config value. Loading continues
   in the background meanwhile.
 
-**Abyssal (decided by the user): no intro videos.** The video queue is always empty, so
-the loading screen draws from the first frame, music may start at once, and the close
-rule never waits for videos. `enablesplashscreen` is read and written back unchanged in
-the config (round-trip, `settings.md`) but has no effect; `-skipintro` is accepted and
-ignored. No video decoder is needed for this feature.
+**Abyssal**: superseded on 2026-12-21 (the user decided to build the video player). The
+intro sequence, its skip rules, errors and Abyssal's command-line and config handling are
+specified in `video-playback.md` §7 (default on as in the original, decision D2) and
+implemented (`abyssal-ui/src/screens/intro.rs`, `crates/abyssal/src/play/loading.rs`).
+The launcher's Play tab has a "Play intro videos at startup" switch bound to
+`enablesplashscreen` (decision D3).
 
 ## 11. Draw order and blending
 
@@ -693,3 +696,9 @@ Deviations and gaps:
   file: content files load in parallel.
 - Not yet: screenshot parity tests (§15), tip rich-text colour ranges (rich tips are drawn
   plain white), Steam timeline mode.
+
+In-game loads (§2.3, 2026-12-21): `crates/abyssal/src/play/loading.rs` `round` shows the
+screen while the round flow's build job runs (no percentage, `open_for_round`), sets 100
+when the round is installed and applies the close rule (a key for campaign rounds; never in
+unattended runs). The test mode keeps the startup screen until its round is shown
+(ADR 0021 §8). The scene is built after the screen closes (`round-flow.md` §28 item 6).

@@ -75,6 +75,7 @@ console-spawn-failed = Не удалось создать «{ $name }»: { $erro
 console-spawn-at-cursor = Точек появления пока нет: создано у курсора.
 console-clipboard-failed = Не удалось воспользоваться буфером обмена: { $error }
 console-overlay-fps = Кадров/с: { $fps }
+console-overlay-physics = Физика: { $rate }
 console-debug-wall-damage = Повреждение: { $percent }%
 console-overlay-frame = Кадр: { $avg } мс (макс. { $max } мс)
 console-feature-los = Прямая видимость
@@ -99,3 +100,23 @@ console-enemyai-enabled = ИИ монстров включён
 console-enemyai-disabled = ИИ монстров выключен
 console-monster-restrictions = Ограничения выбора целей монстров: { $set }
 console-monster-restrictions-bad = «{ $value }» — не ограничение выбора целей (используйте None, PlayerCharacters, PlayerSubmarines через запятую).
+
+# Video playback (docs/specs/video-playback.md §11.2).
+video-open-failed = Не удалось воспроизвести видео { $path }: { $reason }
+video-intro-failed = Не удалось воспроизвести вступительный ролик { $path }; до конца сеанса ролики отключены.
+video-dlc-ending-failed = Не удалось загрузить финальный ролик Home & Harbor { $path }.
+video-not-found = Видео не найдено: { $path }
+video-decode-error = Видео { $path }: кадр { $frame } не удалось декодировать; ожидание следующего ключевого кадра.
+video-reason-not-found = файл не найден
+video-reason-container = не файл WebM/Matroska
+video-reason-no-video = нет видеодорожки
+video-reason-codec = неподдерживаемый видеокодек { $codec }
+video-reason-file-too-large = файл слишком большой
+video-reason-picture-too-large = изображение слишком большое
+
+# Ballast flora (docs/specs/ballast-flora.md §3.4).
+console-ballastflora-infected = Насос { $pump } заражён: { $prefab } в отсеке { $hull }.
+console-ballastflora-no-pump = Нет балластного насоса без балластной флоры для заражения.
+console-ballastflora-unknown = Балластной флоры «{ $name }» нет.
+console-ballastflora-growthwarp = Ускорение роста балластной флоры: следующие { $amount } ветвей вырастут на последовательных тиках.
+console-ballastflora-usage = Использование: ballastflora infect [идентификатор] | ballastflora growthwarp [количество]

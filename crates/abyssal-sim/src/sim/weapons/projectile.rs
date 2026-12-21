@@ -815,6 +815,10 @@ pub(crate) fn classify_in(
     let Some(b) = solver.body(body) else {
         return (body, Contacted::Other);
     };
+    // Tagged bodies (level cells, flora branches) are no entity.
+    if b.user_data & crate::level_bodies::TAG_MASK != 0 {
+        return (body, Contacted::Other);
+    }
     let id = EntityId(b.user_data as u16);
     let Some(e) = super::entity_of(world, id) else {
         return (body, Contacted::Other);
