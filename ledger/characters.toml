@@ -164,7 +164,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/HumanAIContro
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
 source = "reference"
-notes = "Level resource theft exemption hook. (spec: docs/specs/level-resources.md §11) Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections). Abyssal: attack reactions (ai-human.md §6.4-§6.6, §6.5.1, §6.3) implemented in sim/ai/reactions.rs; CPR exemption, karma, instigators, escorts, arrest not yet. Abyssal: per-bot hull safety propagation (controller::propagate, §4.4, §5.4); gear need/possession (ai/gear.rs, §7.1-§7.2); unequipping diving gear (ai/unequip.rs, §7.4 steps 1-2, §7.5; step 3 and relocation not yet). 2026-12-21: Abyssal deviation AiTweaks::return_diving_gear (on by default): unequipped gear goes back to its origin container, never dropped while busy (ai-human.md §7.4). Campaign interaction availability, service NPCs ignore faction hostility in friendly outposts. (spec: docs/specs/npc-interactions.md §1.2) Abyssal 2026-12-21 (outpost NPCs): campaign interaction available, hostile faction (crates/abyssal-sim/src/sim/npcs.rs); forced orders in the objective manager (sim/ai/manager.rs set_forced); NPC idle behaviour and stay hull. OutpostNPCAttacked call site (reputation.md §4.1): abyssal-sim/src/sim/ai/reactions.rs emits CampaignEvent::NpcAttacked with the latest hit's damage. Stealing loss constants: reputation.md §4.3."
+notes = "Level resource theft exemption hook. (spec: docs/specs/level-resources.md §11) Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections). Abyssal: attack reactions (ai-human.md §6.4-§6.6, §6.5.1, §6.3) implemented in sim/ai/reactions.rs; 2026-12-22: full §6.5.1 table except instigators/event behaviours, criminal/offensive marks, security = three jobs (§6.9), non-security witnesses trigger security, hostile team lists/ceasefire/marking on death (sim/ai/conduct.rs, §6.1 step 9, §6.8), ItemTaken thefts with cameras/witnesses/arrest/abort/fetch-back (sim/ai/theft.rs, §6.7); CPR exemption, karma, instigators, escorts, pets, pat-downs, structure damage, uprooted plants not yet. Abyssal: per-bot hull safety propagation (controller::propagate, §4.4, §5.4); gear need/possession (ai/gear.rs, §7.1-§7.2); unequipping diving gear (ai/unequip.rs, §7.4 steps 1-2, §7.5; step 3 and relocation not yet). 2026-12-21: Abyssal deviation AiTweaks::return_diving_gear (on by default): unequipped gear goes back to its origin container, never dropped while busy (ai-human.md §7.4). Campaign interaction availability, service NPCs ignore faction hostility in friendly outposts. (spec: docs/specs/npc-interactions.md §1.2) Abyssal 2026-12-21 (outpost NPCs): campaign interaction available, hostile faction (crates/abyssal-sim/src/sim/npcs.rs); forced orders in the objective manager (sim/ai/manager.rs set_forced); NPC idle behaviour and stay hull. OutpostNPCAttacked call site (reputation.md §4.1): abyssal-sim/src/sim/ai/reactions.rs emits CampaignEvent::NpcAttacked with the latest hit's damage. Stealing loss constants: reputation.md §4.3."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ISteerable.cs"
@@ -174,7 +174,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/IndoorsSteeringManager.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). 2026-12-21: indoor wander remembers the ray-hit bodies every 1 s and measures to them every update (ai-pathfinding.md §7.6)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). 2026-12-21: indoor wander remembers the ray-hit bodies every 1 s and measures to them every update (ai-pathfinding.md §7.6). 2026-12-22: door check asks access (HasAccess, Picked rules only) with the button filter before pressing; no access → path unreachable (ai-pathfinding.md §7.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/LatchOntoAI.cs"
@@ -218,7 +218,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveCombat.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections)."
+notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections). 2026-12-22: Arrest mode (stunner preferred, hold fire + warnings, arrest step with confiscation and handcuffs), abort condition/callback, §10.4 abandonment and outpost cool-down (ai-objectives.md §10)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveContainItem.cs"
@@ -299,7 +299,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGetItem.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: wear (slot occupants re-equipped), condition level, item priority, dangerous pressure, remove-empty/existing; move-item form in objectives/diving.rs."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: wear (slot occupants re-equipped), condition level, item priority, dangerous pressure, remove-empty/existing; move-item form in objectives/diving.rs. 2026-12-22: item/container access (ID cards, locked containers), donttakeitems on the direct container, illegitimate items skipped for player-team bots (ai-objectives.md §11.1-§11.2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGetItems.cs"

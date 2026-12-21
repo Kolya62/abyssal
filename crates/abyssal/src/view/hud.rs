@@ -1104,15 +1104,10 @@ impl HudView {
             .draw_health(&mut self.ui, list, &self.model, &self.texts);
     }
 
-    /// After the inventory front layer: messages, tooltips and the cursor.
-    /// `menu_over` = the pause menu covers the HUD: no tooltips, and the
-    /// menu draws the cursor (`pause-menu.md` §10).
-    pub fn draw_front(
-        &mut self,
-        list: &mut UiDrawList,
-        cursor: Option<CursorKind>,
-        menu_over: bool,
-    ) {
+    /// After the inventory front layer: messages and tooltips.
+    /// `menu_over` = the pause menu covers the HUD: no tooltips
+    /// (`pause-menu.md` §10).
+    pub fn draw_front(&mut self, list: &mut UiDrawList, menu_over: bool) {
         self.hud.draw_messages(&mut self.ui, list);
         if menu_over {
             return;
@@ -1121,7 +1116,19 @@ impl HudView {
             .draw_health_tooltips(&mut self.ui, list, &self.model, &self.texts);
         self.hud
             .draw_portrait_tooltip(&mut self.ui, list, &self.model);
-        if !self.hud.cursor_hidden() {
+    }
+
+    /// The game's one cursor, drawn after every other GUI layer
+    /// (`character-hud.md` §14), unless a crosshair hides it (§13.3) or a
+    /// menu over the HUD draws its own (`menu_over`, `pause-menu.md` §10).
+    /// `cursor` = what the GUI under the mouse asks for.
+    pub fn draw_cursor(
+        &mut self,
+        list: &mut UiDrawList,
+        cursor: Option<CursorKind>,
+        menu_over: bool,
+    ) {
+        if !menu_over && !self.hud.cursor_hidden() {
             // A focused interactable item in the world shows the hand
             // (observed in the original, `character-hud.md` §14).
             let focus =

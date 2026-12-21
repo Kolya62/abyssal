@@ -491,6 +491,34 @@ impl ConsoleWindow {
         row
     }
 
+    /// Every row of the message list with the rectangles of its texts
+    /// (their laid-out size at their place), in list order. For layout
+    /// tests: a row must hold all of its text (AGENTS.md §5).
+    pub fn row_layout(&self) -> Vec<(crate::rect::Rect, Vec<crate::rect::Rect>)> {
+        let content = self.ui.list_content(self.list);
+        self.ui
+            .children(content)
+            .into_iter()
+            .map(|row| {
+                let texts = self
+                    .ui
+                    .children(row)
+                    .into_iter()
+                    .map(|t| {
+                        let r = self.ui.rect(t);
+                        crate::rect::Rect::new(
+                            r.x,
+                            r.y,
+                            self.ui.text_width(t).ceil() as i32,
+                            self.ui.text_height(t).ceil() as i32,
+                        )
+                    })
+                    .collect();
+                (self.ui.rect(row), texts)
+            })
+            .collect()
+    }
+
     /// Draws the window when open, with the GUI cursor on top.
     pub fn draw(&mut self, list: &mut UiDrawList) {
         if self.core.is_open() {

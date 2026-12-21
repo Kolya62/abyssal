@@ -1301,6 +1301,11 @@ None.
 
 ## Implementation status (Abyssal)
 
+Friendly outpost level (2026-12-22): the round build sets `RepairConfig::friendly_outpost` for outpost levels
+whose location type's outpost team is FriendlyNPC or Team1 (reputation ignored), so no item wears
+spontaneously there (§4.1). Damage from attacks, explosions and overvoltage still applies in single player
+(outposts are indestructible only in multiplayer, `outpost-generation.md` §13).
+
 Interface, client visuals and the fix animation (2026-12-21, from this spec only):
 - §7.1 should-draw rule and §8 contents: `Simulation::repair_interfaces` (per component:
   shown, header/description ids, skills with round(level × multiplier) and the viewer's

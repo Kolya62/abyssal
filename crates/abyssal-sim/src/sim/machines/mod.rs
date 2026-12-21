@@ -20,6 +20,7 @@ pub mod devices;
 pub mod engine;
 pub mod hulls;
 pub mod oxygen;
+pub mod power_up;
 pub mod pump;
 pub mod reactor;
 pub mod sonar;

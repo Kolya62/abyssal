@@ -762,7 +762,7 @@ impl NewGamePanel {
         );
         let tip: Vec<String> = tip.into_iter().filter(|s| !s.is_empty()).collect();
         if !tip.is_empty() {
-            ui.set_tooltip(item, Some(tip.join("\n")));
+            ui.set_rich_tooltip(item, Some(tip.join("\n")));
         }
         // Truncated once, to the width minus the info column allowance.
         let rect = ui.rect(item);

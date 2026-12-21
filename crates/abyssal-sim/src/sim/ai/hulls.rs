@@ -148,8 +148,8 @@ pub fn teams_friendly(a: Team, b: Team) -> bool {
 }
 
 /// Friendliness of `a` toward `b` (§6.1). Steps without data yet (the
-/// targeting-disabled timer, husk disguise, prisoners/escortees, pets,
-/// per-bot hostile team lists) are skipped.
+/// targeting-disabled timer, husk disguise, prisoners/escortees, pets)
+/// are skipped.
 pub fn friendly(world: &World, a: Entity, b: Entity) -> bool {
     // 1.
     if a == b {
@@ -171,6 +171,10 @@ pub fn friendly(world: &World, a: Entity, b: Entity) -> bool {
     // 8.
     if same_team {
         return true;
+    }
+    // 9. Per-bot hostile team lists (hidden by a ceasefire).
+    if super::conduct::team_hostile(world, a, tb) || super::conduct::team_hostile(world, b, ta) {
+        return false;
     }
     // 10. Campaign: a player-team character and an NPC with a human AI.
     if ta == Team::Team1 || tb == Team::Team1 {

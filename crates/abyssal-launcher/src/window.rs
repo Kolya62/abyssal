@@ -107,6 +107,7 @@ impl App {
         let height = (logical_h * 0.65).clamp(620.0, 1000.0).min(logical_h);
         let attributes = Window::default_attributes()
             .with_title("Abyssal")
+            .with_window_icon(crate::icon::window_icon())
             .with_inner_size(winit::dpi::LogicalSize::new(width, height))
             .with_min_inner_size(winit::dpi::LogicalSize::new(760.0, 520.0));
         let window = Arc::new(

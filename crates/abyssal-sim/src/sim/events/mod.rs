@@ -532,7 +532,7 @@ pub(crate) fn update(sim: &mut Simulation, dt: f32) {
         mgr.active = active;
     }
     for u in mgr.shared.outbox.iter().skip(logged) {
-        tracing::info!("event ui: {u:?}");
+        tracing::debug!("event ui: {u:?}");
     }
     // Nobody may drain the outbox (no HUD yet): keep the newest messages.
     if mgr.shared.outbox.len() > OUTBOX_LIMIT {

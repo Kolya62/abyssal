@@ -83,6 +83,8 @@ Reference source (paths relative to the reference repo root; `C/` =
   `S/ContentManagement/ContentFile/TalentsFile.cs`, `.../TalentTreesFile.cs` — talent
   and talent-tree data format, stage states (§8.3, §8.3.1).
 - `S/Text/TextManager.cs` — talent description construction (§8.3.1).
+- `S/Utils/ToolBox.cs` — the "%" colour extension of talent tool tips (§8.3).
+- `S/Text/RichString.cs` — plain vs rich tool tips (§8.3).
 - `S/Characters/NPCPersonalityTrait.cs` — trait display name (§8.3.1).
 - `Libraries/BarotraumaLibs/BarotraumaCore/Utils/Identifier.cs` — identifier sort order
   (talent slot order).
@@ -951,9 +953,25 @@ Layout (each rectangle below is for the tab-button path, non-campaign: talent ar
     frame with no parent, (background width / 3 × (k − 1)) × background height for k
     talents, holding a centred 0.9 × 0.7 group with a horizontal stretching group;
     phase 5). The showcase identifier's own slot shows the showcase talent's icon.
-- **Tool tip** of a talent button: the talent name in white, a blank line, the
-  description with the "%" colour extension, and for a tracked stat "Progress: a/max"
-  (`talentprogress`) or "Completed" (`talentprogresscompleted`).
+- **Tool tip** of a talent button: rich text (`texts.md` §4): the talent name in a
+  white colour range (`‖color:#FFFFFFFF‖name‖color:end‖`), a blank line, the
+  description with the "%" colour extension, and for a tracked stat a blank line and
+  "Progress: a/max" (`talentprogress`) or "Completed" (`talentprogresscompleted`).
+  Descriptions carry colour tags from `<Replace color>` (§8.3.1) and from the texts
+  themselves, so the tool tip must be drawn as rich text, never with the raw tags
+  (user report 2026-12-21: `color:gui.orange…color:end` was shown).
+  - **"%" colour extension** (the description only, before parsing): the characters
+    `%`, `+` and `％` (full-width percent) are pulled into an adjacent colour range so
+    "+25%" is coloured as one piece. Scanning the text left to right, for each such
+    character: (1) if the text right before it is exactly `‖color:end‖`, the character
+    moves in front of that end tag (`25‖color:end‖%` → `25%‖color:end‖`); (2) otherwise,
+    if the text right after it starts with `‖color:`, the character moves behind that
+    start tag's closing `‖` (`+‖color:gui.green‖25` → `‖color:gui.green‖+25`), and the
+    scan continues after the moved character. Only exact, case-sensitive tags count
+    (`‖color:End‖` or `‖end‖` do not). A start tag without its closing `‖` sends the
+    character to the end of the text (quirk). Other characters, the name and the
+    progress line are unchanged. French-style non-breaking spaces before "%" defeat the
+    rule (as in the original).
 - **Stage state, applied in every talent-info update** (at the end of building, and
   after each change; it does nothing while the info has no character). For every row,
   the stage state is computed (talent spec): with no applicable character, job or tree,

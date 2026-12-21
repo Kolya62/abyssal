@@ -231,6 +231,9 @@ pub struct NpcState {
     pub outpost_faction: Option<String>,
     /// Faction reputations (campaign).
     pub factions: Vec<FactionReputation>,
+    /// The loaded level's outpost belongs to the player team
+    /// (`ai-human.md` §6.5.1 step 1, §6.8).
+    pub team1_outpost: bool,
     /// NPCs whose wait routine ended since the last call (the client
     /// closes the campaign interface).
     ended: Vec<EntityId>,
@@ -340,7 +343,7 @@ pub fn in_hostile_faction(world: &World, e: Entity) -> bool {
     let Some(state) = world.get_resource::<NpcState>() else {
         return false;
     };
-    if !state.campaign {
+    if !state.campaign || crate::sim::ai::conduct::ceasefire(world, e) {
         return false;
     }
     let own = world
@@ -400,6 +403,14 @@ pub fn friendly_outpost_level(world: &World) -> bool {
         .iter()
         .find(|r| r.identifier.eq_ignore_ascii_case(f))
         .is_some_and(|r| r.normalized() < HOSTILE_REPUTATION)
+}
+
+/// The loaded level's outpost belongs to the player team
+/// (`Level.IsLoadedTeam1Outpost`).
+pub fn team1_outpost_level(world: &World) -> bool {
+    world
+        .get_resource::<NpcState>()
+        .is_some_and(|s| s.outpost_level && s.team1_outpost)
 }
 
 /// "Custom interaction allowed" (§1.2).
@@ -846,6 +857,14 @@ impl Simulation {
             s.outpost_level = outpost_level;
             s.outpost_faction = outpost_faction;
             s.factions = factions;
+        }
+    }
+
+    /// The loaded outpost belongs to the player team (`ai-human.md`
+    /// §6.5.1 step 1, §6.8: its NPCs never turn on the crew).
+    pub fn set_team1_outpost(&mut self, on: bool) {
+        if let Some(mut s) = self.world_mut().get_resource_mut::<NpcState>() {
+            s.team1_outpost = on;
         }
     }
 

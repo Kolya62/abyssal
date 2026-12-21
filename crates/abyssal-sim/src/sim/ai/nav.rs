@@ -358,51 +358,130 @@ pub fn door_buttons(world: &World, door: Entity) -> Vec<Entity> {
         .unwrap_or_default()
 }
 
-/// Access to a door (§7.3 `CanAccessDoor`) without a button filter.
-pub fn can_access_door(world: &World, body: &Body, door: Entity) -> bool {
-    let Some(d) = world.get::<DoorState>(door) else {
-        return true;
-    };
-    if !d.impassable && (d.broken || d.open) {
-        return true;
-    }
-    if !interactable(world, body.e, door) {
-        return false;
-    }
-    // A door the character should break (`ai-pathfinding.md` §7.3 step 2):
-    // monsters breaking doors of subs that are not their team's.
-    if body.break_doors
+/// `HasAccess` of a component of an item: interactable, and the
+/// component's `Picked` rules (`reach::has_access`).
+fn component_access(world: &World, character: Entity, item: Entity, k: usize) -> bool {
+    interactable(world, character, item)
         && world
-            .get::<crate::sim::ItemCondition>(door)
-            .is_none_or(|c| c.value > 0.0)
-    {
-        return true;
-    }
-    if d.is_stuck || d.jammed || !body.can_interact || body.hands_disabled {
+            .get::<ItemInteract>(item)
+            .and_then(|ii| ii.components.get(k))
+            .is_some_and(|c| reach::has_access(world, character, item, c))
+}
+
+/// `Door.HasAccess` (`doors.md` §5): interactable, the door component's
+/// `Picked` rules (an ID card), then: integrated buttons → yes; else no
+/// buttons at all, or any button the character has access to.
+pub fn door_has_access(world: &World, character: Entity, door: Entity) -> bool {
+    let Some(k) = world.get::<ItemInteract>(door).and_then(|ii| {
+        ii.components
+            .iter()
+            .position(|c| c.integrated_buttons || c.name.eq_ignore_ascii_case("door"))
+    }) else {
+        return interactable(world, character, door);
+    };
+    if !component_access(world, character, door, k) {
         return false;
     }
     if integrated_buttons(world, door) {
-        return reach::generic_required_items(
-            world,
-            body.e,
-            door,
-            world
-                .get::<ItemInteract>(door)
-                .and_then(|i| i.components.iter().find(|c| c.integrated_buttons))
-                .expect("checked above"),
-        )
-        .0;
-    }
-    let buttons = door_buttons(world, door);
-    if buttons.is_empty() {
         return true;
     }
-    buttons.iter().any(|&b| {
-        world
-            .get::<ItemInteract>(b)
-            .and_then(ItemInteract::first_controller)
-            .is_some_and(|k| reach::has_required_items(world, body.e, b, k).0)
-    })
+    let buttons = door_buttons(world, door);
+    buttons.is_empty() || buttons.iter().any(|&b| button_access(world, character, b))
+}
+
+/// `Controller.HasAccess`: interactable and the controller's `Picked`
+/// rules.
+fn button_access(world: &World, character: Entity, button: Entity) -> bool {
+    let Some(k) = world.get::<ItemInteract>(button).and_then(|ii| {
+        ii.components.iter().position(|c| {
+            c.role == abyssal_content::prefabs::interaction::ComponentRole::Controller
+        })
+    }) else {
+        return false;
+    };
+    component_access(world, character, button, k)
+}
+
+/// The door is one the character should break (`ai-pathfinding.md` §7.3
+/// step 2): monsters breaking doors of subs that are not their team's.
+fn should_break(world: &World, body: &Body, door: Entity) -> bool {
+    body.break_doors
+        && world
+            .get::<crate::sim::ItemCondition>(door)
+            .is_none_or(|c| c.value > 0.0)
+}
+
+/// Access to a door (§7.3 `CanAccessDoor`) without a button filter.
+pub fn can_access_door(world: &World, body: &Body, door: Entity) -> bool {
+    access_door(world, body, door, None).0
+}
+
+/// `CanAccessDoor` with an optional button filter: the access and the
+/// buttons that passed (with the filter).
+fn access_door(
+    world: &World,
+    body: &Body,
+    door: Entity,
+    filter: Option<&dyn Fn(Entity) -> bool>,
+) -> (bool, Vec<Entity>) {
+    let Some(d) = world.get::<DoorState>(door) else {
+        return (true, Vec::new());
+    };
+    let traversable = !d.impassable && (d.broken || d.open);
+    if traversable && (filter.is_none() || d.broken) {
+        return (true, Vec::new());
+    }
+    let breaking = should_break(world, body, door);
+    if !d.open {
+        if !interactable(world, body.e, door) {
+            return (false, Vec::new());
+        }
+        if !breaking && (d.is_stuck || d.jammed || !body.can_interact || body.hands_disabled) {
+            return (false, Vec::new());
+        }
+    }
+    if integrated_buttons(world, door) {
+        return (
+            d.open || door_has_access(world, body.e, door) || breaking,
+            Vec::new(),
+        );
+    }
+    // Wired controllers first, then controllers of linked items.
+    let wired: Vec<Entity> = act::connected_controllers(world, door)
+        .into_iter()
+        .map(|(e, _)| e)
+        .collect();
+    let mut found = !wired.is_empty();
+    let pass = |b: Entity| button_access(world, body.e, b) && filter.is_none_or(|f| f(b));
+    let mut passed: Vec<Entity> = wired.iter().copied().filter(|&b| pass(b)).collect();
+    if passed.is_empty() {
+        let linked: Vec<Entity> = world
+            .get::<ItemInteract>(door)
+            .map(|i| {
+                i.links
+                    .iter()
+                    .copied()
+                    .filter(|&l| {
+                        world
+                            .get::<ItemInteract>(l)
+                            .and_then(ItemInteract::first_controller)
+                            .is_some()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        found |= !linked.is_empty();
+        passed = linked.into_iter().filter(|&b| pass(b)).collect();
+    }
+    if d.open || breaking {
+        return (true, passed);
+    }
+    let ok = if found {
+        !passed.is_empty()
+    } else {
+        door_has_access(world, body.e, door)
+    };
+    (ok, passed)
 }
 
 /// An unsynced U(a, b) draw.
@@ -875,7 +954,7 @@ impl Nav<'_> {
                 };
                 (d, open, a, b)
             };
-            let _ = (first, second);
+            let _ = first;
             let Some(state) = self.world.get::<DoorState>(door).cloned() else {
                 break;
             };
@@ -886,23 +965,50 @@ impl Nav<'_> {
             if !should_open && !self.may_close(door) {
                 continue;
             }
-            // Press.
+            // Access first (with the button filter), then press
+            // (`ai-pathfinding.md` §7.3 door check).
+            let next_pos = second.map(|b| self.node_world(b));
+            let (access, buttons) = self.door_access_for(door, next_pos);
+            if !access {
+                if should_open && let Some(p) = self.steering.path.as_mut() {
+                    p.unreachable = true;
+                }
+                return;
+            }
             let fresh = self.steering.button_timer <= 0.0
                 || self.steering.last_door != Some((door, should_open));
-            if fresh {
-                let ok = self.press(door);
-                if ok {
+            let pressed = if integrated_buttons(self.world, door) {
+                if fresh && can_reach(self.world, self.body.e, door) {
+                    Some(act::try_interact(
+                        self.world,
+                        self.body.e,
+                        door,
+                        Force::Select,
+                    ))
+                } else {
+                    None
+                }
+            } else if let Some(&b) = buttons.first() {
+                if fresh {
+                    Some(
+                        act::try_interact(self.world, self.body.e, b, Force::Select)
+                            || act::try_interact(self.world, self.body.e, b, Force::Use),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                // No usable button (a door opened by other means): look
+                // further back along the path.
+                continue;
+            };
+            match pressed {
+                Some(true) => {
                     self.steering.last_door = Some((door, should_open));
                     self.steering.button_timer = if should_open { 1.0 } else { 0.0 };
-                } else {
-                    self.steering.button_timer = 0.0;
-                    if should_open
-                        && !can_access_door(self.world, self.body, door)
-                        && let Some(p) = self.steering.path.as_mut()
-                    {
-                        p.unreachable = true;
-                    }
                 }
+                Some(false) => self.steering.button_timer = 0.0,
+                None => {}
             }
             break;
         }
@@ -989,43 +1095,46 @@ impl Nav<'_> {
         })
     }
 
-    /// Presses the door's button (or the door itself with integrated
-    /// buttons); true on success.
-    fn press(&mut self, door: Entity) -> bool {
-        if integrated_buttons(self.world, door) {
-            if !can_reach(self.world, self.body.e, door) {
-                return false;
-            }
-            return act::try_interact(self.world, self.body.e, door, Force::Select);
-        }
-        let mut best: Option<(f32, Entity)> = None;
-        let linked: Vec<Entity> = self
+    /// `CanAccessDoor` with the door check's button filter: a button on
+    /// the far side relative to the next node is refused; it must be
+    /// within reach and visible (the interaction reach test); the closest
+    /// (distance² × 0.1 for buttons linked to the door) comes first.
+    fn door_access_for(&self, door: Entity, next: Option<[f32; 2]>) -> (bool, Vec<Entity>) {
+        let spaces = Spaces::capture(self.world);
+        let door_pos = reach::item_geo(self.world, door, &spaces).map(|g| g.rect.center());
+        let horizontal = self
             .world
+            .get::<DoorState>(door)
+            .and_then(|d| d.gap)
+            .and_then(|g| self.world.get::<GapState>(g))
+            .is_none_or(|g| g.horizontal);
+        let me = self.body.e;
+        let world = &*self.world;
+        let filter = |b: Entity| {
+            let Some(bp) = reach::item_geo(world, b, &spaces).map(|g| g.rect.center()) else {
+                return false;
+            };
+            if let (Some(n), Some(dp)) = (next, door_pos) {
+                let axis = usize::from(!horizontal);
+                let dir = (n[axis] - dp[axis]).signum();
+                if bp[axis] * dir > dp[axis] * dir {
+                    return false;
+                }
+            }
+            can_reach(world, me, b)
+        };
+        let (ok, mut buttons) = access_door(world, self.body, door, Some(&filter));
+        let linked: Vec<Entity> = world
             .get::<ItemInteract>(door)
             .map(|i| i.links.clone())
             .unwrap_or_default();
-        let spaces = Spaces::capture(self.world);
-        for b in door_buttons(self.world, door) {
-            if !can_reach(self.world, self.body.e, b) {
-                continue;
-            }
-            let Some(g) = reach::item_geo(self.world, b, &spaces) else {
-                continue;
-            };
-            let c = g.rect.center();
-            let mut d2 = (c[0] - self.body.world[0]).powi(2) + (c[1] - self.body.world[1]).powi(2);
-            if linked.contains(&b) {
-                d2 *= 0.1;
-            }
-            if best.is_none_or(|(bd, _)| d2 < bd) {
-                best = Some((d2, b));
-            }
-        }
-        let Some((_, b)) = best else {
-            return false;
+        let d2 = |b: Entity| {
+            let c = reach::item_geo(world, b, &spaces).map_or([f32::MAX; 2], |g| g.rect.center());
+            let d = (c[0] - self.body.world[0]).powi(2) + (c[1] - self.body.world[1]).powi(2);
+            if linked.contains(&b) { d * 0.1 } else { d }
         };
-        act::try_interact(self.world, self.body.e, b, Force::Select)
-            || act::try_interact(self.world, self.body.e, b, Force::Use)
+        buttons.sort_by(|a, b| d2(*a).total_cmp(&d2(*b)));
+        (ok, buttons)
     }
 
     /// Wander inside a room (§7.6).

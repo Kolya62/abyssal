@@ -455,6 +455,9 @@ pub fn flush_events(world: &mut World) {
                 set_body(world, item, true, target);
                 world.resource_mut::<ContainedPoses>().0.remove(&item);
             }
+            InventoryEvent::Taken { item, user } => {
+                crate::sim::ai::theft::queue_take(world, item, user);
+            }
             InventoryEvent::SetCondition { item, value } => {
                 if let Some(e) = world.resource::<EntityIndex>().get(item)
                     && let Some(mut c) = world.get_mut::<ItemCondition>(e)

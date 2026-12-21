@@ -250,8 +250,18 @@ impl CampaignHud {
         out
     }
 
-    /// Draws the controls.
+    /// Draws the controls (without a cursor: the HUD draws it last).
     pub fn draw(&mut self, list: &mut UiDrawList) {
         self.end.draw(list);
+    }
+
+    /// The mouse is on the end-round button or the destination picker.
+    pub fn mouse_on_ui(&self) -> bool {
+        self.end.mouse_on_ui()
+    }
+
+    /// The cursor the controls ask for while the mouse is on them.
+    pub fn cursor_kind(&self) -> Option<abyssal_ui::CursorKind> {
+        self.end.cursor_kind()
     }
 }

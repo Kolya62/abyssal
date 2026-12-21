@@ -574,9 +574,10 @@ The combat objective itself (how a bot fights, retreats or arrests) is
 
 Implementation status (2026-12-21, after a user report that crew and outpost NPCs fought each
 other): `ai/hulls.rs` `friendly` implements steps 1, 5 (friendly-team table: same team; Team1/Team2
-↔ FriendlyNPC; None → FriendlyNPC), 7, 8, 10 (`npcs::has_human_ai`, `friendly_outpost_level`,
+↔ FriendlyNPC; None → FriendlyNPC), 7, 8, 9 (2026-12-22: the per-character hostile team lists and
+ceasefire of `ai/conduct.rs`), 10 (`npcs::has_human_ai`, `friendly_outpost_level`,
 `aggressive_due_to_faction`) and 11. Not yet: step 2 (no targeting-disabled timer), 3 (husks), 4
-(prisoners/escortees), 6 (pets), 9 (per-bot hostile team lists). Test
+(prisoners/escortees), 6 (pets). Test
 `tests/outpost_npcs.rs::crew_and_outpost_npcs_do_not_fight`.
 
 ### 6.2 Spotting enemies
@@ -760,7 +761,11 @@ Static reactions used by outposts and NPC subs (campaign reputation is `campaign
 
 ### 6.8 Hostile teams, ceasefire, faction
 
-- Death of the bot by a killer of another team → try to mark the killer's team hostile.
+- Death of the bot by a killer of another team (the cause of death's killer) → try to mark the
+  killer's team hostile **in the dead bot's own list only**. Other NPCs are not marked by a
+  death: they answer through their attack reactions (§6.5–§6.6). The only other callers in
+  1.15.40.0 are structure damage above 150 (§6.7, every reacting character) and submarine
+  encounter missions (`missions.md`).
 - Marking a team hostile never happens for player-team bots, never for Team1 by friendly
   NPCs in a player-owned outpost, never for Team1 when "can mark player team hostile" is
   off. It optionally makes the bot's pets that attack when provoked treat every member of
@@ -773,6 +778,25 @@ Static reactions used by outposts and NPC subs (campaign reputation is `campaign
   hostile in the campaign. "Aggressive due to faction" = in hostile faction and not
   ignoring faction hostility.
 - Attack target query (for others): the enemy of the current objective when it is combat.
+
+### 6.9 Shared definitions
+
+- **Security officer** (`IsSecurity`): a character whose job is `securityofficer`,
+  `vipsecurityofficer` or `outpostsecurityofficer`. Vanilla outpost guards (`securitynpc*` in
+  `NPCPrefabs/OutpostNpcs.xml`) use `outpostsecurityofficer`; the hireable ones
+  `securityofficer`. Every "security" test of §6 and `ai-objectives.md` §10 uses this rule.
+  (2026-12-22: Abyssal tested only `securityofficer`, so outpost guards treated an attack as
+  "flee" and never answered: the user's report "guards do not react".)
+- **Can see the target** (witnesses §6.6, thieves §6.7): the character, or a camera item,
+  has a line of sight to the target that walls do not block (windows do not block).
+  Abyssal casts one ray between the two world positions; the original tests several points
+  of the target (**UNVERIFIED** difference at body edges: check a theft in view of an NPC
+  whose line to the thief's centre is blocked by a low wall edge).
+- **Connected submarines** (§6.5.1, §6.5 step 9): the submarine itself, every submarine
+  docked to it (any depth) and its linked family (outpost modules, shuttles). Outside (no
+  submarine) is connected to nothing.
+- **Submarine team** (cameras, §6.7): the submarine's team; an outpost without one belongs
+  to the friendly NPCs.
 
 ## 7. Item handling and diving gear
 
@@ -2680,6 +2704,32 @@ Both decided by the user on 2026-12-20:
 
 ## Implementation status (2026-12-21)
 
+**Reactions, hostility and thefts (2026-12-22, user report: outpost guards ignored thefts and
+attacks on NPCs).** `sim/ai/reactions.rs`: §6.4–§6.6 with the whole §6.5.1 table except steps
+5–6 (no event combat behaviours or instigators yet), the criminal and "acting offensively"
+marks, double damage against an attacker already targeted (and its hold fire dropped), the
+security definition of §6.9 (the cause of the report), witnesses that can see the attacker,
+non-security witnesses calling every security officer of their team (§6.7 trigger rule),
+connected submarines through docking. `sim/ai/conduct.rs`: criminal/offensive marks, hostile
+team lists, ceasefire (also hides faction hostility), `TryMarkTeamAsHostile` (§6.8; no pets,
+the crew-hostile announcement event is a hook). Deaths: `reactions::deaths` reads the health
+cause of death's killer. `sim/ai/theft.rs`: §6.7 item theft with cameras, witnesses, the
+fire/leak/handcuff exceptions, the first witness's `dialogstealwarning`, the arrest with its
+abort condition (thief no longer carries illegitimate items) and the fetch-back get-item
+(base priority 10), "call the others", the mule rule; the inventory reports each take with
+its user (`InventoryEvent::Taken`); the campaign hands over the illegitimate items and the
+player-outpost flag at round start and applies the stealing loss of a noticed theft
+(`abyssal-world` `campaign/round_state.rs`). Tests: `tests/outpost_npcs.rs`
+(`shooting_an_npc_brings_the_guard`, `a_minor_attack_gets_the_attacker_arrested`,
+`small_and_accidental_hits_are_tolerated`, `a_killed_npc_marks_the_killers_team_hostile`,
+`a_theft_in_view_is_noticed_and_answered`, `an_unseen_theft_is_not_noticed`,
+`taking_a_legitimate_item_is_fine`, `crew_and_outpost_npcs_do_not_fight`), unit tests
+`combat_mode_table`, `combat_mode_marks`; install `abyssal-world/tests/
+outpost_reactions_install.rs`. Not yet: pat-downs (find-thieves loop), structure damage and
+uprooted plants (§6.7), instigators, event combat behaviours, mental states, alien infection,
+escorts, prisoners, pets, the criminal mark "on deselection" (marked when a friendly NPC opens
+fire instead, `ai-objectives.md` §10.4).
+
 **Outpost NPCs (2026-12-21):** the forced order (§11.1, §11.5 step 1, §11.6 steps 1–2,
 §11.9 "Forced order") is `Manager::forced` with `set_forced` / `clear_forced`
 (`sim/ai/manager.rs`, `controller::set_forced_order`); outpost NPCs (`sim/npcs.rs`
@@ -2719,7 +2769,7 @@ and the order highlight.
   current speed, then clamp), not a length clamp alone (`ai-pathfinding.md` §6.2,
   `animation.md` §4.1).
 
-Not yet: attack responses and combat creation by sensing (§6), §7.4 step 3 and
+Not yet: §7.4 step 3 and
 relocation (§7.6) (diving gear and taking it off: see below), crouching rays
 (§8.1), return (§16, answers "cannot do"), mental state, chatter, ship command
 (§17), the forced order, saves (§20.2), the steering buffer, outposts and teams of

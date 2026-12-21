@@ -70,6 +70,11 @@ pub struct Brain {
     pub attacks: super::reactions::AttackMemory,
     /// Intruders spotted by this tick's report (§5.1 step 1).
     pub spotted: Vec<Entity>,
+    /// Objectives an objective's callback adds to the manager after the
+    /// decision (`ai-human.md` §6.3 abort callbacks).
+    pub follow_ups: Vec<super::objective::Objective>,
+    /// The death of the character was handled (§6.8 hostile marking).
+    pub death_handled: bool,
 }
 
 impl Brain {
@@ -102,6 +107,8 @@ impl Brain {
             combat_active: false,
             attacks: super::reactions::AttackMemory::default(),
             spotted: Vec::new(),
+            follow_ups: Vec::new(),
+            death_handled: false,
         }
     }
 

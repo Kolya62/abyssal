@@ -402,7 +402,9 @@ Properties and conditionals read or written (the property registry must expose t
 owners shown; `status-effects.md` §16.9 and `conditionals.md` §11 list most of them already):
 
 - Character: `IsAssistant`, `IsCaptain`, `IsEngineer`, `IsMechanic`, `IsSecurity`, `IsMedic`
-  (job tests; `IsMedic` = the job identifier contains `medicaldoctor`), `IsDead`, `Anim`
+  (job tests; `IsMedic` = the job identifier contains `medicaldoctor`; `IsSecurity` = any of
+  the security jobs `securityofficer`, `vipsecurityofficer`, `outpostsecurityofficer`,
+  `ai-human.md` §6.9), `IsDead`, `Anim`
   (current animation, compared with `CPR`).
 - Item: `ConditionPercentage`, `InWater`, `WorldPositionX`, `Tags` (written as a whole list),
   `Indestructible`, `condition` (on contained ammo).

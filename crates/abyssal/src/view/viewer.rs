@@ -1285,9 +1285,10 @@ pub fn run(
                 size,
                 drift,
                 (
-                    // The open tab menu is UI under the mouse: the cursor
-                    // shows instead of a held weapon's crosshair.
-                    hud.mouse_on_inventory || tab_menu.is_open(),
+                    // The open tab menu and the end-round controls are UI
+                    // under the mouse: the cursor shows instead of a held
+                    // weapon's or turret's crosshair.
+                    hud.mouse_on_inventory || tab_menu.is_open() || campaign_hud.mouse_on_ui(),
                     inventory.dragging(),
                     inventory.slot_selected(),
                 ),
@@ -2123,15 +2124,23 @@ pub fn run(
                 events.draw(&mut ui, inventory.inventory_top());
                 events.draw_tooltip(&mut ui);
                 crew_view.draw_front(&mut ui);
-                let cursor_kind = inventory.cursor_kind().or(crew_view.cursor_kind());
-                char_hud.draw_front(
+                char_hud.draw_front(&mut ui, pause.blocks_input() || store.blocks_input());
+            }
+            store.draw(&mut ui);
+            campaign_hud.draw(&mut ui);
+            // The one game cursor, after every HUD layer (`character-hud.md`
+            // §14); `togglehud` hides it.
+            if !console.hud_hidden {
+                let cursor_kind = campaign_hud
+                    .cursor_kind()
+                    .or(inventory.cursor_kind())
+                    .or(crew_view.cursor_kind());
+                char_hud.draw_cursor(
                     &mut ui,
                     cursor_kind,
                     pause.blocks_input() || store.blocks_input(),
                 );
             }
-            store.draw(&mut ui);
-            campaign_hud.draw(&mut ui);
             // Above the HUD, also when `togglehud` hid it (`pause-menu.md`
             // §10).
             pause.draw(&mut ui);

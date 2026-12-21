@@ -474,7 +474,7 @@ impl FabricatorUi {
                     t("fabricatorrequiresrecipe")
                 ));
             }
-            ui.set_tooltip(f, Some(tip));
+            ui.set_rich_tooltip(f, Some(tip));
             let g = ui.group(Some(f), rel(1.0, 1.0), true, Anchor::CenterLeft);
             ui.set_group(g, 0, 0.02, false);
             let icon = ui.custom(Some(g), Layout::abs(row_h, row_h));

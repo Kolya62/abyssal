@@ -1271,7 +1271,7 @@ impl StoreScreen {
             StyleRef::Named("ListBoxElement"),
         );
         ui.set_fixed_size(frame, true);
-        ui.set_tooltip(frame, Some(r.tooltip.clone()));
+        ui.set_rich_tooltip(frame, Some(r.tooltip.clone()));
         // The row's parts (§9.4): icon, name and quantity, price, button;
         // shares of the 95 % group so that they fit it exactly.
         // 1 % spacing between the four parts comes out of the two
@@ -1456,7 +1456,7 @@ impl StoreScreen {
                 StyleRef::Named("ListBoxElement"),
             );
             ui.set_fixed_size(frame, true);
-            ui.set_tooltip(frame, Some(r.tooltip.clone()));
+            ui.set_rich_tooltip(frame, Some(r.tooltip.clone()));
             let n = ui
                 .resources()
                 .styles

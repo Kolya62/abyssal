@@ -538,7 +538,7 @@ impl TabMenu {
                     StyleRef::Named("DifficultyIndicator"),
                 );
                 ui.set_color(d, c);
-                ui.set_tooltip(d, e.difficulty_tooltip.clone());
+                ui.set_rich_tooltip(d, e.difficulty_tooltip.clone());
             }
             total += dh + gap;
         }

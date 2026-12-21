@@ -462,11 +462,34 @@ pub fn start_campaign_round(
     sim.world_mut()
         .insert_resource(Unsynced(session.unsynced.clone()));
     sim.world_mut().insert_resource(SyncedRng(synced));
+    // End of level generation: every outpost powers up
+    // (`outpost-generation.md` §17).
+    for sub in outpost_subs(&round_level) {
+        let report = sim.power_up_outpost(sub);
+        tracing::debug!(
+            "outpost {sub} powered up: {} reactors, {} powered items",
+            report.reactors,
+            report.items
+        );
+    }
     if !matches!(round_level.placement, Some(Placement::Docked(..))) {
         for sub in 0..world.submarines.len() {
             sim.neutralize_ballast(sub);
         }
     }
+    // A friendly outpost level stops spontaneous wear of every item
+    // (`repair.md` §4.1); reputation does not matter here.
+    let friendly_outpost_level = outpost_level
+        && location_type.is_some_and(|t| {
+            matches!(
+                t.outpost_team,
+                crate::map::content::OutpostTeam::FriendlyNpc
+                    | crate::map::content::OutpostTeam::Team1
+            )
+        });
+    let mut repair = sim.repair_config();
+    repair.friendly_outpost = friendly_outpost_level;
+    sim.set_repair_config(repair);
     sim.set_crew_content(Arc::clone(&content.crew), true, false);
     // §5.4: the game mode start.
     cx.stage(BuildStage::ModeStart)?;
@@ -817,6 +840,20 @@ fn create_pending_records(
 /// The outpost crew points (round-flow §5.3 step 3): `Human` waypoints of
 /// the outpost in hulls at most half full; airlock ones first, else the
 /// initial module's, else untagged ones.
+/// The round's outpost subs: the start and end outposts and every outpost
+/// the level generated, each once.
+fn outpost_subs(round_level: &RoundLevel) -> Vec<usize> {
+    let mut subs: Vec<usize> = round_level
+        .start_outpost
+        .into_iter()
+        .chain(round_level.end_outpost)
+        .chain(round_level.generated_outposts.iter().map(|g| g.submarine))
+        .collect();
+    subs.sort_unstable();
+    subs.dedup();
+    subs
+}
+
 fn outpost_crew_points(
     sim: &Simulation,
     world: &World,

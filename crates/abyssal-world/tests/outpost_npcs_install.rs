@@ -344,3 +344,80 @@ fn a_city_outpost_has_every_service() {
         .collect();
     eprintln!("offering Talk: {talk:?}");
 }
+
+/// The outpost powers up at the end of level generation
+/// (`outpost-generation.md` §17): its reactor runs with automatic
+/// temperature from the first tick, the player's reactor stays as saved;
+/// in a friendly outpost level nothing wears (`repair.md` §4.1).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn outpost_is_powered_from_the_first_tick() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let content = content();
+    let sub = CaseInsensitiveResolver::new()
+        .resolve(&install.root.join("Content/Submarines/Humpback.sub"))
+        .expect("Humpback")
+        .path;
+    let scratch = Scratch::new("outpost-power");
+    let setup = NewCampaignSetup {
+        sub,
+        save_path: scratch.0.join("New campaign.save"),
+        seed: "abyssal".to_owned(),
+        settings: abyssal_config::CampaignSettings::default(),
+        appearance: Vec::new(),
+        crew: vec![("captain".to_owned(), "Ann".to_owned())],
+    };
+    let mut session = GameSession::new_campaign(setup, &content, 1).expect("session");
+    let city = session
+        .map
+        .locations
+        .iter()
+        .position(|l| l.location_type.eq_ignore_ascii_case("city") && l.level.is_some())
+        .expect("a city");
+    session.map.current_location = Some(city);
+    session.map.selected_connection = None;
+    let round = start_campaign_round(&content, session, &JobContext::detached()).expect("round");
+    let outpost = round.level.start_outpost.expect("a start outpost");
+    let world = round.sim.world();
+    let mut q = world
+        .try_query::<(
+            &abyssal_sim::sim::SubIndex,
+            &abyssal_sim::sim::machines::reactor::ReactorState,
+        )>()
+        .expect("reactors");
+    let mut outpost_reactors = 0;
+    for (s, r) in q.iter(world) {
+        if s.0 == outpost {
+            outpost_reactors += 1;
+            assert!(r.power_on && r.auto_temp, "outpost reactor switched on");
+            assert!(r.fission_rate() > 0.0, "outpost reactor warmed up");
+        } else {
+            assert!(!r.power_on, "the Humpback's reactor stays off as saved");
+        }
+    }
+    assert!(outpost_reactors > 0);
+    assert!(round.sim.repair_config().friendly_outpost);
+    // Lights from the first tick: (lit, all) per sub.
+    let mut subs = std::collections::BTreeMap::<usize, (usize, usize)>::new();
+    let mut ids = world
+        .try_query::<(&abyssal_sim::sim::GameId, &abyssal_sim::sim::SubIndex)>()
+        .expect("ids");
+    let sub_of: std::collections::HashMap<_, _> =
+        ids.iter(world).map(|(id, s)| (id.0, s.0)).collect();
+    for l in round.sim.item_lights() {
+        let Some(&s) = sub_of.get(&l.item) else {
+            continue;
+        };
+        let e = subs.entry(s).or_default();
+        e.1 += 1;
+        if l.enabled && l.brightness > 0.1 {
+            e.0 += 1;
+        }
+    }
+    eprintln!("lights per sub (lit, all): {subs:?}; outpost {outpost}");
+    let (lit, all) = subs[&outpost];
+    assert!(
+        lit * 10 >= all * 8,
+        "outpost lit from the start: {lit} of {all}"
+    );
+}

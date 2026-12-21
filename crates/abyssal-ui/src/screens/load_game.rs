@@ -411,7 +411,7 @@ impl LoadGamePanel {
             warnings.push(t.game("campaignmode.contentpackagemismatchwarning"));
         }
         if !warnings.is_empty() {
-            ui.set_tooltip(row, Some(warnings.join("\n")));
+            ui.set_rich_tooltip(row, Some(warnings.join("\n")));
         }
         let line = ui.group(Some(row), Layout::rel(1.0, 0.5), true, Anchor::TopLeft);
         ui.set_focusable(line, false);

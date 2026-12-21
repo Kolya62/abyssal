@@ -1176,6 +1176,7 @@ impl App {
         let (width, height) = g.window_size(desktop);
         let mut attributes = Window::default_attributes()
             .with_title("Abyssal")
+            .with_window_icon(abyssal_launcher::window_icon())
             .with_inner_size(winit::dpi::PhysicalSize::new(width, height));
         // An automatic size in windowed mode fills the screen like the
         // original's desktop-sized window.

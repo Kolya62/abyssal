@@ -47,3 +47,7 @@ fastrand = "2.5.0"
 
 [lints]
 workspace = true
+
+[build-dependencies]
+# Windows executable icon (MIT).
+winresource = "0.1.34"

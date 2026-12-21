@@ -35,6 +35,7 @@
 
 pub mod body;
 pub mod brain;
+pub mod conduct;
 pub mod controller;
 pub mod enemy;
 pub mod gear;
@@ -52,6 +53,7 @@ pub mod summary;
 pub mod targets;
 #[cfg(test)]
 mod tests;
+pub mod theft;
 pub mod unequip;
 
 use std::collections::HashMap;
@@ -219,6 +221,12 @@ pub(crate) fn build(
     world.insert_resource(GearOrigins::default());
     world.insert_resource(objectives::safety::AiTweaks::default());
     world.insert_resource(HumanAttacked::default());
+    world.insert_resource(conduct::Conduct::default());
+    world.insert_resource(theft::Stolen::default());
+    world.insert_resource(theft::TakenQueue::default());
+    if !world.contains_resource::<theft::Illegitimate>() {
+        world.insert_resource(theft::Illegitimate::default());
+    }
     world.insert_resource(AiLines::default());
     world.insert_resource(AiSettings::default());
 }
@@ -453,6 +461,21 @@ impl Simulation {
             return;
         };
         report_human_attack(world, v, a, damage);
+    }
+
+    /// The item a bot's get-item search (`ai-objectives.md` §11.2) would
+    /// pick for a tag or identifier, without starting the objective
+    /// (debug and tests).
+    pub fn ai_find_item(&mut self, id: EntityId, tag: &str) -> Option<EntityId> {
+        let world = self.world_mut();
+        let e = items::entity_of(world, id)?;
+        let graph = world.get_resource::<WaypointGraph>()?.0.clone();
+        let mut c = world.resource_mut::<HumanAis>().0.remove(&e)?;
+        let search = objectives::get_item::GetItem::tags(&[tag], false);
+        let found =
+            controller::with_cx(world, e, &mut c, &graph, &[], |_, cx| search.search(cx)).flatten();
+        world.resource_mut::<HumanAis>().0.insert(e, c);
+        found.and_then(|f| items::id_of(world, f))
     }
 
     /// Turns the crew AI on or off (debug).

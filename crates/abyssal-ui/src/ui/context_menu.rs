@@ -208,8 +208,9 @@ impl Ui {
         }
     }
 
-    /// Height of a text block's laid-out text.
-    pub(super) fn text_height(&self, id: NodeId) -> f32 {
+    /// Measured height of a text block's (or label's) laid-out text,
+    /// scaled (every wrapped line).
+    pub fn text_height(&self, id: NodeId) -> f32 {
         match self.node(self.label_of(id)).map(|n| &n.kind) {
             Some(Kind::Text(block)) => block.layout.as_ref().map_or(0.0, |l| l.size[1] * l.scale),
             _ => 0.0,

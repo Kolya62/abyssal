@@ -1481,6 +1481,12 @@ weapon in the other hand.
   (§5) or the health bar hovered (§6.2) → `Hand`; inventory states (IH §8.10); then GL §6.
 - There is no aim cursor: aiming keeps the normal cursor unless a crosshair hides it
   (§13.3, §13.4, turrets).
+- There is exactly one cursor. In Abyssal, where HUD parts own separate GUI trees, none
+  of them draws a cursor of its own while the game HUD is up: the HUD draws the one
+  cursor after every layer (also after the end-round button and its destination
+  picker, `round-flow.md` §7.6), taking the state the GUI under the mouse asks for.
+  The end-round controls count as "a GUI component under the mouse" for §13.3 (user
+  report 2026-12-21: their own arrow was drawn over a turret's crosshair).
 - Observed by the user in the original (not found in the derivation; **UNVERIFIED** U10):
   while the controlled character has a focused item in the world and the mouse is on no
   GUI component, the cursor is `Hand`. Abyssal applies it after the HUD and inventory

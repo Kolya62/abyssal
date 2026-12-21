@@ -622,9 +622,27 @@ impl EndRoundUi {
         self.ui.take_sounds()
     }
 
-    /// Draws the controls.
+    /// The mouse is on the button or the open picker: GUI under the mouse
+    /// for the game HUD (a weapon's crosshair gives way to the cursor,
+    /// `character-hud.md` §13.3).
+    pub fn mouse_on_ui(&self) -> bool {
+        self.picker.is_some() || (self.label.is_some() && self.ui.mouse_on().is_some())
+    }
+
+    /// The cursor these controls ask for while the mouse is on them
+    /// (`gui-layout.md` §6), else `None`. The game HUD draws the one
+    /// cursor, last (`character-hud.md` §14).
+    pub fn cursor_kind(&self) -> Option<crate::style::CursorKind> {
+        self.mouse_on_ui().then(|| self.ui.cursor_kind())
+    }
+
+    /// Draws the controls and the button's tool tip, without a cursor:
+    /// the game HUD draws the only cursor after everything (a second one
+    /// here showed the arrow over a turret's crosshair, user report
+    /// 2026-12-21).
     pub fn draw(&mut self, list: &mut UiDrawList) {
-        self.ui.draw(list);
+        self.ui.draw_layers(list, &mut |_, _, _| {});
+        self.ui.draw_tooltip_layer(list);
     }
 }
 
@@ -818,5 +836,92 @@ mod frame_tests {
             assert_eq!(frame(&mut ui, None), None);
         }
         assert!(ui.picker_open());
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use super::tests_support::res;
+    use super::*;
+    use crate::draw::{DrawCmd, TextureKey};
+    use crate::style::{CursorKind, StyleRegistry, StyleSource};
+
+    /// Hovered, the button is GUI under the mouse and asks for its cursor;
+    /// elsewhere (or hidden) it asks for nothing.
+    #[test]
+    fn the_end_round_button_reports_the_mouse_and_its_cursor() {
+        let mut ui = EndRoundUi::new(res(), (1920, 1080)).unwrap();
+        ui.event(&InputEvent::PointerMoved([960.0, 29.0]));
+        ui.update(0.016);
+        assert!(!ui.mouse_on_ui(), "hidden button");
+        assert_eq!(ui.cursor_kind(), None);
+        ui.set_label(Some("Leave"));
+        ui.event(&InputEvent::PointerMoved([960.0, 29.0]));
+        ui.update(0.016);
+        assert!(ui.mouse_on_ui());
+        assert_eq!(ui.cursor_kind(), Some(CursorKind::Hand));
+        ui.event(&InputEvent::PointerMoved([960.0, 600.0]));
+        ui.update(0.016);
+        assert!(!ui.mouse_on_ui());
+        assert_eq!(ui.cursor_kind(), None);
+    }
+
+    /// With the install's cursor sprites: the controls never draw a cursor
+    /// of their own (user report 2026-12-21: the arrow over a turret's
+    /// crosshair came from here). Needs `ABYSSAL_GAME_DIR`.
+    #[test]
+    #[ignore = "needs ABYSSAL_GAME_DIR"]
+    fn the_end_round_controls_draw_no_cursor() {
+        let root = PathBuf::from(std::env::var_os("ABYSSAL_GAME_DIR").expect("ABYSSAL_GAME_DIR"));
+        let bytes = std::fs::read(root.join("Content/UI/style.xml")).expect("style.xml");
+        let doc = abyssal_xml::Document::parse_bytes(&bytes).expect("style.xml");
+        let resolve_root = root.clone();
+        let resolve = move |p: &str| -> Option<PathBuf> {
+            let path = resolve_root.join(p);
+            path.exists().then_some(path)
+        };
+        let styles = StyleRegistry::build(&[StyleSource {
+            root: &doc.root,
+            priority: 0,
+            resolve: &resolve,
+        }]);
+        let cursors: Vec<_> = [CursorKind::Default, CursorKind::Hand]
+            .iter()
+            .filter_map(|k| styles.cursor(*k))
+            .filter_map(|c| c.sprite.texture.clone().zip(c.sprite.source))
+            .collect();
+        assert!(!cursors.is_empty(), "the install has cursor sprites");
+        let res = UiResources {
+            styles: Arc::new(styles),
+            fonts: Arc::new(HashMap::new()),
+            install_root: Arc::from(Path::new(&root)),
+            language: "English".into(),
+            hud_scale: 1.0,
+            inventory_scale: 1.0,
+            text_scale: 1.0,
+        };
+        let mut ui = EndRoundUi::new(res, (1920, 1080)).unwrap();
+        ui.set_label(Some("Leave"));
+        for at in [[960.0, 29.0], [960.0, 600.0]] {
+            ui.event(&InputEvent::PointerMoved(at));
+            ui.update(0.016);
+            let mut list = UiDrawList::default();
+            ui.draw(&mut list);
+            let cursor_quads = list.cmds.iter().filter(|c| match c {
+                DrawCmd::Quad {
+                    texture: TextureKey::File(t),
+                    src: Some(src),
+                    ..
+                } => cursors
+                    .iter()
+                    .any(|(ct, cs)| ct == t && cs.map(|v| v as f32) == *src),
+                _ => false,
+            });
+            assert_eq!(cursor_quads.count(), 0, "no cursor at {at:?}");
+        }
     }
 }

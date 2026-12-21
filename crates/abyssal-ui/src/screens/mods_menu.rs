@@ -1035,7 +1035,7 @@ impl ModsPage {
                 Layout::rel(1.0, 0.09),
                 StyleRef::Named("ListBoxElement"),
             );
-            ui.set_tooltip(row, Some(preset.tooltip.clone()));
+            ui.set_rich_tooltip(row, Some(preset.tooltip.clone()));
             let name = ui.text(
                 Some(row),
                 Layout::rel(1.0, 1.0),

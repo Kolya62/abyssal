@@ -5,16 +5,20 @@
 //! interaction types per game mode, hostility and availability, the NPC
 //! interaction handler and its wait routine, the NPC table keys
 //! (`docs/specs/npc-interactions.md` §15 items 1, 2, 4;
-//! `docs/specs/outpost-generation.md` §18.4).
+//! `docs/specs/outpost-generation.md` §18.4); reactions to attacks, kills
+//! and thefts (`docs/specs/ai-human.md` §6.5–§6.8).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use abyssal_content::afflictions::{AfflictionFile, AfflictionPrefabs};
 use abyssal_content::characters::{CharacterFile, CharacterFs, CharacterPrefabs};
 use abyssal_content::jobs::{CrewContent, JobsFile, Team};
 use abyssal_content::orders::OrderPrefabs;
 use abyssal_content::outposts::npcs::HumanPrefab;
 use abyssal_content::prefabs::{MapPrefabs, PrefabFile, PrefabKind};
+use abyssal_sim::sim::ai::objectives::combat::Mode;
+use abyssal_sim::sim::campaign::CampaignEvent;
 use abyssal_sim::sim::crew::OrderTarget;
 use abyssal_sim::sim::npcs::{FactionReputation, InteractionType, NpcSpawn};
 use abyssal_sim::{EntityId, SimOptions, Simulation, World};
@@ -130,7 +134,26 @@ const HUMAN_SWIM_FAST: &str = r#"<HumanSwimFast animationtype="SwimFast" movemen
   footangle="65" handmoveamount="0.53,0.06" handcyclespeed="4" headangle="20"
   torsoangle="0" headtorque="10" torsotorque="40" foottorque="5"/>"#;
 
+/// Hand-written afflictions (not the game's values) for the kill test.
+const AFFLICTIONS: &str = r#"<Afflictions>
+  <Affliction identifier="internaldamage" type="damage" limbspecific="true" maxstrength="1000">
+    <Effect minstrength="0" maxstrength="1000" maxvitalitydecrease="1000"/>
+  </Affliction>
+  <Bleeding identifier="bleeding" type="bleeding" limbspecific="true" maxstrength="100"/>
+  <Affliction identifier="burn" type="burn" limbspecific="true" maxstrength="100"/>
+  <Affliction identifier="oxygenlow" type="oxygenlow" maxstrength="200">
+    <Effect minstrength="0" maxstrength="200" minvitalitydecrease="0" maxvitalitydecrease="200"/>
+  </Affliction>
+  <Affliction identifier="bloodloss" type="bloodloss" maxstrength="100"/>
+  <Affliction identifier="stun" type="stun" maxstrength="30"/>
+  <Affliction identifier="pressure" type="pressure" maxstrength="1"/>
+</Afflictions>"#;
+
 fn characters() -> CharacterPrefabs {
+    characters_with(false)
+}
+
+fn characters_with(health: bool) -> CharacterPrefabs {
     let dir = "/Content/Characters/Human";
     let files: Vec<(String, &str)> = vec![
         (format!("{dir}/Human.xml"), HUMAN),
@@ -165,7 +188,19 @@ fn characters() -> CharacterPrefabs {
         path: PathBuf::from(&files[0].0),
         vanilla: true,
     }];
-    let prefabs = CharacterPrefabs::build(&list, &fs);
+    let prefabs = if health {
+        let aff: &'static Document =
+            Box::leak(Box::new(Document::parse(AFFLICTIONS).expect("afflictions")));
+        let reg = AfflictionPrefabs::build(&[AfflictionFile {
+            root: &aff.root,
+            priority: 0,
+            file: "afflictions.xml".to_owned(),
+        }]);
+        assert!(reg.errors.is_empty(), "{:?}", reg.errors);
+        CharacterPrefabs::build_with_afflictions(&list, &fs, reg)
+    } else {
+        CharacterPrefabs::build(&list, &fs)
+    };
     assert!(prefabs.errors.is_empty(), "{:?}", prefabs.errors);
     prefabs
 }
@@ -182,7 +217,45 @@ const JOBS: &str = r#"<Jobs>
   <Job identifier="mechanic" initialcount="1">
     <Skills><Skill identifier="mechanical" level="40,50" primary="true"/></Skills>
   </Job>
+  <Job identifier="outpostsecurityofficer">
+    <Skills><Skill identifier="weapons" level="40,50" primary="true"/></Skills>
+  </Job>
 </Jobs>"#;
+
+/// Hand-written items: a headset, an ID card, doors with integrated
+/// buttons (one for any card, one for captains only), cabinets (open and
+/// captain-only).
+const ITEMS: &str = r#"<Items>
+  <Item identifier="headset" tags="smallitem"><Sprite texture="h.png" sourcerect="0,0,8,8"/>
+    <Wearable slots="Head,Any"/>
+    <WifiComponent range="35000" LinkToChat="true"/></Item>
+  <Item identifier="idcard" tags="smallitem,identitycard"><Sprite texture="i.png" sourcerect="0,0,8,8"/>
+    <IdCard slots="Any,Card"/></Item>
+  <Item identifier="carddoor" tags="door" requirebodyinsidetrigger="false"><Sprite texture="d.png" sourcerect="0,0,24,208"/>
+    <Door canbeselected="true" canbepicked="true" pickkey="Action" PickingTime="7.5" hasintegratedbuttons="true">
+      <Sprite texture="d.png" sourcerect="0,0,24,208"/>
+      <RequiredItem items="crowbar" type="Equipped" optional="true"/>
+      <RequiredItem items="idcard" type="Picked" optional="true"/>
+    </Door>
+    <trigger x="-60" y="-140" width="170" height="85"/>
+    <ConnectionPanel><input name="toggle"/><input name="set_state"/><output name="state_out"/>
+      <output name="activate_out"/></ConnectionPanel></Item>
+  <Item identifier="captaindoor" tags="door" requirebodyinsidetrigger="false"><Sprite texture="d.png" sourcerect="0,0,24,208"/>
+    <Door canbeselected="true" canbepicked="true" pickkey="Action" PickingTime="7.5" hasintegratedbuttons="true">
+      <Sprite texture="d.png" sourcerect="0,0,24,208"/>
+      <RequiredItem items="crowbar" type="Equipped" optional="true"/>
+      <RequiredItem items="id_captain" type="Picked" optional="true"/>
+    </Door>
+    <trigger x="-60" y="-140" width="170" height="85"/>
+    <ConnectionPanel><input name="toggle"/><input name="set_state"/><output name="state_out"/>
+      <output name="activate_out"/></ConnectionPanel></Item>
+  <Item identifier="cabinet" tags="container"><Sprite texture="c.png" sourcerect="0,0,40,40"/>
+    <ItemContainer capacity="4" canbeselected="true"/></Item>
+  <Item identifier="securecabinet" tags="container"><Sprite texture="c.png" sourcerect="0,0,40,40"/>
+    <ItemContainer capacity="4" canbeselected="true">
+      <RequiredItem items="id_captain" type="Picked"/>
+    </ItemContainer></Item>
+</Items>"#;
 
 fn map_prefabs() -> MapPrefabs {
     let none = |_: &str| -> Option<PathBuf> { None };
@@ -192,14 +265,7 @@ fn map_prefabs() -> MapPrefabs {
         )
         .expect("walls"),
     ));
-    let items: &'static Document = Box::leak(Box::new(
-        Document::parse(
-            r#"<Items><Item identifier="headset" tags="smallitem"><Sprite texture="h.png" sourcerect="0,0,8,8"/>
-              <Wearable slots="Head,Any"/>
-              <WifiComponent range="35000" LinkToChat="true"/></Item></Items>"#,
-        )
-        .expect("items"),
-    ));
+    let items: &'static Document = Box::leak(Box::new(Document::parse(ITEMS).expect("items")));
     let prefabs = MapPrefabs::build(&[
         PrefabFile {
             root: &walls.root,
@@ -289,13 +355,21 @@ fn spawn(
     campaign: bool,
     at_point: bool,
 ) -> EntityId {
+    spawn_job(sim, chars, xml, name, "mechanic", campaign, at_point)
+}
+
+/// [`spawn`] with a job.
+fn spawn_job(
+    sim: &mut Simulation,
+    chars: &CharacterPrefabs,
+    xml: &str,
+    name: &str,
+    job: &str,
+    campaign: bool,
+    at_point: bool,
+) -> EntityId {
     let p = prefab(xml);
-    let job = sim
-        .crew_content()
-        .jobs
-        .get("mechanic")
-        .cloned()
-        .map(|j| (j, 0));
+    let job = sim.crew_content().jobs.get(job).cloned().map(|j| (j, 0));
     let info = sim.create_info(chars, "Human", job, name);
     let point = at_point.then(|| {
         let sp = sim
@@ -484,4 +558,374 @@ fn crew_and_outpost_npcs_do_not_fight() {
     sim.set_npc_rules(true, true, Some("coalition".to_owned()), rep);
     assert_eq!(sim.ai_friendly(hr, me), Some(false));
     assert_eq!(sim.ai_friendly(merchant, me), Some(true));
+}
+
+const GUARD: &str = r#"<npc identifier="securitynpc" job="outpostsecurityofficer"
+  spawnpointtags="security" behavior="Patrol" tags="securitynpc"/>"#;
+
+/// A campaign outpost room with the controlled player at x = −200, the
+/// merchant at its counter (x = 400) and a guard at x = 700.
+fn outpost(chars: &CharacterPrefabs) -> (Simulation, EntityId, EntityId, EntityId) {
+    let mut sim = room();
+    sim.set_npc_rules(true, true, None, Vec::new());
+    let me = player(&mut sim, chars, "Pat", -200.0);
+    sim.set_controlled(Some(me));
+    let merchant = spawn(&mut sim, chars, MERCHANT, "Mira", true, true);
+    let guard = spawn_job(
+        &mut sim,
+        chars,
+        GUARD,
+        "Gus",
+        "outpostsecurityofficer",
+        true,
+        false,
+    );
+    sim.teleport_character(guard, [700.0, -100.0]);
+    ticks(&mut sim, 5);
+    (sim, me, merchant, guard)
+}
+
+fn lines(sim: &mut Simulation) -> Vec<String> {
+    sim.take_ai_lines()
+        .into_iter()
+        .map(|l| l.identifier)
+        .collect()
+}
+
+/// `ai-human.md` §6.5–§6.6: the player shoots the merchant hard (above
+/// the major threshold 20): the merchant defends itself, the guard in the
+/// same room (a witness) attacks, and the player becomes a criminal. (User
+/// report 2026-12-21: guards did not react — the security check knew only
+/// the crew's `securityofficer` job, not `outpostsecurityofficer`.)
+#[test]
+fn shooting_an_npc_brings_the_guard() {
+    let chars = characters();
+    let (mut sim, me, merchant, guard) = outpost(&chars);
+    lines(&mut sim);
+    sim.ai_report_attack(merchant, Some(me), 25.0);
+    ticks(&mut sim, 90);
+    assert_eq!(sim.ai_combat(merchant), Some((me, Mode::Defensive)));
+    assert_eq!(sim.ai_combat(guard), Some((me, Mode::Offensive)));
+    assert!(sim.ai_criminal(me));
+    assert!(
+        lines(&mut sim)
+            .iter()
+            .any(|l| l == "DialogAttackedByFriendly")
+    );
+    // The reputation hook got the attack.
+    assert!(sim.take_campaign_events().iter().any(|e| matches!(
+        e,
+        CampaignEvent::NpcAttacked { npc, attacker, .. } if *npc == merchant && *attacker == me
+    )));
+}
+
+/// §6.5.1 step 8: damage between the thresholds (5 < d ≤ 20): the guard
+/// arrests, the merchant retreats; no criminal mark.
+#[test]
+fn a_minor_attack_gets_the_attacker_arrested() {
+    let chars = characters();
+    let (mut sim, me, merchant, guard) = outpost(&chars);
+    sim.ai_report_attack(merchant, Some(me), 8.0);
+    ticks(&mut sim, 90);
+    assert_eq!(sim.ai_combat(merchant), Some((me, Mode::Retreat)));
+    assert_eq!(sim.ai_combat(guard), Some((me, Mode::Arrest)));
+    assert!(!sim.ai_criminal(me));
+}
+
+/// §6.5: a hit at or below the minor threshold (5) gets no reaction, and
+/// a crew bot's hit is accidental: only the NPC itself steps away.
+#[test]
+fn small_and_accidental_hits_are_tolerated() {
+    let chars = characters();
+    let (mut sim, me, merchant, guard) = outpost(&chars);
+    sim.ai_report_attack(merchant, Some(me), 4.0);
+    ticks(&mut sim, 90);
+    assert_eq!(sim.ai_combat(merchant), None);
+    assert_eq!(sim.ai_combat(guard), None);
+    let mate = player(&mut sim, &chars, "Sam", -300.0);
+    assert!(sim.add_to_crew(mate), "a crew bot");
+    ticks(&mut sim, 5);
+    sim.ai_report_attack(merchant, Some(mate), 30.0);
+    ticks(&mut sim, 90);
+    assert_eq!(sim.ai_combat(merchant), Some((mate, Mode::Retreat)));
+    assert_eq!(sim.ai_combat(guard), None);
+    assert!(!sim.ai_criminal(mate));
+}
+
+/// §6.8: an NPC killed by the player marks the player team hostile in its
+/// own list (and only there: the other NPCs answer through their combat
+/// reactions, as in the original).
+#[test]
+fn a_killed_npc_marks_the_killers_team_hostile() {
+    let chars = characters_with(true);
+    let (mut sim, me, merchant, guard) = outpost(&chars);
+    let damage = sim
+        .affliction_prefabs()
+        .and_then(|r| r.index("internaldamage"))
+        .expect("affliction");
+    sim.damage_character(
+        merchant,
+        abyssal_sim::sim::characters::health::DamageTarget::Limb(0),
+        &[abyssal_sim::sim::characters::health::AttackAffliction::new(
+            damage, 500.0,
+        )],
+        0.0,
+        1.0,
+        Some(me),
+    );
+    ticks(&mut sim, 10);
+    assert!(!sim.character_alive(merchant), "the merchant died");
+    assert_eq!(sim.ai_hostile_teams(merchant), vec![Team::Team1]);
+    assert_eq!(sim.ai_friendly(merchant, me), Some(false));
+    assert!(sim.ai_hostile_teams(guard).is_empty());
+}
+
+/// §6.7 item theft: an illegitimate item taken in view of the guard (within
+/// 1000 px): a warning, an arrest with hold fire, the theft noticed; the
+/// thief drops the item → the arrest aborts and the guard fetches it.
+#[test]
+fn a_theft_in_view_is_noticed_and_answered() {
+    let chars = characters();
+    let (mut sim, me, _merchant, guard) = outpost(&chars);
+    let item = sim
+        .spawn_item_at("headset", [-150.0, -150.0], Some(0))
+        .expect("item");
+    sim.set_illegitimate_items([item]);
+    lines(&mut sim);
+    sim.take_campaign_events();
+    assert!(sim.put_in_character(me, item, None, Some(me)));
+    ticks(&mut sim, 30);
+    assert_eq!(sim.ai_combat(guard), Some((me, Mode::Arrest)));
+    assert!(lines(&mut sim).iter().any(|l| l == "dialogstealwarning"));
+    assert!(sim.item_stolen(item));
+    assert!(sim.take_campaign_events().iter().any(|e| matches!(
+        e,
+        CampaignEvent::ItemStolen { item: i, noticed: true, .. } if *i == item
+    )));
+    // The thief gives up the item: the arrest is abandoned and the guard
+    // goes for the item.
+    assert!(sim.drop_item(item, Some(me)));
+    ticks(&mut sim, 120);
+    assert_eq!(sim.ai_combat(guard), None);
+    assert_eq!(
+        sim.ai_objective(guard).map(|o| o.identifier),
+        Some("getitem".to_owned())
+    );
+}
+
+/// §6.7: a theft nobody sees (the guard is farther than 1000 px) is not
+/// noticed: no warning, no arrest; the item is still stolen.
+#[test]
+fn an_unseen_theft_is_not_noticed() {
+    let chars = characters();
+    let (mut sim, me, merchant, guard) = outpost(&chars);
+    sim.teleport_character(merchant, [-950.0, -100.0]);
+    sim.teleport_character(guard, [-950.0, -100.0]);
+    sim.teleport_character(me, [900.0, -100.0]);
+    ticks(&mut sim, 5);
+    let item = sim
+        .spawn_item_at("headset", [900.0, -150.0], Some(0))
+        .expect("item");
+    sim.set_illegitimate_items([item]);
+    lines(&mut sim);
+    sim.take_campaign_events();
+    assert!(sim.put_in_character(me, item, None, Some(me)));
+    ticks(&mut sim, 30);
+    assert_eq!(sim.ai_combat(guard), None);
+    assert!(!lines(&mut sim).iter().any(|l| l == "dialogstealwarning"));
+    assert!(sim.item_stolen(item));
+    assert!(sim.take_campaign_events().iter().any(|e| matches!(
+        e,
+        CampaignEvent::ItemStolen { item: i, noticed: false, .. } if *i == item
+    )));
+}
+
+/// A legitimate item taken in view is no theft at all.
+#[test]
+fn taking_a_legitimate_item_is_fine() {
+    let chars = characters();
+    let (mut sim, me, _merchant, guard) = outpost(&chars);
+    let item = sim
+        .spawn_item_at("headset", [-150.0, -150.0], Some(0))
+        .expect("item");
+    lines(&mut sim);
+    assert!(sim.put_in_character(me, item, None, Some(me)));
+    ticks(&mut sim, 30);
+    assert_eq!(sim.ai_combat(guard), None);
+    assert!(!lines(&mut sim).iter().any(|l| l == "dialogstealwarning"));
+}
+
+/// Two rooms joined by a door with integrated buttons (`door` is its
+/// identifier); waypoints 10 (left room) – 11 (door) – 12 (right room).
+fn two_rooms(door: &str) -> Simulation {
+    two_rooms_with(door, false)
+}
+
+/// [`two_rooms`] with the door's initial state.
+fn two_rooms_with(door: &str, open: bool) -> Simulation {
+    let xml = format!(
+        r#"<Submarine name="Rooms" gameversion="1.15.40.0">
+      <Hull ID="1" rect="-800,200,788,400"/>
+      <Hull ID="2" rect="12,200,788,400"/>
+      <Structure ID="3" name="" identifier="wall" rect="-816,-200,1632,32"/>
+      <Structure ID="4" name="" identifier="wall" rect="-12,200,24,192"/>
+      <Gap ID="5" rect="-12,8,24,208" horizontal="true"/>
+      <Item ID="6" name="" identifier="{door}" rect="-12,8,24,208" linked="5"><Door IsOpen="{open}"/></Item>
+      <WayPoint ID="10" x="-408" y="-142" spawn="Path" linkedto0="11"/>
+      <WayPoint ID="11" x="-26" y="-142" spawn="Path" gap="5" linkedto0="10" linkedto1="12"/>
+      <WayPoint ID="12" x="392" y="-142" spawn="Path" linkedto0="11"/>
+    </Submarine>"#
+    );
+    let prefabs = map_prefabs();
+    let doc = Document::parse(&xml).expect("sub");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let jobs = Document::parse(JOBS).expect("jobs");
+    let content = CrewContent::build(
+        &[JobsFile {
+            root: &jobs.root,
+            package: 0,
+        }],
+        &[],
+        &[],
+    );
+    sim.set_crew_content(Arc::new(content), false, false);
+    let orders = Document::parse(ORDERS).expect("orders");
+    let mut p = OrderPrefabs::default();
+    p.add_file(&orders.root);
+    sim.set_order_prefabs(Arc::new(p));
+    sim
+}
+
+/// A crew bot in the left room ordered to wait in the right room.
+fn send_across(sim: &mut Simulation, chars: &CharacterPrefabs, card: bool) -> EntityId {
+    let bot = player(sim, chars, "Bo", -400.0);
+    assert!(sim.add_to_crew(bot));
+    if card {
+        assert!(sim.spawn_item_in_inventory(bot, "idcard").is_some());
+    }
+    ticks(sim, 5);
+    let prefab = sim.order_prefabs().get("wait").expect("wait").clone();
+    let mut order = abyssal_sim::sim::crew::Order::new(prefab);
+    order.target = OrderTarget::Position {
+        pos: [400.0, -150.0],
+        hull: Some(EntityId(2)),
+    };
+    assert!(sim.set_character_order(bot, order, true));
+    bot
+}
+
+fn door_entity(sim: &Simulation) -> bevy_ecs::entity::Entity {
+    sim.world()
+        .get_resource::<abyssal_sim::sim::EntityIndex>()
+        .and_then(|i| i.get(EntityId(6)))
+        .expect("door")
+}
+
+fn door_open(sim: &Simulation) -> bool {
+    let door = door_entity(sim);
+    sim.world()
+        .get::<abyssal_sim::sim::doors::DoorState>(door)
+        .is_some_and(|d| d.open)
+}
+
+/// `ai-pathfinding.md` §4.8 and §7.3 (user report 2026-12-21: bots walked
+/// into ID-card doors at outposts and kept pressing them): a door the bot
+/// has no access to (captains only) is impassable for the path and is
+/// never pressed; the bot stays in its room.
+#[test]
+fn bots_do_not_walk_into_doors_they_cannot_open() {
+    let chars = characters();
+    let mut sim = two_rooms("captaindoor");
+    let bot = send_across(&mut sim, &chars, true);
+    for _ in 0..600 {
+        sim.tick();
+        assert!(!door_open(&sim), "the door never opens");
+    }
+    let x = sim.npc_position(bot).expect("position")[0];
+    assert!(x < 0.0, "stays in the left room: {x}");
+    // The door was open when the path was planned and closes on the way:
+    // the bot does not press it (no access) and gives the path up.
+    let mut sim = two_rooms_with("captaindoor", true);
+    let bot = send_across(&mut sim, &chars, true);
+    ticks(&mut sim, 40);
+    let door = door_entity(&sim);
+    if let Some(mut d) = sim
+        .world_mut()
+        .get_mut::<abyssal_sim::sim::doors::DoorState>(door)
+    {
+        d.open = false;
+    }
+    for _ in 0..600 {
+        sim.tick();
+        assert!(!door_open(&sim), "the bot never reopens the door");
+    }
+    let x = sim.npc_position(bot).expect("position")[0];
+    assert!(x < 0.0, "stays in the left room: {x}");
+}
+
+/// The same trip through a door any ID card opens: the bot opens it and
+/// gets across.
+#[test]
+fn bots_open_doors_they_have_access_to() {
+    let chars = characters();
+    let mut sim = two_rooms("carddoor");
+    let bot = send_across(&mut sim, &chars, true);
+    let mut opened = false;
+    for _ in 0..900 {
+        sim.tick();
+        opened |= door_open(&sim);
+    }
+    assert!(opened, "the bot opened the door");
+    let x = sim.npc_position(bot).expect("position")[0];
+    assert!(x > 100.0, "crossed to the right room: {x}");
+}
+
+/// `ai-objectives.md` §11.1–§11.2 (user report 2026-12-21: bots tried to
+/// take items from containers they could not open): a get-item search
+/// skips a captain-only cabinet and picks the item in the open cabinet,
+/// although it is farther; with only the locked one there is nothing.
+#[test]
+fn get_item_skips_locked_containers() {
+    let chars = characters();
+    let mut sim = two_rooms("carddoor");
+    let bot = player(&mut sim, &chars, "Bo", -400.0);
+    assert!(sim.add_to_crew(bot));
+    assert!(sim.spawn_item_in_inventory(bot, "idcard").is_some());
+    let secure = sim
+        .spawn_item_at("securecabinet", [-300.0, -150.0], Some(0))
+        .expect("cabinet");
+    let locked = sim
+        .spawn_item_in_container(secure, 0, "headset")
+        .expect("in the locked cabinet");
+    ticks(&mut sim, 5);
+    assert_eq!(sim.ai_find_item(bot, "headset"), None);
+    let open = sim
+        .spawn_item_at("cabinet", [-700.0, -150.0], Some(0))
+        .expect("cabinet");
+    let free = sim
+        .spawn_item_in_container(open, 0, "headset")
+        .expect("in the open cabinet");
+    assert_eq!(sim.ai_find_item(bot, "headset"), Some(free));
+    let _ = locked;
+}
+
+/// §11.2: illegitimate (stolen-marked) items are not candidates for
+/// player-team bots.
+#[test]
+fn get_item_skips_illegitimate_items() {
+    let chars = characters();
+    let mut sim = two_rooms("carddoor");
+    let bot = player(&mut sim, &chars, "Bo", -400.0);
+    assert!(sim.add_to_crew(bot));
+    let item = sim
+        .spawn_item_at("headset", [-300.0, -150.0], Some(0))
+        .expect("item");
+    ticks(&mut sim, 5);
+    assert_eq!(sim.ai_find_item(bot, "headset"), Some(item));
+    sim.set_illegitimate_items([item]);
+    assert_eq!(sim.ai_find_item(bot, "headset"), None);
 }

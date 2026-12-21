@@ -472,7 +472,12 @@ themselves so their list entry does not draw them again.
   (even without tooltip text).
 - Tooltip box: a text block with style `GUIToolTip`, font `SmallFont`, wrapping on,
   created at width trunc(400 × GUI scale); text = the tooltip (XML tooltips are plain
-  text, code tooltips may be rich). Its size is set to the measured wrapped text plus
+  text, code tooltips may be rich). A tooltip is a plain or a rich string: a plain one
+  (any string or text assigned directly, which includes every XML tooltip) is shown
+  exactly as written, `‖…‖` tags included; only a tooltip the code builds as rich text
+  has its tags parsed (`texts.md` §4), e.g. the talent tool tip (`tab-menu.md` §8.3),
+  store item tool tips, fabricator recipes, mod-list presets, the save and sub lists'
+  warnings, mission difficulty. Its size is set to the measured wrapped text plus
   padding: width = text width + 2 × left padding + right padding, height = text height +
   2 × top padding + bottom padding (the left/top padding counts twice; **UNVERIFIED**,
   measure a tooltip box in a screenshot). The box

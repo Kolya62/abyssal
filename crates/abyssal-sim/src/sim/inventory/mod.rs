@@ -329,6 +329,15 @@ pub enum InventoryEvent {
         /// Item.
         item: EntityId,
     },
+    /// An item entered a character inventory from another inventory or the
+    /// floor, or reached one inside a container (`ItemTaken`,
+    /// `ai-human.md` §6.7): the user of the put is the taker.
+    Taken {
+        /// Item.
+        item: EntityId,
+        /// The character that put it there.
+        user: EntityId,
+    },
     /// `OnPicked` effects (hook, §7.3).
     Picked {
         /// Item.
@@ -833,6 +842,8 @@ impl Inventories {
             tracing::error!("place: slot {slot} out of range in inventory {}", inv.0);
             return false;
         }
+        let prev_parent = self.parent(item);
+        let prev_owner = self.owning_character_inventory(item);
         if remove_previous {
             self.drop_item(f, item, user, false, true);
             if let Some(p) = self.parent(item) {
@@ -844,6 +855,21 @@ impl Inventories {
         }
         self.set_parent(item, Some(inv));
         self.push(InventoryEvent::Placed { item, inv, slot });
+        // `ItemTaken` (`ai-human.md` §6.7): into a character inventory from
+        // elsewhere; or into a container whose character inventory differs
+        // from the item's previous direct parent (the original compares
+        // with the direct parent, a quirk kept here).
+        if let Some(user) = user {
+            let taken = match self.inv(inv).owner {
+                Owner::Character(_) => prev_parent != Some(inv) && prev_owner != Some(inv),
+                Owner::Item { .. } => self
+                    .owning_character_inventory(item)
+                    .is_some_and(|c| Some(c) != prev_parent),
+            };
+            if taken {
+                self.push(InventoryEvent::Taken { item, user });
+            }
+        }
         true
     }
 

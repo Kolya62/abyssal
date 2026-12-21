@@ -750,6 +750,10 @@ For `ledger/items.toml` (status `studying`, `source = "reference"`):
 
 ## Implementation status (Abyssal)
 
+§5 fuel (2026-12-22): "connected to a friendly outpost" is implemented (`devices.rs`
+`connected_to_friendly_outpost`: outpost level from `NpcState`, the reactor's sub in team 1, a connected
+docked sub that is an outpost of the FriendlyNPC team or of no team) — rods do not burn while docked.
+
 Implemented from this spec only in `crates/abyssal-sim/src/sim/machines/reactor.rs`
 (the model, `ReactorState`) and `machines/devices.rs` (item-loop update, signals,
 fuel slot, meltdown, power sync, snapshot, API). The power side stays in

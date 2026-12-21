@@ -31,6 +31,21 @@ pub enum CampaignEvent {
         /// The latest hit's damage.
         damage: f32,
     },
+    /// An item became stolen during the round (`reputation.md` §4.3 "item
+    /// taken"); `noticed` = a camera or an NPC saw it (the stealing loss
+    /// applies once now).
+    ItemStolen {
+        /// The item.
+        item: EntityId,
+        /// Its prefab identifier (the stealing loss uses its price).
+        identifier: String,
+        /// Its contents (recursive), stolen with it.
+        contents: Vec<EntityId>,
+        /// The thief.
+        thief: EntityId,
+        /// Somebody noticed.
+        noticed: bool,
+    },
 }
 
 /// Campaign events since the last [`Simulation::take_campaign_events`].

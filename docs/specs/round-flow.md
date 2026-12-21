@@ -1130,6 +1130,16 @@ Shown during saves and level transitions; a HUD element (indicator spec, later).
 
 ## 23. Test plan
 
+**Scripted runs of a campaign round (Abyssal tooling, user note 2026-12-22).** A campaign round
+usually opens an event conversation box at its start (the round-start events, `events.md` §4).
+While a box is open the controlled character's controls are disabled every frame
+(`event-actions.md` §5.6 step 8), so scripted keys and movement do nothing and screenshots show
+the box. A scripted run closes every start box before its own steps: a box without options with
+the Use key once 0.5 s have passed (`--step wait:40 --step key:e`, once per box); a box with
+options by clicking an option (`--step click:X,Y`, position from a screenshot). Scripted runs
+ignore the real mouse and wheel. Tests that check controls, HUD or world views in a campaign
+round must assert that no conversation box is open before they judge the result.
+
 ### 23.1 Unit tests (hand-written fixtures, no install)
 
 1. Available transition table (§7.5): fixture map with an outpost start, an empty end, an

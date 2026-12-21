@@ -287,6 +287,9 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) -> Ses
     }
     round.campaign.duration += dt;
     round.campaign.ticks += 1;
+    if round.campaign.ticks == 1 {
+        hand_over_theft_rules(round);
+    }
     npc_attacks(round, content);
     skill_notices(round);
     if round.campaign.ticks % 30 == 1 {
@@ -396,11 +399,23 @@ fn npc_attacks(round: &mut RoundView<'_>, content: &RoundContent) {
             .and_then(|l| l.faction.clone())
     });
     for e in events {
-        let CampaignEvent::NpcAttacked {
-            npc,
-            attacker,
-            damage,
-        } = e;
+        let (npc, attacker, damage) = match e {
+            CampaignEvent::NpcAttacked {
+                npc,
+                attacker,
+                damage,
+            } => (npc, attacker, damage),
+            CampaignEvent::ItemStolen {
+                item,
+                identifier,
+                contents,
+                noticed,
+                ..
+            } => {
+                item_stolen(round, content, item, &identifier, &contents, noticed);
+                continue;
+            }
+        };
         if Some(attacker) != controlled {
             continue;
         }
@@ -438,6 +453,74 @@ fn npc_attacks(round: &mut RoundView<'_>, content: &RoundContent) {
         {
             round.campaign.notices.push(RoundNotice::Reputation(ch));
         }
+    }
+}
+
+/// Hands the round's theft rules to the simulation (`reputation.md` §4.3):
+/// the illegitimate items (outpost items that may not be stolen, unless the
+/// outpost is the player team's) and the player-owned-outpost flag
+/// (`ai-human.md` §6.5.1 step 1, §6.8).
+fn hand_over_theft_rules(round: &mut RoundView<'_>) {
+    let team1 = round.campaign.team1_outpost;
+    round.sim.set_team1_outpost(team1);
+    let ids: Vec<EntityId> = if team1 {
+        Vec::new()
+    } else {
+        round
+            .campaign
+            .origins
+            .iter()
+            .filter(|(_, o)| !o.allow_stealing)
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    round.sim.set_illegitimate_items(ids);
+}
+
+/// `reputation.md` §4.3 "item taken" reported by the simulation: the item
+/// and its contents are stolen during the round; a noticed theft costs the
+/// stealing loss once now (outpost levels with a current location).
+fn item_stolen(
+    round: &mut RoundView<'_>,
+    content: &RoundContent,
+    item: EntityId,
+    identifier: &str,
+    contents: &[EntityId],
+    noticed: bool,
+) {
+    round.campaign.stolen.insert(item);
+    round.campaign.stolen.extend(contents.iter().copied());
+    let outpost_level = round
+        .campaign
+        .level
+        .data
+        .as_ref()
+        .is_some_and(|d| d.level_type == crate::map::LevelType::Outpost);
+    if !noticed || !outpost_level {
+        return;
+    }
+    let Some(session) = round.session.as_deref_mut() else {
+        return;
+    };
+    let Some(f) = session
+        .map
+        .current_location
+        .and_then(|c| session.map.locations.get(c))
+        .and_then(|l| l.faction.clone())
+    else {
+        return;
+    };
+    let Some(f) = content.map.faction(&f) else {
+        return;
+    };
+    let loss = reputation::stealing_loss(super::round_end::min_price(content, identifier));
+    let Some(c) = session.campaign_mut() else {
+        return;
+    };
+    if let Some(ch) = reputation::add(c, f, -loss, f32::MAX, 0.0)
+        && ch.increase() != 0
+    {
+        round.campaign.notices.push(RoundNotice::Reputation(ch));
     }
 }
 

@@ -1595,6 +1595,15 @@ module are scheduled with phase 8 by `docs/ARCHITECTURE.md` §18.
 
 ## 26. Implementation status (Abyssal)
 
+§17 power-up (2026-12-22): `Simulation::power_up_outpost` (`abyssal-sim/src/sim/machines/power_up.rs`), called by
+the round build (`abyssal-world/src/round/mod.rs`) for the start/end and every generated outpost after the
+round streams are in place. Reactors of the sub: `PowerOn`/`AutoTemp` true; then 600 runs of a reduced
+schedule (draw sync and power solve, the item loop limited to the sub's items with a powered device —
+captured before the first step — and deferred signals); the round clock does not advance. Most vanilla
+modules save their reactor off (`EngineeringModule_*`, `Engineering_G*`), so this is what lights them.
+Not modelled: the fabricator/deconstructor "no progress while generating" rule (they idle at generation).
+Test: `abyssal-world/tests/outpost_npcs_install.rs` `outpost_is_powered_from_the_first_tick`.
+
 - Data (§2): `crates/abyssal-content/src/outposts/` (parameters, module data and file order,
   NPC sets with the §2.4.1 sort in `abyssal-core/src/dotnet_sort.rs`, location-type fields).
   Install test `abyssal-sim/tests/outpost_install.rs::vanilla_survey` checks the survey and the

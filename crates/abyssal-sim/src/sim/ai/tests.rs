@@ -501,7 +501,7 @@ fn combat_mode_table() {
         None
     );
     // Rule 8: major → security offensive, victim defensive, witness retreat;
-    // minor → security arrest (offensive here), others retreat.
+    // minor → security arrest, others retreat.
     assert_eq!(
         mode_for(ModeFacts {
             damage: 41.0,
@@ -529,10 +529,84 @@ fn combat_mode_table() {
     assert_eq!(mode_for(ModeFacts { damage: 10.0, ..fr }), None);
     assert_eq!(
         mode_for(ModeFacts {
+            damage: 11.0,
+            security: true,
+            ..fr
+        }),
+        Some(Mode::Arrest)
+    );
+    assert_eq!(
+        mode_for(ModeFacts {
             has_ai: false,
             ..base
         }),
         None
+    );
+}
+
+/// §6.5.1 steps 7–8: a friendly NPC attacker; the marks; a criminal's
+/// damage is raised to the minor threshold only (strict comparison); an
+/// attacker already targeted counts double and loses hold-fire.
+#[test]
+fn combat_mode_marks() {
+    use super::objectives::combat::Mode;
+    use super::reactions::{Decision, ModeFacts, decide};
+    let fr = ModeFacts {
+        has_ai: true,
+        friendly: true,
+        connected: true,
+        minor: 5.0,
+        major: 20.0,
+        ..ModeFacts::default()
+    };
+    let npc = ModeFacts {
+        attacker_friendly_npc: true,
+        damage: 1.0,
+        ..fr
+    };
+    assert_eq!(
+        decide(ModeFacts {
+            security: true,
+            ..npc
+        })
+        .mode,
+        Some(Mode::Offensive)
+    );
+    assert_eq!(decide(npc).mode, Some(Mode::Retreat));
+    // A criminal hitting for 3: raised to 5, not above it → nothing.
+    assert_eq!(
+        decide(ModeFacts {
+            attacker_criminal: true,
+            damage: 3.0,
+            security: true,
+            ..fr
+        }),
+        Decision::default()
+    );
+    // 21 > major: criminal and offensive marks.
+    let d = decide(ModeFacts { damage: 21.0, ..fr });
+    assert!(d.criminal && d.offensive);
+    // 6 > minor: acting offensively only.
+    let d = decide(ModeFacts { damage: 6.0, ..fr });
+    assert!(!d.criminal && d.offensive);
+    // Already targeting: 11 × 2 = 22 > major → security offensive, no hold
+    // fire.
+    let d = decide(ModeFacts {
+        already_targeting: true,
+        damage: 11.0,
+        security: true,
+        ..fr
+    });
+    assert_eq!(d.mode, Some(Mode::Offensive));
+    assert!(d.no_hold_fire && d.criminal);
+    // Friendly fire during a fight marks "fighting an enemy".
+    assert!(
+        decide(ModeFacts {
+            enemy_around: true,
+            damage: 50.0,
+            ..fr
+        })
+        .fighting_enemy
     );
 }
 

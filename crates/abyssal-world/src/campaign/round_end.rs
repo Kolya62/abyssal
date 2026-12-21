@@ -59,7 +59,7 @@ fn job_name(content: &RoundContent) -> impl Fn(&str) -> String + '_ {
 }
 
 /// The minimum store price of an item prefab (`reputation.md` §4.3).
-fn min_price(content: &RoundContent, identifier: &str) -> Option<i32> {
+pub(crate) fn min_price(content: &RoundContent, identifier: &str) -> Option<i32> {
     let p = content
         .prefabs
         .items

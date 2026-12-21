@@ -2150,6 +2150,24 @@ None.
 
 ## Implementation status (2026-12-21)
 
+**2026-12-22 (outpost reactions):** combat has the Arrest mode (§10.1): a stunner is preferred
+(§10.11, simplified to "a stunner wins"), hold fire with the two warnings
+(`dialogarrest.firstwarning`, `dialogarrest.lastwarning`, friendly security only), the arrest
+step of §10.9 when the enemy is knocked down within 100 px (confiscation of illegitimate items
+and, from an offensive enemy, weapons; handcuffs from the enemy's or the bot's inventory worn
+by the enemy; `DialogTargetArrested`), "eliminated" includes handcuffed and knocked down, the
+friendly-outpost cool-down rule and the abandonment of §10.4 (outside / beyond 2000 px, friendly
+NPCs then mark the enemy a criminal), the abort condition and callback of `ai-human.md` §6.3
+(theft arrests). Not yet: spawning handcuffs for guards without them, the root-level arrest
+approach after completion (the arrest step runs from the follow), the criminal mark on
+deselection (applied when a friendly NPC opens fire). Get item (§11.1–§11.2): the item
+access check (`Item.HasAccess`: the item's and its container's ID-card rules), locked
+containers (`HasRequiredItems` of the direct and the root container), `donttakeitems`
+on the direct container, `donttakeitemsunlessemergency` unless stealing is allowed, and
+illegitimate items skipped for player-team bots (user report 2026-12-21: bots tried to take
+items from containers they could not open). Tests `get_item_skips_locked_containers`,
+`get_item_skips_illegitimate_items` (`abyssal-sim/tests/outpost_npcs.rs`).
+
 Code: `sim/ai/objectives/` — fix leaks / fix leak (§2.1–§2.2; weld §5.8 without the
 facing test, door-stuck checks and the friendly ray), extinguish fires (§3, with the
 Y-for-X quirk and two uses per tick), repair items (§4; required items fetched with

@@ -138,9 +138,13 @@ witness or the "damage from outside" reaction set).
 - *stolen during round*: set by "item taken" below, and copied to fabricator and
   deconstructor outputs.
 
-**Item taken** (thief = the character that now holds it): called whenever an item enters a
-character inventory from a different inventory or from the floor, and when a contained item
-reaches a character inventory through its container. Level resources are ignored; a bot taking
+**Item taken** (thief = the character that **put** the item there, the user of the move; a
+move without a user is never a theft): called whenever an item is put into a character
+inventory that is neither its previous direct inventory nor the character inventory it was
+already inside (from another inventory or from the floor), and when an item put into a
+container ends up inside a character inventory that differs from the item's previous
+**direct** parent inventory (quirk: compared with the direct parent, so moving an item from one bag to another inside
+the same character's inventory counts again). Level resources are ignored; a bot taking
 an item with the tags allowed for emergencies (oxygen sources, extinguishers, diving gear) is
 not a thief. If the item is illegitimate, the witnesses of `ai-human.md` §6.7 may notice it
 (*noticed*). If the item itself is legitimate but contains an illegitimate item, the rule
@@ -232,11 +236,13 @@ restarts the per-round limits from the loaded values.
 `crates/abyssal-world/src/campaign/reputation.rs` (records, set, change rule with multipliers
 from the crew records' saved stats, round-start snapshot, recovery, stealing loss, campaign
 reset) and `campaign/round_state.rs` (per-round state: NPC damage from the simulation's
-`CampaignEvent`s, item origin flags, the "item taken" scan, the round-end stolen-items loss).
+`CampaignEvent`s, item origin flags, the "item taken" scan, the round-end stolen-items loss;
+2026-12-22: the illegitimate items and the player-outpost flag are handed to the simulation at
+round start, the simulation's `ItemStolen` events mark items stolen and apply the loss of a
+noticed theft once — witnesses and cameras in `abyssal-sim` `sim/ai/theft.rs`).
 Talent stats (`ReputationGainMultiplier` as a live stat) are 0 until talents exist; the saved
 stat part of the multiplier is read from the crew records. Gaps: §4.2 wall damage (needs the
-structure-damage reactions of `ai-human.md` §6.7), the "noticed" part of §4.3 (witness and
-camera checks of `ai-human.md` §6.7; thefts are detected, only the round-end loss applies),
+structure-damage reactions of `ai-human.md` §6.7),
 §4.5 (growables), event actions and talents (later steps of the campaign chain), mid-round
 changes reaching the NPC hostility rules (the simulation gets the values at round start). The
 §5 notification is shown as a top-centre HUD message with the message sound

@@ -302,6 +302,8 @@ struct Node {
     blended: Color,
     style: Option<Arc<ComponentStyle>>,
     tooltip: Option<String>,
+    /// The tooltip is rich text (`‖…‖` tags parsed); plain otherwise.
+    tooltip_rich: bool,
     /// The canvas: its rectangle is the whole screen, but its children's
     /// relative sizes refer to the UI rectangle (`gui-layout.md` §2.1).
     canvas: bool,
@@ -826,6 +828,7 @@ impl Ui {
             blended: Color::TRANSPARENT,
             style: None,
             tooltip: None,
+            tooltip_rich: false,
             canvas: false,
             overlay: false,
             clip: None,
@@ -1201,6 +1204,12 @@ impl Ui {
                 } else {
                     0.0
                 };
+            }
+            // A fixed-size component takes its size from `non_scaled`
+            // alone; without this it kept its old size (console rows
+            // stayed one line tall, `debug-console.md` §2.2).
+            if n.t.fixed {
+                n.t.non_scaled = size;
             }
         }
         self.compute(id);
@@ -1663,10 +1672,21 @@ impl Ui {
         }
     }
 
-    /// Sets the tooltip text.
+    /// Sets the tooltip text, shown as written (a plain string: `‖…‖`
+    /// tags stay visible, as in the original, `gui-layout.md` §7).
     pub fn set_tooltip(&mut self, id: NodeId, tooltip: Option<String>) {
         if let Some(n) = self.node_mut(id) {
             n.tooltip = tooltip;
+            n.tooltip_rich = false;
+        }
+    }
+
+    /// Sets a rich-text tooltip (`texts.md` §4 tags parsed), for the places
+    /// where the original builds the tooltip as rich text.
+    pub fn set_rich_tooltip(&mut self, id: NodeId, tooltip: Option<String>) {
+        if let Some(n) = self.node_mut(id) {
+            n.tooltip = tooltip;
+            n.tooltip_rich = true;
         }
     }
 
@@ -2734,6 +2754,19 @@ impl Ui {
         tip: &str,
         placement: TooltipPlacement,
     ) {
+        self.draw_tooltip_box(list, target, tip, placement, true);
+    }
+
+    /// A `GUIToolTip` box next to `target`; `rich` parses `‖…‖` tags,
+    /// otherwise the text is shown as written (`gui-layout.md` §7).
+    fn draw_tooltip_box(
+        &mut self,
+        list: &mut UiDrawList,
+        target: Rect,
+        tip: &str,
+        placement: TooltipPlacement,
+        rich: bool,
+    ) {
         if tip.trim().is_empty() {
             return;
         }
@@ -2743,7 +2776,11 @@ impl Ui {
         let Some(font) = self.font("SmallFont") else {
             return;
         };
-        let (plain, rich) = text::parse_rich(tip);
+        let (plain, rich) = if rich {
+            text::parse_rich(tip)
+        } else {
+            (tip.to_owned(), Vec::new())
+        };
         let width = scale_i(400, self.scale.scale) as f32;
         let [pl, pt, pr, pb] = style.padding;
         let Ok(wrapped) = self.text.wrap(&font, &plain, width - pl - pr) else {
@@ -2810,68 +2847,19 @@ impl Ui {
         });
     }
 
+    /// The mouse-on component's tool tip below its centre: plain text as
+    /// written, or rich text when set with [`Ui::set_rich_tooltip`]
+    /// (`gui-layout.md` §7).
     fn draw_tooltip(&mut self, list: &mut UiDrawList) {
         let Some(id) = self.mouse_on else { return };
-        let Some(tip) = self.node(id).and_then(|n| n.tooltip.clone()) else {
+        let Some((tip, rich)) = self
+            .node(id)
+            .and_then(|n| n.tooltip.clone().map(|t| (t, n.tooltip_rich)))
+        else {
             return;
         };
-        if tip.trim().is_empty() {
-            return;
-        }
         let target = self.rect(id);
-        let Some(style) = self.res.styles.style("GUIToolTip").cloned() else {
-            return;
-        };
-        let Some(font) = self.font("SmallFont") else {
-            return;
-        };
-        let width = scale_i(400, self.scale.scale) as f32;
-        let [pl, pt, pr, pb] = style.padding;
-        let Ok(wrapped) = self.text.wrap(&font, &tip, width - pl - pr) else {
-            return;
-        };
-        let Ok((tw, th)) = self.text.measure(&font, &wrapped) else {
-            return;
-        };
-        // Matches original behaviour: left/top padding counts twice.
-        let size = [(tw + 2.0 * pl + pr) as i32, (th + 2.0 * pt + pb) as i32];
-        let (sw, sh) = (self.screen.0 as i32, self.screen.1 as i32);
-        let below_center = [target.x + target.w / 2, target.bottom()];
-        let mut pos = below_center;
-        let mut right_side = false;
-        if pos[0] + size[0] > sw - 10 {
-            pos = [target.x - size[0], target.bottom()];
-            right_side = true;
-        }
-        if pos[1] + size[1] > sh - 10 {
-            pos[1] = target.y - size[1];
-            if !right_side {
-                pos[0] = below_center[0];
-            }
-        }
-        let rect = Rect::new(pos[0], pos[1], size[0], size[1]);
-        let language = self.res.language.clone();
-        let slice_scale = self.scale.slice_scale;
-        for sprite in style.sprites_for(State::None) {
-            paint::draw_ui_sprite(
-                list,
-                sprite,
-                rect,
-                style.color.with_own_alpha(),
-                &language,
-                slice_scale,
-                &mut self.textures,
-            );
-        }
-        list.cmds.push(DrawCmd::Text {
-            font,
-            text: wrapped,
-            origin: [(rect.x as f32 + pl).trunc(), (rect.y as f32 + pt).trunc()],
-            color: style.text_color.with_own_alpha().to_f32(),
-            scale: 1.0,
-            align: abyssal_font::LineAlign::Left,
-            colors: None,
-        });
+        self.draw_tooltip_box(list, target, &tip, TooltipPlacement::BelowCenter, rich);
     }
 
     // ---- compound components ---------------------------------------------

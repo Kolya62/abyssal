@@ -17,6 +17,8 @@ pub mod model;
 pub mod rules;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tooltip_install_tests;
 
 use std::collections::HashMap;
 

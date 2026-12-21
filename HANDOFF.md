@@ -415,6 +415,11 @@ Phase 2 so far:
 
 ## Next steps
 
+00. **Autopilot (user request 2026-12-21, after outpost lighting/power-up)**: `engine-steering.md` §9.2–9.6 path
+   following + avoidance + destinations (level start/end, via the submarine path finder of `ai-pathfinding.md`),
+   §12 enable-maintain-position helper, and the nav terminal's autopilot controls (maintain position / go to start /
+   go to end) per `machine-interfaces.md`. Already done: §7.1 autopilot setter, §9.1 maintain position
+   (`sim/machines/steering.rs`). Spec exists; check it for open points first.
 0a. **Machine agent queue** (running): status monitor DONE (`sim/minimap.rs`, `hud/machines/monitor.rs`; gaps: blueprint bake,
    crew cards/report buttons, turret indicators, docked subs, handhelds, side-by-side with nav) → machine damage audit
    fixes DONE (tests/machine_damage.rs, ignored humpback_timeline_start) → monitor mismatches DONE (blueprint bake on the CPU,
@@ -808,6 +813,32 @@ P6. **Play-testing fixes 2026-12-21 (uncommitted):**
      campaign end, crew orders/creatures in saves, hull water/doors/wiring regeneration, wall-damage/witness/plant
      reputation, more skill-gain sites. `map_install` tests assume the old save folder (new saves there now) and
      need `--test-threads=1` (shared scratch name) — fix the tests.
+   - **User reports 2026-12-21 (evening), queue:** outposts dark (coordinator on it: power-up §17 missing),
+     guards ignore thefts/attacks + bots path through doors without access + take from inaccessible containers
+     (agent running), talent tooltip shows raw `color:gui.orange…color:end` markup, console rows overlap (wrapped
+     message height), animated tiles/sprites in outposts not animated; check that fire works and spreads in
+     outposts (burning, spread through gaps, damage, smoke, fire light) — headless test in a city outpost; the
+     command wheel's shortcut ("!") node offers "operate reactor" to the mechanic (Orval Hurley) — CHECKED: original
+     behaviour (crew-and-orders §7.4.2, situational, not job-filtered); user: keep as in the original. NEW: shadow
+     bug — hard black vertical band between two lit rooms / the room beyond a door goes fully dark (this session's
+     screenshots images/59.webp and images/60.webp under /tmp/claude-1000/-home-nikolai--------------abyssal/
+     12ebf250-1622-45cc-a766-cc9806710e89/); FIXED 2026-12-22: not a regression — body-less `castshadow` structures (the
+     Mule's background `piratesub10`) got a sprite-rect occluder; the original builds convex hulls only with wall
+     bodies (world-rendering §4.7). `view/scene.rs` `casts_convex_hull`; tests `only_wall_bodies_cast_shadows`, install
+     `no_shadow_caster_fills_a_room` (Mule, Azimuth, Berilia, Orca, Wallaby were affected). NEW: at a turret (periscope view) the normal cursor arrow is still drawn over the turret
+     crosshair (images/61.webp). Agents running: guards/doors/containers (AI), shadows near docking hulls,
+     HUD fixes DONE 2026-12-22 (turret cursor: the end-round controls drew a second cursor, now one cursor drawn
+     last; console rows: `Ui::set_abs_size` did not resize fixed nodes; talent tooltip: component tooltips now parse
+     rich text only where the original builds rich strings (talents, fabricator, store, load/new game, mod presets,
+     mission difficulty; user: plain tooltips stay raw as in the original) + `%` colour extension; talent progress line
+     and the deconstructor output tooltip (name + description) not done). Guards/doors/containers DONE 2026-12-22
+     (security = three jobs incl. outpostsecurityofficer; witnesses call guards; arrest mode with warnings, handcuffs,
+     confiscation; thefts noticed by NPCs/cameras; doors checked for access before pressing; get-item skips locked /
+     no-access / illegitimate items). Left: pat-downs, structure-damage reactions, instigators, guards spawning
+     handcuffs, in-game visual check of the door fix and a theft in view. App icon (user-supplied picture, 2026-12-22):
+     `assets/icon/` (256/512 PNG, multi-size ICO), window icon for launcher and game (`abyssal_launcher::window_icon`),
+     Windows exe icon via `crates/abyssal/build.rs` (winresource, MIT). Unreadable at 16 px; no Linux .desktop yet. Coordinator: outpost power-up DONE (power_up.rs, friendly-outpost no-wear,
+     no fuel burn while docked); light count check running. open-design MCP server fails: docker not installed.
    - **Work order decided with the user (2026-12-21, after commit b05b99e):**
      1. **Campaign chain** (user: "поставь ту цепочку" — before the visual queue): (a) outpost NPCs
         (`npc-interactions.md`: merchants, quest givers, markers, dialogue) — opens the store properly; (b) campaign
@@ -1022,6 +1053,11 @@ P5. **Phase 5 started 2026-12-21** (user: "Этап 5 начинай без ме
   menu footer, analytics row hidden (ADR 0006).
 
 ## Gotchas
+
+- **Scripted campaign runs start with a dialog** (user report 2026-12-22): the round-start event opens a
+  conversation box that disables the character's controls until closed (`event-actions.md` §5.6 step 8). Close
+  it first: `--step wait:40 --step key:e` per box without options; click an option otherwise. Check screenshots for
+  the box before concluding anything (rule in `round-flow.md` §23 / `events.md` §19).
 
 - Machine condition writes (`sim/machines/devices.rs` `set_condition`) go through `repair::set_condition`, so
   OnBroken runs at the write: the reactor meltdown explodes while its fuel is still counted (`reactor.md` §8.2;

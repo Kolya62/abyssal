@@ -293,6 +293,45 @@ pub fn parse_rich(text: &str) -> (String, Vec<RichRange>) {
     (plain, ranges)
 }
 
+/// Pulls `%`, `+` and `％` next to a colour range into it, so "+25%" is
+/// coloured as one piece (talent tool tips, `docs/specs/tab-menu.md` §8.3
+/// "%" colour extension). Works on the tagged text, before [`parse_rich`].
+pub fn extend_color_to_percent_signs(text: &str) -> String {
+    const END: &[char] = &['‖', 'c', 'o', 'l', 'o', 'r', ':', 'e', 'n', 'd', '‖'];
+    const START: &[char] = &['‖', 'c', 'o', 'l', 'o', 'r', ':'];
+    let mut chars: Vec<char> = text.chars().collect();
+    let matches_at = |chars: &[char], at: usize, seq: &[char]| {
+        chars.get(at..at + seq.len()).is_some_and(|s| s == seq)
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !matches!(c, '%' | '+' | '％') {
+            i += 1;
+            continue;
+        }
+        // Right after an end tag: move in front of it.
+        if i >= END.len() && matches_at(&chars, i - END.len(), END) {
+            chars[i - END.len()..=i].rotate_right(1);
+            i += 1;
+            continue;
+        }
+        // Right before a start tag: move behind its closing delimiter (or
+        // to the end of the text when it has none).
+        if matches_at(&chars, i + 1, START) {
+            let close = chars[i + START.len() + 1..]
+                .iter()
+                .position(|&d| d == '‖')
+                .map_or(chars.len() - 1, |p| i + START.len() + 1 + p);
+            chars[i..=close].rotate_left(1);
+            i = close + 1;
+            continue;
+        }
+        i += 1;
+    }
+    chars.into_iter().collect()
+}
+
 #[cfg(test)]
 mod rich_tests {
     use super::*;
@@ -308,5 +347,30 @@ mod rich_tests {
         assert_eq!(plain, "a?bc");
         assert!(ranges[0].metadata && ranges[0].start == 3 && ranges[0].end == 4);
         assert_eq!(parse_rich("plain\r\n").0, "plain\n");
+    }
+
+    #[test]
+    fn percent_signs_join_their_colour_range() {
+        let ext = extend_color_to_percent_signs;
+        assert_eq!(
+            ext("+‖color:gui.green‖25‖color:end‖%"),
+            "‖color:gui.green‖+25%‖color:end‖"
+        );
+        assert_eq!(
+            ext("x ‖color:red‖5‖color:end‖％ y"),
+            "x ‖color:red‖5％‖color:end‖ y"
+        );
+        // Signs not next to a tag, other tags and other case stay.
+        assert_eq!(ext("+5% ‖end‖%"), "+5% ‖end‖%");
+        assert_eq!(ext("‖color:End‖%"), "‖color:End‖%");
+        // Two signs after an end tag both move in.
+        assert_eq!(ext("‖color:a‖1‖color:end‖%+"), "‖color:a‖1%+‖color:end‖");
+        // An unterminated start tag sends the sign to the end (quirk).
+        assert_eq!(ext("+‖color:abc"), "‖color:abc+");
+        assert_eq!(ext(""), "");
+        // The result parses to the coloured "+25%".
+        let (plain, ranges) = parse_rich(&ext("a +‖color:gui.green‖25‖color:end‖% b"));
+        assert_eq!(plain, "a +25% b");
+        assert_eq!((ranges[0].start, ranges[0].end), (2, 6));
     }
 }

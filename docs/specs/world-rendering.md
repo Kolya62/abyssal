@@ -623,7 +623,16 @@ Hydrothermal Wastes leave a visible (dark red) tint on the exterior.
   hull per physics-body rectangle. Undamaged neighbouring wall sections merge into one
   body; destroyed sections leave gaps (no hull there, light and sight pass through).
   Rectangles longer than 1024 units are split into equal parts ≤ 1024; rotated bodies
-  rotate their hulls.
+  rotate their hulls. Hulls are made only together with the wall bodies, so a structure
+  **without a body** creates none, whatever its `castshadow`: prefabs without `body="true"`,
+  instances with `DisableCollision`, and stairs (their slope body is not a wall body).
+  Vanilla has 21 body-less prefabs with `castshadow="true"` (decorative shells, the
+  separatist sub exterior parts `piratesub*` that the Mule and other subs use as
+  background, `sshell*`, `shellaboard*`, the Thalamus decorative walls…): they cast no
+  light shadow and do not block sight. (Re-derived 2026-12-22 from `S/Map/Structure.cs`:
+  convex hulls are created only by the wall-body builder, which runs only when the
+  prefab has a body and collision is not disabled; stairs build their own bodies
+  without hulls.)
 - **Doors** create a hull covering the closed part of the door (two hulls when the door
   has a window: the parts above/below or left/right of it); disabled when fully open.
   Their LOS merge distance is 35.
@@ -1170,7 +1179,9 @@ Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.w
   below it (the extruded-quad shadows of an earlier version leaked there).
   Structure shadows use the physics body rectangle (`bodywidth`/`bodyheight`/
   `bodyoffset`/`bodyrotation`, the same rectangle as `physics.md` §3.11); structures
-  without a body keep their sprite rectangle (UNVERIFIED). Doors cast shadows from
+  without a body (and `DisableCollision` instances and stairs) cast none (§4.7; until
+  2026-12-22 they used their sprite rectangle, which put full-height black bands across
+  rooms behind the Mule's `piratesub10` background parts). Doors cast shadows from
   their closed part (top part for doors, left part for hatches, none when fully open;
   the window, scaled from the leaf sprite pixels and moving with the leaf, is cut out
   of both the shadow and the LOS segment, `doors.md` §11); a door that moved more than

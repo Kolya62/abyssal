@@ -142,6 +142,10 @@ pub(crate) fn decisions(world: &mut World) {
         super::reactions::on_attacked(world, victim, &mut c, attacker, damage);
         world.resource_mut::<HumanAis>().0.insert(victim, c);
     }
+    // Deaths by a killer of another team (`ai-human.md` §6.8) and items
+    // taken (§6.7).
+    super::reactions::deaths(world, &chars);
+    super::theft::process(world);
     let mut summaries: Vec<Summary> = chars
         .iter()
         .filter_map(|&e| {
@@ -159,6 +163,10 @@ pub(crate) fn decisions(world: &mut World) {
             for enemy in std::mem::take(&mut c.brain.spotted) {
                 super::reactions::react_to_intruder(world, e, &mut c, enemy);
             }
+        }
+        for o in std::mem::take(&mut c.brain.follow_ups) {
+            c.manager.add(o);
+            c.brain.sort_timer = 0.0;
         }
         if let Some(s) = summaries.iter_mut().find(|s| s.e == e) {
             *s = Summary::of(e, &c.manager, controlled(world, e));

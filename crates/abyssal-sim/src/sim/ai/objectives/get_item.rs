@@ -95,6 +95,9 @@ pub struct GetItem {
     /// Contain form: remove the container's items when the new one does
     /// not fit (§13 "remove existing when necessary").
     pub remove_existing: bool,
+    /// Stealing allowed (§11.2): illegitimate items and containers tagged
+    /// `donttakeitemsunlessemergency` are candidates.
+    pub allow_stealing: bool,
     /// Put the item into this container once held.
     pub contain_into: Option<Entity>,
     /// The chosen item.
@@ -121,6 +124,7 @@ impl GetItem {
             allow_gear: true,
             dangerous_pressure: false,
             remove_existing: false,
+            allow_stealing: false,
             contain_into: None,
             target: None,
             ignored: Vec::new(),
@@ -180,7 +184,7 @@ impl GetItem {
     }
 
     /// The search (§11.2, all candidates at once).
-    fn search(&self, cx: &Cx<'_>) -> Option<Entity> {
+    pub(crate) fn search(&self, cx: &Cx<'_>) -> Option<Entity> {
         let world = &*cx.world;
         let sub = cx.body.sub?;
         let list = world.resource::<EntityOrder>().items.clone();
@@ -200,10 +204,43 @@ impl GetItem {
             if Self::held_by_other(world, cx.me(), i) || items::owns(world, cx.me(), i) {
                 continue;
             }
+            // Illegitimate (stolen-marked) items are not for player-team
+            // bots unless stealing is allowed.
+            if !self.allow_stealing
+                && matches!(
+                    crate::sim::info::team_of(world, cx.me()),
+                    abyssal_content::jobs::Team::Team1 | abyssal_content::jobs::Team::Team2
+                )
+                && crate::sim::ai::theft::illegitimate(world, i)
+            {
+                continue;
+            }
+            // The bot has access (`Item.HasAccess`): the item's own
+            // container component and its container's (ID cards).
+            if !container_access(world, cx.me(), i, false) {
+                continue;
+            }
+            let direct = world
+                .get_resource::<Inventories>()
+                .and_then(|s| items::id_of(world, i).and_then(|id| s.container_of(id)))
+                .and_then(|c| items::entity_of(world, c));
+            if let Some(c) = direct {
+                if items::has_tag(world, c, "donttakeitems")
+                    || (!self.allow_stealing
+                        && items::has_tag(world, c, "donttakeitemsunlessemergency"))
+                {
+                    continue;
+                }
+                // Locked: the container's own requirements (§11.2).
+                if !container_access(world, cx.me(), c, false)
+                    || !container_access(world, cx.me(), c, true)
+                {
+                    continue;
+                }
+            }
             if root != i
-                && (items::has_tag(world, root, "donttakeitems")
-                    || items::has_tag(world, root, "donttakeitemsunlessemergency")
-                    || !interactable(world, cx.me(), root))
+                && (!interactable(world, cx.me(), root)
+                    || (direct != Some(root) && !container_access(world, cx.me(), root, true)))
             {
                 continue;
             }
@@ -480,7 +517,7 @@ pub(crate) fn contain(
 }
 
 /// Puts an item anywhere in the character's inventory.
-fn put_any(world: &mut World, character: Entity, item: Entity) -> bool {
+pub(crate) fn put_any(world: &mut World, character: Entity, item: Entity) -> bool {
     let (Some(cid), Some(iid)) = (items::id_of(world, character), items::id_of(world, item)) else {
         return false;
     };
@@ -491,4 +528,27 @@ fn put_any(world: &mut World, character: Entity, item: Entity) -> bool {
         s.put_auto(f, iid, inv, Some(cid), None, PutOptions::default())
     })
     .unwrap_or(false)
+}
+
+/// Access to an item's first container component: `HasAccess` (the
+/// `Picked` rules, an ID card) or, with `required`, `HasRequiredItems`
+/// (the locked-container check of §11.2). Items without a container
+/// component are accessible.
+fn container_access(world: &World, character: Entity, item: Entity, required: bool) -> bool {
+    use abyssal_content::prefabs::interaction::ComponentRole;
+    let Some(ii) = world.get::<crate::sim::interaction::ItemInteract>(item) else {
+        return true;
+    };
+    let Some(k) = ii
+        .components
+        .iter()
+        .position(|c| matches!(c.role, ComponentRole::ItemContainer(_)))
+    else {
+        return true;
+    };
+    if required {
+        crate::sim::interaction::reach::has_required_items(world, character, item, k).0
+    } else {
+        crate::sim::interaction::reach::has_access(world, character, item, &ii.components[k])
+    }
 }

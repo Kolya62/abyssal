@@ -444,7 +444,7 @@ impl TabMenu {
                 Alignment::CENTER,
                 StyleRef::None,
             );
-            ui.set_tooltip(b, Some(talent_tooltip(talent)));
+            ui.set_rich_tooltip(b, Some(talent_tooltip(talent)));
             icons.push((b, talent.icon.clone()));
         }
         for (b, icon) in icons {
@@ -532,8 +532,12 @@ impl TabMenu {
     }
 }
 
-/// A talent's tool tip (§8.3): the white name, a blank line, the
-/// description.
-fn talent_tooltip(t: &TalentView) -> String {
-    format!("{}\n\n{}", t.name, t.description)
+/// A talent's tool tip (§8.3), as rich text: the name in white, a blank
+/// line, the description with the "%" colour extension.
+pub(crate) fn talent_tooltip(t: &TalentView) -> String {
+    format!(
+        "‖color:#FFFFFFFF‖{}‖color:end‖\n\n{}",
+        t.name,
+        crate::text::extend_color_to_percent_signs(&t.description)
+    )
 }

@@ -171,6 +171,15 @@ fn merge_los_segments(hulls: &[LosHull]) -> Vec<[f32; 4]> {
         .collect()
 }
 
+/// Does this structure cast light shadows and block sight
+/// (`world-rendering.md` §4.7)? Only structures with a wall body do:
+/// `castshadow` alone is not enough, so body-less decorations (the
+/// separatist sub parts many subs use as background), `DisableCollision`
+/// instances and stairs cast nothing.
+fn casts_convex_hull(prefab: &StructurePrefab, s: &Structure) -> bool {
+    s.cast_shadow && prefab.body && !s.disable_collision && !prefab.is_stairs()
+}
+
 struct Part {
     depth: f32,
     sprite: SceneSprite,
@@ -747,20 +756,11 @@ impl<'a> SceneBuilder<'a> {
             self.structure_decoratives(list, sub, e, s, d, sprite.depth, inst_flip, effects, color);
             self.current_wall = 0.0;
         }
-        if s.cast_shadow {
-            // Shadows come from the physics body rectangle (§4.7), which for
-            // hull plating is often narrower and rotated against the sprite.
-            // Structures without a body keep the sprite rectangle (UNVERIFIED).
-            if let Some(prefab) = self.prefabs.structures.get(s.prefab)
-                && prefab.body
-                && !prefab.is_stairs()
-            {
-                let (bc, bsize, angle) = abyssal_sim::physics::structure_body_rect(e, s, prefab);
-                let sp = sub.position;
-                self.add_occluder([sp[0] + bc[0], sp[1] + bc[1]], bsize, angle, None);
-            } else {
-                self.add_occluder(c, size, -rho, None);
-            }
+        // Shadows come from the physics body rectangle (§4.7), which for
+        // hull plating is often narrower and rotated against the sprite.
+        if casts_convex_hull(prefab, s) {
+            let (bc, bsize, angle) = abyssal_sim::physics::structure_body_rect(e, s, prefab);
+            self.add_occluder([p[0] + bc[0], p[1] + bc[1]], bsize, angle, None);
         }
     }
 
@@ -1716,6 +1716,64 @@ mod tests {
         assert_eq!(merged[0], [0.0, 0.0, 90.0, 0.0]);
     }
 
+    /// Only structures with a wall body cast light shadows and block sight
+    /// (`world-rendering.md` §4.7). A body-less decoration with
+    /// `castshadow="true"` (like the separatist sub parts the Mule uses as
+    /// background) used to get a sprite-sized occluder that drew a
+    /// full-height black band across the room in front of it.
+    #[test]
+    fn only_wall_bodies_cast_shadows() {
+        use abyssal_content::prefabs::{PrefabFile, PrefabKind};
+        let none = |_: &str| -> Option<PathBuf> { None };
+        let doc = abyssal_xml::Document::parse(
+            r#"<prefabs>
+  <wall identifier="wall" body="true" resizehorizontal="true" castshadow="true"><Sprite texture="w.png" sourcerect="0,0,16,16"/></wall>
+  <deco identifier="deco" castshadow="true"><Sprite texture="w.png" sourcerect="0,0,16,16" depth="0.99"/></deco>
+  <stairs identifier="stairs" stairdirection="Right" castshadow="true"><Sprite texture="w.png" sourcerect="0,0,16,16"/></stairs>
+</prefabs>"#,
+        )
+        .expect("prefabs");
+        let prefabs = MapPrefabs::build(&[PrefabFile {
+            root: &doc.root,
+            priority: 0,
+            package: "Test",
+            folder: String::new(),
+            resolve: &none,
+            kind: PrefabKind::Structure,
+        }]);
+        let sub = abyssal_xml::Document::parse(
+            r#"<Submarine name="Shadows" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-400,256,800,256"/>
+  <Structure ID="2" name="" identifier="wall" rect="-400,0,800,32"/>
+  <Structure ID="3" name="" identifier="deco" rect="-136,331,272,662"/>
+  <Structure ID="4" name="" identifier="stairs" rect="100,200,128,160"/>
+  <Structure ID="5" name="" identifier="wall" rect="-400,288,800,32" DisableCollision="true"/>
+</Submarine>"#,
+        )
+        .expect("sub");
+        let mut world = World::new();
+        world
+            .load_submarine(&sub.root, &prefabs, [0.0; 2])
+            .expect("loads");
+        let resolve = |_: &str| -> Option<PathBuf> { None };
+        let mut builder = SceneBuilder::new(&prefabs, &resolve);
+        builder.add_world(&world);
+        let scene = builder.finish(1);
+        // The floor alone: one light occluder and one LOS segment, both
+        // below the hull's interior.
+        assert_eq!(scene.occluders.len(), 1, "{:?}", scene.occluders);
+        assert_eq!(scene.los_segments.len(), 1, "{:?}", scene.los_segments);
+        let hull = scene.hulls[0].rect;
+        let inside = |p: [f32; 2]| {
+            p[0] > hull[0] && p[0] < hull[0] + hull[2] && p[1] < hull[1] && p[1] > hull[1] - hull[3]
+        };
+        assert!(
+            scene.occluders[0].corners.iter().all(|&c| !inside(c)),
+            "{:?} inside {hull:?}",
+            scene.occluders[0]
+        );
+    }
+
     #[test]
     fn brightness_animation() {
         let steady = LightAnim::default();
@@ -1821,5 +1879,86 @@ mod install_tests {
             }
         }
         assert!(empty.is_empty(), "{empty:#?}");
+    }
+
+    /// No light occluder of a vanilla sub reaches into one of its hulls (`world-rendering.md` §4.7: only wall bodies cast shadows).
+    /// The Mule's body-less `piratesub10` background parts used to, which
+    /// drew a black band across its middle deck.
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    fn no_shadow_caster_fills_a_room() {
+        let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let discovery = abyssal_content::discover(&install, None, &[]);
+        let mut shipped: Vec<_> = discovery
+            .packages
+            .iter()
+            .filter(|p| p.origin == abyssal_content::PackageOrigin::Vanilla)
+            .cloned()
+            .collect();
+        shipped.sort_by_key(|p| !p.is_core);
+        let resolver = CaseInsensitiveResolver::new();
+        let reports = abyssal_content::load_package_files(
+            &shipped,
+            &discovery.packages,
+            &install.root,
+            &resolver,
+        );
+        let prefabs = abyssal_content::prefabs::build_from_reports(
+            &shipped,
+            &reports,
+            &discovery.packages,
+            &install.root,
+            &resolver,
+        );
+        let root = install.root.clone();
+        let resolve = move |raw: &str| {
+            CaseInsensitiveResolver::new()
+                .resolve(&root.join(raw))
+                .map(|r| r.path)
+        };
+        let mut files = Vec::new();
+        sub_files(&install.root.join("Content/Submarines"), &mut files);
+        assert!(
+            files.iter().any(|f| f.ends_with("Mule.sub")),
+            "the Mule is checked"
+        );
+        let mut bad = Vec::new();
+        for path in &files {
+            let doc = abyssal_formats::sub_file::read_submarine_file(path).expect("readable");
+            let mut world = World::new();
+            world
+                .load_submarine(&doc.root, &prefabs, [0.0; 2])
+                .expect("loads");
+            let mut builder = SceneBuilder::new(&prefabs, &resolve);
+            builder.add_world(&world);
+            let scene = builder.finish(1);
+            // Walls lie on hull edges (a tall hull may hold whole decks, so
+            // only its middle line is checked): nothing that casts a shadow
+            // crosses the middle of a room, 80 units clear of its sides.
+            for h in &scene.hulls {
+                let [x, top, w, ht] = h.rect;
+                let y = top - ht / 2.0;
+                let points: Vec<[f32; 2]> = (0..)
+                    .map(|i| x + 80.0 + 8.0 * i as f32)
+                    .take_while(|&px| px <= x + w - 80.0)
+                    .map(|px| [px, y])
+                    .collect();
+                for o in &scene.occluders {
+                    if points.iter().any(|&p| contains(&o.corners, p)) {
+                        bad.push(format!("{}: hull {:?}: {o:?}", path.display(), h.rect));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Is `p` inside the convex quad `q`?
+    fn contains(q: &[[f32; 2]; 4], p: [f32; 2]) -> bool {
+        let side = |a: [f32; 2], b: [f32; 2]| {
+            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        };
+        let s: Vec<f32> = (0..4).map(|i| side(q[i], q[(i + 1) % 4])).collect();
+        s.iter().all(|&v| v > 0.0) || s.iter().all(|&v| v < 0.0)
     }
 }

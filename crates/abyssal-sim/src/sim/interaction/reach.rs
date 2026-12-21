@@ -778,6 +778,50 @@ pub fn generic_required_items(
     fold_rules(&ordered)
 }
 
+/// `HasAccess` of a component (`doors.md` §5, `ai-pathfinding.md` §7.3):
+/// simpler than [`generic_required_items`] — only the `Picked` rules
+/// count, any one matched by an inventory item (ID cards also passing the
+/// card check) grants access; a component whose rules are all `Contained`
+/// or `Container` is always accessible.
+pub fn has_access(
+    world: &World,
+    character: Entity,
+    asker: Entity,
+    c: &ComponentInteraction,
+) -> bool {
+    if c.required.iter().all(|r| {
+        matches!(
+            r.kind,
+            RequirementKind::Contained | RequirementKind::Container
+        )
+    }) {
+        return true;
+    }
+    let Some(id) = game_id(world, character) else {
+        return false;
+    };
+    let (Some(store), Some(defs), Some(placements)) = (
+        world.get_resource::<Inventories>(),
+        world.get_resource::<InventoryDefs>(),
+        world.get_resource::<Placements>(),
+    ) else {
+        return false;
+    };
+    let Some(inv) = store.character_inventory(id) else {
+        return false;
+    };
+    let all = store.get(inv).map(|i| i.all_items()).unwrap_or_default();
+    c.required
+        .iter()
+        .filter(|r| r.kind == RequirementKind::Picked)
+        .any(|rule| {
+            all.iter().any(|&x| {
+                candidate(world, defs, placements, x)
+                    .is_some_and(|(cand, card)| rule_matches(world, asker, rule, &cand, card))
+            })
+        })
+}
+
 /// The running result of §3.8 over rules in check order with "any item
 /// matched" per rule: optional rules can only turn it on; a failing
 /// non-optional rule stops the scan.

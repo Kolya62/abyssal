@@ -880,7 +880,12 @@ fn read_character(world: &World, e: Entity, name: &str) -> Option<(PropType, Val
                 "iscaptain" => job == "captain",
                 "isengineer" => job == "engineer",
                 "ismechanic" => job == "mechanic",
-                "issecurity" => job == "securityofficer",
+                // Matches original behaviour: the three security jobs
+                // (`ai-human.md` §6.9).
+                "issecurity" => matches!(
+                    job.as_str(),
+                    "securityofficer" | "vipsecurityofficer" | "outpostsecurityofficer"
+                ),
                 _ => job.contains("medicaldoctor"),
             })
         }

@@ -27,6 +27,7 @@ use bevy_ecs::system::SystemState;
 
 use super::doors::{self, DoorState};
 use super::effects;
+use super::machines::power_up::ItemLoopOnly;
 use super::machines::{
     self, DevicePart, MachineParams, MachinePart, OxygenGeneratorState, PumpState, VentState,
     devices,
@@ -323,7 +324,12 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
         bus.time = round_time;
         bus.tick = tick;
     }
-    let items = world.resource::<EntityOrder>().items.clone();
+    let mut items = world.resource::<EntityOrder>().items.clone();
+    // The outpost power-up updates only its captured items
+    // (`outpost-generation.md` §17).
+    if let Some(only) = world.get_resource::<ItemLoopOnly>() {
+        items.retain(|e| only.0.contains(e));
+    }
     for e in items {
         if world.get::<Disabled>(e).is_some() {
             continue;

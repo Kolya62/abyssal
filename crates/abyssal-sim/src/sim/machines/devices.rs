@@ -602,11 +602,13 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
         (r.rod_loss_rate() * dt, r.available_fuel)
     };
     let contents = reactor_contents(world, e);
-    // Step 7: the fuel loop. No levels exist, so a reactor is never
-    // "connected to a friendly outpost".
+    // Step 7: the fuel loop; rods do not burn while the reactor's sub is
+    // docked to a friendly outpost (`reactor.md` §5).
+    let free_fuel = connected_to_friendly_outpost(world, e);
     let mut fuel_left = 0.0f32;
     for c in contents.iter().filter(|c| c.reactor_fuel) {
         if loss > 0.0
+            && !free_fuel
             && let Some(v) = world.get::<ItemCondition>(c.entity).map(|c| c.value)
         {
             set_condition(world, c.entity, v - loss);
@@ -1355,4 +1357,35 @@ pub(crate) fn refresh_steering(world: &mut EcsWorld, e: Entity) {
     {
         refresh_position(world, e);
     }
+}
+
+/// "Connected to a friendly outpost" (`reactor.md` §5): an outpost level,
+/// the reactor's sub in team 1, and a sub docked to it (directly or through
+/// others) is an outpost of the friendly NPC team.
+fn connected_to_friendly_outpost(world: &EcsWorld, e: Entity) -> bool {
+    use abyssal_content::jobs::Team;
+    let outpost_level = world
+        .get_resource::<crate::sim::npcs::NpcState>()
+        .is_some_and(|s| s.outpost_level);
+    if !outpost_level {
+        return false;
+    }
+    let Some(sub) = world.get::<SubIndex>(e).map(|s| s.0) else {
+        return false;
+    };
+    let Some(access) = world.get_resource::<crate::sim::info::SubAccess>() else {
+        return false;
+    };
+    if access.0.get(sub).is_none_or(|i| i.team != Team::Team1) {
+        return false;
+    }
+    let Some(docked) = world.get_resource::<crate::sim::docking::DockedSubs>() else {
+        return false;
+    };
+    docked.connected(sub).into_iter().any(|o| {
+        access
+            .0
+            .get(o)
+            .is_some_and(|i| i.outpost && matches!(i.team, Team::FriendlyNpc | Team::None))
+    })
 }

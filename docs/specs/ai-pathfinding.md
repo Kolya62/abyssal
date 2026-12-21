@@ -1200,6 +1200,17 @@ None.
 
 ## Implementation status (2026-12-21)
 
+**Door access (2026-12-22, user report: bots walked into ID-card doors at outposts and kept
+pressing them):** §7.3 is now as written: the door check asks for access **with the button
+filter first** and only then presses (before, Abyssal pressed and asked for access only when the
+press failed, so a press that "succeeded" without opening repeated every second); not
+accessible while it should be open → the path is unreachable. Access uses `HasAccess` (only
+`Picked` rules, an ID card passing the card check, `reach::has_access`) for doors with
+integrated buttons and for buttons, as the original, not the full required-items test (an
+optional crowbar no longer counts). Tests `bots_do_not_walk_into_doors_they_cannot_open`
+(also with a door that closes after the path was planned) and
+`bots_open_doors_they_have_access_to` (`abyssal-sim/tests/outpost_npcs.rs`).
+
 **Level waypoints (2026-12-21)**: the character path finder's graph (`sim/ai/graph.rs`) now
 takes every path waypoint of the generated level after the loaded subs' waypoints (Abyssal
 order; it only breaks ties, §3.1): sub-less nodes at their world position, outpost ring nodes

@@ -5,12 +5,14 @@
 //! Design: `docs/ARCHITECTURE.md` §14, `docs/adr/0003-launcher-ui-egui.md`.
 
 mod app;
+mod icon;
 mod scan;
 mod theme;
 mod ui;
 mod window;
 
 pub use app::Tab;
+pub use icon::window_icon;
 pub use scan::{stored_list, to_settings};
 pub use window::{LaunchOptions, run};
 
