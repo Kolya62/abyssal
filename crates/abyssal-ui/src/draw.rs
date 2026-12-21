@@ -121,6 +121,29 @@ pub enum DrawCmd {
     Additive(bool),
 }
 
+/// What the render thread should get ready before the GUI needs it
+/// (`docs/adr/0027-interface-hitches.md`): texture files to load in the
+/// background and fonts warmed up in the background. Two are the same iff
+/// they are the same objects.
+#[derive(Debug, Clone)]
+pub struct GuiWarm {
+    /// Texture files, in load order.
+    pub textures: Arc<[Arc<Path>]>,
+    /// Faces rasterised ahead of use.
+    pub fonts: Option<Arc<abyssal_font::FontWarmup>>,
+}
+
+impl PartialEq for GuiWarm {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.textures, &other.textures)
+            && match (&self.fonts, &other.fonts) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 /// Everything the GUI draws in one frame, back to front.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UiDrawList {
@@ -130,6 +153,8 @@ pub struct UiDrawList {
     pub clear: [f32; 4],
     /// The commands, in drawing order.
     pub cmds: Vec<DrawCmd>,
+    /// Resources to get ready in the background (the newest one counts).
+    pub warm: Option<GuiWarm>,
 }
 
 impl UiDrawList {
@@ -139,6 +164,7 @@ impl UiDrawList {
             screen,
             clear: [0.0, 0.0, 0.0, 1.0],
             cmds: Vec::new(),
+            warm: None,
         }
     }
 

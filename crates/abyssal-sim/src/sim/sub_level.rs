@@ -1,27 +1,26 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! The submarine and the level: impacts against level walls, the depth
-//! kill below the level's maximum entity depth, damage depth, and the
-//! depth damage to walls below crush depth, with their sounds.
+//! The submarine update's level and impact part: the depth kill below the
+//! level's maximum entity depth, the one record-ordered impact queue
+//! (level and limb records), the outside-bounds camera shake and the depth
+//! damage to walls below crush depth, with their sounds and ice particles.
 //!
-//! Rules: `docs/specs/physics.md` §6.3 (level branch of the impact queue),
-//! §6.4.1 (order inside the sub update, depth kill), §6.7.5 (queued
-//! record), §6.7.7 step 6 (ranged structure damage of `ApplyImpact`),
-//! §6.7.8 (the first-10-seconds rule); `docs/specs/wall-damage.md` §4.5
-//! (submarine impact, destructible level wall touched, depth damage rows),
-//! §14.7, §14.8; `docs/specs/hull-water.md` §8.5 (damage depth);
-//! `docs/specs/world-audio.md` §9 (collision and depth sounds);
-//! `docs/specs/level-generation.md` §24–§25.
+//! Rules: `docs/specs/physics.md` §6.8 (§6.8.1 level impact, §6.8.4 depth
+//! kill, §6.8.5 depth damage, §6.8.6 one impact queue, §6.8.7 client
+//! effects), §6.4.1 (order inside the sub update), §6.7.5–§6.7.8;
+//! `docs/specs/wall-damage.md` §4.5; `docs/specs/world-audio.md` §9;
+//! `docs/specs/camera.md` §11; `docs/specs/game-loop.md` §5.1 step 4;
+//! `docs/specs/character-health.md` §7.1; `docs/specs/random.md` §8.
 //!
 //! The begin events are recorded inside the physics step by
-//! [`LevelContacts`] (a layer around the character listener) and processed
-//! at the start of the next tick's physics stage, where the original's
-//! submarine update sits (`game-loop.md` §5.1 step 4), after the limb
-//! impacts of the same queue (Abyssal keeps two queues, so a limb impact
-//! and a level impact of the same step are not interleaved in event
-//! order).
+//! [`LevelContacts`] (a layer around the character listener, which records
+//! the limb records) with one shared record counter, and processed in
+//! record order at the start of the next tick's physics stage, where the
+//! original's submarine update sits (`game-loop.md` §5.1 step 4). The
+//! forces of §6.4.1 steps 3–8 run right after, in the physics scene.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use abyssal_core::random::{range_f32, vector};
@@ -29,10 +28,15 @@ use abyssal_physics::{
     BodyHandle, ContactHandle, ContactImpulse, ContactListener, FixtureHandle, JointHandle,
     Manifold, Vec2, World as Solver,
 };
-use bevy_ecs::prelude::{Mut, Resource, World};
+use bevy_ecs::prelude::{Entity, Mut, Resource, World};
 
+use super::characters::health::{CauseOfDeath, CauseOfDeathType, with_healths};
+use super::characters::sub_contact::{
+    CrewHit, LimbHit, SubmarineImpacts, apply_impact, limb_impact,
+};
+use super::characters::{Ragdoll, disable_characters};
 use super::components::{Physics, Unsynced};
-use super::level::{LevelState, MAX_ENTITY_DEPTH, RoundRules};
+use super::level::{LevelInfo, LevelState, MAX_ENTITY_DEPTH, RoundRules};
 use super::walls::{RangedDamage, WallState, ranged_damage};
 use super::{EntityOrder, STEP};
 use crate::EntityId;
@@ -40,20 +44,24 @@ use crate::level_bodies::{LEVEL_CELL_TAG, LEVEL_WALL_TAG, TAG_MASK};
 use crate::physics::SIM_TO_DISPLAY;
 
 // Matches original behaviour: level impacts below 3 m/s closing speed are
-// ignored, then multiplied by 3 (physics.md §6.3, wall-damage.md §14.7).
+// ignored, then multiplied by 3 (physics.md §6.8.1, wall-damage.md §14.7).
 const LEVEL_IMPACT_MIN: f32 = 3.0;
 const LEVEL_IMPACT_FACTOR: f32 = 3.0;
 // Matches original behaviour: no level impacts in the first 10 s of a
 // session's round (physics.md §6.7.8).
 const LEVEL_IMPACT_GRACE: f32 = 10.0;
 // Matches original behaviour: ApplyImpact's structure damage, range
-// impact × 50, damage impact × 3 (physics.md §6.7.7 step 6).
+// impact × 50, damage impact × 3 (physics.md §6.7.7 step 6); calls below
+// impact 3 do nothing.
 const IMPACT_RANGE_FACTOR: f32 = 50.0;
 const IMPACT_DAMAGE_FACTOR: f32 = 3.0;
+const APPLY_IMPACT_MIN: f32 = 3.0;
 // Matches original behaviour: a destructible level wall touched damages
 // the walls in range 500 by its damage on touch (wall-damage.md §4.5).
 const TOUCH_DAMAGE_RANGE: f32 = 500.0;
-// Matches original behaviour: depth damage (wall-damage.md §4.5, §14.8).
+// Matches original behaviour: depth damage (physics.md §6.8.5,
+// wall-damage.md §4.5, §14.8): both timers start at 10 s.
+const DEPTH_TIMER_START: f32 = 10.0;
 const DEPTH_DAMAGE_GRACE: f32 = 60.0;
 const DEPTH_INTERVAL: (f32, f32) = (5.0, 10.0);
 const DEPTH_RATIO_SPAN: f32 = 500.0;
@@ -64,11 +72,10 @@ const DEPTH_DAMAGE_RANGE: f32 = 100.0;
 const COLLISION_SOUND_FACTOR: f32 = 10.0;
 const COLLISION_RANGE: (f32, f32) = (2000.0, 10_000.0);
 const PRESSURE_SOUND_RANGE: f32 = 20_000.0;
+const PRESSURE_SOUND_DAMAGE: f32 = 100.0;
 const WALL_SOUND_RANGE: f32 = 2000.0;
 const WALL_SOUND_DAMAGE: f32 = 100.0;
-// Matches original behaviour: camera.md §11 shakes.
-const BOUNDS_SHAKE_FACTOR: f32 = 0.0001;
-const BOUNDS_SHAKE_MAX: f32 = 5.0;
+// Matches original behaviour: camera.md §11 depth shake.
 const DEPTH_SHAKE: (f32, f32) = (10.0, 50.0);
 
 /// One begin contact between a submarine body and a level cell (§6.7.5).
@@ -86,23 +93,32 @@ pub struct LevelImpact {
     pub cell: usize,
     /// The extra wall the cell belongs to (`None`: a wall batch).
     pub wall: Option<usize>,
+    /// Record order among every impact the step queued (§6.8.6).
+    pub seq: u64,
 }
 
 /// Level impacts waiting for the next submarine update.
 #[derive(Resource, Debug, Default)]
 pub struct LevelImpacts(pub Vec<LevelImpact>);
 
+/// The next record number of the impact queue (§6.8.6): limb and level
+/// records share it, so they are processed in event order.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct ImpactRecordCounter(pub u64);
+
 /// Per submarine: the crush depth (smallest `CrushDepth` of its walls
 /// with a body that are not indestructible; +∞ without such walls,
-/// `level-ruins-wrecks.md` §2.2) and the depth damage timer.
+/// `level-ruins-wrecks.md` §2.2) and the two depth timers of §6.8.5.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct SubDepths {
     /// Crush depth per submarine (m).
     pub crush: Vec<f32>,
-    /// Seconds until the next depth damage check.
-    pub timers: Vec<f32>,
-    /// Border size per submarine (display units): the pressure sound's
-    /// random offset reaches min(width, height).
+    /// Seconds until the next pressure sound (τs, starts at 10).
+    pub sound_timers: Vec<f32>,
+    /// Seconds until the next wall pass (τd, starts at 10).
+    pub damage_timers: Vec<f32>,
+    /// Own border size per submarine (display units): the pressure
+    /// sound's random offset reaches min(width, height).
     pub sizes: Vec<[f32; 2]>,
 }
 
@@ -110,15 +126,16 @@ pub struct SubDepths {
 /// (`world-audio.md` §9). Positions in world display units.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LevelSound {
-    /// Collision with the level: `StructureBlunt`, or `StructureSlash`
-    /// when the touched wall damages on touch; damage value impact × 10;
-    /// the tags of the most damaged structure.
+    /// Collision after an `ApplyImpact` ranged-damage call
+    /// (`StructureBlunt`) or after the touch damage of a damaging level
+    /// wall (`StructureSlash`); damage value impact × 10; the tags of the
+    /// structure chosen from that call's result (§6.8.7).
     Collision {
         /// Impact point.
         position: [f32; 2],
         /// Damage value for the sound choice.
         damage: f32,
-        /// Range.
+        /// Range (unclamped lerp).
         range: f32,
         /// `StructureSlash` instead of `StructureBlunt`.
         slash: bool,
@@ -165,7 +182,24 @@ pub struct LevelSounds(pub Vec<LevelSound>);
 #[derive(Resource, Debug, Default)]
 pub struct LevelCameraShakes(pub Vec<(usize, f32)>);
 
-/// Inserts the resources (crush depths from the loaded walls).
+/// A level impact that was not dropped, for the client's ice particles
+/// (§6.8.7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IceImpact {
+    /// Impact point (world display units).
+    pub position: [f32; 2],
+    /// Contact normal from the level toward the sub (unit, sim).
+    pub normal: [f32; 2],
+    /// Closing speed w₀ = v · (−n) before the × 3 (m/s).
+    pub speed: f32,
+}
+
+/// Ice impacts of the ticks since the client last took them.
+#[derive(Resource, Debug, Default)]
+pub struct LevelIceImpacts(pub Vec<IceImpact>);
+
+/// Inserts the resources (crush depths from the loaded walls, border
+/// sizes from the physics scene).
 pub(crate) fn build(world: &mut World, records: &crate::World) {
     let subs = records.submarines.len();
     let mut crush = vec![f32::INFINITY; subs];
@@ -180,19 +214,25 @@ pub(crate) fn build(world: &mut World, records: &crate::World) {
             }
         }
     }
-    let sizes = records
-        .submarines
-        .iter()
-        .map(|s| crate::physics::hull_bounds(s).map_or([0.0; 2], |r| [r.w as f32, r.h as f32]))
+    let sizes = (0..subs)
+        .map(|i| {
+            world
+                .get_resource::<Physics>()
+                .and_then(|p| p.0.submarine_borders(i))
+                .map_or([0.0; 2], |b| [b.w as f32, b.h as f32])
+        })
         .collect();
     world.insert_resource(SubDepths {
         crush,
-        timers: vec![0.0; subs],
+        sound_timers: vec![DEPTH_TIMER_START; subs],
+        damage_timers: vec![DEPTH_TIMER_START; subs],
         sizes,
     });
     world.insert_resource(LevelImpacts::default());
+    world.insert_resource(ImpactRecordCounter::default());
     world.insert_resource(LevelSounds::default());
     world.insert_resource(LevelCameraShakes::default());
+    world.insert_resource(LevelIceImpacts::default());
 }
 
 /// The contact listener layer that queues the submarine bodies' level
@@ -201,16 +241,24 @@ pub(crate) struct LevelContacts<'a, L: ContactListener + ?Sized> {
     inner: &'a mut L,
     subs: &'a HashMap<BodyHandle, usize>,
     out: &'a mut Vec<LevelImpact>,
+    seq: &'a Cell<u64>,
 }
 
 impl<'a, L: ContactListener + ?Sized> LevelContacts<'a, L> {
-    /// Wraps `inner`; `subs` maps submarine bodies to their index.
+    /// Wraps `inner`; `subs` maps submarine bodies to their index; `seq`
+    /// is the record counter shared with the limb records (§6.8.6).
     pub(crate) fn new(
         inner: &'a mut L,
         subs: &'a HashMap<BodyHandle, usize>,
         out: &'a mut Vec<LevelImpact>,
+        seq: &'a Cell<u64>,
     ) -> Self {
-        Self { inner, subs, out }
+        Self {
+            inner,
+            subs,
+            out,
+            seq,
+        }
     }
 
     fn record(
@@ -246,6 +294,8 @@ impl<'a, L: ContactListener + ?Sized> LevelContacts<'a, L> {
         } else {
             wm.normal
         };
+        let seq = self.seq.get();
+        self.seq.set(seq + 1);
         self.out.push(LevelImpact {
             sub,
             velocity: v(body) - v(other_body),
@@ -253,6 +303,7 @@ impl<'a, L: ContactListener + ?Sized> LevelContacts<'a, L> {
             normal,
             cell: (fixture.user_data & !TAG_MASK) as usize,
             wall,
+            seq,
         });
     }
 }
@@ -335,8 +386,18 @@ pub(crate) fn submarine_bodies(world: &World) -> HashMap<BodyHandle, usize> {
         .collect()
 }
 
-/// Stores the impacts a step recorded.
-pub(crate) fn queue(world: &mut World, impacts: Vec<LevelImpact>) {
+/// The first record number of the next step (§6.8.6).
+pub(crate) fn next_record(world: &World) -> u64 {
+    world
+        .get_resource::<ImpactRecordCounter>()
+        .map_or(0, |c| c.0)
+}
+
+/// Stores the level impacts a step recorded and the next record number.
+pub(crate) fn queue(world: &mut World, impacts: Vec<LevelImpact>, next: u64) {
+    if let Some(mut c) = world.get_resource_mut::<ImpactRecordCounter>() {
+        c.0 = next;
+    }
     if !impacts.is_empty()
         && let Some(mut q) = world.get_resource_mut::<LevelImpacts>()
     {
@@ -344,314 +405,569 @@ pub(crate) fn queue(world: &mut World, impacts: Vec<LevelImpact>) {
     }
 }
 
-/// The level impact value (§6.3): closing speed along the normal, ignored
-/// below 3, then × 3. `None` when ignored.
+/// The level impact value (§6.8.1 step 2): closing speed v · (−n) along
+/// the normal `normal` (from the level toward the sub), ignored below 3,
+/// then × 3. `None` when ignored.
 pub fn level_impact(velocity: Vec2, normal: Vec2) -> Option<f32> {
     let closing = -(velocity.x * normal.x + velocity.y * normal.y);
     (closing >= LEVEL_IMPACT_MIN).then_some(closing * LEVEL_IMPACT_FACTOR)
 }
 
-/// The collision sound's range (`world-audio.md` §9): lerp(2000, 10 000,
-/// (impact − 3) ÷ 2), the factor clamped to [0, 1] (Abyssal reading: a
-/// lerp factor outside [0, 1] is not used by the spec's examples).
+/// The collision sound's range (§6.8.7): lerp(2000, 10 000, (impact − 3)
+/// ÷ 2), **unclamped** (impact 12 → 38 000).
 pub fn collision_sound_range(impact: f32) -> f32 {
-    let t = ((impact - LEVEL_IMPACT_MIN) / 2.0).clamp(0.0, 1.0);
-    COLLISION_RANGE.0 + (COLLISION_RANGE.1 - COLLISION_RANGE.0) * t
+    lerp(
+        COLLISION_RANGE.0,
+        COLLISION_RANGE.1,
+        (impact - LEVEL_IMPACT_MIN) / 2.0,
+    )
 }
 
-/// The depth damage of one wall (§4.5, §14.8): the chance threshold
-/// lerp(0.1, 1, ratio) and, when the wall is past its crush depth, the
-/// damage lerp(50, 500, ratio). `depth` and `crush` in metres.
+/// The structure whose tags pick a collision sound (§6.8.7): the first
+/// entry of a ranged-damage result (wall-list order), replaced only by a
+/// later entry with a strictly larger total; 0-damage entries count.
+/// `None` for an empty result (then no sound plays).
+pub fn sound_structure(totals: &[(EntityId, f32)]) -> Option<EntityId> {
+    let (&first, rest) = totals.split_first()?;
+    let best = rest
+        .iter()
+        .fold(first, |best, &e| if e.1 > best.1 { e } else { best });
+    Some(best.0)
+}
+
+/// The depth damage of one wall (§6.8.5 step 4, wall-damage.md §14.8): the
+/// chance threshold lerp(0.1, 1, ratio) and, when the wall is past its
+/// crush depth, the damage lerp(50, 500, ratio). `depth` and `crush` in
+/// metres.
 pub fn depth_damage(depth: f32, crush: f32) -> (f32, Option<f32>) {
     let past = depth - crush;
-    let ratio = (past / DEPTH_RATIO_SPAN).clamp(0.0, 1.0);
+    let ratio = depth_ratio(depth, crush);
     let chance = lerp(DEPTH_CHANCE.0, DEPTH_CHANCE.1, ratio);
     let damage = (past > 0.0).then(|| lerp(DEPTH_DAMAGE.0, DEPTH_DAMAGE.1, ratio));
     (chance, damage)
 }
 
+fn depth_ratio(depth: f32, crush: f32) -> f32 {
+    ((depth - crush) / DEPTH_RATIO_SPAN).clamp(0.0, 1.0)
+}
+
+/// `MathHelper.Lerp`: unclamped.
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// Ranged damage waiting for the walls (outside the physics scope).
-struct PendingDamage {
-    position: [f32; 2],
-    range: f32,
-    damage: f32,
-    level_damage: f32,
-    sound: Option<CollisionSound>,
+fn to_display(p: Vec2) -> [f32; 2] {
+    [p.x * SIM_TO_DISPLAY, p.y * SIM_TO_DISPLAY]
 }
 
-struct CollisionSound {
-    impact: f32,
-    slash: bool,
+/// One queued impact record of a submarine (§6.8.6).
+#[derive(Debug, Clone, Copy)]
+enum Record {
+    Limb(LimbHit),
+    Level(LevelImpact),
 }
 
-/// Per submarine, in list order, before the physics step: the depth kill,
-/// the queued level impacts, the depth damage (§6.4.1 order: impacts
-/// first; depth damage last). Without a level the queue is dropped and
-/// nothing else runs.
+impl Record {
+    fn sub(&self) -> usize {
+        match self {
+            Record::Limb(h) => h.sub,
+            Record::Level(h) => h.sub,
+        }
+    }
+
+    fn seq(&self) -> u64 {
+        match self {
+            Record::Limb(h) => h.seq,
+            Record::Level(h) => h.seq,
+        }
+    }
+}
+
+/// What the submarine updates of one tick hand to health and the client.
+#[derive(Default)]
+struct Out {
+    hits: Vec<CrewHit>,
+    sounds: Vec<LevelSound>,
+    shakes: Vec<(usize, f32)>,
+    ice: Vec<IceImpact>,
+}
+
+/// The read-only inputs of one tick's submarine updates.
+struct Inputs {
+    level: Option<LevelInfo>,
+    rules: RoundRules,
+    round_time: f32,
+    order: Vec<Entity>,
+    docked: super::docking::DockedSubs,
+}
+
+impl Inputs {
+    /// The sub, then each sub in its docked list (list order).
+    fn targets(&self, sub: usize) -> Vec<usize> {
+        let mut targets = vec![sub];
+        for d in self.docked.docked_to(sub) {
+            if !targets.contains(&d) {
+                targets.push(d);
+            }
+        }
+        targets
+    }
+}
+
+/// Per submarine, in list order, before the physics step: the depth kill
+/// (§6.8.4), the impact queue in record order (§6.8.6), the outside-bounds
+/// camera shake (§6.8.2 step 6) and the depth damage (§6.8.5). The forces
+/// of §6.4.1 steps 3–8 follow in the physics scene.
 pub(crate) fn submarine_level_update(world: &mut World) {
-    let impacts = world
-        .get_resource_mut::<LevelImpacts>()
+    let mut records: Vec<Record> = world
+        .get_resource_mut::<SubmarineImpacts>()
         .map(|mut q| std::mem::take(&mut q.0))
-        .unwrap_or_default();
-    let Some(info) = world.get_resource::<LevelState>().map(|l| l.info) else {
-        return;
+        .unwrap_or_default()
+        .into_iter()
+        .map(Record::Limb)
+        .chain(
+            world
+                .get_resource_mut::<LevelImpacts>()
+                .map(|mut q| std::mem::take(&mut q.0))
+                .unwrap_or_default()
+                .into_iter()
+                .map(Record::Level),
+        )
+        .collect();
+    records.sort_by_key(Record::seq);
+    let input = Inputs {
+        level: world.get_resource::<LevelState>().map(|l| l.info),
+        rules: world
+            .get_resource::<RoundRules>()
+            .copied()
+            .unwrap_or_default(),
+        round_time: world
+            .get_resource::<super::misc_items::RoundTime>()
+            .map_or(0.0, |t| t.0),
+        order: super::characters::control::order(world),
+        docked: world
+            .get_resource::<super::docking::DockedSubs>()
+            .cloned()
+            .unwrap_or_default(),
     };
-    let rules = world
-        .get_resource::<RoundRules>()
-        .copied()
-        .unwrap_or_default();
-    let round_time = world
-        .get_resource::<super::misc_items::RoundTime>()
-        .map_or(0.0, |t| t.0);
-    let order = super::characters::control::order(world);
-    let docked = world
-        .get_resource::<super::docking::DockedSubs>()
-        .cloned()
-        .unwrap_or_default();
-    let mut pending: Vec<PendingDamage> = Vec::new();
-    let mut hits = Vec::new();
-    let mut sounds = Vec::new();
-    let mut shakes = Vec::new();
-    let dt = STEP as f32;
+    let mut out = Out::default();
+    let mut kept = Vec::new();
     let subs = world
         .get_resource::<Physics>()
         .map_or(0, |p| p.0.submarine_count());
     for sub in 0..subs {
-        // Depth kill (§6.4.1): below the maximum entity depth the body is
-        // stopped and disabled; the characters there die in their own
-        // update (`character-health.md` §7.1 step 1).
-        let (body, position, dynamic) = {
+        let (mine, rest): (Vec<Record>, Vec<Record>) = std::mem::take(&mut records)
+            .into_iter()
+            .partition(|r| r.sub() == sub);
+        records = rest;
+        let (body, position, dynamic, enabled) = {
             let p = &world.resource::<Physics>().0;
+            let body = p.submarine_body(sub);
             (
-                p.submarine_body(sub),
+                body,
                 p.submarine_world_position(sub),
                 p.submarine_dynamic(sub),
+                body.and_then(|b| p.solver().body(b))
+                    .is_some_and(|b| b.is_enabled()),
             )
         };
         let (Some(body), Some(position)) = (body, position) else {
             continue;
         };
+        // §6.8.4: the depth kill ends this sub's update for the tick; its
+        // records wait for the next one.
+        if input.level.is_some()
+            && enabled
+            && position[1] < MAX_ENTITY_DEPTH
+            && !respawn_shuttle(world, sub)
         {
-            let mut p = world.resource_mut::<Physics>();
-            let enabled = p.0.solver().body(body).is_some_and(|b| b.is_enabled());
-            if !enabled {
-                continue;
-            }
-            if position[1] < MAX_ENTITY_DEPTH {
-                let _ = p.0.solver_mut().set_linear_velocity(body, Vec2::ZERO);
-                p.0.set_body_enabled(body, false);
-                tracing::info!("submarine {sub} fell below the level's maximum entity depth");
-                continue;
-            }
+            depth_kill(world, sub, body, &input.order);
+            kept.extend(mine);
+            continue;
         }
-        // Step 1: the level branch of the impact queue.
-        let grace = rules.session && round_time < LEVEL_IMPACT_GRACE;
-        for hit in impacts.iter().filter(|h| h.sub == sub) {
-            if grace {
-                continue;
-            }
-            let Some(impact) = level_impact(hit.velocity, hit.normal) else {
-                continue;
-            };
-            let touch = hit.wall.map_or(0.0, |w| {
-                world
-                    .get_resource::<LevelState>()
-                    .and_then(|l| l.runtime.as_ref())
-                    .map_or(0.0, |r| r.damage_on_touch(w))
-            });
-            let mut targets = vec![sub];
-            for d in docked.docked_to(sub) {
-                if !targets.contains(&d) {
-                    targets.push(d);
-                }
-            }
-            world.resource_scope(|world, mut physics: Mut<Physics>| {
-                for &t in &targets {
-                    let Some(centre) = physics
-                        .0
-                        .submarine_body(t)
-                        .and_then(|b| physics.0.solver().body(b))
-                        .map(|b| b.position())
-                    else {
-                        continue;
-                    };
-                    super::characters::sub_contact::apply_impact(
-                        world,
-                        physics.0.solver_mut(),
-                        &order,
-                        (t, centre),
-                        impact,
-                        hit.normal,
-                        hit.point,
-                        &mut hits,
-                    );
-                }
-            });
-            let point = [hit.point.x * SIM_TO_DISPLAY, hit.point.y * SIM_TO_DISPLAY];
-            // §6.7.7 step 6 once per ApplyImpact call (this sub and each
-            // docked one), with the level wall damage of the same amount.
-            for _ in &targets {
-                pending.push(PendingDamage {
-                    position: point,
-                    range: impact * IMPACT_RANGE_FACTOR,
-                    damage: impact * IMPACT_DAMAGE_FACTOR,
-                    level_damage: impact * IMPACT_DAMAGE_FACTOR,
-                    sound: Some(CollisionSound {
-                        impact,
-                        slash: touch > 0.0,
-                    }),
-                });
-            }
-            if touch > 0.0 {
-                pending.push(PendingDamage {
-                    position: point,
-                    range: TOUCH_DAMAGE_RANGE,
-                    damage: touch,
-                    level_damage: 0.0,
-                    sound: None,
-                });
+        // Step 1: the whole queue, in record order.
+        for r in &mine {
+            match r {
+                Record::Limb(hit) => limb_record(world, &input, hit, &mut out),
+                Record::Level(hit) => level_record(world, &input, hit, &mut out),
             }
         }
         // Step 2: static bodies stop here.
         if !dynamic {
             continue;
         }
-        // The side bounds push shakes the crew's camera (`camera.md` §11:
-        // min(force × 0.0001, 5)).
+        let Some(info) = input.level else {
+            continue;
+        };
+        // §6.8.2 step 6: the side current shakes the crew's camera.
         {
             let p = &world.resource::<Physics>().0;
-            let (velocity, mass) = p
+            let velocity = p
                 .solver()
                 .body(body)
-                .map_or((Vec2::ZERO, 0.0), |b| (b.linear_velocity(), b.mass()));
-            let push = crate::level_forces::outside_bounds(&info, position, velocity, mass);
-            let force = push.force.length();
-            if force > 0.0 {
-                shakes.push((sub, (force * BOUNDS_SHAKE_FACTOR).min(BOUNDS_SHAKE_MAX)));
+                .map_or(Vec2::ZERO, |b| b.linear_velocity());
+            let borders = p.submarine_borders(sub).unwrap_or_default();
+            let shake =
+                crate::level_forces::outside_bounds(&info, borders, position, velocity).shake();
+            if shake > 0.0 {
+                out.shakes.push((sub, shake));
             }
         }
-        // Step 9: depth damage.
-        if rules.test_mode || rules.session && round_time <= DEPTH_DAMAGE_GRACE {
-            continue;
-        }
-        let Some((crush, size)) = world
-            .get_resource::<SubDepths>()
-            .and_then(|d| Some((*d.crush.get(sub)?, d.sizes.get(sub).copied()?)))
-        else {
-            continue;
-        };
-        if !info.at_cosmetic_damage_depth(position[1], crush) {
-            continue;
-        }
-        let due = {
-            let mut d = world.resource_mut::<SubDepths>();
-            let Some(timer) = d.timers.get_mut(sub) else {
-                continue;
-            };
-            *timer -= dt;
-            *timer <= 0.0
-        };
-        if !due {
-            continue;
-        }
-        let depth = info.real_world_depth(position[1]);
-        let walls: Vec<(EntityId, f32, [f32; 2])> = {
-            let frames = world.resource::<super::SubFrames>();
-            let origin = frames.world.get(sub).copied().unwrap_or(position);
-            let order = world.resource::<EntityOrder>();
-            order
-                .structures
-                .iter()
-                .filter_map(|&e| world.get::<WallState>(e))
-                .filter(|w| w.sub == sub)
-                .map(|w| {
-                    let p = w.geometry.position();
-                    (w.id, w.crush_depth, [p[0] + origin[0], p[1] + origin[1]])
-                })
-                .collect()
-        };
-        let next = world.resource_scope(|_, mut rng: Mut<Unsynced>| {
-            let rng = &mut rng.0;
-            let next = range_f32(rng, DEPTH_INTERVAL.0, DEPTH_INTERVAL.1);
-            let c = ((depth - (crush - DEPTH_RATIO_SPAN)) / DEPTH_RATIO_SPAN).clamp(0.0, 1.0);
-            let offset_len = range_f32(rng, 0.0, size[0].min(size[1]));
-            let offset = vector(rng, offset_len);
-            sounds.push(LevelSound::Pressure {
-                position: [position[0] + offset[0], position[1] + offset[1]],
-                damage: lerp(0.0, 100.0, c),
-                gain: 1.0 + 2.0 * c,
-                range: PRESSURE_SOUND_RANGE,
-            });
-            for &(id, wall_crush, at) in &walls {
-                let (chance, damage) = depth_damage(depth, wall_crush);
-                if range_f32(rng, 0.0, 1.0) > chance {
-                    continue;
+        // Step 9: depth damage (also on a body disabled by the depth kill).
+        depth_damage_update(world, sub, &info, &input, position, &mut out);
+    }
+    for r in kept {
+        match r {
+            Record::Limb(h) => {
+                if let Some(mut q) = world.get_resource_mut::<SubmarineImpacts>() {
+                    q.0.push(h);
                 }
-                let Some(damage) = damage else {
-                    continue;
-                };
-                let ratio = ((depth - wall_crush) / DEPTH_RATIO_SPAN).clamp(0.0, 1.0);
-                shakes.push((sub, lerp(DEPTH_SHAKE.0, DEPTH_SHAKE.1, ratio)));
-                pending.push(PendingDamage {
-                    position: at,
-                    range: DEPTH_DAMAGE_RANGE,
-                    damage,
-                    level_damage: 0.0,
-                    sound: None,
-                });
-                sounds.push(LevelSound::WallStrain {
-                    structure: id,
-                    position: at,
-                    damage: range_f32(rng, 0.0, WALL_SOUND_DAMAGE),
-                    range: WALL_SOUND_RANGE,
-                });
             }
-            next
-        });
-        if let Some(t) = world.resource_mut::<SubDepths>().timers.get_mut(sub) {
-            *t = next;
+            Record::Level(h) => {
+                if let Some(mut q) = world.get_resource_mut::<LevelImpacts>() {
+                    q.0.push(h);
+                }
+            }
         }
     }
-    if !hits.is_empty()
-        && let Some(mut out) = world.get_resource_mut::<super::characters::sub_contact::CrewHits>()
+    flush(world, out);
+}
+
+fn flush(world: &mut World, out: Out) {
+    if !out.hits.is_empty()
+        && let Some(mut r) = world.get_resource_mut::<super::characters::sub_contact::CrewHits>()
     {
-        out.0.extend(hits);
+        r.0.extend(out.hits);
     }
-    for p in pending {
-        let totals = ranged_damage(world, &RangedDamage::new(p.position, p.range, p.damage));
-        if p.level_damage != 0.0 {
-            for position in damage_level_walls(world, p.position, p.range, p.level_damage) {
-                sounds.push(LevelSound::LevelWallBroken { position });
+    if !out.sounds.is_empty()
+        && let Some(mut r) = world.get_resource_mut::<LevelSounds>()
+    {
+        r.0.extend(out.sounds);
+    }
+    if !out.shakes.is_empty()
+        && let Some(mut r) = world.get_resource_mut::<LevelCameraShakes>()
+    {
+        r.0.extend(out.shakes);
+    }
+    if !out.ice.is_empty()
+        && let Some(mut r) = world.get_resource_mut::<LevelIceImpacts>()
+    {
+        r.0.extend(out.ice);
+    }
+}
+
+/// The respawn shuttle exception of §6.8.4 (multiplayer only).
+fn respawn_shuttle(world: &World, sub: usize) -> bool {
+    world
+        .get_resource::<super::info::SubAccess>()
+        .and_then(|a| a.0.get(sub))
+        .is_some_and(|s| s.respawn_shuttle)
+}
+
+/// §6.8.4 effect: reset the body's dynamics, disable it, then kill
+/// (Pressure) and disable every character whose submarine is this sub.
+fn depth_kill(world: &mut World, sub: usize, body: BodyHandle, order: &[Entity]) {
+    {
+        let mut physics = world.resource_mut::<Physics>();
+        let solver = physics.0.solver_mut();
+        // ResetDynamics: velocities, accumulated force and torque to 0
+        // (x + (−x) is exactly 0).
+        let (force, torque) = solver
+            .body(body)
+            .map_or((Vec2::ZERO, 0.0), |b| (b.force(), b.torque()));
+        let results = [
+            solver.set_linear_velocity(body, Vec2::ZERO),
+            solver.set_angular_velocity(body, 0.0),
+            solver.apply_force_at_origin(body, -force),
+            solver.apply_torque(body, -torque),
+        ];
+        for r in results {
+            if let Err(e) = r {
+                tracing::warn!("submarine {sub} reset: {e}");
             }
         }
-        if let Some(s) = p.sound {
-            let structure = totals
-                .iter()
-                .filter(|(_, d)| *d > 0.0)
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(id, _)| *id);
-            sounds.push(LevelSound::Collision {
-                position: p.position,
-                damage: s.impact * COLLISION_SOUND_FACTOR,
-                range: collision_sound_range(s.impact),
-                slash: s.slash,
-                structure,
+        physics.0.set_body_enabled(body, false);
+    }
+    tracing::info!("submarine {sub} fell below the level's maximum entity depth");
+    let crew: Vec<Entity> = order
+        .iter()
+        .copied()
+        .filter(|&e| {
+            world
+                .get::<Ragdoll>(e)
+                .is_some_and(|rd| rd.sub == Some(sub))
+        })
+        .collect();
+    with_healths(world, &crew, |hc, ch, _, _, _| {
+        if !ch.removed {
+            hc.health.kill(
+                hc.reg,
+                CauseOfDeath {
+                    kind: CauseOfDeathType::Pressure,
+                    affliction: None,
+                    killer: None,
+                },
+                hc.out,
+            );
+        }
+    });
+    disable_characters(world, &crew);
+}
+
+/// §6.7.6 steps 1–2 for a limb record, then `ApplyImpact` (no structure
+/// damage) on the sub and each docked sub.
+fn limb_record(world: &mut World, input: &Inputs, hit: &LimbHit, out: &mut Out) {
+    let found = world.resource_scope(|world, physics: Mut<Physics>| {
+        let body = physics.0.submarine_body(hit.sub)?;
+        limb_impact(world, physics.0.solver(), body, hit)
+    });
+    let Some((impact, dir)) = found else {
+        return;
+    };
+    for t in input.targets(hit.sub) {
+        apply_impact_call(world, input, t, impact, dir, hit.point, false, out);
+    }
+    // Limbs pinned against level cells (§6.7.6 steps 3–5): not done.
+}
+
+/// §6.8.1 steps 1–7 for a level record.
+fn level_record(world: &mut World, input: &Inputs, hit: &LevelImpact, out: &mut Out) {
+    // Step 1: the first 10 s of a session's round.
+    if input.rules.session && input.round_time < LEVEL_IMPACT_GRACE {
+        return;
+    }
+    // Step 2.
+    let Some(impact) = level_impact(hit.velocity, hit.normal) else {
+        return;
+    };
+    let closing = -(hit.velocity.x * hit.normal.x + hit.velocity.y * hit.normal.y);
+    // Steps 3–5: dir = −n, from the sub into the level.
+    let dir = -hit.normal;
+    for t in input.targets(hit.sub) {
+        apply_impact_call(world, input, t, impact, dir, hit.point, true, out);
+    }
+    // Step 6: a destructible wall's damage on touch, once per impact.
+    let touch = hit.wall.map_or(0.0, |w| {
+        world
+            .get_resource::<LevelState>()
+            .and_then(|l| l.runtime.as_ref())
+            .map_or(0.0, |r| r.damage_on_touch(w))
+    });
+    let point = to_display(hit.point);
+    if touch > 0.0 && impact > 0.0 {
+        let totals = ranged_damage(world, &RangedDamage::new(point, TOUCH_DAMAGE_RANGE, touch));
+        if let Some(s) = collision_sound(point, impact, &totals, true) {
+            out.sounds.push(s);
+        }
+    }
+    // Step 7: the client's ice particles.
+    out.ice.push(IceImpact {
+        position: point,
+        normal: [hit.normal.x, hit.normal.y],
+        speed: closing,
+    });
+}
+
+/// One `ApplyImpact` call (§6.7.7) on submarine `sub`: the crew (steps
+/// 1–4), then its own ranged structure damage at the point (step 6,
+/// applied at once) and its collision sound (§6.8.7).
+#[allow(clippy::too_many_arguments)]
+fn apply_impact_call(
+    world: &mut World,
+    input: &Inputs,
+    sub: usize,
+    impact: f32,
+    dir: Vec2,
+    point: Vec2,
+    structure_damage: bool,
+    out: &mut Out,
+) {
+    if impact < APPLY_IMPACT_MIN {
+        return;
+    }
+    let applied = world.resource_scope(|world, mut physics: Mut<Physics>| {
+        let Some(centre) = physics
+            .0
+            .submarine_body(sub)
+            .and_then(|b| physics.0.solver().body(b))
+            .map(|b| b.position())
+        else {
+            return false;
+        };
+        apply_impact(
+            world,
+            physics.0.solver_mut(),
+            &input.order,
+            (sub, centre),
+            impact,
+            dir,
+            point,
+            &mut out.hits,
+        )
+    });
+    if !applied {
+        return;
+    }
+    let at = to_display(point);
+    let range = impact * IMPACT_RANGE_FACTOR;
+    let damage = if structure_damage {
+        impact * IMPACT_DAMAGE_FACTOR
+    } else {
+        0.0
+    };
+    let totals = ranged_damage(world, &RangedDamage::new(at, range, damage));
+    if damage != 0.0 && input.level.is_some() {
+        for position in damage_level_walls(world, at, range, damage) {
+            out.sounds.push(LevelSound::LevelWallBroken { position });
+        }
+    }
+    if let Some(s) = collision_sound(at, impact, &totals, false) {
+        out.sounds.push(s);
+    }
+}
+
+/// The collision sound of one ranged-damage result (§6.8.7): nothing
+/// below impact 3 or for an empty result.
+fn collision_sound(
+    position: [f32; 2],
+    impact: f32,
+    totals: &[(EntityId, f32)],
+    slash: bool,
+) -> Option<LevelSound> {
+    if impact < APPLY_IMPACT_MIN {
+        return None;
+    }
+    let structure = sound_structure(totals)?;
+    Some(LevelSound::Collision {
+        position,
+        damage: impact * COLLISION_SOUND_FACTOR,
+        range: collision_sound_range(impact),
+        slash,
+        structure: Some(structure),
+    })
+}
+
+/// §6.8.5: the pressure sound timer and the wall pass of one sub.
+fn depth_damage_update(
+    world: &mut World,
+    sub: usize,
+    info: &LevelInfo,
+    input: &Inputs,
+    position: [f32; 2],
+    out: &mut Out,
+) {
+    // Step 1.
+    if input.rules.test_mode {
+        return;
+    }
+    let Some((crush, size)) = world
+        .get_resource::<SubDepths>()
+        .and_then(|d| Some((*d.crush.get(sub)?, d.sizes.get(sub).copied()?)))
+    else {
+        return;
+    };
+    // Step 2: both timers frozen above the cosmetic depth.
+    if !info.at_cosmetic_damage_depth(position[1], crush) {
+        return;
+    }
+    let depth = info.real_world_depth(position[1]);
+    let dt = STEP as f32;
+    // Step 3: the pressure sound.
+    if tick_timer(world, sub, dt, |d| &mut d.sound_timers) {
+        let c = ((depth - (crush - DEPTH_RATIO_SPAN)) / DEPTH_RATIO_SPAN).clamp(0.0, 1.0);
+        let mut rng = world.resource_mut::<Unsynced>();
+        let len = range_f32(&mut rng.0, 0.0, size[0].min(size[1]));
+        let offset = vector(&mut rng.0, len);
+        out.sounds.push(LevelSound::Pressure {
+            position: [position[0] + offset[0], position[1] + offset[1]],
+            damage: lerp(0.0, PRESSURE_SOUND_DAMAGE, c),
+            gain: 1.0 + 2.0 * c,
+            range: PRESSURE_SOUND_RANGE,
+        });
+        let next = range_f32(&mut rng.0, DEPTH_INTERVAL.0, DEPTH_INTERVAL.1);
+        set_timer(world, sub, next, |d| &mut d.sound_timers);
+    }
+    // Step 4: the wall pass, gated by the session's first 60 s (the timer
+    // keeps falling while gated).
+    if !tick_timer(world, sub, dt, |d| &mut d.damage_timers)
+        || input.rules.session && input.round_time <= DEPTH_DAMAGE_GRACE
+    {
+        return;
+    }
+    let walls: Vec<(EntityId, f32, [f32; 2])> = {
+        let frames = world.resource::<super::SubFrames>();
+        let origin = frames.world.get(sub).copied().unwrap_or(position);
+        let order = world.resource::<EntityOrder>();
+        order
+            .structures
+            .iter()
+            .filter_map(|&e| world.get::<WallState>(e))
+            .filter(|w| w.sub == sub)
+            .map(|w| {
+                let p = w.geometry.position();
+                (w.id, w.crush_depth, [p[0] + origin[0], p[1] + origin[1]])
+            })
+            .collect()
+    };
+    for (id, wall_crush, at) in walls {
+        let (chance, damage) = depth_damage(depth, wall_crush);
+        let u = range_f32(&mut world.resource_mut::<Unsynced>().0, 0.0, 1.0);
+        if u > chance {
+            continue;
+        }
+        if let Some(damage) = damage {
+            ranged_damage(world, &RangedDamage::new(at, DEPTH_DAMAGE_RANGE, damage));
+            let d = range_f32(
+                &mut world.resource_mut::<Unsynced>().0,
+                0.0,
+                WALL_SOUND_DAMAGE,
+            );
+            out.sounds.push(LevelSound::WallStrain {
+                structure: id,
+                position: at,
+                damage: d,
+                range: WALL_SOUND_RANGE,
             });
         }
+        let ratio = depth_ratio(depth, wall_crush);
+        out.shakes
+            .push((sub, lerp(DEPTH_SHAKE.0, DEPTH_SHAKE.1, ratio)));
     }
-    if !sounds.is_empty()
-        && let Some(mut out) = world.get_resource_mut::<LevelSounds>()
+    let next = range_f32(
+        &mut world.resource_mut::<Unsynced>().0,
+        DEPTH_INTERVAL.0,
+        DEPTH_INTERVAL.1,
+    );
+    set_timer(world, sub, next, |d| &mut d.damage_timers);
+}
+
+/// Lowers one of the sub's depth timers by `dt`; true when it is ≤ 0.
+fn tick_timer(
+    world: &mut World,
+    sub: usize,
+    dt: f32,
+    timers: impl FnOnce(&mut SubDepths) -> &mut Vec<f32>,
+) -> bool {
+    let Some(mut d) = world.get_resource_mut::<SubDepths>() else {
+        return false;
+    };
+    let Some(t) = timers(&mut d).get_mut(sub) else {
+        return false;
+    };
+    *t -= dt;
+    *t <= 0.0
+}
+
+fn set_timer(
+    world: &mut World,
+    sub: usize,
+    value: f32,
+    timers: impl FnOnce(&mut SubDepths) -> &mut Vec<f32>,
+) {
+    if let Some(mut d) = world.get_resource_mut::<SubDepths>()
+        && let Some(t) = timers(&mut d).get_mut(sub)
     {
-        out.0.extend(sounds);
-    }
-    if !shakes.is_empty()
-        && let Some(mut out) = world.get_resource_mut::<LevelCameraShakes>()
-    {
-        out.0.extend(shakes);
+        *t = value;
     }
 }
 
@@ -703,22 +1019,31 @@ impl super::Simulation {
             .map(|mut s| std::mem::take(&mut s.0))
             .unwrap_or_default()
     }
+
+    /// Takes the level impacts for ice particles queued since the last
+    /// call (§6.8.7).
+    pub fn take_level_ice_impacts(&mut self) -> Vec<IceImpact> {
+        self.world_mut()
+            .get_resource_mut::<LevelIceImpacts>()
+            .map(|mut s| std::mem::take(&mut s.0))
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// wall-damage.md §14.7: closing speed 4 m/s → impact 12; 2.9 → none.
+    /// §6.8.1 example: v (3, −4) into a floor (n = (0, 1)): closing 4 →
+    /// impact 12, range 600, damage 36; 2.9 → none.
     #[test]
     fn level_impact_threshold_and_factor() {
         let n = Vec2::new(0.0, 1.0);
-        assert_eq!(level_impact(Vec2::new(0.0, -4.0), n), Some(12.0));
+        assert_eq!(level_impact(Vec2::new(3.0, -4.0), n), Some(12.0));
         assert_eq!(level_impact(Vec2::new(0.0, -2.9), n), None);
         assert_eq!(level_impact(Vec2::new(0.0, -3.0), n), Some(9.0));
         // Moving away or along the wall: nothing.
         assert_eq!(level_impact(Vec2::new(5.0, 1.0), n), None);
-        // Impact 12: range 600, damage 36 (§14.7).
         assert_eq!(12.0 * IMPACT_RANGE_FACTOR, 600.0);
         assert_eq!(12.0 * IMPACT_DAMAGE_FACTOR, 36.0);
     }
@@ -733,12 +1058,46 @@ mod tests {
         assert_eq!(depth_damage(2900.0, 3000.0), (0.1, None));
         assert_eq!(depth_damage(3000.0, 3000.0), (0.1, None));
         assert_eq!(depth_damage(4000.0, 3000.0), (1.0, Some(500.0)));
+        // §6.8.5: a wall 350 m above its crush depth passes at u ≤ 0.1
+        // and shakes 10.
+        assert_eq!(depth_damage(3250.0, 3600.0), (0.1, None));
+        assert_eq!(
+            lerp(DEPTH_SHAKE.0, DEPTH_SHAKE.1, depth_ratio(3250.0, 3600.0)),
+            10.0
+        );
     }
 
+    /// §6.8.7: lerp(2000, 10 000, (impact − 3) / 2) unclamped.
     #[test]
-    fn collision_sound_range_grows_from_2000_to_10000() {
+    fn collision_sound_range_is_unclamped() {
         assert_eq!(collision_sound_range(3.0), 2000.0);
         assert_eq!(collision_sound_range(4.0), 6000.0);
-        assert_eq!(collision_sound_range(12.0), 10_000.0);
+        assert_eq!(collision_sound_range(5.0), 10_000.0);
+        assert_eq!(collision_sound_range(9.0), 26_000.0);
+        assert_eq!(collision_sound_range(12.0), 38_000.0);
+    }
+
+    /// §6.8.7: first entry, replaced only by a strictly larger total;
+    /// 0-damage entries count; empty → no sound.
+    #[test]
+    fn sound_structure_choice() {
+        let (a, b, c) = (EntityId(1), EntityId(2), EntityId(3));
+        assert_eq!(sound_structure(&[]), None);
+        assert_eq!(sound_structure(&[(a, 0.0), (b, 0.0)]), Some(a));
+        assert_eq!(sound_structure(&[(a, 5.0), (b, 5.0), (c, 4.0)]), Some(a));
+        assert_eq!(sound_structure(&[(a, 5.0), (b, 6.0), (c, 6.0)]), Some(b));
+        assert!(collision_sound([0.0; 2], 12.0, &[], false).is_none());
+        assert!(collision_sound([0.0; 2], 2.9, &[(a, 1.0)], false).is_none());
+        let s = collision_sound([1.0, 2.0], 12.0, &[(a, 0.0)], false);
+        assert_eq!(
+            s,
+            Some(LevelSound::Collision {
+                position: [1.0, 2.0],
+                damage: 120.0,
+                range: 38_000.0,
+                slash: false,
+                structure: Some(a),
+            })
+        );
     }
 }

@@ -435,6 +435,25 @@ impl PowerNet {
             .collect()
     }
 
+    /// The wires from `from` to `to`: (wire item, `from` is the wire's
+    /// first end).
+    pub fn wires_between(&self, from: ConnId, to: ConnId) -> Vec<(EntityId, bool)> {
+        let Some(c) = self.conns.get(from.0 as usize) else {
+            return Vec::new();
+        };
+        c.wires
+            .iter()
+            .filter_map(|w| {
+                let wire = self.wires.get(w.0 as usize)?;
+                match wire.ends {
+                    [Some(a), Some(b)] if a == from && b == to => Some((wire.id, true)),
+                    [Some(a), Some(b)] if b == from && a == to => Some((wire.id, false)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// True when `conn` has at least one wire ("connected to something",
     /// `signals.md` §3.3; circuit-box links do not exist yet).
     pub fn has_wires(&self, conn: ConnId) -> bool {

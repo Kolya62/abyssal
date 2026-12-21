@@ -171,6 +171,7 @@ impl TextureLoader {
 
     /// Reads, decodes and uploads `path`.
     pub fn load(&self, gpu: &GpuContext, path: &Path) -> Result<Texture, TextureLoadError> {
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "texture_load").entered();
         let texels = self.read(path)?;
         Ok(Texture::from_texels(
             gpu,

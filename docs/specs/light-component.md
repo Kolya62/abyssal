@@ -746,7 +746,51 @@ None.
 
 ## Implementation status (Abyssal)
 
-Not implemented from this spec yet. Known gaps (audit `docs/audits/2026-12-21-items.md`
-§1.2, §4 groups A1 and G): the view bakes item lights once at load and ignores the
-simulation; portable lights are never drawn; child lights do not inherit the holdable's
-state.
+Implemented 2026-12-21 from this spec (and, after the user's decision of 2026-12-21, checked
+against the reference for behaviour only):
+
+- Simulation: `crates/abyssal-sim/src/sim/lights.rs` (`ItemLights`, `LightState`, API
+  `Simulation::item_lights` / `light_zaps`). §4.1 on/off = the powered component's active
+  flag; §4.2 children of a `Holdable`/`MeleeWeapon`/`Throwable`/other modelled parent take
+  its flag at load and on every change (`lights::parent_changed`), and their `<IsActive>`
+  conditionals are skipped while the parent is inactive (`items.rs`
+  `apply_active_conditionals`); §4.3 static check at build (body from the prefab, power
+  consumption, parent, turret, `OnActive` children, conditionals); §4.5 broken → source off;
+  §5.1 steps 3–10 (visibility V and owner rule of §5.2, body-enabled rule, EMP timer, the two
+  unsynced draws, zap, fade 0.1 toward min(voltage, 1)), run right after the light's powered
+  part in the item loop; §12 EMP timer from explosions (`weapons/explosion.rs`).
+  Runtime item records now carry the prefab light values (`submarine.rs`
+  `default_item_record`), so spawned lights have their real colour.
+- Client: `crates/abyssal/src/view/items/lights.rs`. Lights of items drawn per frame (held,
+  worn, thrown, loose, spawned, on shelves) are per-frame lights (no longer baked in the
+  static scene); position = the drawn (interpolated) body or held pose + the §7.1 offset;
+  rotation §7.3 (− π facing left) with the per-tick latch from the last frame's draw
+  rotation; cone textures at their origin, shadowed cones get oriented volume UVs
+  (`abyssal-render` `light.wgsl`, `light_volume.rs`: origin, rotation, square half-size
+  range × (1 + 2·max|origin − 0.5|)); colour bytes C × `b` (§8.1) with the animation folded
+  in (§8.2: volumes × a, plain sprites × a²); culled against the view, sorted by priority
+  (§9.1, without the controlled-sub factor), at most 64 per-frame lights. Static scene lamps
+  keep their baked light but take `b` (0 while the source is off) from the simulation every
+  frame through `WorldFrame::light_power` (renderer brightness = (a, b) per light: volumes
+  a·b², plain a²b², light-map light sprites rgb × b / alpha × a, alpha-blended light sprites
+  × b). Docking-port lights, junction-box warnings, reactor/nav lights and every powered
+  lamp now follow power, `IsOn`, signals and conditionals.
+- Tests: `tests/lights_install.rs` (flashlight in hotbar / held / unequipped / on the head /
+  dropped with light A and B, battery −0.2/s only while active; emergency light static at
+  `b` = 1; unwired lamp on but dark; cargo scooter light; artifact case voltage),
+  `tests/weapons.rs::holdable_child_light_follows_the_equip` (fixture). Zap sounds (§13):
+  `Simulation::light_zaps` → the view plays `ZapSoundTag` (default `zap`) once per tick.
+  `view/items/lights.rs` unit tests (held pose interpolation, offset rotation).
+
+Not done / deviations:
+- Lights nested in **wearable sprites** (diving-suit and exosuit helmet lights,
+  `flashlighteyes`, §6.5): the content loader does not create them as components yet (they
+  sit inside `<sprite>`), so helmet lights are not drawn. Needs: content (light defs with
+  the wearable sprite's limb, component index), parent = `Wearable`, parent body = limb.
+- The owner's invisibility timer (§5.1 step 5) is a hook (no invisibility affliction).
+- The light sprite of per-frame items (§9.3/§9.4, e.g. a held glowstick's glow) is not
+  drawn yet (the static scene's light sprites of such items were dropped with their lights).
+- `directional` occluder culling (§2.2) is not applied (cone textures are 0 behind the apex).
+- The 10 px / 0.02 rad volume recalculation rule (§9.1) is not reproduced: per-frame light
+  volumes are rebuilt every frame.
+- Frame time measured on the Humpback test round (see the agent report of 2026-12-21).

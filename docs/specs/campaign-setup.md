@@ -737,7 +737,7 @@ Top to bottom:
 
 | Component | Relative size | Details |
 |---|---|---|
-| Portrait | 1.0 × 0.275 | A custom component that draws the character's portrait (head with attachments and colours) centred in its rectangle, fitted to its size. Needs character rendering (§9) |
+| Portrait | 1.0 × 0.275 | A custom component that draws the character's portrait (head with attachments and colours, §6.3.1) |
 | Job row | 1.0 × 0.05 | Style-less frame holding the job name text block (fills it; text = the job's name `JobName.<identifier>`, colour = the job's `uicolor`, default white; default text-block style and alignment) and the randomise button (§6.5) |
 | Name box | 1.0 × 0.1 | Text box, default style, overflow clip, max length **32** characters; text = the member's name; state "random" initially |
 | Appearance frame | 1.0 × 0.6 | Style-less frame holding the appearance menu (§6.6) without its own portrait |
@@ -752,6 +752,41 @@ Name box behaviour:
   "original name" (it stays the generated one).
 - Whenever the appearance menu reports a head switch (§6.6), a member in state "random"
   gets a new random name (also when the user only picked another head).
+
+#### 6.3.1 Portrait
+
+Drawn every frame from the member's current head — including a head or colour that is
+only being previewed (§6.6). Source: `C/Characters/CharacterInfo.cs` (the character
+icon drawn by the custom component the setup creates).
+
+- **Head sprite**: the species ragdoll's `Head` limb `<sprite>`: its texture with the
+  `[VAR]` replacement for the head preset (`character-rendering.md` §13.1), its source
+  rectangle size (w, h) (zero = the whole texture) moved to the preset's sheet cell
+  (`(w·c, h·r)`, `character-rendering.md` §13.2), pixel origin = relative origin × (w, h).
+- **Scale** s = min(rect width / w, rect height / h). The head's pixel origin is placed
+  at the rectangle's centre (so a head whose origin is not (0.5, 0.5) is off-centre).
+  No flip (the HUD portrait flips; this one does not).
+- **Head colour**: drawn through the threshold tint effect (`character-rendering.md`
+  §5.4: highlight threshold 0.6, multiplier 0.8, no cutoff) with the head limb's
+  `<tintmask>` texture at the same cell (no mask element → a white mask) and the skin
+  colour as the vertex colour: only masked texels take the skin colour.
+- **Attachments**, after the head, in the order face attachment, beard, moustache, hair
+  (each chosen wearable element's `<sprite>` children in document order); later ones are
+  in front. Each goes through the same threshold tint effect with a **white** mask, so
+  every texel becomes saturate(texel × colour + highlight), alpha = texel alpha × colour
+  alpha. Colour: hair colour for hair, facial hair colour for beards and moustaches,
+  white for face attachments. Source rectangle (`inheritsourcerect`, default true): the
+  wearable's own `sheetindex` × (w, h) when written, else the head preset's cell; size
+  (w, h). Origin (`inheritorigin`, default true): the head's pixel origin; otherwise the
+  wearable's own origin. Same position and scale as the head; the wearable's own
+  `scale` and `rotation` are not used here.
+- No "hair with hat", husk or herpes sprites, no worn items, no damage overlays.
+- Head sprite tags (`character-rendering.md` §13.1, tagged texture files) apply to the
+  head texture as in the world; vanilla has none.
+
+Abyssal: the portrait is composed on the CPU into one image (premultiplied texels,
+the formula above, "over" blending) whenever the shown head changes, and drawn as one
+textured quad; compositions are cached by (preset, attachments, colours).
 
 ### 6.4 Character info creation (pointer)
 
@@ -776,6 +811,16 @@ character-info spec; sources `S/Characters/CharacterInfo.cs`,
 - a personality trait and a salary (not shown here).
 
 All random choices use the unsynchronised RNG.
+
+The head is kept as the preset plus four **list indices** (hair, beard, moustache, face
+attachment; index 0 = none, `character-rendering.md` §13.3) and three colours. A list
+index out of range of the current head's list draws nothing (the original logs a
+warning) but is kept: switching from a male head with beard 5 to a female head (no
+beards) and back shows beard 5 again.
+
+The game session receives these character infos as they are (§7.2 step 4): the head,
+attachments, colours, name, job and variant chosen here are those of the crew in the
+first round.
 
 ### 6.5 Randomise button
 
@@ -805,14 +850,16 @@ the menu). Requires character prefabs and head sprites (§9); visible structure:
   1. **Menu category** (label = text of the category variable name, vanilla `gender`
      "Gender"; control full width): a horizontal stretching layout group, relative
      spacing 0.05, one button per tag of that variable, style `ListBoxElement`, label =
-     text of the tag (`male`, `female`), ordered by tag text **descending** (vanilla:
-     Male, Female); the button whose tag is in the current head's tags is selected.
+     text of the tag (`male`, `female`), ordered by the **tag identifier** (not its
+     translated text) descending, ordinal (vanilla: male, female → Male, Female in
+     every language); the button whose tag is in the current head's tags is selected.
      Clicking opens the head selection list (below) for that category.
   2. **Attachment sliders**, each only when the head has at least one valid attachment
      of the kind: `FaceAttachment.Hair`, `FaceAttachment.Beard`,
      `FaceAttachment.Moustache`, `FaceAttachment.Accessories` (face attachments). Style
      `GUISlider`, range 0…count, step 1, bar size 1 / (count + 1), initial = current
-     index; moving it sets the index and refreshes the portrait.
+     index; moving it sets the index (the rounded slider value) and refreshes the
+     portrait. count = matching attachments of the kind, without the empty entry.
   3. **Colour selectors** (control 0.4 wide): `Customization.HairColor` (when hair
      attachments exist), `Customization.FacialHairColor` (when beard or moustache
      attachments exist), `Customization.SkinColor` (always). A drop-down whose list is
@@ -822,6 +869,13 @@ the menu). Requires character prefabs and head sprites (§9); visible structure:
      drop-down button shows a swatch of the current colour (0.7 × 0.7, `CenterLeft`,
      relative offset 0.05). Hovering a cell previews that colour on the character;
      leaving restores it; selecting sets it.
+     Details: the drop-down has the default 4 elements, so its list is 1.75 × the
+     drop-down's width and 4 × its height, below it (anchor `BottomCenter`, pivot
+     `TopCenter`, `gui-layout.md` §10.8); the button has no text. The cell of the current
+     colour (the first cell with that colour; vanilla skin colours contain a duplicate)
+     is selected. The drop-down button's swatch shows the colour on the character,
+     preview included. Grid layout = cells left to right, 4 per row, rows of 1/3 of the
+     list content height (vanilla 16 colours: 4 rows, 3 visible, the list scrolls).
 - **Head selection list** (opened by a category button): a list box on the canvas
   (outside the panel), width = the appearance frame's width, height = width × (head
   sprite height / width) × 0.6, placed at the frame's left edge and the clicked button's
@@ -830,13 +884,22 @@ the menu). Requires character prefabs and head sprites (§9); visible structure:
   (rows 1.0 × 0.333, buttons 0.25 × 1.0, style `ListBoxElementSquare`, outline and
   pressed colour white × 0.5), one per head preset of the chosen category whose sprite
   file exists, each showing the head sprite cut from the head sheet, scaled to fit; the
-  current head is selected. Hovering a head previews it on the character; clicking
-  switches to it keeping attachments and colours, rebuilds the menu and reports a head
-  switch. The list closes when the primary mouse button is pressed anywhere outside it
+  current head is selected. Hovering a head other than the current one previews it on
+  the character (keeping the list indices and colours); moving off restores the current
+  head. Clicking switches to it keeping the list indices and colours (§6.4), rebuilds
+  the menu (which drops the list) and reports a head switch. The black glow's centre is
+  opaque, so the list shows as a black box with a soft edge. The list closes when the
+  primary mouse button is held anywhere outside it
   (checked in the update, §8.1). It is added to the GUI update list after the screen's
   own UI (on top) while the New Game panel is selected.
 - In debug builds of the original a magenta "copy XML" button also appears; not
   reproduced.
+- Sounds (`audio.md`, `gui-layout.md` §12): only the generic component sounds — `Select`
+  on clicking the randomise, category and head buttons and the drop-down button, on
+  choosing a colour, and on starting a slider drag. Previews make no sound.
+- Abyssal (text rule, `AGENTS.md` §5): the original draws these labels unscaled and
+  lets a too-long one stick out; Abyssal shrinks the job name, the item labels and the
+  category button labels horizontally (auto-scale) only when they would not fit.
 
 ## 7. Start
 
@@ -946,8 +1009,8 @@ is selected.
 | `Data/campaignsettings.xml`, campaign settings value, config read/write | Settings, initial money | Implementable now |
 | `StartItems` prefabs (identifier, order) | Start item set carousel | Minimal prefab loader |
 | `Jobs` prefabs (identifier, `initialcount`, `campaignsetupuiorder`, `uicolor`, number of `ItemSet` children, `hiddenjob`) | Crew composition and job row | Minimal prefab loader |
-| Character prefabs and character info (species config, heads, vars, colours, names file, head attachments, job skills) | Crew members, names, appearance menu | Names from the names file + a fixed head preset; appearance menu shows only the labels |
-| Character portrait and head sprite rendering | Portrait, head selection list | Empty rectangle |
+| Character prefabs and character info (species config, heads, vars, colours, names file, head attachments, job skills) | Crew members, names, appearance menu | Available (2026-12-21) |
+| Character portrait and head sprite rendering | Portrait, head selection list | Available (2026-12-21; portrait composed on the CPU, §6.3.1) |
 | Plugin hooks | Radiation tick box | None registered |
 | Full-screen submarine preview | Image button click | No action |
 | Game session / campaign start | Hand-off §7.2 step 4 | Log and stay on the menu |
@@ -984,17 +1047,24 @@ affordable choice), preview window and specs list, settings window (presets,
 tick boxes, carousels incl. Shift for `Hellish`, number inputs with hold repeat),
 crew composition, random names, name commit rules, start checks. Not yet:
 
-- portraits, the appearance menu (only the category buttons; a click picks a
-  random head of that category), the head selection list (§6.6, needs character
-  rendering);
+- crew page done 2026-12-21 (`new_game/crew.rs`, `new_game/portrait.rs`): portraits
+  (§6.3.1), randomise button in the job row (§6.5), the whole appearance menu (§6.6:
+  category buttons, head selection list with hover preview, attachment sliders,
+  colour selectors with hover preview), head switch → new generated name; the
+  chosen head, name and job variant reach the first round's crew (§6.4,
+  `round-flow.md` §2 step 3). Not yet: head sprite tags (§13.1 tagged files; none in
+  vanilla) for the portrait and the head list; the head list's glow is drawn under
+  the list background instead of over it (§6.6);
 - the page-switch focus flags (quirk §11.3 is not reproduced: the inactive page
   is clipped away instead), debug draw, the full-screen sub preview;
 - the common text scale of the specs list (§4.6 step 6) and the `Expand` icon;
 - sub previews are written once as PNG files to Abyssal's cache folder
   (`~/.cache/abyssal/sub-previews`) because textures load from files;
 - the campaign start (§7.2 step 4) is implemented by the round flow (2026-12-21,
-  ADR 0021, `round-flow.md` §28): Start sends `NewCampaign`; the setup's crew is
-  passed as (job, name), heads are rolled when the first round starts.
+  ADR 0021, `round-flow.md` §28): Start sends `NewCampaign` with each member's job,
+  name, variant and head; the infos are created from them when the first round
+  starts (skills and personality are rolled then, on the session's unsynced stream,
+  instead of in the panel; nothing compatibility-critical depends on it).
 
 ## 11. Quirks (observed in the reference; keep unless decided otherwise)
 
@@ -1018,6 +1088,8 @@ crew composition, random names, name commit rules, start checks. Not yet:
    §5.1 fallback).
 9. The "Filter" placeholder label lies under the search box (§4.2).
 10. The fallback crew (no initial counts) may contain hidden jobs.
+11. The crew column's parts add up to 1.025 of its height (0.275 + 0.05 + 0.1 + 0.6),
+    so the appearance menu's bottom 2.5 % lies outside the crew list and is clipped.
 
 ## 12. Data references
 
@@ -1089,7 +1161,13 @@ presets file; minimal job and start-item files). Tests needing the install are
    rebuilds the list and keeps an affordable selection; config written.
 8. **Crew**: composition from job prefabs (vanilla captain/engineer/mechanic order),
    fallback to first three jobs, column width rule, name commit rules and sanitising,
-   name re-roll on head switch only in "random" state.
+   name re-roll on head switch only in "random" state; portrait composition (threshold
+   tint per texel, attachment order, origin placement); randomise button geometry;
+   category order and selection; sliders per attachment kind; head list contents,
+   hover preview and restore, switch keeping list indices; colour hover preview,
+   restore and selection; the start request carrying the heads; a round build whose
+   spawned crew has the chosen heads; texts fit at both resolutions in English,
+   Russian and German (install test).
 9. **Start validation**: each step of §7.1/§7.2 with the expected message box keys and
    the hand-off arguments (sub, numbered path, seed text, settings).
 10. **Paging and update**: focus flags after page switches (including quirk §11.3),

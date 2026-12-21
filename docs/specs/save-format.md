@@ -1140,16 +1140,22 @@ replace; `session/` the document model; `archive.rs` whole saves) and
 Done: §3 writer, §4, §5 (map opaque), §8.4 index rule, §9.3, §12.1–§12.7, §12.9; tests
 C1–C4, D1–D7, R1–R4, R6, F1–F3, U1, U2. Not yet:
 
-- §12.7 regeneration of the current submarine and §12.8 id references (test R5): need
-  the submarine writer section of `submarine-format.md` and the sim's campaign model;
-  sub entries are always written back unchanged for now.
-- §12.10 (round flow, 2026-12-21, `round-flow.md` §28): trigger 1 (on-load save of a
-  new campaign, no backup) is written by the round build; trigger 4 (save and quit)
-  writes the session as loaded or last saved, with a backup, through the save writer
-  thread. Still missing for triggers 2–4: a capture of live crew (health, inventory
-  items through the item writer, orders) and creatures, the submarine writer, and a
+- §12.7 regeneration of the current submarine (2026-12-21): done as the lossless edit of
+  `submarine-format.md` §4.9 (`abyssal-world/src/campaign/capture.rs`), also for triggers
+  2 and 4. §12.8: the id map of the regenerated sub is the one the crew inventories use;
+  orders (the only other references) are not written yet, and `Character/@hull` is
+  removed (write-only). Test R5 still open (needs the original's output for comparison).
+- §12.10: trigger 1 (on-load save) is written by the round build; trigger 2 (round end
+  with success, after the map effects and world steps) and trigger 4 (save and quit)
+  capture the live round (crew health, inventories with their item elements, skills,
+  experience, last controlled; dead crew leave the crew) and write through the save
+  writer thread with a backup. Trigger 3 (campaign end) is not reached yet. Still
+  missing: orders, creatures captured from the round (the loaded element is kept), and a
   call to `Session::stamp_versions` once the loaded data went through the migrating
-  loaders (§12.6). Triggers 2–3 need level transitions.
+  loaders (§12.6). Tests: `tests/campaign_rounds.rs` (round-end save loads; load → ticks
+  → save and quit → load keeps crew, skills, inventories, wallet), install test
+  `round_install::the_users_campaign_continues_into_the_next_round` (a copy of the user's
+  save).
 - §8.4 hidden attribute on Windows (needs a Windows file-attribute call).
 - §16 item 1 (legacy `Data/Saves`): the writer takes any path; choosing the save folder
   path belongs to the hook.

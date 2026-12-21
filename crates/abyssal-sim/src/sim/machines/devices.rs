@@ -901,6 +901,40 @@ fn update_steering(world: &mut EcsWorld, e: Entity, item: Option<usize>) {
         }
         (s.velocity_x_out(flipped), s.velocity_y_out(), s.user)
     };
+    // Manual steering skill gain (`engine-steering.md` §8 step 7, character
+    // spec): helm, while the sub moves and is not docked to a static body
+    // in a campaign.
+    let manual = world
+        .get::<SteeringState>(e)
+        .is_some_and(|s| !s.autopilot());
+    if manual
+        && let (Some(u), Some((_, vel)), Some(sub)) = (sender, sub_state, controlled)
+        && vel[0] * vel[0] + vel[1] * vel[1] >= 0.01
+        && world.get::<crate::sim::info::Info>(u).is_some()
+    {
+        let campaign = world
+            .get_resource::<crate::sim::npcs::NpcState>()
+            .is_some_and(|n| n.campaign);
+        let docked_static = campaign
+            && world
+                .get_resource::<crate::sim::docking::DockedSubs>()
+                .is_some_and(|d| !d.docked_to(sub).is_empty());
+        if !docked_static {
+            let target = (vx * vx + vy * vy).sqrt();
+            let g = crate::sim::info::skills::site_gain(
+                world,
+                abyssal_content::jobs::settings::GainKind::Steering,
+            ) * (target / 100.0).clamp(0.0, 1.0)
+                * dt;
+            crate::sim::info::skills::apply_skill_gain(
+                world,
+                u,
+                "helm",
+                g,
+                abyssal_content::jobs::info::DEFAULT_MAX_GAIN,
+            );
+        }
+    }
     // Step 8: signals.
     send(world, item, "velocity_x_out", float_text(vx), sender);
     send(world, item, "velocity_y_out", float_text(vy), sender);

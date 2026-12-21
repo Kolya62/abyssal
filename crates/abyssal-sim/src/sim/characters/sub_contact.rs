@@ -12,27 +12,27 @@
 //! The check runs inside the physics step (as part of
 //! [`super::contact::CharacterContacts`]); entries and limb impacts are
 //! written to resources right after the step. Entries run in
-//! `TickSet::Deferred` of the same tick, limb impacts at the start of the
-//! next tick's physics stage, before the step, where the submarine update
-//! sits in the original's order (§6.1 step 11).
+//! `TickSet::Deferred` of the same tick; limb impacts are processed with
+//! the level impacts in one record-ordered queue by
+//! [`crate::sim::sub_level`] (§6.8.6) at the start of the next tick's
+//! physics stage, where the submarine update sits in the original's order
+//! (§6.1 step 11). `ApplyImpact`'s ranged structure damage and collision
+//! sound (§6.7.7 step 6) are run there too, once per call.
 //!
-//! Not done yet: docked submarines (impacts apply to this sub only), enemy
-//! AI attacks (impact mass and multiplier are the limb's mass and 1), limbs
-//! pinned against level cells (there are no level bodies yet), items and
-//! ranged structure damage of `ApplyImpact`. Camera shake and spin are the
+//! Not done yet: limbs pinned against level cells (§6.7.6 steps 3–5) and
+//! items in `ApplyImpact` (§6.7.7 step 5). Camera shake and spin are the
 //! client's ([`crate::sim::camera::CameraImpacts`]).
 
 use abyssal_physics::{BodyHandle, Vec2, World as Solver};
-use bevy_ecs::prelude::{Entity, Mut, Resource};
+use bevy_ecs::prelude::{Entity, Resource};
 use bevy_ecs::world::World;
 
 use crate::EntityId;
-use crate::sim::components::Physics;
 
 use super::env::Env;
 use super::math::{dot, len, mul, normalize};
 use super::ragdoll::{Ragdoll, velocity, warn_err};
-use super::{Character, control, for_characters, update};
+use super::{Character, for_characters, update};
 
 // Matches original behaviour: the gap search radius of the character check
 // (§6.7.2 step 6).
@@ -60,6 +60,8 @@ pub struct LimbHit {
     pub velocity: Vec2,
     /// First world-manifold point (world, sim).
     pub point: Vec2,
+    /// Record order among every impact the step queued (§6.8.6).
+    pub seq: u64,
 }
 
 /// Limb impacts waiting for the next submarine update.
@@ -233,81 +235,61 @@ pub(crate) fn deferred_entries(world: &mut World) {
     }
 }
 
-/// §6.7.5–§6.7.6: the queued limb impacts, per submarine in list order,
-/// first in first out (start of the physics stage).
-pub(crate) fn submarine_impacts(world: &mut World) {
-    let queue = match world.get_resource_mut::<SubmarineImpacts>() {
-        Some(mut q) if !q.0.is_empty() => std::mem::take(&mut q.0),
-        _ => return,
-    };
-    let order = control::order(world);
-    let mut hits = Vec::new();
-    world.resource_scope(|world, mut physics: Mut<Physics>| {
-        let subs = physics.0.submarine_count();
-        for sub in 0..subs {
-            for hit in queue.iter().filter(|h| h.sub == sub) {
-                let Some(sub_body) = physics.0.submarine_body(sub) else {
-                    continue;
-                };
-                let solver = physics.0.solver_mut();
-                let Some((mass, limb_position)) = world
-                    .get::<Ragdoll>(hit.character)
-                    .and_then(|rd| rd.limbs.iter().find(|l| l.id == hit.limb))
-                    .and_then(|l| solver.body(l.body))
-                    .map(|b| (b.mass(), b.position()))
-                else {
-                    continue;
-                };
-                // The active attack's `submarineimpactmultiplier`
-                // (`ai-enemy.md` §9.6).
-                let multiplier = crate::sim::ai::enemy::impact_multiplier(world, hit.character);
-                if mass * multiplier <= LIMB_IMPACT_MASS {
-                    continue;
-                }
-                let Some((static_body, sub_position)) = solver.body(sub_body).map(|b| {
-                    (
-                        b.body_type() == abyssal_physics::BodyType::Static,
-                        b.position(),
-                    )
-                }) else {
-                    continue;
-                };
-                if static_body {
-                    continue;
-                }
-                let d = sub_position - limb_position;
-                let dir = if d.length_squared() < 0.0001 {
-                    Vec2::new(0.0, 1.0)
-                } else {
-                    normalize(d)
-                };
-                let impact = dot(hit.velocity, mul(dir, -1.0)).min(50.0)
-                    * (mass / 300.0).min(1.0)
-                    * multiplier;
-                apply_impact(
-                    world,
-                    solver,
-                    &order,
-                    (sub, sub_position),
-                    impact,
-                    dir,
-                    hit.point,
-                    &mut hits,
-                );
-                // Limbs pinned against level cells (§6.7.6 steps 3–5): no
-                // level bodies exist yet.
-            }
-        }
-    });
-    if !hits.is_empty()
-        && let Some(mut out) = world.get_resource_mut::<CrewHits>()
-    {
-        out.0.extend(hits);
+/// §6.7.6 steps 1–2 for one queued limb record of the submarine whose
+/// body is `sub_body`: the impact and its direction (from the limb toward
+/// the sub), or `None` when the record does nothing (limb gone, too
+/// light, static sub body). The caller runs `ApplyImpact` on the sub and
+/// each docked sub.
+pub(crate) fn limb_impact(
+    world: &World,
+    solver: &Solver,
+    sub_body: BodyHandle,
+    hit: &LimbHit,
+) -> Option<(f32, Vec2)> {
+    let rd = world.get::<Ragdoll>(hit.character)?;
+    let (mut mass, limb_position) = rd
+        .limbs
+        .iter()
+        .find(|l| l.id == hit.limb)
+        .and_then(|l| solver.body(l.body))
+        .map(|b| (b.mass(), b.position()))?;
+    // During an enemy AI's active attack: the largest of the limb, main
+    // limb and collider masses, and the attack's
+    // `submarineimpactmultiplier` (§6.7.6 step 1, `ai-enemy.md` §9.6).
+    let attacking = world
+        .get_resource::<crate::sim::ai::enemy::EnemyAis>()
+        .and_then(|a| a.0.get(&hit.character))
+        .is_some_and(|en| en.active_attack.is_some());
+    if attacking {
+        let body_mass = |b: Option<BodyHandle>| {
+            b.and_then(|b| solver.body(b))
+                .map_or(0.0, abyssal_physics::Body::mass)
+        };
+        let main = body_mass(rd.main_limb().and_then(|i| rd.limbs.get(i)).map(|l| l.body));
+        let collider = body_mass(rd.collider().map(|c| c.body));
+        mass = mass.max(main).max(collider);
     }
+    let multiplier = crate::sim::ai::enemy::impact_multiplier(world, hit.character);
+    if mass * multiplier <= LIMB_IMPACT_MASS {
+        return None;
+    }
+    let b = solver.body(sub_body)?;
+    if b.body_type() == abyssal_physics::BodyType::Static {
+        return None;
+    }
+    let d = b.position() - limb_position;
+    let dir = if d.length_squared() < 0.0001 {
+        Vec2::new(0.0, 1.0)
+    } else {
+        normalize(d)
+    };
+    let impact = dot(hit.velocity, mul(dir, -1.0)).min(50.0) * (mass / 300.0).min(1.0) * multiplier;
+    Some((impact, dir))
 }
 
 /// §6.7.7 steps 1–4 on submarine `sub` (step 6, the ranged structure
-/// damage, is the caller's: `crate::sim::sub_level`).
+/// damage, is the caller's: `crate::sim::sub_level`). Returns false when
+/// the call stopped at step 1 or 2 (then step 6 does not run either).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_impact(
     world: &mut World,
@@ -318,9 +300,9 @@ pub(crate) fn apply_impact(
     dir: Vec2,
     point: Vec2,
     hits: &mut Vec<CrewHit>,
-) {
+) -> bool {
     if impact < MIN_IMPACT {
-        return;
+        return false;
     }
     let mut impulse = mul(dir, impact * 0.5);
     let l = len(impulse);
@@ -329,7 +311,7 @@ pub(crate) fn apply_impact(
     }
     if !impulse.is_valid() {
         tracing::warn!("submarine {sub}: invalid impact impulse");
-        return;
+        return false;
     }
     let mut camera_impacts = Vec::new();
     let mut q = world.query::<(&mut Character, &Ragdoll)>();
@@ -379,6 +361,7 @@ pub(crate) fn apply_impact(
     {
         out.0.extend(camera_impacts);
     }
+    true
 }
 
 /// §6.7.7 step 4: the crew damage and stun of a submarine impact, from

@@ -572,6 +572,13 @@ The combat objective itself (how a bot fights, retreats or arrests) is
     aggressive because of a hostile faction (§6.8).
 11. Otherwise friendly.
 
+Implementation status (2026-12-21, after a user report that crew and outpost NPCs fought each
+other): `ai/hulls.rs` `friendly` implements steps 1, 5 (friendly-team table: same team; Team1/Team2
+↔ FriendlyNPC; None → FriendlyNPC), 7, 8, 10 (`npcs::has_human_ai`, `friendly_outpost_level`,
+`aggressive_due_to_faction`) and 11. Not yet: step 2 (no targeting-disabled timer), 3 (husks), 4
+(prisoners/escortees), 6 (pets), 9 (per-bot hostile team lists). Test
+`tests/outpost_npcs.rs::crew_and_outpost_npcs_do_not_fight`.
+
 ### 6.2 Spotting enemies
 
 Runs per §3 step 7. Skipped when a combat objective is current or active, or the
@@ -2672,6 +2679,16 @@ Both decided by the user on 2026-12-20:
   docs/specs/ai-human.md §12.5)"
 
 ## Implementation status (2026-12-21)
+
+**Outpost NPCs (2026-12-21):** the forced order (§11.1, §11.5 step 1, §11.6 steps 1–2,
+§11.9 "Forced order") is `Manager::forced` with `set_forced` / `clear_forced`
+(`sim/ai/manager.rs`, `controller::set_forced_order`); outpost NPCs (`sim/npcs.rs`
+`OutpostNpc`) get a human AI, their human prefab's idle behaviour and the spawn point's hull
+as the stay-in-hull hull; "campaign interaction available" (§11.10) is
+`sim::npcs::interaction_available`. Not yet: preferred outpost module types in the idle
+weights (§13.3), the friendly-outpost rules of autonomous objectives (§11.3 step 3: `ignore at
+outpost` entries are still skipped only by the non-outpost rule), hearing/report range.
+
 
 Code: `sim/ai/controller.rs` (§3 update steps 1, 3–5, 8, 10–11, 13–19), `brain.rs`
 (§2 state, §4.3 cache, §4.4 unsafe/dirty), `hulls.rs` (§4.1 visible hulls with the

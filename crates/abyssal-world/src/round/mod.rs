@@ -10,14 +10,18 @@
 //! `docs/specs/outpost-generation.md` §3.1, §16.2; `docs/specs/character-info.md`
 //! §10.3–§10.4; `docs/specs/save-format.md` §8.1 trigger 1.
 //!
+//! Outpost NPCs (§5.2 step 11) are [`npcs`]; the event manager gets its
+//! content and, in outpost levels, its round start (`events.md` §4).
+//!
 //! Not yet (hooks): round missions (§5.1 step 4, §5.2 steps 6–10), the
-//! event manager's round start, outpost NPCs (§5.2 step 11), creatures from
+//! event manager's round start in other levels, creatures from
 //! the save (§5.4), purchased items, upgrades and services (§5.4 steps 2,
 //! 3a–3b), the round summary record (§5.5 step 2). The level is generated
 //! by [`level`] (`level-generation.md`).
 
 pub mod crew;
 pub mod level;
+pub mod npcs;
 pub mod outpost;
 pub mod test_round;
 
@@ -81,6 +85,8 @@ pub struct RoundContent {
     /// Level object prefabs (`level-objects.md`); `None`: levels get no
     /// objects (reported by generation).
     pub level_objects: Option<Arc<LevelObjectPrefabs>>,
+    /// Event prefabs and sets (`events.md`); `None`: no events in rounds.
+    pub events: Option<Arc<abyssal_content::events::EventContent>>,
 }
 
 /// What the client needs to know about a built round besides its world.
@@ -108,6 +114,8 @@ pub struct RoundInfo {
     pub placement: Option<String>,
     /// Problems found while building (also logged).
     pub issues: Vec<String>,
+    /// Outpost NPCs spawned at the round start: (character, human prefab).
+    pub npcs: Vec<(EntityId, String)>,
 }
 
 /// A built round: the staging world and, in a campaign, the session.
@@ -124,6 +132,40 @@ pub struct BuiltRound {
     pub info: RoundInfo,
     /// The round's level (empty in a level-less round).
     pub level: RoundLevel,
+    /// The campaign state of the round (campaign rounds).
+    pub campaign: crate::campaign::CampaignRound,
+}
+
+/// Mutable access to the parts of a running round that the campaign's
+/// session update reads and changes (the game screen holds the parts of a
+/// [`BuiltRound`] separately while it runs the round).
+pub struct RoundView<'a> {
+    /// The session.
+    pub session: Option<&'a mut GameSession>,
+    /// The loaded map entities.
+    pub records: &'a World,
+    /// The simulation.
+    pub sim: &'a mut Simulation,
+    /// Client data.
+    pub info: &'a RoundInfo,
+    /// The level.
+    pub level: &'a RoundLevel,
+    /// The campaign state.
+    pub campaign: &'a mut crate::campaign::CampaignRound,
+}
+
+impl BuiltRound {
+    /// The parts as a [`RoundView`].
+    pub fn view(&mut self) -> RoundView<'_> {
+        RoundView {
+            session: self.session.as_mut(),
+            records: &self.records,
+            sim: &mut self.sim,
+            info: &self.info,
+            level: &self.level,
+            campaign: &mut self.campaign,
+        }
+    }
 }
 
 impl std::fmt::Debug for BuiltRound {
@@ -158,6 +200,8 @@ impl RoundBuilder for RoundBuilderImpl {
     type Test = TestSetup;
     type Session = GameSession;
     type Round = BuiltRound;
+    type EndKind = crate::campaign::TransitionKind;
+    type Summary = crate::campaign::RoundSummary;
 
     fn new_campaign(
         &self,
@@ -179,7 +223,9 @@ impl RoundBuilder for RoundBuilderImpl {
     }
 
     fn start_round(&self, session: GameSession, cx: &JobContext) -> Result<BuiltRound, BuildError> {
-        start_campaign_round(&self.content, session, cx)
+        let mut round = start_campaign_round(&self.content, session, cx)?;
+        round.campaign.content = Some(Arc::clone(&self.content));
+        Ok(round)
     }
 
     fn start_test(&self, setup: TestSetup, cx: &JobContext) -> Result<BuiltRound, BuildError> {
@@ -194,13 +240,65 @@ impl RoundBuilder for RoundBuilderImpl {
     }
 
     fn capture_save(&self, round: &mut BuiltRound) -> Result<Option<SaveRequest>, BuildError> {
+        let friendly = round.info.friendly_outpost;
         let Some(session) = round.session.as_mut() else {
             return Ok(None);
         };
         // Store stock and rebuilds before the save (`store.md` §7.1, §11).
-        crate::store::campaign::save_and_quit(session, &self.content, round.info.friendly_outpost);
-        capture_save_and_quit(&self.content, session, &round.sim);
-        Ok(Some(session.save_request(false)))
+        crate::store::campaign::save_and_quit(session, &self.content, friendly);
+        // Dead or removed outpost NPCs are registered as killed at the
+        // location (`round-flow.md` §14.1 step 4, §9.1 step 4).
+        if round.level.start_outpost.is_some()
+            && let Some(cur) = session.map.current_location
+            && let Some(loc) = session.map.locations.get_mut(cur)
+        {
+            npcs::register_killed(&mut round.sim, loc);
+        }
+        // §14.1 steps 3 and 5: the regenerated submarine and the crew.
+        crate::campaign::round_end::capture_round(&self.content, round);
+        let Some(session) = round.session.as_mut() else {
+            return Ok(None);
+        };
+        session.prepare_for_save(&self.content, unix_now());
+        let request = session.save_request(false);
+        session.saved(false);
+        Ok(Some(request))
+    }
+
+    fn end_round(
+        &self,
+        round: &mut BuiltRound,
+        kind: crate::campaign::TransitionKind,
+        game_over: bool,
+    ) -> Option<crate::flow::RoundEndOutcome<crate::campaign::RoundSummary>> {
+        round.session.as_ref()?;
+        if !game_over {
+            crate::campaign::round_state::refresh_transition(&mut round.view(), &self.content);
+            let a = &round.campaign.available;
+            if a.kind != kind || a.next.is_none() {
+                tracing::error!(
+                    "failed to load a new campaign level: no available transition \
+                     (requested {}, available {}, next level: {})",
+                    kind.name(),
+                    a.kind.name(),
+                    a.next.is_some()
+                );
+                return None;
+            }
+        }
+        let end = crate::campaign::round_end::end_round(&self.content, round, kind, game_over);
+        if let Some(s) = round.session.as_mut() {
+            s.pending_summary = Some(end.summary.clone());
+        }
+        Some(crate::flow::RoundEndOutcome {
+            summary: end.summary,
+            save: end.save,
+            next: end.next,
+        })
+    }
+
+    fn take_session(&self, round: &mut BuiltRound) -> Option<GameSession> {
+        round.session.take()
     }
 }
 
@@ -252,7 +350,19 @@ pub fn start_campaign_round(
     let mut issues: Vec<String> = Vec::new();
     // §5.1 step 1–3: the staging world starts empty; nothing to unload.
     cx.stage(BuildStage::Unloading)?;
-    let level = initial_level(&session.map);
+    // The level of a transition (round-flow §8, §11 step 2), else the
+    // initial level (§4 step 1). Start = the current location, end = the
+    // selected one (`GameSession` start/end locations).
+    let level = match session.next_round.take() {
+        Some(n) => InitialLevel {
+            data: Some(n.data),
+            mirror: n.mirror,
+            start: session.map.current_location,
+            end: session.map.selected_location,
+        },
+        None => initial_level(&session.map),
+    };
+    session.round_level = level.data.clone();
     let level_data = level.data.clone();
     let outpost_level = level_data
         .as_ref()
@@ -365,8 +475,9 @@ pub fn start_campaign_round(
     issues.extend(cargo.issues);
     // Step 3c: the on-load save of a new campaign, before the crew spawns.
     let mut on_load_save = None;
+    let mut new_variants = Vec::new();
     if !session.saved_on_start {
-        create_pending_records(content, &mut session, &mut sim);
+        new_variants = create_pending_records(content, &mut session, &mut sim);
         session.prepare_for_save(content, unix_now());
         on_load_save = Some(session.save_request(true));
         session.saved_on_start = true;
@@ -397,17 +508,61 @@ pub fn start_campaign_round(
         .map(|r| outpost_crew_points(&sim, &world, r))
         .unwrap_or_default();
     let main_origin = world.submarines[main].position;
-    let (crew, controlled) = spawn_crew(
+    let spawned = spawn_crew(
         content,
         &mut session,
         &mut sim,
         main,
         main_origin,
         &outpost_points,
+        &new_variants,
         &mut issues,
     );
-    // §5.2 step 11: NPCs (hook), then the initial supplies.
+    // §5.2 step 11: outpost NPCs (`outpost-generation.md` §18), then the
+    // initial supplies.
     cx.stage(BuildStage::Npcs)?;
+    let location_faction = level
+        .start
+        .and_then(|i| session.map.locations.get(i))
+        .and_then(|l| l.faction.clone());
+    let reputations = crate::store::campaign::factions(session.campaign(), &content.map)
+        .into_iter()
+        .map(|f| abyssal_sim::sim::npcs::FactionReputation {
+            identifier: f.identifier,
+            value: f.value,
+            min: f.min as f32,
+            max: f.max as f32,
+        })
+        .collect();
+    // The event manager starts before the NPCs (`outpost-generation.md`
+    // §18.1).
+    events_round_start(
+        content,
+        &mut sim,
+        &session,
+        &round_level,
+        outpost_level,
+        &level,
+    );
+    sim.set_npc_rules(true, outpost_level, location_faction, reputations);
+    let mut npcs = Vec::new();
+    if outpost_level
+        && let (Some(record), Some(d), Some(start)) = (&start_record, &level_data, level.start)
+        && let Some(loc) = session.map.locations.get_mut(start)
+    {
+        let report = npcs::spawn_outpost_npcs(
+            content,
+            &mut sim,
+            &world,
+            record,
+            &d.seed,
+            loc,
+            &mut session.info_ids,
+            true,
+        );
+        issues.extend(report.issues);
+        npcs = report.spawned;
+    }
     cx.stage(BuildStage::Supplies)?;
     let mut start = RoundStart::test_mode(main, Arc::clone(&content.item_sets));
     start.mode.campaign = true;
@@ -417,8 +572,38 @@ pub fn start_campaign_round(
         tracing::warn!("physics: {issue}");
     }
     let sub_name = world.submarines[main].name.clone();
+    // The campaign state of the round (round-flow §5.4 step 1 snapshot,
+    // `reputation.md` §4.3 origins, §6).
+    let mut campaign = crate::campaign::CampaignRound {
+        level: crate::campaign::transition::LoadedLevel {
+            data: level_data.clone(),
+            start: level.start,
+            end: level.end,
+            has_start_outpost: round_level.start_outpost.is_some(),
+            has_end_outpost: round_level.end_outpost.is_some(),
+        },
+        mirror: level.mirror,
+        end_biome: level_data
+            .as_ref()
+            .and_then(|d| content.map.level.biome(&d.biome))
+            .is_some_and(|b| b.is_end_biome),
+        team1_outpost: location_type
+            .is_some_and(|t| t.outpost_team == crate::map::content::OutpostTeam::Team1),
+        reputation_start: session
+            .campaign()
+            .map(|c| crate::campaign::reputation::snapshot(c, &content.map))
+            .unwrap_or_default(),
+        crew_dead_timer: crate::campaign::round_state::CREW_DEAD_DELAY,
+        crew_records: spawned.records,
+        item_sources: spawned.sources,
+        summary: session.pending_summary.take(),
+        ..Default::default()
+    };
+    campaign.origins = item_origins(content, &sim, &world, &round_level);
+    let (crew, controlled) = (spawned.crew, spawned.controlled);
     Ok(BuiltRound {
         mode: RoundMode::Campaign,
+        campaign,
         info: RoundInfo {
             main_sub: main,
             crew,
@@ -430,12 +615,101 @@ pub fn start_campaign_round(
             location_name: start_location.map(|l| l.display_name),
             placement,
             issues,
+            npcs,
         },
         session: Some(session),
         records: world,
         sim,
         level: round_level,
     })
+}
+
+/// Origins of the items that belong to outposts (`reputation.md` §4.3):
+/// items of generated outposts and their linked subs, and the items their
+/// NPCs carry.
+fn item_origins(
+    content: &RoundContent,
+    sim: &Simulation,
+    world: &World,
+    round_level: &RoundLevel,
+) -> std::collections::HashMap<EntityId, crate::campaign::round_state::ItemOrigin> {
+    use crate::campaign::capture::ItemIndex;
+    use crate::campaign::round_state::ItemOrigin;
+    let mut out = std::collections::HashMap::new();
+    if round_level.generated_outposts.is_empty() {
+        return out;
+    }
+    let items = ItemIndex::new(sim.item_saves());
+    let briefs = sim.character_briefs();
+    let prefab = |id: &str| {
+        content
+            .prefabs
+            .item(id)
+            .and_then(|i| content.prefabs.items.get(i))
+    };
+    let always = |id: &str| {
+        prefab(id).is_some_and(|p| {
+            p.attributes.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("allowstealingalways")
+                    && abyssal_xml::values::parse_bool(v).unwrap_or(false)
+            })
+        })
+    };
+    for o in &round_level.generated_outposts {
+        let allow = content
+            .outposts
+            .params_by_id(&o.params)
+            .is_some_and(|p| p.allow_stealing);
+        let subs: Vec<usize> = world
+            .submarines
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| *i == o.submarine || s.parent == Some(o.submarine))
+            .map(|(i, _)| i)
+            .collect();
+        for it in items.iter() {
+            let holder = items.holder(it.id);
+            let npc_item = holder.is_some_and(|h| {
+                briefs
+                    .iter()
+                    .any(|b| b.id == h && b.team == Team::FriendlyNpc)
+            });
+            let outpost_item =
+                holder.is_none() && items.root_sub(it.id).is_some_and(|s| subs.contains(&s));
+            if !npc_item && !outpost_item {
+                continue;
+            }
+            let mut root = it.id;
+            while let Some(abyssal_sim::sim::item_view::ItemPlace::Container {
+                container, ..
+            }) = items.get(root).map(|r| r.place)
+            {
+                root = container;
+            }
+            let root_allows = root != it.id
+                && items
+                    .get(root)
+                    .and_then(|r| prefab(&r.identifier))
+                    .is_some_and(|p| p.supplies.allow_stealing_contained_items);
+            let (allow_stealing, module_index, container_index) = match it.placed {
+                Some(p) => (p.allow_stealing, p.module_index, p.container_index),
+                None => (
+                    allow || (outpost_item && root_allows),
+                    o.module_index.get(&it.id).map_or(-1, |m| *m as i32),
+                    -1,
+                ),
+            };
+            out.insert(
+                it.id,
+                ItemOrigin {
+                    allow_stealing: allow_stealing || always(&it.identifier),
+                    module_index,
+                    container_index,
+                },
+            );
+        }
+    }
+    out
 }
 
 /// The localized `UnspecifiedSubFileName` text (outposts, `outpost-generation.md` §14).
@@ -481,12 +755,20 @@ fn level_error(e: RoundLevelError) -> BuildError {
 }
 
 /// Creates the infos of a new campaign's crew and their records
-/// (`character-info.md` §5, §12.1), in column order.
-fn create_pending_records(content: &RoundContent, session: &mut GameSession, sim: &mut Simulation) {
+/// (`character-info.md` §5, §12.1), in column order. Returns each new
+/// record's crew list index and job variant: records do not save the
+/// variant, but the first round spawns the panel's infos with theirs
+/// (round-flow §2 step 3, `campaign-setup.md` §6.4).
+fn create_pending_records(
+    content: &RoundContent,
+    session: &mut GameSession,
+    sim: &mut Simulation,
+) -> Vec<(i32, i32)> {
     let pending = std::mem::take(&mut session.pending_crew);
     if pending.is_empty() {
-        return;
+        return Vec::new();
     }
+    let mut variants = Vec::new();
     let job_name = |id: &str| {
         content
             .texts
@@ -501,19 +783,27 @@ fn create_pending_records(content: &RoundContent, session: &mut GameSession, sim
         if job.is_none() {
             tracing::error!("new campaign: unknown job \"{}\"", m.job);
         }
+        // The panel's variant and head when it chose them
+        // (`campaign-setup.md` §6.4); otherwise rolled here.
         let job = job.map(|j| {
-            let v = crew::random_variant(&j, &mut unsynced);
+            let v = m
+                .variant
+                .unwrap_or_else(|| crew::random_variant(&j, &mut unsynced));
             (j, v)
         });
-        let info = crew::create_info(
+        let info = crew::create_info_with_head(
             &content.characters,
             &content.crew,
             "human",
             job,
             &m.name,
+            m.head,
             &mut session.info_ids,
             &mut unsynced,
         );
+        if let Some(j) = &info.job {
+            variants.push((i as i32, j.variant));
+        }
         records.push(crew::record_from_info(&info, i as i32, &job_name));
     }
     session.unsynced = unsynced.clone();
@@ -521,6 +811,7 @@ fn create_pending_records(content: &RoundContent, session: &mut GameSession, sim
     if let Some(c) = session.campaign_mut() {
         c.crew.characters.extend(records);
     }
+    variants
 }
 
 /// The outpost crew points (round-flow §5.3 step 3): `Human` waypoints of
@@ -604,6 +895,7 @@ fn outpost_crew_points(
 
 /// The crew spawn (round-flow §5.3; `character-info.md` §10.3–§10.4).
 /// Returns the crew in crew order and the controlled character.
+#[allow(clippy::too_many_arguments)]
 fn spawn_crew(
     content: &RoundContent,
     session: &mut GameSession,
@@ -611,19 +903,23 @@ fn spawn_crew(
     main: usize,
     main_origin: [f32; 2],
     outpost_points: &[SpawnPoint],
+    new_variants: &[(i32, i32)],
     issues: &mut Vec<String>,
-) -> (Vec<EntityId>, Option<EntityId>) {
-    let records: Vec<_> = session
+) -> SpawnedCrew {
+    let (record_index, records): (Vec<usize>, Vec<_>) = session
         .campaign()
         .map(|c| {
             c.crew
                 .characters
                 .iter()
-                .filter(|r| !r.is_on_reserve_bench)
-                .cloned()
-                .collect()
+                .enumerate()
+                .filter(|(_, r)| !r.is_on_reserve_bench)
+                .map(|(i, r)| (i, r.clone()))
+                .unzip()
         })
         .unwrap_or_default();
+    let mut mapping = Vec::new();
+    let mut sources = std::collections::HashMap::new();
     // Crew members join team 1, and so do the main sub and its linked subs
     // (§5.1 step 5).
     {
@@ -652,6 +948,13 @@ fn spawn_crew(
         for p in problems {
             tracing::error!("crew: {p}");
             issues.push(p);
+        }
+        let mut info = info;
+        // A new campaign's first round: the variant the record lost.
+        if let Some(&(_, v)) = new_variants.iter().find(|(i, _)| *i == rec.crew_list_index)
+            && let Some(job) = &mut info.job
+        {
+            job.variant = v;
         }
         infos.push(info);
     }
@@ -728,7 +1031,7 @@ fn spawn_crew(
         match &rec.inventory {
             Some(inv) => {
                 let sub = Some(spawn_point.map_or(main, |p| p.sub));
-                for e in crew::restore_inventory(sim, id, inv, sub, at) {
+                for e in crew::restore_inventory(sim, id, inv, sub, at, &mut sources) {
                     tracing::warn!("crew member {name}: {e}");
                     issues.push(e);
                 }
@@ -749,19 +1052,168 @@ fn spawn_crew(
             controlled = Some(id);
         }
         crew.push(id);
+        mapping.push((record_index[i], id));
     }
     sim.set_controlled(controlled);
-    (crew, controlled)
+    SpawnedCrew {
+        crew,
+        controlled,
+        records: mapping,
+        sources,
+    }
 }
 
-/// Save and quit (round-flow §14.1 steps 2–5) as far as Abyssal can now.
-///
-/// **Partial**: the save is the session as it was loaded or last saved
-/// (map, crew records, wallet, settings, the submarine entry). Capturing the
-/// live round (regenerated submarine document, crew health, inventories and
-/// orders, creatures; `save-format.md` §8.2, §12.7, §12.8) needs the
-/// submarine and item writers, which do not exist yet.
-fn capture_save_and_quit(content: &RoundContent, session: &mut GameSession, _sim: &Simulation) {
-    session.prepare_for_save(content, unix_now());
-    session.saved(false);
+/// The spawned campaign crew (round-flow §5.3).
+struct SpawnedCrew {
+    /// Characters in crew order.
+    crew: Vec<EntityId>,
+    /// The controlled character.
+    controlled: Option<EntityId>,
+    /// (record index in the campaign's crew list, character).
+    records: Vec<(usize, EntityId)>,
+    /// Source elements of the restored inventory items.
+    sources: std::collections::HashMap<EntityId, abyssal_xml::RawElement>,
+}
+
+/// The event manager of a campaign round: content, texts, spawn content and
+/// the round start (`events.md` §4). Set selection runs only in outpost
+/// levels for now: the monster events of other levels need level contents
+/// that are not built yet (`events.md` status section).
+fn events_round_start(
+    content: &RoundContent,
+    sim: &mut Simulation,
+    session: &GameSession,
+    round_level: &RoundLevel,
+    outpost_level: bool,
+    level: &InitialLevel,
+) {
+    let Some(events) = &content.events else {
+        return;
+    };
+    let texts = Arc::clone(&content.texts);
+    let lookup: abyssal_sim::sim::events::TextLookup = Arc::new(move |tag: &str| {
+        texts
+            .current
+            .get(tag)
+            .or_else(|| texts.english.get(tag))
+            .map(str::to_owned)
+    });
+    sim.set_event_content(
+        Arc::clone(events),
+        Some(lookup),
+        abyssal_sim::sim::events::EventSpawnContent {
+            characters: Some(Arc::clone(&content.characters)),
+            outposts: Some(Arc::clone(&content.outposts)),
+        },
+    );
+    sim.set_event_campaign(true);
+    if !outpost_level {
+        return;
+    }
+    let Some(data) = level.data.as_ref() else {
+        return;
+    };
+    let map = &session.map;
+    let start = level.start.and_then(|i| map.locations.get(i));
+    let start_params = round_level.start_outpost_record().map(|r| r.params.clone());
+    let end_params = round_level
+        .end_outpost
+        .and_then(|e| {
+            round_level
+                .generated_outposts
+                .iter()
+                .find(|o| o.submarine == e)
+        })
+        .map(|o| o.params.clone());
+    let mut keys = vec![data.generation_params.clone()];
+    keys.extend(start_params.clone());
+    keys.extend(end_params);
+    let trigger_events = start_params
+        .as_deref()
+        .and_then(|p| content.outposts.params_by_id(p))
+        .map(|p| p.trigger_events.clone())
+        .unwrap_or_default();
+    let location = start.map(|l| {
+        let ty = content.map.location_type(&l.location_type);
+        let index = level.start.unwrap_or(0);
+        let tracked = !map.order_tracking_unknown;
+        let discovery_index = if tracked {
+            map.discovered
+                .iter()
+                .position(|&x| x == index)
+                .map_or(-1, |p| p as i32)
+        } else {
+            -1
+        };
+        let visit_index = if tracked {
+            match map.visited.iter().position(|&x| x == index) {
+                Some(p) => {
+                    let without_outpost = map.visited[..p]
+                        .iter()
+                        .filter(|&&v| {
+                            map.locations
+                                .get(v)
+                                .and_then(|l| content.map.location_type(&l.location_type))
+                                .is_none_or(|t| !t.has_outpost)
+                        })
+                        .count();
+                    p as i32 - without_outpost as i32
+                }
+                None => -1,
+            }
+        } else {
+            -1
+        };
+        let population = ty.map_or(l.base_population, |t| {
+            npcs::Population {
+                replace_after: t.replace_killed_characters_after,
+                threshold: t.insufficient_population_threshold,
+            }
+            .population(l)
+        });
+        abyssal_sim::sim::events::round_start::LocationFacts {
+            faction: l.faction.clone(),
+            secondary_faction: l.secondary_faction.clone(),
+            population,
+            location_type: l.location_type.clone(),
+            ignore_generic_events: ty.is_some_and(|t| t.ignore_generic_events),
+            event_location_type: ty.and_then(|t| t.event_location_type.clone()),
+            has_outpost: ty.is_some_and(|t| t.has_outpost),
+            valid_for_any_outpost: ty.is_some_and(|t| t.valid_for_any_outpost),
+            discovery_index,
+            visit_index,
+        }
+    });
+    let spawn_point_tags: Vec<String> = sim
+        .waypoints()
+        .iter()
+        .flat_map(|w| w.tags.iter().map(|t| t.to_lowercase()))
+        .collect();
+    let input = abyssal_sim::sim::events::round_start::RoundEventInput {
+        campaign: true,
+        level: Some(abyssal_sim::sim::events::round_start::LevelFacts {
+            seed: data.seed.clone(),
+            difficulty: data.difficulty,
+            outpost: true,
+            biome: data.biome.clone(),
+            commonness_keys: keys,
+            event_history: data.event_history.clone(),
+            non_repeatable: data.non_repeatable_events.clone(),
+            finished: data.finished_events.clone(),
+            exhausted: data.exhausted_event_sets.clone(),
+            hunting_grounds: data.has_hunting_grounds,
+            layers: Vec::new(),
+            spawn_point_tags,
+        }),
+        map_position: start
+            .filter(|_| map.width > 0)
+            .map(|l| l.position[0] / map.width as f32),
+        location,
+        // `ExtraEventManagerDifficulty` is not read from the campaign
+        // settings yet (0 outside hostile world settings).
+        extra_difficulty: 0.0,
+        tutorial: session.settings().tutorial_enabled,
+        outpost_trigger_events: trigger_events,
+    };
+    sim.start_round_events(input);
 }

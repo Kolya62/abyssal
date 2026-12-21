@@ -536,7 +536,13 @@ impl CharacterViews {
 
     /// The worn sprites per limb and the held items of a character this
     /// frame (§5.6, §4.4).
-    fn worn<'a>(&mut self, art: &Art, c: &CharacterSnapshot, items: &'a [ItemPrefab]) -> Worn<'a> {
+    fn worn<'a>(
+        &mut self,
+        art: &Art,
+        c: &CharacterSnapshot,
+        items: &'a [ItemPrefab],
+        alpha: f32,
+    ) -> Worn<'a> {
         let mut out = Worn {
             limbs: vec![Vec::new(); art.looks.limbs.len()],
             held: Vec::new(),
@@ -590,6 +596,15 @@ impl CharacterViews {
                 src[2] = d[0];
                 src[3] = d[1];
             }
+            // Held items glide between placements like the limbs holding
+            // them; worn holdables were teleported (prev = current)
+            // (`item-sprites.md` §6.10 step 3–4).
+            let mut pose = pose;
+            pose.position = [
+                lerp(pose.prev_position[0], pose.position[0], alpha),
+                lerp(pose.prev_position[1], pose.position[1], alpha),
+            ];
+            pose.angle = lerp_angle(pose.prev_angle, pose.angle, alpha);
             out.held.push(HeldDraw {
                 texture,
                 src,
@@ -598,6 +613,7 @@ impl CharacterViews {
                 color: prefab.sprite_color,
                 scale: h.scale,
                 right_hand: h.right_hand,
+                worn_depth: h.worn.then_some(sprite.depth),
                 pose,
             });
         }
@@ -835,7 +851,7 @@ impl CharacterViews {
             if c.worn.is_empty() && c.held.is_empty() {
                 continue;
             }
-            let w = self.worn(&art, c, inputs.items);
+            let w = self.worn(&art, c, inputs.items, inputs.alpha);
             worn_by.insert(c.id, w);
         }
         let empty = Worn::default();
@@ -1063,6 +1079,13 @@ fn pixel_origin(origin: [f32; 2], src_size: [f32; 2], dir: f32) -> [f32; 2] {
         if dir < 0.0 { src_size[0] - x } else { x },
         origin[1] * src_size[1],
     ]
+}
+
+/// Interpolates an angle along the shorter way round.
+fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let d = (b - a + PI).rem_euclid(TAU) - PI;
+    b - d * (1.0 - t)
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {

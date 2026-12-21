@@ -336,7 +336,9 @@ obstruction pass).
    location types (prefab-sorted, 1 draw) and, if the parameters list allowed types, a second
    `GetRandom` over the types matching them (`any` matches all) — both draws happen.
 8. Build:
-   - onlyEntrance and the parameters do not ask for a full outpost: entrance (§3.3).
+   - onlyEntrance and the parameters do not ask for a full outpost: entrance (§3.3); the
+     entrance sub carries the chosen parameters (its NPCs, §18; checked in the reference
+     2026-12-21), as a pre-selected outpost carries its forced ones (step 4).
    - otherwise: `Generate` (§4) with the location if known (location-type variant if not),
      passing onlyEntrance and the level's "allow invalid outpost" flag.
    - Then every entity of the outpost whose prefab has a subcategory listed in the location
@@ -1609,8 +1611,18 @@ module are scheduled with phase 8 by `docs/ARCHITECTURE.md` §18.
   with the drop branch) and §16.7 (ids in creation order): `abyssal-world/src/level/outposts.rs`
   (2026-12-21). Not there: §16.1 step 10 (crush depth), teams (§16.4), steering refresh, the
   location type's `hideentitysubcategories` (item prefabs carry no subcategory yet).
-- NPCs: only the prefab list of §18.2 steps 1–3 (`outpost/npcs.rs`); character creation,
-  items and AI (§18.2 steps 4–9, §18.3–§18.5) are not implemented. §17 power-up not yet.
+- NPCs (2026-12-21): §18.1–§18.4, §18.7–§18.8 in campaign rounds at the start outpost:
+  `crates/abyssal-world/src/round/npcs.rs` (prefab list on `SH(level seed)`, infos on the synced
+  stream with the job rule, skill multiplier, salary and `charactername.*`, killed characters
+  with the 100-info replacement loop, populations written to the location, extra NPCs, the
+  spawn point search) and `crates/abyssal-sim/src/sim/npcs.rs` (per NPC `SH(name)` reseed,
+  hull fallback, unsynced offset clamped in the hull, team `FriendlyNpc`, the NPC table keys,
+  the item set with ID cards and stealing flags, StayInHull hull, behaviour, campaign
+  interaction, stay order). Not yet: custom `character` elements (the draw is made, then a
+  random info), NPC ids on the info, experience, hearing/report/weapon ranges, aim values,
+  health multiplier, `infinite` items, the outpost NPC card tag, the commander (§18.5),
+  preferred module types in idle (`ai-human.md` §13.3), "traversable" in §18.7 step 2 (disabled
+  waypoints are dropped instead), missions forbidding NPCs. §17 power-up not yet.
 - Choices where this spec leaves room (to confirm with the probe): the §11.1 pass counter is
   checked after every pass, so a 21st pass always fails; "further left/right/higher" in §12.2
   step 4 compares gap centres; §12.6 "linked" means the door's own link list; side names

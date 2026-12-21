@@ -66,9 +66,14 @@ impl Controller {
         let react = reaction_time(world);
         let sort = super::nav::rand(world, 0.0, 1.0);
         let report = super::nav::rand(world, 0.0, 1.0);
-        let idle = crate::sim::info::info_of(world, e)
-            .and_then(|i| i.job.as_ref().map(|j| j.prefab.idle_behavior))
-            .unwrap_or_default();
+        // Outpost NPCs take their human prefab's behaviour
+        // (`outpost-generation.md` §18.4 step 5).
+        let idle = match world.get::<crate::sim::npcs::OutpostNpc>(e) {
+            Some(n) => n.behavior,
+            None => crate::sim::info::info_of(world, e)
+                .and_then(|i| i.job.as_ref().map(|j| j.prefab.idle_behavior))
+                .unwrap_or_default(),
+        };
         Self {
             brain: Brain::new(Steering::new(wander, path_timer), sort, report, react, idle),
             manager: Manager::default(),
@@ -77,19 +82,21 @@ impl Controller {
     }
 }
 
-/// Characters that get a human AI: humans of the crew (`ai-core.md` §2.1:
-/// the single-player crew is created with AI; `usehumanai` is not parsed
-/// yet, and humans outside the crew — test and debug characters — stay
-/// without AI until NPC spawning exists).
+/// Characters that get a human AI: humans of the crew and outpost NPCs
+/// (`ai-core.md` §2.1: the single-player crew is created with AI, NPCs are
+/// spawned with it, `outpost-generation.md` §18.4 step 3; `usehumanai` is
+/// not parsed yet, and other humans — test and debug characters — stay
+/// without AI).
 fn wants_human_ai(world: &World, e: Entity) -> bool {
     let Some(c) = world.get::<Character>(e) else {
         return false;
     };
     c.species.eq_ignore_ascii_case("human")
         && c.humanoid
-        && world
-            .get_resource::<CrewState>()
-            .is_some_and(|s| s.members.contains(&c.id))
+        && (world.get::<crate::sim::npcs::OutpostNpc>(e).is_some()
+            || world
+                .get_resource::<CrewState>()
+                .is_some_and(|s| s.members.contains(&c.id)))
 }
 
 /// The character is player-controlled now.
@@ -730,6 +737,50 @@ pub(crate) fn set_order(world: &mut World, character: Entity, order: &Order) {
             super::say(world, id, line, &[], 1.0, 0.0);
         }
     }
+}
+
+/// Sets (`Some`) or clears (`None`) a character's forced order
+/// (`ai-human.md` §11.9), creating its controller when it has none yet.
+/// `adjust` may tune the new objective. Returns false when the character
+/// has no human AI or the order yields no objective.
+pub(crate) fn set_forced_order(
+    world: &mut World,
+    character: Entity,
+    order: Option<&Order>,
+    adjust: impl FnOnce(&mut super::objective::Objective),
+) -> bool {
+    let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
+        return false;
+    };
+    if !world.resource::<HumanAis>().0.contains_key(&character) {
+        if !wants_human_ai(world, character) {
+            return false;
+        }
+        let c = Controller::new(world, character);
+        world.resource_mut::<HumanAis>().0.insert(character, c);
+    }
+    let Some(mut c) = world.resource_mut::<HumanAis>().0.remove(&character) else {
+        return false;
+    };
+    let others = summaries(world);
+    let ok = with_cx(world, character, &mut c, &graph, &others, |m, cx| {
+        if !c_started(m) {
+            m.create_autonomous(cx);
+        }
+        match order {
+            Some(o) => m.set_forced(cx, o, adjust),
+            None => {
+                m.clear_forced(cx);
+                true
+            }
+        }
+    })
+    .unwrap_or(false);
+    if ok && order.is_some() {
+        c.started = true;
+    }
+    world.resource_mut::<HumanAis>().0.insert(character, c);
+    ok
 }
 
 fn summaries(world: &World) -> Vec<Summary> {

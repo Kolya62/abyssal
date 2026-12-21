@@ -385,6 +385,15 @@ fn docking_hulls_carry_a_freed_id() {
     assert_eq!(docking.len(), 2, "{hulls:?}");
     assert_eq!(docking[0].id, docking[1].id, "the same freed id");
     assert_eq!((docking[0].sub, docking[1].sub), (1, 0));
-    // Freed: the id resolves to nothing.
-    assert_eq!(s.sim.hull_oxygen_fraction(docking[0].id), None);
+    // Freed: the id is not in the id index…
+    assert_eq!(
+        s.sim
+            .world()
+            .resource::<abyssal_sim::sim::EntityIndex>()
+            .get(docking[0].id),
+        None
+    );
+    // …but the HUD still finds the hull's oxygen (`character-hud.md`
+    // §6.6, audit 2026-12-21).
+    assert!(s.sim.hull_oxygen_fraction(docking[0].id).is_some());
 }

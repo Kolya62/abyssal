@@ -68,6 +68,9 @@ impl RoundBuilder for Fake {
     type Test = Plan;
     type Session = (Plan, PathBuf, PathBuf);
     type Round = FakeRound;
+    /// 0 = none; 9 = a transition without a next level.
+    type EndKind = u8;
+    type Summary = String;
 
     fn new_campaign(
         &self,
@@ -122,6 +125,32 @@ impl RoundBuilder for Fake {
 
     fn paths(&self, round: &FakeRound) -> Option<(PathBuf, PathBuf)> {
         round.paths.clone()
+    }
+
+    fn end_round(
+        &self,
+        round: &mut FakeRound,
+        kind: u8,
+        game_over: bool,
+    ) -> Option<RoundEndOutcome<String>> {
+        if kind == 9 && !game_over {
+            return None;
+        }
+        let save = (!game_over)
+            .then(|| self.capture_save(round).ok().flatten())
+            .flatten();
+        Some(RoundEndOutcome {
+            summary: format!("kind {kind} over {game_over}"),
+            save,
+            next: !game_over,
+        })
+    }
+
+    fn take_session(&self, round: &mut FakeRound) -> Option<Self::Session> {
+        round
+            .paths
+            .take()
+            .map(|(load, save)| (Plan::Ok, load, save))
     }
 
     fn capture_save(&self, round: &mut FakeRound) -> Result<Option<SaveRequest>, BuildError> {
@@ -530,4 +559,54 @@ fn stages_are_published_and_cancellation_stops_at_the_next_stage() {
     assert_eq!(cx.current(), BuildStage::Crew);
     cx.cancel_token().cancel();
     assert_eq!(cx.stage(BuildStage::Supplies), Err(BuildError::Cancelled));
+}
+
+#[test]
+fn a_transition_saves_shows_the_summary_and_runs_the_next_round() {
+    let mut f = reach(Setup::RunningCampaign);
+    f.command(FlowCommand::EndRound(2)).unwrap();
+    // Inline job: the next round is installed at once.
+    assert_eq!(f.state(), FlowState::Summary { ready: true });
+    assert_eq!(f.summary().map(String::as_str), Some("kind 2 over false"));
+    let events = f.take_events();
+    assert!(events.contains(&FlowEvent::ShowSummary));
+    assert!(events.contains(&FlowEvent::Saving(true)));
+    assert!(events.contains(&FlowEvent::RoundInstalled { round: 2 }));
+    // Commands other than RoundShown wait.
+    assert!(f.command(FlowCommand::Quit).is_err());
+    f.command(FlowCommand::RoundShown).unwrap();
+    assert_eq!(f.state(), RUNNING_C);
+    f.shutdown();
+    let log = f.builder().log.lock().unwrap().clone();
+    assert_eq!(log, vec![(PathBuf::from("a.save"), false)]);
+}
+
+#[test]
+fn a_transition_without_a_next_level_is_refused_and_keeps_the_round() {
+    let mut f = reach(Setup::RunningCampaign);
+    assert!(f.command(FlowCommand::EndRound(9)).is_err());
+    assert_eq!(f.state(), RUNNING_C);
+    assert!(f.live().is_some());
+    // The test mode has no transitions.
+    let mut t = reach(Setup::RunningTest);
+    assert!(t.command(FlowCommand::EndRound(2)).is_err());
+}
+
+#[test]
+fn game_over_offers_quit_and_reload_without_saving() {
+    let mut f = reach(Setup::RunningCampaign);
+    f.command(FlowCommand::CrewDead).unwrap();
+    assert_eq!(f.state(), FlowState::GameOver);
+    assert_eq!(f.summary().map(String::as_str), Some("kind 0 over true"));
+    assert!(f.command(FlowCommand::RoundShown).is_err());
+    f.command(FlowCommand::Reload).unwrap();
+    assert_eq!(f.state(), LOADING_C);
+    f.shutdown();
+    assert!(f.builder().log.lock().unwrap().is_empty(), "nothing saved");
+
+    let mut q = reach(Setup::RunningCampaign);
+    q.command(FlowCommand::CrewDead).unwrap();
+    q.command(FlowCommand::Quit).unwrap();
+    q.poll();
+    assert_eq!(q.state(), FlowState::MainMenu);
 }

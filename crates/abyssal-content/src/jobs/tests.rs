@@ -11,7 +11,7 @@ use abyssal_xml::{Document, Element};
 
 use super::info::{JobChoice, NewInfo};
 use super::*;
-use crate::characters::appearance::HeadLooks;
+use crate::characters::appearance::{HeadChoice, HeadLooks};
 
 fn root(xml: &str) -> Element {
     Document::parse(xml).unwrap().root
@@ -303,6 +303,8 @@ fn skill_roll_salary_and_gain() {
         personality: None,
         team: Team::None,
         start_items_given: false,
+        experience: 0,
+        additional_talent_points: 0,
     };
     assert_eq!(info.compute_salary(0.0, 1.0), 1995);
     let mut unnamed = info.clone();
@@ -372,6 +374,7 @@ fn info_creation_draw_order() {
             species: "human",
             has_specifier_tags: true,
             looks: Some(&looks),
+            head: None,
             names: Some(&names),
             traits: &traits,
             name: "",
@@ -403,6 +406,7 @@ fn info_creation_draw_order() {
             species: "human",
             has_specifier_tags: true,
             looks: Some(&looks),
+            head: None,
             names: Some(&names),
             traits: &traits,
             name: "Given",
@@ -416,6 +420,59 @@ fn info_creation_draw_order() {
     assert_eq!(rng.1, 8);
     assert_eq!(other.id, 2);
     assert!(other.has_nickname());
+    // A ready head too (the New Game panel's appearance): no draws at all.
+    let ready = HeadChoice {
+        preset: 1,
+        hair: Some(2),
+        beard: None,
+        moustache: None,
+        face_attachment: None,
+        hair_color: [1, 2, 3, 255],
+        facial_hair_color: [4, 5, 6, 255],
+        skin_color: [7, 8, 9, 255],
+    };
+    let mut rng = Fixed(vec![], 0);
+    let chosen = CharacterInfo::create(
+        NewInfo {
+            species: "human",
+            has_specifier_tags: true,
+            looks: Some(&looks),
+            head: Some(ready),
+            names: Some(&names),
+            traits: &traits,
+            name: "Given",
+            original_name: "",
+            job: JobChoice::Ready(other.job.clone().unwrap()),
+            pvp: false,
+        },
+        &mut ids,
+        &mut rng,
+    );
+    assert_eq!(rng.1, 0);
+    let head = chosen.head.as_ref().unwrap();
+    assert_eq!(head.choice, ready);
+    assert!(head.is_female());
+    assert_eq!(head.list_indices, [1, 0, 0, 0]);
+    // A preset the species does not have: rolled as usual.
+    let mut rng = Fixed(vec![], 0);
+    let rolled = CharacterInfo::create(
+        NewInfo {
+            species: "human",
+            has_specifier_tags: true,
+            looks: Some(&looks),
+            head: Some(HeadChoice { preset: 7, ..ready }),
+            names: Some(&names),
+            traits: &traits,
+            name: "Given",
+            original_name: "",
+            job: JobChoice::Ready(other.job.clone().unwrap()),
+            pvp: false,
+        },
+        &mut ids,
+        &mut rng,
+    );
+    assert_eq!(rng.1, 8);
+    assert!(rolled.head.is_some());
     // No specifier tags: no draws, no head, no job.
     let mut rng = Fixed(vec![], 0);
     let creature = CharacterInfo::create(
@@ -423,6 +480,7 @@ fn info_creation_draw_order() {
             species: "crawler",
             has_specifier_tags: false,
             looks: None,
+            head: None,
             names: None,
             traits: &traits,
             name: "",
@@ -477,6 +535,8 @@ fn identity_hash_and_info_ids() {
         personality: None,
         team: Team::Team1,
         start_items_given: false,
+        experience: 0,
+        additional_talent_points: 0,
     };
     let expected =
         string_to_int("Test Namehead1male") ^ (1 << 12) ^ (1 << 18) ^ string_to_int("mechanic");
@@ -611,4 +671,24 @@ fn vanilla_jobs_settings_traits_and_names_load_without_errors() {
             );
         }
     }
+}
+
+#[test]
+fn experience_levels_match_the_worked_examples() {
+    // character-info.md §16.3, talents/01-experience.md §2.1.
+    use super::info::{experience_for_level, level_for_experience};
+    assert_eq!(level_for_experience(0), 0);
+    assert_eq!(level_for_experience(449), 0);
+    assert_eq!(level_for_experience(450), 1);
+    assert_eq!(level_for_experience(1399), 1);
+    assert_eq!(level_for_experience(1400), 2);
+    assert_eq!(level_for_experience(2850), 3);
+    assert_eq!(experience_for_level(10), 27_000);
+    let mut info = CharacterInfo::with_job("human", "A", None);
+    assert_eq!(info.give_experience(500, 0.0), Some((0, 500)));
+    assert_eq!(info.level(), 1);
+    // × (1 + 0.5), truncated.
+    assert_eq!(info.give_experience(333, 0.5), Some((500, 999)));
+    assert_eq!(info.give_experience(-10, 0.0), None);
+    assert_eq!(info.experience, 999);
 }

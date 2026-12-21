@@ -42,3 +42,16 @@ round-start-failed =
     { $error }
 
     你的存档未被更改。
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+# review
+npc-service-crew = Abyssal 尚未实现招募船员。
+# review
+npc-service-upgrade = Abyssal 尚未实现潜艇升级。
+# review
+npc-service-submarines = Abyssal 尚未实现购买和更换潜艇。
+# review
+npc-service-clinic = Abyssal 尚未实现医疗诊所。
+# review
+npc-service-map = Abyssal 尚未实现战役地图。

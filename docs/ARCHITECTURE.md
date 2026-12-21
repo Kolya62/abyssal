@@ -562,7 +562,10 @@ Abyssal has its **own** solver of the same family, not `rapier` or Box2D v3:
   the GPU has one.
 - Textures: loaded when first drawn (static scene parts up front, the rest
   prefetched in the background), uploaded in chunks without keeping CPU copies,
-  BC7 from Abyssal's cache when `compresstextures` is on (ADR 0023).
+  BC7 from Abyssal's cache when `compresstextures` is on (ADR 0023). GUI
+  textures and font faces the interfaces use are loaded and rasterised in the
+  background ahead of use; the GUI layout measures text without rasterising;
+  `RUST_LOG=abyssal::hitch=info` reports slow frames by stage (ADR 0027).
 - Validation layers on in debug builds.
 - Frames in flight: 2 (configurable).
 

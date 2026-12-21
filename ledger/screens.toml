@@ -27,7 +27,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignSetupUI/Sin
 status = "implemented"
 rust = "crates/abyssal-ui/src/screens/new_game.rs"
 source = "reference"
-notes = "New Game pages, sub list, preview, crew (portraits and appearance menu stubbed), start checks; load menu in load_game.rs. Campaign start todo. (spec: docs/specs/campaign-setup.md, docs/specs/save-list.md)"
+notes = "New Game pages, sub list, preview, crew page (portraits, randomise button, appearance menu with head list, sliders and colour previews: new_game/crew.rs, new_game/portrait.rs), start checks with the chosen heads; load menu in load_game.rs. (spec: docs/specs/campaign-setup.md §6, docs/specs/save-list.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignUI.cs"

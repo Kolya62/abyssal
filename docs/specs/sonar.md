@@ -469,6 +469,14 @@ sounds, handheld battery drain).
 
 Not implemented: §6 AI report, §7 beacon stations, §8 network and saving.
 
+§13 (2026-12-21): the handheld sonar's interface shows while it is equipped
+(`character-hud.md` §13.8, `view/machines.rs`); a sonar item with a body centres the display
+on the item (MI §7.1); inside a hull the outline shown is that hull's rectangle (drawn as a
+steady outline, not as ping blips — deviation), contacts are hidden; outside hulls every
+sub's outline, the level lines around the item and the contacts are shown. Pings use the
+item and drain the battery through the existing `SonarPing` path; the LED follows
+`light-component.md` §15.8.
+
 Spec questions: §12 says the AI target reaches the 8000 cap "on tick 97"; in single
 precision 96 increments of 1/120 sum to just under 0.8, so 10 000 × state first
 reaches 8000 on the 97th increment after the start tick (tick 98 counting the start

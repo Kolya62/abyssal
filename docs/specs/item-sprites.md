@@ -1103,3 +1103,9 @@ map (`character-rendering.md` §10.3), per-item `itempos`/rotation of `<Containa
 rules and containers with bodies (contents use the body-less placement), body
 interpolation of loose items (drawn at the last tick's pose), the sub editor's
 prefab-default picture (§4.3; Abyssal has no editor).
+
+**§6.10 applied (2026-12-21):** held items are drawn at lerp(previous placement, current
+placement, α) for position and rotation (`HoldState::prev_pose`, `HeldDrawPose::prev_*`; the
+first placement after an equip snaps); holdables worn by their active holdable in a head or
+clothes slot are drawn with the character at the item's sprite depth, not interpolated, and
+skipped while a wearable of the item is worn (`held_snapshot`, `HeldItemSnapshot::worn`).

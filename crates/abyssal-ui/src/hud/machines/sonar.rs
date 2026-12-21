@@ -36,8 +36,6 @@ struct Blip {
     pos: [f32; 2],
     fade: f32,
     scale: f32,
-    /// Jitter of the second copy (0…1 along, −1…1 across).
-    jitter: [f32; 2],
     /// Size (default (0.5, 1)), velocity (world px/s), fixed rotation.
     size: [f32; 2],
     velocity: [f32; 2],
@@ -83,12 +81,11 @@ impl BlipKind {
 }
 
 impl Blip {
-    fn new(pos: [f32; 2], fade: f32, scale: f32, kind: BlipKind, jitter: [f32; 2]) -> Self {
+    fn new(pos: [f32; 2], fade: f32, scale: f32, kind: BlipKind) -> Self {
         Self {
             pos,
             fade: fade.max(0.0),
             scale,
-            jitter,
             size: [0.5, 1.0],
             velocity: [0.0; 2],
             rotation: None,
@@ -278,8 +275,7 @@ fn level_line_blips(
                         continue;
                     }
                     let scale = 1.0 + (d + z) / r_disp;
-                    let jit = [rand(), rand() * 2.0 - 1.0];
-                    let blip = Blip::new(pos, fade, scale, kind, jit);
+                    let blip = Blip::new(pos, fade, scale, kind);
                     blips.retain(|o| {
                         !(o.fade < blip.fade
                             && (o.pos[0] - pos[0]).abs() < m
@@ -854,13 +850,11 @@ impl SonarUi {
                 let ang = self.rand() * TAU;
                 let len = self.rand() * a;
                 let scale = 0.5 + self.rand() * 0.5;
-                let jitter = [self.rand(), self.rand() * 2.0 - 1.0];
                 self.blips.push(Blip::new(
                     [pos[0] + ang.cos() * len, pos[1] + ang.sin() * len],
                     1.0,
                     scale,
                     BlipKind::Disruption,
-                    jitter,
                 ));
             }
             if emp > 0.0 {
@@ -871,8 +865,7 @@ impl SonarUi {
                     let speed = ((4000.0 + self.rand() * 2000.0) / 1000.0).floor() * 1000.0;
                     let fade = 1.9 + self.rand() * 0.2;
                     let scale = 1.0 + self.rand() * 0.5;
-                    let jitter = [self.rand(), self.rand() * 2.0 - 1.0];
-                    let mut b = Blip::new(pos, fade, scale, BlipKind::LongRange, jitter);
+                    let mut b = Blip::new(pos, fade, scale, BlipKind::LongRange);
                     b.velocity = [v[0] * speed, v[1] * speed];
                     b.rotation = Some((-v[1]).atan2(v[0]));
                     b.size = [0.5, 4.0];
@@ -910,9 +903,8 @@ impl SonarUi {
             let mut rand = || self.rand();
             let made = point_blips(&m.contacts, &geo, ACTIVE_PING_STRENGTH, &mut rand);
             for (pos, fade, scale) in made {
-                let jitter = [self.rand(), self.rand() * 2.0 - 1.0];
                 self.blips
-                    .push(Blip::new(pos, fade, scale, BlipKind::Default, jitter));
+                    .push(Blip::new(pos, fade, scale, BlipKind::Default));
             }
         }
         self.last_states.truncate(m.pings.len());
@@ -1076,8 +1068,8 @@ impl SonarUi {
                 sprite(list, b, centre, [k, k], dir_angle, white);
             }
         }
-        // 3. Ping circles.
-        for p in &m.pings {
+        // 3. The current ping's circle only (§7.4 step 3).
+        for p in m.pings.iter().filter(|p| p.current) {
             let a = (1.0 - p.state).clamp(0.0, 1.0);
             let c = white.mul_alpha(a);
             if p.directional {
@@ -1100,25 +1092,28 @@ impl SonarUi {
                 centre[1] - (p[1] - m.center[1]) * scale,
             ]
         };
-        // 5. Blips.
+        // 5. Blips, additively blended (§7.4 step 5): overlapping blips add
+        // up towards white, which makes walls and ice spires glow.
         if let Some(blip) = &m.sprites.blip {
+            list.additive(true);
             let kinds = [BlipKind::Default, BlipKind::Disruption, BlipKind::LongRange];
             let palettes: Vec<Vec<Color>> = kinds.iter().map(|k| k.colors()).collect();
             let d = m.distortion;
             let mut killed = Vec::new();
+            // The draw's random numbers are new every frame (MI §7.6: the
+            // distortion mirror and the second sprite's offset), from the
+            // client-only generator.
+            let mut rng = self.rng;
+            let mut rand = || next_rand(&mut rng);
             for (i, b) in self.blips.iter().enumerate() {
                 let strength = (b.fade / 2.0 * s).clamp(0.0, 1.0);
                 let mut p = to_screen(b.pos);
                 // Distortion mirrors each axis when U(0.5, 2) < d.
-                if d > 0.5 {
-                    let h = (b.jitter[0] * 7919.0 + self.time as f32 * 13.0).fract();
-                    if 0.5 + h * 1.5 < d {
-                        p[0] = 2.0 * centre[0] - p[0];
-                    }
-                    let v = (b.jitter[1].abs() * 104_729.0 + self.time as f32 * 17.0).fract();
-                    if 0.5 + v * 1.5 < d {
-                        p[1] = 2.0 * centre[1] - p[1];
-                    }
+                if 0.5 + rand() * 1.5 < d {
+                    p[0] = 2.0 * centre[0] - p[0];
+                }
+                if 0.5 + rand() * 1.5 < d {
+                    p[1] = 2.0 * centre[1] - p[1];
                 }
                 let dv = [p[0] - centre[0], p[1] - centre[1]];
                 if dv[0].hypot(dv[1]) > radius {
@@ -1137,12 +1132,22 @@ impl SonarUi {
                     rot,
                     col,
                 );
+                // Second sprite (MI §7.6): the full uniform scale, no
+                // rotation, offset U(0, 1) px outward and U(−scale, scale) px
+                // across — the soft glow that makes blips look large.
+                let len = dv[0].hypot(dv[1]).max(f32::EPSILON);
+                let dir = [dv[0] / len, dv[1] / len];
+                let normal = [dir[1], -dir[0]];
+                let along = rand();
+                let across = (rand() * 2.0 - 1.0) * k;
                 let jp = [
-                    p[0] + rot.cos() * b.jitter[0] * k - rot.sin() * b.jitter[1] * k,
-                    p[1] + rot.sin() * b.jitter[0] * k + rot.cos() * b.jitter[1] * k,
+                    p[0] + dir[0] * along + normal[0] * across,
+                    p[1] + dir[1] * along + normal[1] * across,
                 ];
-                sprite(list, blip, jp, [k * 0.5, k * 0.5], rot, col.mul_alpha(0.5));
+                sprite(list, blip, jp, [k, k], 0.0, col.mul_alpha(0.5));
             }
+            self.rng = rng;
+            list.additive(false);
             // Blips outside the display are killed.
             for i in killed.into_iter().rev() {
                 self.blips.swap_remove(i);

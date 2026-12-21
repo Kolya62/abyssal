@@ -178,14 +178,21 @@ fn humpback_deep_in_a_level_loses_wall_health() {
     assert!(depth > 4000.0);
     let before = wall_damage(&sim, 0);
     let mut sounds = 0;
-    for _ in 0..(20 * 60) {
+    let mut first = None;
+    for t in 0..(20 * 60) {
         sim.tick();
-        sounds += sim
+        let n = sim
             .drain_level_sounds()
             .iter()
             .filter(|s| matches!(s, LevelSound::WallStrain { .. }))
             .count();
+        if n > 0 && first.is_none() {
+            first = Some(t + 1);
+        }
+        sounds += n;
     }
+    // physics.md §6.8.5: the damage timer starts at 10 s (no session).
+    assert_eq!(first, Some(600), "first wall pass at update 600");
     let after = wall_damage(&sim, 0);
     eprintln!("wall damage {before} → {after}, {sounds} strain sounds");
     assert!(after > before + 100.0, "depth damage in 20 s");
@@ -200,8 +207,10 @@ fn humpback_deep_in_a_level_loses_wall_health() {
 }
 
 /// Humpback driven at 8 m/s head-on toward the closest level wall takes impact
-/// damage and queues a collision sound (`physics.md` §6.3; no session,
-/// so the first-10-seconds rule does not apply).
+/// damage and queues a collision sound (`physics.md` §6.8.1, §6.8.7; no
+/// session, so the first-10-seconds rule does not apply): impact ≥ 9, so
+/// the unclamped sound range is ≥ 26 000, and the impact is handed to the
+/// client's ice particles.
 #[test]
 #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
 fn humpback_driven_into_a_level_wall_takes_impact_damage() {
@@ -295,6 +304,16 @@ fn humpback_driven_into_a_level_wall_takes_impact_damage() {
     let after = wall_damage(&sim, 0);
     eprintln!("collision after {t} ticks: {sound:?}; wall damage {before} → {after}");
     assert!(after > before, "impact damage");
+    let LevelSound::Collision { damage, range, .. } = sound else {
+        unreachable!()
+    };
+    let impact = damage / 10.0;
+    assert!(impact >= 9.0, "impact {impact}");
+    assert!((range - abyssal_sim::sim::sub_level::collision_sound_range(impact)).abs() < 1.0);
+    assert!(range >= 26_000.0);
+    let ice = sim.take_level_ice_impacts();
+    assert!(!ice.is_empty(), "ice particles queued");
+    assert!(ice.iter().all(|i| i.speed >= 3.0));
 }
 
 /// The sonar's level lines around Humpback at the level start (data

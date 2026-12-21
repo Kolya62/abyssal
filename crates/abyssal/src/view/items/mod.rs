@@ -17,6 +17,7 @@
 pub mod anim;
 pub mod draw;
 pub mod highlight;
+pub mod lights;
 pub mod ropes;
 pub mod turret;
 pub mod wires;
@@ -121,6 +122,11 @@ pub struct FrameInputs<'a> {
     /// counter-clockwise), for items whose body the item states do not
     /// report.
     pub projectiles: &'a HashMap<EntityId, ([f32; 2], f32)>,
+    /// The debug wiring view is on (`wiring.md` §5.9: console toggle or
+    /// an equipped status HUD).
+    pub debug_wiring: bool,
+    /// The camera's view centre (drawn frame).
+    pub view_centre: [f32; 2],
 }
 
 /// Item drawing state of the view.
@@ -168,6 +174,10 @@ pub struct ItemViews {
     /// This frame's turret poses and projectile poses ([`FrameInputs`]).
     turret_poses: HashMap<EntityId, turret::TurretPose>,
     projectile_poses: HashMap<EntityId, ([f32; 2], f32)>,
+    /// Per-frame item lights ([`lights`]).
+    lights: lights::LightViews,
+    /// This frame's debug wiring shapes for the light map.
+    debug_light: Vec<SceneSprite>,
 }
 
 impl ItemViews {
@@ -232,7 +242,15 @@ impl ItemViews {
             cull_timer: 0.0,
             turret_poses: HashMap::new(),
             projectile_poses: HashMap::new(),
+            lights: lights::LightViews::default(),
+            debug_light: Vec::new(),
         }
+    }
+
+    /// The debug wiring shapes of this frame for the light map
+    /// (`wiring.md` §7.10: drawn there additively at alpha 0.4).
+    pub fn take_debug_light_map(&mut self) -> Vec<SceneSprite> {
+        std::mem::take(&mut self.debug_light)
     }
 
     /// Loaded items the static scene must leave out.
@@ -554,6 +572,22 @@ impl ItemViews {
                 &mut out.front
             };
             list.push(sprite_of(&p));
+        }
+        // The debug wiring view (`wiring.md` §7.10), at depth 0.
+        self.debug_light.clear();
+        if inputs.debug_wiring {
+            let debug = sim.wire_debug();
+            let (parts, light) = wires::debug_parts(
+                &wire_views,
+                &debug,
+                prefabs,
+                self.wire_sprite.as_ref(),
+                &self.sub_positions,
+                inputs.time as f32,
+                inputs.view_centre,
+            );
+            out.front.extend(parts.iter().map(&mut sprite_of));
+            self.debug_light = light;
         }
         out.back.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         out.front.sort_by(|a, b| b.depth.total_cmp(&a.depth));
@@ -1271,6 +1305,8 @@ mod install_tests {
                 held: &[],
                 turrets: turrets.poses(),
                 projectiles: &projectiles,
+                debug_wiring: false,
+                view_centre: [0.0; 2],
             },
             &mut |p| match registered.iter().position(|r| r == p) {
                 Some(i) => i as u32,
@@ -1315,6 +1351,8 @@ mod install_tests {
                 held: &[],
                 turrets: turrets.poses(),
                 projectiles: &projectiles,
+                debug_wiring: false,
+                view_centre: [0.0; 2],
             },
             &mut |p| match registered.iter().position(|r| r == p) {
                 Some(i) => i as u32,

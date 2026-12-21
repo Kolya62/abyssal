@@ -1,2 +1,9 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# CPU target: x86-64-v2 (SSE3/SSSE3/SSE4.1/SSE4.2, POPCNT, CMPXCHG16B) for every
+# x86-64 build, Linux and Windows (user decision 2026-12-21, ADR 0024). Not v3:
+# its FMA could fuse multiply-adds and change float results (parity).
+# A `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` environment variable replaces this.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v2"]

@@ -236,6 +236,19 @@ pub struct SceneBuilder<'a> {
     current_sub: u32,
     /// Tags of the lights, occluders, doors and hulls (same orders).
     subs: SubTags,
+    /// The item light behind each scene light (same order as the lights).
+    light_items: Vec<SceneLightItem>,
+}
+
+/// The item light component a scene light belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneLightItem {
+    /// Item.
+    pub item: EntityId,
+    /// Prefab component index of the light.
+    pub component: usize,
+    /// `IsOn` as loaded (for a view without simulation).
+    pub is_on: bool,
 }
 
 impl<'a> SceneBuilder<'a> {
@@ -273,7 +286,14 @@ impl<'a> SceneBuilder<'a> {
             item_parts: HashMap::new(),
             current_sub: 0,
             subs: SubTags::default(),
+            light_items: Vec::new(),
         }
+    }
+
+    /// The item light behind each scene light, in [`WorldScene::lights`]
+    /// order.
+    pub fn light_items(&self) -> &[SceneLightItem] {
+        &self.light_items
     }
 
     /// Game ids of the damageable walls, in [`WorldScene::walls`] order.
@@ -490,6 +510,56 @@ impl<'a> SceneBuilder<'a> {
             self.add_submarine(sub);
         }
         self.current_sub = 0;
+    }
+
+    /// The docking hulls and the client convex hulls of the locks that
+    /// exist when the scene is built (`docking-port.md` §8.1 steps 7 and 9,
+    /// §8.2 step 10, §14): the hulls join the light-map fill, the water and
+    /// the hull list; the convex hulls (zero-width segments from the
+    /// locking port to its partner along the port's edges) cast light
+    /// shadows and block the line of sight. `world` gives each sub's loaded
+    /// position.
+    pub fn add_docking(
+        &mut self,
+        world: &World,
+        hulls: &[abyssal_sim::sim::docking::DockingHullView],
+        segments: &[abyssal_sim::sim::docking::DockingOccluderView],
+    ) {
+        let at = |sub: usize| world.submarines.get(sub).map(|s| s.position);
+        for h in hulls {
+            let Some(p) = at(h.sub) else { continue };
+            let r = h.rect;
+            let rect = [p[0] + r.x as f32, p[1] + r.y as f32, r.w as f32, r.h as f32];
+            self.hull_ids.push(h.id.unwrap_or(EntityId(u16::MAX)));
+            self.subs.hulls.push(h.sub as u32 + 1);
+            self.hulls.push(HullView {
+                rect,
+                // Dry at build time; the frame's water follows the
+                // simulation.
+                surface: rect[1] - rect[3],
+                ambient: [0.0; 4],
+            });
+        }
+        for s in segments {
+            let Some(p) = at(s.sub) else { continue };
+            let (a, b) = (
+                [p[0] + s.a[0], p[1] + s.a[1]],
+                [p[0] + s.b[0], p[1] + s.b[1]],
+            );
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            if len < 1.0 {
+                continue;
+            }
+            self.current_sub = s.sub as u32 + 1;
+            // Zero width in the original; 1 px keeps the caster a quad.
+            self.add_occluder(
+                [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+                [len, 1.0],
+                (b[1] - a[1]).atan2(b[0] - a[0]),
+                None,
+            );
+            self.current_sub = 0;
+        }
     }
 
     fn add_submarine(&mut self, sub: &Submarine) {
@@ -1228,9 +1298,15 @@ impl<'a> SceneBuilder<'a> {
             if def.parent.is_some() && def.parent == prefab.turret.as_ref().map(|t| t.component) {
                 continue;
             }
-            // A view without simulation treats switched-on lights as powered
-            // (ADR 0010).
-            if !state.is_on || state.color[3] == 0 || state.range < 1.0 {
+            // Lights of items drawn per frame follow the item and are
+            // drawn per frame too (`light-component.md` §7, §9.1).
+            if self.item_views.contains(&e.id) {
+                continue;
+            }
+            // Switched-off lights stay in the scene: the simulation may
+            // switch them on (`light-component.md` §4); the frame's power
+            // brightness hides them while off.
+            if state.color[3] == 0 || state.range < 1.0 {
                 continue;
             }
             let mut off = [def.offset[0] * e.scale, def.offset[1] * e.scale];
@@ -1249,6 +1325,11 @@ impl<'a> SceneBuilder<'a> {
             let light_index = self.lights.len();
             if let Some(texture) = texture {
                 self.subs.lights.push(self.current_sub);
+                self.light_items.push(SceneLightItem {
+                    item: e.id,
+                    component: def.component,
+                    is_on: state.is_on,
+                });
                 self.lights.push(WorldLight {
                     position: at,
                     range: state.range,

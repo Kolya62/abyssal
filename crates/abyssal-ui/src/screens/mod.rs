@@ -14,6 +14,7 @@ pub mod message_box;
 pub mod mods_menu;
 pub mod new_game;
 pub mod pause_menu;
+pub mod round_summary;
 pub mod settings_menu;
 pub mod store;
 pub mod support;

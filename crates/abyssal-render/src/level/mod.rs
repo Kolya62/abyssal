@@ -404,7 +404,11 @@ impl LevelPass {
         if self
             .uploaded
             .as_ref()
-            .is_none_or(|u| u.generation != frame.scene.generation)
+            // A new level object always re-uploads: every round's level
+            // scene has generation 1 and the renderer outlives rounds.
+            .is_none_or(|u| {
+                u.generation != frame.scene.generation || !Arc::ptr_eq(&u.scene, &frame.scene)
+            })
         {
             self.upload(gpu, &frame.scene, loader);
         }

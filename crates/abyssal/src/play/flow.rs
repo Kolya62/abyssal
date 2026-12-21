@@ -23,7 +23,7 @@ use abyssal_ui::screens::loading::LoadingScreen;
 use abyssal_ui::screens::new_game::StartRequest;
 use abyssal_ui::screens::pause_menu::SessionMode;
 use abyssal_world::round::{BuiltRound, RoundBuilderImpl, RoundContent, RoundTexts, TestSetup};
-use abyssal_world::session::NewCampaignSetup;
+use abyssal_world::session::{MemberAppearance, NewCampaignSetup};
 use crossbeam_channel::Receiver;
 use winit::event_loop::EventLoopProxy;
 
@@ -109,6 +109,7 @@ pub fn round_content(content: &Content, settings: &Settings) -> Arc<RoundContent
         .original
         .to_owned();
     Arc::new(RoundContent {
+        events: Some(Arc::clone(&content.events)),
         prefabs: Arc::clone(&content.shared.prefabs),
         characters: Arc::clone(&content.shared.characters),
         crew: Arc::clone(&content.crew),
@@ -153,7 +154,15 @@ pub fn send_menu_request(
                 save_path: r.save_path,
                 seed: r.seed,
                 settings: r.settings,
-                crew: r.crew,
+                appearance: r
+                    .crew
+                    .iter()
+                    .map(|c| MemberAppearance {
+                        variant: c.variant,
+                        head: c.head,
+                    })
+                    .collect(),
+                crew: r.crew.into_iter().map(|c| (c.job, c.name)).collect(),
             })
         }
         MenuRequest::LoadSave { load, save } => FlowCommand::LoadSave { load, save },
@@ -172,6 +181,11 @@ pub enum ViewAction {
     Retry,
     /// Pause-menu Save and Quit (§14.1).
     SaveAndQuit,
+    /// The round ends with a level transition (round-flow §7.3 step 6,
+    /// §7.6).
+    EndRound(abyssal_world::campaign::TransitionKind),
+    /// The crew-dead timer ran out (round-flow §7.8).
+    CrewDead,
 }
 
 /// The pause menu's mode for a round (`pause-menu.md` §6.1).
@@ -271,6 +285,8 @@ pub fn run(
                             ViewAction::MainMenu => FlowCommand::Quit,
                             ViewAction::Retry => FlowCommand::Reload,
                             ViewAction::SaveAndQuit => FlowCommand::SaveAndQuit,
+                            ViewAction::EndRound(kind) => FlowCommand::EndRound(kind),
+                            ViewAction::CrewDead => FlowCommand::CrewDead,
                         };
                         if let Err(e) = flow.command(command) {
                             tracing::warn!("{e}");
@@ -285,6 +301,13 @@ pub fn run(
                         exit_sent = true;
                         break;
                     }
+                }
+            }
+            FlowState::Summary { .. } | FlowState::GameOver => {
+                if super::summary::run(&mut screens, &mut flow, &closing)
+                    == super::summary::SummaryExit::Closed
+                {
+                    break;
                 }
             }
             FlowState::Leaving => {

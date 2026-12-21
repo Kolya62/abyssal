@@ -362,7 +362,6 @@ pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems(
         (
             crate::sim::water::sync_submarine_water,
-            sub_contact::submarine_impacts,
             crate::sim::sub_level::submarine_level_update,
             step_physics,
         )
@@ -426,6 +425,36 @@ fn for_characters(
         });
     });
     apply_out(world, out);
+}
+
+/// Enables or disables a character: the flag, every non-severed limb body
+/// and the collider (§13).
+fn set_enabled(
+    solver: &mut abyssal_physics::World,
+    ch: &mut Character,
+    rd: &Ragdoll,
+    enabled: bool,
+) {
+    ch.enabled = enabled;
+    for l in &rd.limbs {
+        if !l.severed {
+            ragdoll::warn_err("limb", solver.set_enabled(l.body, enabled, &mut NoListener));
+        }
+    }
+    if let Some(c) = rd.collider() {
+        ragdoll::warn_err(
+            "collider",
+            solver.set_enabled(c.body, enabled, &mut NoListener),
+        );
+    }
+}
+
+/// Disables characters in the given order (the submarine depth kill,
+/// `physics.md` §6.8.4).
+pub(crate) fn disable_characters(world: &mut World, entities: &[Entity]) {
+    for_characters(world, entities, |cx, ch, rd| {
+        set_enabled(cx.solver, ch, rd, false);
+    });
 }
 
 /// Removes a character entity (§2.10): holders let go and its own hold
@@ -596,19 +625,23 @@ fn step_physics(world: &mut World) {
     // around every other handler.
     let sub_bodies_level = crate::sim::sub_level::submarine_bodies(world);
     let mut level_impacts = Vec::new();
+    // One record counter for limb and level records (physics.md §6.8.6).
+    let seq = std::cell::Cell::new(crate::sim::sub_level::next_record(world));
     let weapon_results = world.resource_scope(|world, mut physics: Mut<Physics>| {
         // Weapon bodies (projectiles, melee swings, thrown items) filter
         // their contacts next to the character handler.
         let mut weapons = crate::sim::weapons::contacts::WeaponContacts::new(world, &physics.0);
         if entities.is_empty() {
             let mut none = NoListener;
-            let mut level = LevelContacts::new(&mut none, &sub_bodies_level, &mut level_impacts);
+            let mut level =
+                LevelContacts::new(&mut none, &sub_bodies_level, &mut level_impacts, &seq);
             physics.0.step_with(&mut weapons.with(&mut level));
             return weapons.finish();
         }
         let Some(statics) = world.get_resource::<CharacterStatics>() else {
             let mut none = NoListener;
-            let mut level = LevelContacts::new(&mut none, &sub_bodies_level, &mut level_impacts);
+            let mut level =
+                LevelContacts::new(&mut none, &sub_bodies_level, &mut level_impacts, &seq);
             physics.0.step_with(&mut weapons.with(&mut level));
             return weapons.finish();
         };
@@ -693,8 +726,10 @@ fn step_physics(world: &mut World) {
             all_holes,
             entries: Vec::new(),
             limb_hits: Vec::new(),
+            seq: &seq,
         };
-        let mut level = LevelContacts::new(&mut listener, &sub_bodies_level, &mut level_impacts);
+        let mut level =
+            LevelContacts::new(&mut listener, &sub_bodies_level, &mut level_impacts, &seq);
         physics.0.step_with(&mut weapons.with(&mut level));
         let weapon_results = weapons.finish();
         let entries: Vec<(Entity, Entity)> = listener
@@ -708,13 +743,14 @@ fn step_physics(world: &mut World) {
         let limb_hits: Vec<sub_contact::LimbHit> = listener
             .limb_hits
             .iter()
-            .filter_map(|&(sub, slot, limb, velocity, point)| {
+            .filter_map(|&(sub, slot, limb, velocity, point, seq)| {
                 Some(sub_contact::LimbHit {
                     sub,
                     character: *slots.get(slot)?,
                     limb,
                     velocity,
                     point,
+                    seq,
                 })
             })
             .collect();
@@ -735,7 +771,7 @@ fn step_physics(world: &mut World) {
         weapon_results
     });
     crate::sim::weapons::contacts::apply(world, weapon_results);
-    crate::sim::sub_level::queue(world, level_impacts);
+    crate::sim::sub_level::queue(world, level_impacts, seq.get());
 }
 
 /// `vitality` of the species' first `health` element (default 100).
@@ -1140,24 +1176,8 @@ impl Simulation {
     /// Enables or disables a character (§13: every non-severed limb body
     /// and the collider follow).
     pub fn set_character_enabled(&mut self, id: EntityId, enabled: bool) -> bool {
-        self.with_character(id, |cx, ch, rd| {
-            ch.enabled = enabled;
-            for l in &rd.limbs {
-                if !l.severed {
-                    ragdoll::warn_err(
-                        "limb",
-                        cx.solver.set_enabled(l.body, enabled, &mut NoListener),
-                    );
-                }
-            }
-            if let Some(c) = rd.collider() {
-                ragdoll::warn_err(
-                    "collider",
-                    cx.solver.set_enabled(c.body, enabled, &mut NoListener),
-                );
-            }
-        })
-        .is_some()
+        self.with_character(id, |cx, ch, rd| set_enabled(cx.solver, ch, rd, enabled))
+            .is_some()
     }
 
     /// Removes a character: bodies and joints destroyed, id freed, left

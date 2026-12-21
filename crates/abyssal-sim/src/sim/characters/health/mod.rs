@@ -184,7 +184,6 @@ pub(crate) fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems(
         apply_crew_hits
             .in_set(TickSet::Physics)
-            .after(super::sub_contact::submarine_impacts)
             .after(crate::sim::sub_level::submarine_level_update)
             .before(super::step_physics),
     );
@@ -566,12 +565,15 @@ impl Pass {
             (Some(l), Some(y)) => l.real_world_depth(y),
             _ => DEPTH_WITHOUT_LEVEL,
         };
-        // §7.1 step 1: below the level's maximum entity depth → kill
-        // (cause Pressure).
+        // §7.1 step 1: the character's own world y or its submarine's
+        // below the level's maximum entity depth → disable, then kill
+        // (cause Pressure), stop (`physics.md` §6.8.4).
+        let below = |y: f32| y < crate::sim::level::MAX_ENTITY_DEPTH;
         if self.level.is_some()
-            && world_y.is_some_and(|y| y < crate::sim::level::MAX_ENTITY_DEPTH)
-            && !h.dead
+            && (world_y.is_some_and(below)
+                || rd.sub.is_some_and(|_| below(env.sub_position(rd.sub)[1])))
         {
+            super::set_enabled(solver, ch, rd, false);
             h.kill(
                 &reg,
                 CauseOfDeath {
@@ -581,6 +583,8 @@ impl Pass {
                 },
                 &mut out,
             );
+            apply_out(solver, dt, &reg, h, ch, rd, out, &mut self.events);
+            return true;
         }
         let hull = ch.hull.and_then(|e| self.air.get(&e).copied());
         h.update_pressure(&reg, rng, &body, hull.as_ref(), depth, dt, &mut out);

@@ -279,6 +279,9 @@ struct DropDown {
     items: Vec<NodeId>,
     selected: Option<usize>,
     dropped: bool,
+    /// List width as a multiple of the dropdown's, and the element count
+    /// its height is made for (`None`: the item count).
+    list_size: (f32, Option<usize>),
 }
 
 #[derive(Debug, Clone)]
@@ -520,7 +523,7 @@ impl Ui {
             screen,
             scale,
             fonts: HashMap::new(),
-            text: TextRenderer::new()?,
+            text: TextRenderer::measuring()?,
             textures: TextureSizes::default(),
             mouse: Mouse::default(),
             mouse_on: None,
@@ -1674,6 +1677,16 @@ impl Ui {
         }
     }
 
+    /// Draws a component and its subtree after everything else, unclipped
+    /// and first for the mouse, while its parent is drawn (like an open
+    /// dropdown list, `gui-layout.md` §10.8; the New Game head selection
+    /// list, `campaign-setup.md` §6.6).
+    pub fn set_overlay(&mut self, id: NodeId, overlay: bool) {
+        if let Some(n) = self.node_mut(id) {
+            n.overlay = overlay;
+        }
+    }
+
     /// Changes the anchor and pivot.
     pub fn set_anchor(&mut self, id: NodeId, anchor: Anchor, pivot: Anchor) {
         if let Some(n) = self.node_mut(id) {
@@ -1938,6 +1951,11 @@ impl Ui {
     /// The mouse-on component (`gui-layout.md` §6), if any.
     pub fn mouse_on(&self) -> Option<NodeId> {
         self.mouse_on
+    }
+
+    /// True while the primary mouse button is held down.
+    pub fn primary_held(&self) -> bool {
+        self.mouse.held
     }
 
     /// A transparent component whose contents the owner draws
@@ -2205,6 +2223,18 @@ impl Ui {
     /// Draws only the mouse-on component's tooltip.
     pub fn draw_tooltip_layer(&mut self, list: &mut UiDrawList) {
         self.draw_tooltip(list);
+    }
+
+    /// [`Ui::draw`] with a callback after each [`Ui::custom`] component
+    /// (as [`Ui::draw_layers`]), then the tooltip and the cursor.
+    pub fn draw_with(
+        &mut self,
+        list: &mut UiDrawList,
+        custom: &mut dyn FnMut(&mut Ui, NodeId, &mut UiDrawList),
+    ) {
+        self.draw_layers(list, custom);
+        self.draw_tooltip(list);
+        self.draw_cursor(list);
     }
 
     fn target_color(n: &Node) -> Color {
@@ -3460,6 +3490,7 @@ impl Ui {
                 items: Vec::new(),
                 selected,
                 dropped: false,
+                list_size: (1.0, None),
             })),
         );
         let style = self.style_for(style, "GUIDropDown");
@@ -3569,10 +3600,56 @@ impl Ui {
             return;
         };
         let (list, count, [w, h]) = (d.list, d.items.len(), t.non_scaled);
-        let rows = count.clamp(2, 10) as i32;
+        let (scale, elements) = d.list_size;
+        let rows = elements.unwrap_or(count).clamp(2, 10) as i32;
         if let Some(n) = self.node_mut(list) {
             n.t.fixed = true;
-            n.t.non_scaled = [w, h * rows];
+            n.t.non_scaled = [(w as f32 * scale) as i32, h * rows];
+        }
+    }
+
+    /// The button and the list box of a dropdown; owners may put their own
+    /// (non-text) items into the list's content (`gui-layout.md` §10.8).
+    pub fn drop_down_parts(&self, id: NodeId) -> Option<(NodeId, NodeId)> {
+        match self.node(id).map(|n| &n.kind) {
+            Some(Kind::Drop(d)) => Some((d.button, d.list)),
+            _ => None,
+        }
+    }
+
+    /// Sizes a dropdown's list: `scale` × the dropdown's width, the height
+    /// of `elements` entries (clamped to 2–10) instead of the item count
+    /// (`gui-layout.md` §10.8 list size and list scale).
+    pub fn set_drop_down_list_size(&mut self, id: NodeId, scale: f32, elements: usize) {
+        if let Some(Node {
+            kind: Kind::Drop(d),
+            ..
+        }) = self.node_mut(id)
+        {
+            d.list_size = (scale, Some(elements));
+        }
+        self.layout_drop_down(id);
+    }
+
+    /// True while a dropdown's list is open.
+    pub fn drop_down_open(&self, id: NodeId) -> bool {
+        matches!(self.node(id).map(|n| &n.kind), Some(Kind::Drop(d)) if d.dropped)
+    }
+
+    /// Closes a dropdown's list (no event, no sound).
+    pub fn close_drop_down(&mut self, id: NodeId) {
+        let list = match self.node_mut(id) {
+            Some(Node {
+                kind: Kind::Drop(d),
+                ..
+            }) => {
+                d.dropped = false;
+                d.list
+            }
+            _ => return,
+        };
+        if let Some(n) = self.node_mut(list) {
+            n.visible = false;
         }
     }
 

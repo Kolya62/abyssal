@@ -62,26 +62,92 @@ impl Image {
     }
 }
 
+/// One texture decoded by the prefill thread (`None`: unreadable).
+type Prefilled = (Arc<Path>, Option<Arc<Image>>);
+
 /// Decoded textures by path (kept between bakes).
 #[derive(Default)]
-pub struct TextureCache(HashMap<Arc<Path>, Option<Arc<Image>>>);
+pub struct TextureCache {
+    images: HashMap<Arc<Path>, Option<Arc<Image>>>,
+    /// Textures decoded in the background ahead of the first bake
+    /// (`docs/adr/0027-interface-hitches.md`).
+    prefill: Option<std::sync::mpsc::Receiver<Prefilled>>,
+}
+
+/// Reads and decodes a texture for the bake (the only decoder, so a
+/// prefilled texture is the texture a bake would decode).
+fn decode(path: &Path) -> Option<Arc<Image>> {
+    let bytes = std::fs::read(path).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    let (w, h) = image.dimensions();
+    (w > 0 && h > 0).then(|| {
+        Arc::new(Image {
+            w,
+            h,
+            rgba: image.into_raw(),
+        })
+    })
+}
+
+/// The scene textures a bake reads, ascending by scene index.
+fn bake_textures(scene: &WorldScene) -> Vec<Arc<Path>> {
+    let lists = &scene.lists;
+    let mut indices: Vec<u32> = lists
+        .back_structures
+        .iter()
+        .chain(&lists.back)
+        .chain(&lists.walls)
+        .chain(&lists.front)
+        .filter(|s| s.sprite.body == 0.0 && s.sprite.light == 0.0)
+        .map(|s| s.texture)
+        .filter(|&t| t != WHITE_TEXTURE)
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+        .into_iter()
+        .filter_map(|i| scene.textures.get(i as usize).cloned())
+        .collect()
+}
 
 impl TextureCache {
+    /// Starts decoding the textures a bake of `scene` reads on a
+    /// background thread, so opening a status monitor does not decode the
+    /// whole sub on the client thread. A bake that needs a texture before
+    /// it arrives decodes it itself, as without a prefill.
+    pub fn prefill(&mut self, scene: &Arc<WorldScene>) {
+        let files = bake_textures(scene);
+        let (send, receive) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("blueprint textures".into())
+            .spawn(move || {
+                for path in files {
+                    let image = decode(&path);
+                    // Stops when the cache was dropped.
+                    if send.send((path, image)).is_err() {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => self.prefill = Some(receive),
+            Err(e) => tracing::warn!("blueprint texture thread: {e}"),
+        }
+    }
+
+    /// Takes the textures the prefill finished.
+    fn take_prefilled(&mut self) {
+        if let Some(rx) = &self.prefill {
+            for (path, image) in rx.try_iter() {
+                self.images.entry(path).or_insert(image);
+            }
+        }
+    }
+
     fn get(&mut self, path: &Arc<Path>) -> Option<Arc<Image>> {
-        self.0
+        self.images
             .entry(Arc::clone(path))
-            .or_insert_with(|| {
-                let bytes = std::fs::read(path.as_ref()).ok()?;
-                let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
-                let (w, h) = image.dimensions();
-                (w > 0 && h > 0).then(|| {
-                    Arc::new(Image {
-                        w,
-                        h,
-                        rgba: image.into_raw(),
-                    })
-                })
-            })
+            .or_insert_with(|| decode(path))
             .clone()
     }
 }
@@ -176,6 +242,7 @@ pub fn bake(input: &BakeInput<'_>, cache: &mut TextureCache) -> Option<([u32; 2]
             (by - (wy - input.origin[1])) * sy + m,
         ]
     };
+    cache.take_prefilled();
     let lists = &input.scene.lists;
     let sprites: Vec<&SceneSprite> = lists
         .back_structures
@@ -318,5 +385,42 @@ mod tests {
         assert_eq!(&out[16..20], &[255, 255, 255, 255]);
         // Right column: gx = 0 - (0) … the left neighbour is 0 → e = 0.
         assert_eq!(&out[20..23], &[23, 38, 33]);
+    }
+
+    #[test]
+    fn the_prefill_reads_the_baked_textures_in_index_order() {
+        let sprite = |texture: u32, body: f32, light: f32| SceneSprite {
+            texture,
+            sprite: abyssal_render::world::WorldSprite {
+                pivot: [0.0; 2],
+                offset: [0.0; 2],
+                size: [1.0; 2],
+                rotation: 0.0,
+                light,
+                src: [0.0; 4],
+                color: [1.0; 4],
+                body,
+                pad: [0.0; 3],
+            },
+        };
+        let mut scene = WorldScene {
+            textures: (0..6)
+                .map(|i| Arc::from(Path::new(&format!("t{i}.png"))))
+                .collect(),
+            ..WorldScene::default()
+        };
+        scene.lists.front = vec![sprite(4, 0.0, 0.0), sprite(WHITE_TEXTURE, 0.0, 0.0)];
+        scene.lists.back = vec![
+            sprite(2, 0.0, 0.0),
+            sprite(4, 0.0, 0.0),
+            sprite(1, 1.0, 0.0),
+        ];
+        scene.lists.walls = vec![sprite(0, 0.0, 0.0), sprite(3, 0.0, 1.0)];
+        let names: Vec<String> = bake_textures(&scene)
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        // Moving bodies (1) and light sprites (3) are not baked.
+        assert_eq!(names, ["t0.png", "t2.png", "t4.png"]);
     }
 }

@@ -197,6 +197,10 @@ pub struct FocusCharacter {
     pub can_grab: bool,
     /// `HealHint` applies.
     pub can_heal: bool,
+    /// The character's title (NPCs not on team 1), shown below the name.
+    pub title: Option<String>,
+    /// The custom interaction hint (`npc-interactions.md` §6.4), formatted.
+    pub hint: Option<String>,
 }
 
 /// A label candidate (§10.3).
@@ -229,6 +233,11 @@ pub struct OtherCharacter {
     pub health: Option<f32>,
     /// The character is the controlled character's focused character.
     pub focused: bool,
+    /// The title (NPCs not on team 1): a second name tag line.
+    pub title: Option<String>,
+    /// The character offers a campaign interaction: the name tag is drawn
+    /// at full alpha (§12.3).
+    pub interaction: bool,
 }
 
 /// A held ranged weapon's crosshair data (§13.3).

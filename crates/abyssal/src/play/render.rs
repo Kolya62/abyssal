@@ -139,6 +139,20 @@ fn render_loop(
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
+        // The hitch detector's frame (`abyssal_core::hitch`); the frame
+        // limit's sleep below is outside it.
+        let budget_us = if !setup.vsync && setup.frame_limit > 0 {
+            1_000_000 / u64::from(setup.frame_limit)
+        } else {
+            16_667
+        };
+        let hitch_frame = tracing::trace_span!(
+            target: "abyssal::hitch",
+            "frame",
+            thread = "render",
+            budget_us
+        )
+        .entered();
         frames.update();
         let frame_data = frames.output_buffer();
         let list = &frame_data.ui;
@@ -149,9 +163,16 @@ fn render_loop(
             continue;
         }
         videos.update(&gpu, &mut ui, &frame_data.videos);
-        ui.prepare(&gpu, list);
+        {
+            let _hitch = tracing::trace_span!(target: "abyssal::hitch", "gui_prepare").entered();
+            ui.prepare(&gpu, list);
+        }
         let clear = list.clear;
-        let Some(frame) = surface.acquire(&gpu) else {
+        let acquired = {
+            let _hitch = tracing::trace_span!(target: "abyssal::hitch", "acquire").entered();
+            surface.acquire(&gpu)
+        };
+        let Some(frame) = acquired else {
             std::thread::sleep(Duration::from_millis(2));
             continue;
         };
@@ -165,6 +186,7 @@ fn render_loop(
             });
         if let Some(w) = &frame_data.world {
             let renderer = world.get_or_insert_with(|| {
+                let _hitch = tracing::trace_span!(target: "abyssal::hitch", "pipelines").entered();
                 let started = Instant::now();
                 let renderer =
                     WorldRenderer::with_textures(&gpu, surface.format(), textures.clone());
@@ -175,6 +197,7 @@ fn render_loop(
                 renderer
             });
             let recording = Instant::now();
+            let _hitch = tracing::trace_span!(target: "abyssal::hitch", "world_record").entered();
             renderer.render(&gpu, &mut encoder, w, &view, (width, height));
             stats.recorded(recording.elapsed());
         }
@@ -244,7 +267,11 @@ fn render_loop(
             previous_ui = Some(list.clone());
         }
         setup.window.pre_present_notify();
-        gpu.queue.present(frame);
+        {
+            let _hitch = tracing::trace_span!(target: "abyssal::hitch", "present").entered();
+            gpu.queue.present(frame);
+        }
+        drop(hitch_frame);
         if !setup.vsync && setup.frame_limit > 0 {
             let frame_time = Duration::from_secs_f64(1.0 / f64::from(setup.frame_limit));
             if let Some(rest) = frame_time.checked_sub(last_frame.elapsed()) {

@@ -399,9 +399,25 @@ pub fn held_ranged(sim: &Simulation, character: EntityId) -> Option<(EntityId, b
 }
 
 /// Debug kits (view keys): Y a revolver with 6 rounds, U a harpoon gun
-/// with spears; the gun is put in a hand.
+/// with spears; the gun is put in a hand. Console only (`abyssal.kit
+/// <name>`): `flashlight` and `sonar` (with a battery cell, in a hand),
+/// `scanner` and `goggles` (health scanner, electrician's goggles, worn).
 pub fn give_kit(sim: &mut Simulation, id: EntityId, key: &str) {
+    let worn = match key {
+        "SCANNER" => Some("healthscanner"),
+        "GOGGLES" => Some("electriciansgoggles"),
+        _ => None,
+    };
+    if let Some(identifier) = worn {
+        let ok = sim
+            .spawn_item_in_inventory(id, identifier)
+            .is_some_and(|i| sim.equip_item(id, i));
+        tracing::info!("character {}: {identifier} worn = {ok}", id.0);
+        return;
+    }
     let (gun, ammo, count) = match key {
+        "FLASHLIGHT" => ("flashlight", "batterycell", 1),
+        "SONAR" => ("handheldsonar", "batterycell", 1),
         "U" => ("harpoongun", "spear", 4),
         // Repair tools (`repair-tool.md`): welder, plasma cutter,
         // extinguisher.

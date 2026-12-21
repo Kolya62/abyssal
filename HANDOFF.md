@@ -337,7 +337,8 @@ Phase 2 so far:
 | Info tab menu (`tab-menu.md` D1–D4) | no health line; no Reputation tab in `play --sub`; talents area from game data, all locked; sub preview click does nothing (2026-12-21, recommended options under the user's standing instruction) |
 | Debug key H (`crew-and-orders.md`) | spawns a human at the cursor and adds it to the crew, no control switch; switch with the crew list / Z / X (2026-12-20) |
 | Objectives HUD in `play --sub` (`objectives-hud.md`) | empty as in the original; implemented now, tested with console `objective add|complete|fail|remove <id>` (2026-12-20) |
-| Performance pass (phase 9, user decision 2026-12-20) | deferred to phase 9 "Release": PGO, mimalloc, fat LTO for release builds, FPS/frame-time counter + Tracy first; free CPU texture copies after upload, atlases/one vertex buffer, load only needed textures, incremental light/shadow updates (later on GPU), deterministic parallel sim (islands, subs, particles, pathfinding), no per-frame allocations; BC7 texture compression allowed by the user (2026-12-20): on by default with a setting to turn it off; textures encoded once and cached in Abyssal's own cache folder (never in the install), encoder crate must be GPL-compatible (e.g. MIT). Nothing that changes the image. Target CPU: baseline x86-64 for every build (no v2/v3/v4 builds; user decision 2026-12-20). |
+| CPU target | **x86-64-v2** for every x86-64 build (user decision 2026-12-21, replaces "baseline x86-64"; no v3 because FMA would change float results), `.cargo/config.toml`, ADR 0024 |
+| Performance pass (phase 9, user decision 2026-12-20) | deferred to phase 9 "Release": PGO, mimalloc, fat LTO for release builds, FPS/frame-time counter + Tracy first; free CPU texture copies after upload, atlases/one vertex buffer, load only needed textures, incremental light/shadow updates (later on GPU), deterministic parallel sim (islands, subs, particles, pathfinding), no per-frame allocations; BC7 texture compression allowed by the user (2026-12-20): on by default with a setting to turn it off; textures encoded once and cached in Abyssal's own cache folder (never in the install), encoder crate must be GPL-compatible (e.g. MIT). Nothing that changes the image. Target CPU: x86-64-v2 since 2026-12-21 (see the CPU target row). |
 | Debug console (`debug-console.md` §18) | viewer debug keys only behind `--dev` and mapped to console commands; own commands prefixed `abyssal.`; own English help, verbatim short status/error lines, no cosmetic original bugs; ERROR opens the console and pauses SP, WARN yellow, DEBUG/TRACE only with `verboselogging`; debug-build commands only behind `--dev`; Steam cloud/analytics/translation tools/achievements not implemented; console log file per the original's settings (2026-12-20) |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
 | Copying original code / line-by-line translation | forbidden (`AGENTS.md` §2.2) |
@@ -749,6 +750,91 @@ P6. **Play-testing fixes 2026-12-21 (uncommitted):**
    - **Queued (user yes 2026-12-21): cargo scooter test** with the items/lights code agent: `cargoscooter`
      propulsion (force 150, water only, battery drain 0.2/s), containment (mobilebattery slot; small/medium items,
      excluded toolbelt/toolbox/bandolier/cargoscooter/largemobilecontainer), its light once item lights are drawn.
+   - **Fixed after the commit (coordinator):** the drawn cursor froze while the tab menu was open (the menu takes
+     the mouse, so the character HUD, which draws the cursor, never saw pointer moves): `CharHud::track_cursor`
+     keeps the position while blocked (`view/hud.rs`, `view/viewer.rs`). Not yet in a running build.
+   - **Sonar drawing fixed by coordinator (2026-12-21, user screenshots vs the original; reading the reference
+     allowed by the user):** blips are now drawn additively (MI §7.4 step 5 — was plain alpha), the second blip
+     sprite at full scale, rotation 0, jitter and distortion mirror redrawn every frame (MI §7.6 corrected),
+     only the current ping's circle is drawn (§7.4 step 3; `SonarPingView::current`). Still missing (queued):
+     docking-port lines and docking indicator (§7.7), sonar markers (§7.8: AI targets with labels, locations,
+     other subs). The light disc around the sub is the ping circle (user: correct).
+   - **Outpost brawl fixed by coordinator:** at outposts crew and NPCs attacked each other — the AI's
+     `friendly` treated every other team as hostile. Now ai-human §6.1 steps 1, 5 (friendly-team table), 7, 8,
+     10 (campaign NPC rule: friendly-outpost service NPCs, hostile-faction aggression) and 11; steps 2/3/4/6/9
+     still need data (timer, husks, prisoners, pets, hostile team lists). Test `crew_and_outpost_npcs_do_not_fight`.
+   - **Round loading tips fixed by coordinator:** the in-game loading screen picked a tip and then
+     `open_for_round` cleared it; now it opens first and picks after (`play/loading.rs`; test
+     `a_round_load_keeps_the_tip_picked_after_opening`).
+   - **Focus texts fixed by coordinator:** a focused character's name/title keep their case (SubHeading font's
+     forced upper case off, as in the original); hint lines on an opaque black background (`focus.rs`,
+     character-hud §10.2 updated).
+   - **User decision 2026-12-21: code agents may read the reference source for behaviour** (never copy code,
+     comments or original-only identifiers; no line-by-line translation; a spec found wrong is fixed first,
+     AGENTS §8.1 item 3). The split "spec agent reads, code agent doesn't" is now optional except for behaviour
+     learned from decompiled binaries (still mandatory, §8.1 item 4).
+   - **Outpost NPCs** DONE (step 1a of the campaign chain): `abyssal-world/src/round/npcs.rs`, `sim/npcs.rs`,
+     `sim/events/round_start.rs` (event sets at round start), `view/npcs.rs`. NPCs spawn per OG §18 with AI and
+     forced orders, service interactions/markers/bubbles/hints, merchant opens the store with its faction;
+     HR/clinic/upgrades/sub shop show a "not implemented yet" notice (`npc-service-*`, 13 languages). Outpost
+     events run (city: 27 active — verify vs original). Tutorial/entrance outposts now carry their parameters
+     (they had no NPCs). Left: NPC prefab `character` elements, commander, preferred modules in idle, speaker
+     follow order, Examine LOS, low-reputation lines, right-click close, campaign-interface tabs, event history
+     in saves, the service windows.
+   - **Crew portraits + appearance menu** DONE (`abyssal-ui/src/screens/new_game/{crew,portrait}.rs`): CPU-composed
+     portraits (tint mask, attachments), gender buttons, head list with preview, sliders, colour grids, randomise in
+     the job row; the chosen head/variant reach the first round (`NewCampaignSetup.appearance`, `NewInfo.head`).
+     Left: tagged head textures, glow order in the head list, skills/personality rolled at round start, HUD
+     portrait box still bare head.
+   - **Checked (coordinator): 27 active outpost events in a city are correct.** City start (separatists +
+     clowns): 8 Home & Harbor events + 19 vanilla — separatists 2 + triggeralways 1, clowns 3, clowns generic 1,
+     city random 1, generic random 3, optional modules 3, missions 3, `outpostevents.research.triggeralways` 2 (no
+     `locationtype` in the data, so it applies to every outpost in the original too; its events check
+     `ruin_missions_completed` and do nothing otherwise). Our CreateEvents matches the reference; MinPopulation
+     and OncePerOutpost are handled. Most of them wait for their triggers.
+   - **DONE (user yes 2026-12-21, replaces the 2026-12-20 "baseline x86-64" decision): build for
+     x86-64-v2** (SSE4.2/POPCNT, no FMA — v3's FMA could change float results and break parity). Apply after the
+     running agents finish (a rustflags change rebuilds everything): `.cargo/config.toml` `-C target-cpu=x86-64-v2`
+     for the Linux and Windows targets, CI, `cargo xtask pgo` (it sets CARGO_ENCODED_RUSTFLAGS, which overrides
+     the config — add the flag there), ADR 0024 updated.
+   - **Campaign mechanics** DONE (step 1b; `abyssal-world/src/campaign/`, `map/type_change.rs`, `sim/campaign.rs`,
+     `screens/round_summary.rs`, `play/summary.rs`, `view/campaign.rs`, new spec `reputation.md`): end-round button
+     (`LeaveLocation`/`EnterLocation`), destination list (stand-in for the map screen), round summary, transitions
+     (outpost → connection → next outpost, docking/end biome auto-transition), game over (Quit/Load), world steps
+     (stores, specials, type changes, recovery, radiation), reputation changes (NPC damage, thefts, stolen items
+     at round end, per-round limits), skill gain (helm, weapons), HUD notices, **real progress saving** (lossless
+     sub regeneration + crew skills/XP/health/inventories, wallet, reputation, map, stores) with `.bk` backup.
+     Left: missions/rewards, summary running behind the next round, map screen, fuel/safety/left-behind prompts,
+     campaign end, crew orders/creatures in saves, hull water/doors/wiring regeneration, wall-damage/witness/plant
+     reputation, more skill-gain sites. `map_install` tests assume the old save folder (new saves there now) and
+     need `--test-threads=1` (shared scratch name) — fix the tests.
+   - **Work order decided with the user (2026-12-21, after commit b05b99e):**
+     1. **Campaign chain** (user: "поставь ту цепочку" — before the visual queue): (a) outpost NPCs
+        (`npc-interactions.md`: merchants, quest givers, markers, dialogue) — opens the store properly; (b) campaign
+        mechanics: level transitions/world steps, money, reputation changes (missions App. B, stealing, recovery),
+        experience; (c) missions (`missions.md`): first those that need no level contents (cargo, rescue, monster),
+        then wrecks/beacons/pirates; (d) campaign event actions (MissionAction, Reputation, MoneyAction, GiveExp …);
+        (e) talents (ADR for the trigger dispatcher first).
+     2. Items/lights fix (light-component.md etc.) + cargo scooter + artifacts tests + **StatusHUD** (user
+        2026-12-21: the health scanner's and the engineer's info screens do not work — `StatusHUD` for the health
+        scanner and the electrician's goggles; audit top-10 item 8).
+     2b. **Red interaction notices** (user 2026-12-21: using a door you may not open shows no red message). The
+        plumbing exists (sim `InteractionEvent::MissingItems`/`InsufficientSkills` → `view/hud.rs` red HUD
+        message), so find why nothing shows for locked doors/buttons (msg on the button's `RequiredItem`?
+        `AccessDenied` of doors.md §… is only a "hook"; the §3.8 rule "only the component whose hit key matches";
+        events dropped before the HUD?) and cover every vanilla red notice: missing required item (ID card),
+        access denied, insufficient skills, can't use here/now, item msgs — with install tests per case.
+     2c. **UI open micro-freezes** DONE (ADR 0027): hitch detector (`RUST_LOG=abyssal::hitch=info`), scripted tour
+        (`ABYSSAL_HITCH_TOUR=1`), GUI texture preload thread, measuring-only layout fonts + font warm-up thread,
+        status-monitor blueprint decoded at round start. Worst client frame: navigation terminal 293 ms (up to
+        1.5 s) → 12 ms, reactor 38 → 13 ms, battery 28 → 7 ms; render reactor 40 → 3.6 ms. Layout cache NOT done
+        (worst build 3.5 ms; caching would keep widget state between openings = behaviour change) — coordinator
+        decision: keep it off. GUI GPU textures 126–139 → 319 MiB with preload — coordinator decision: no byte
+        budget for now (fits 4 GB; revisit if VRAM pressure shows). **Also fixed: later rounds drew the first
+        round's textures** (scene generation was always 1; now `Arc::ptr_eq` too, also for the level pass; GPU test).
+        `ABYSSAL_WARM=0` disables warm-up.
+     3. Crew portraits in New Game; 4. level rendering (§20); 5. physics §6.8.9 fixes; 6. level contents (wrecks,
+     Thalamus, beacons, resources); 7. image quality (ADR 0026); 8. editors.
    - **Queued: image quality options** (user yes 2026-12-21, ADR 0026): SMAA/FXAA post-process, supersampling
      ×1.5/×2, mipmaps; all off by default; no TAA/DLAA/MSAA/anisotropic.
    - **Level runtime** DONE (`sim/sub_level.rs`, `level_forces.rs`, `level/sonar.rs`, AI `graph.rs`): depth damage
@@ -761,7 +847,10 @@ P6. **Play-testing fixes 2026-12-21 (uncommitted):**
      queued: physics.md §6.8.9 list** (OOB F = 0.5·d N from the 30 000 px margin, raw A→B normals for dislodge,
      ApplyImpact with −n (crew is thrown the wrong way now), one record-ordered impact queue, Blunt/Slash sound
      split + unclamped range, depth kill also disables characters and keeps depth damage running, two depth
-     timers starting at 10 with grace gating only the wall pass, ranged damage per call). Not done: sub–sub/crushing impacts, pinned limbs, items in ApplyImpact, passive sonar/other
+     timers starting at 10 with grace gating only the wall pass, ranged damage per call). **DONE** (all §6.8.9
+     items; one impact queue via a shared record counter; ice particles `view/ice_impacts.rs`; §6.8.2 f32
+     rounding corrected from the reference). Left: items in ApplyImpact, pinned limbs (§6.7.6 3–5), sub–sub
+     impacts, the "other body is a Structure" level branch. Not done: sub–sub/crushing impacts, pinned limbs, items in ApplyImpact, passive sonar/other
      subs, AI §8.2/§8.3/§3.3 level node rules, waterambiencevolume. l10n test args extended (coordinator).
    - **Queued: level contents agent** (after level part 2): ruins, wrecks + Thalamus (`level-ruins-wrecks.md`
      §5), beacon stations, corpses, level creatures (`level-creatures.md`), resources; ledger WreckAI is todo.

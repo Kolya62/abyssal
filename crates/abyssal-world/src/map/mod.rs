@@ -17,9 +17,10 @@ pub mod model;
 pub mod names;
 pub mod rules;
 pub mod save;
+pub mod type_change;
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests;
 

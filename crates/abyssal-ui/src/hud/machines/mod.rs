@@ -337,6 +337,7 @@ impl MachineHud {
     }
 
     fn build(&mut self, model: &MachineModel, texts: &dyn HudTexts) {
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "layout").entered();
         self.ui.clear();
         self.open.clear();
         self.settings_menu = None;

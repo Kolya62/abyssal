@@ -169,6 +169,20 @@ pub struct SignalBus {
     /// Wifi components in creation order: (item entity, logic slot, item
     /// index in the power net) (§11.2).
     pub wifi: Vec<(Entity, usize, usize)>,
+    /// The last signal each wire carried, for the client's debug wiring
+    /// view (`wiring.md` §5.9, §7.10): wire item → signal.
+    pub wire_signals: std::collections::HashMap<EntityId, WireSignal>,
+}
+
+/// The last signal a wire carried (`wiring.md` §7.10 signal dots).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WireSignal {
+    /// Game time it was sent (s).
+    pub time: f64,
+    /// Its value.
+    pub value: String,
+    /// It went from end 0 to end 1.
+    pub from_first_end: bool,
 }
 
 impl SignalBus {
@@ -324,6 +338,23 @@ fn walk(world: &mut World, conn: ConnId, signal: &Signal, deferred: bool) {
                 continue;
             }
             trail.push(r);
+        }
+        // The wires to that recipient remember the signal (client debug
+        // wiring, `wiring.md` §7.10).
+        let wires = world.resource::<PowerNet>().wires_between(conn, r);
+        {
+            let mut bus = world.resource_mut::<SignalBus>();
+            let time = bus.time;
+            for (wire, from_first_end) in wires {
+                bus.wire_signals.insert(
+                    wire,
+                    WireSignal {
+                        time,
+                        value: signal.value.clone(),
+                        from_first_end,
+                    },
+                );
+            }
         }
         items::deliver(world, r_item, r, signal, false);
     }

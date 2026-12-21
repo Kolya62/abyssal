@@ -5,6 +5,7 @@
 //! and small utilities that have no better home.
 
 pub mod dotnet_sort;
+pub mod hitch;
 pub mod logging;
 pub mod perlin;
 pub mod random;

@@ -70,6 +70,7 @@ pub(super) fn limit(ui: &mut Ui, font: &'static str, s: &str, width: f32) -> Str
 impl TabMenu {
     /// Builds the info frame and the selected tab (§3.1–§3.3).
     pub(super) fn build(&mut self, model: &TabMenuModel, t: &dyn MenuTexts) {
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "layout").entered();
         let talents_of = self.built.talents_of;
         self.ui.clear();
         self.built = Built::default();

@@ -425,6 +425,7 @@ impl LevelRuntime for RuntimeWalls {
         self.level
             .extra_walls
             .get(wall)
+            .filter(|w| w.destructible.is_some())
             .map_or(0.0, |w| w.damage_on_touch)
     }
 

@@ -195,6 +195,7 @@ pub fn build_test_round(
             ..RoundInfo::default()
         },
         level: round_level,
+        campaign: Default::default(),
     })
 }
 

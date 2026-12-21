@@ -27,3 +27,11 @@ round-start-failed =
     { $error }
 
     Сохранения не изменены.
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+npc-service-crew = Найм экипажа в Abyssal пока не реализован.
+npc-service-upgrade = Улучшения подлодки в Abyssal пока не реализованы.
+npc-service-submarines = Покупка и смена подлодок в Abyssal пока не реализованы.
+npc-service-clinic = Медицинская клиника в Abyssal пока не реализована.
+npc-service-map = Карта кампании в Abyssal пока не реализована.

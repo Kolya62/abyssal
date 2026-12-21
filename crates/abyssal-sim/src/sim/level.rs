@@ -112,7 +112,10 @@ pub trait LevelRuntime: Send + Sync {
     /// One update of `dt` seconds.
     fn update(&mut self, scene: &mut PhysicsScene, bodies: &[Option<BodyHandle>], dt: f32);
 
-    /// The "damage on touch" of extra wall `wall` (§24.1; 0 = none).
+    /// The "damage on touch" of extra wall `wall` when it is a
+    /// **destructible** wall (§24.1; 0 = none or not destructible): the
+    /// touch damage of `physics.md` §6.8.1 step 6 needs a destructible
+    /// cell.
     fn damage_on_touch(&self, wall: usize) -> f32 {
         let _ = wall;
         0.0

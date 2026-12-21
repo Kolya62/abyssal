@@ -75,6 +75,7 @@ pub fn init_with_console(default_filter: &str) -> Option<ConsoleLog> {
     tracing_subscriber::registry()
         .with(stderr)
         .with(console)
+        .with(crate::hitch::layer())
         .with(profiler())
         .try_init()
         .ok()?;

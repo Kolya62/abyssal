@@ -64,11 +64,11 @@ pub fn cmp_identifier(a: &str, b: &str) -> Ordering {
 
 pub use crate::level::params::{Biome, LevelGenerationParams, LevelType, id_eq};
 
-fn attr<'a>(el: &'a Element, name: &str) -> Option<&'a str> {
+pub(super) fn attr<'a>(el: &'a Element, name: &str) -> Option<&'a str> {
     el.attr(name)
 }
 
-fn f32_attr(el: &Element, name: &str, default: f32, errors: &mut Vec<String>) -> f32 {
+pub(super) fn f32_attr(el: &Element, name: &str, default: f32, errors: &mut Vec<String>) -> f32 {
     match attr(el, name) {
         None => default,
         Some(v) => values::parse_f32(v).unwrap_or_else(|e| {
@@ -78,7 +78,7 @@ fn f32_attr(el: &Element, name: &str, default: f32, errors: &mut Vec<String>) ->
     }
 }
 
-fn i32_attr(el: &Element, name: &str, default: i32, errors: &mut Vec<String>) -> i32 {
+pub(super) fn i32_attr(el: &Element, name: &str, default: i32, errors: &mut Vec<String>) -> i32 {
     match attr(el, name) {
         None => default,
         Some(v) => values::parse_i32(v).unwrap_or_else(|e| {
@@ -88,11 +88,11 @@ fn i32_attr(el: &Element, name: &str, default: i32, errors: &mut Vec<String>) ->
     }
 }
 
-fn bool_attr(el: &Element, name: &str, default: bool) -> bool {
+pub(super) fn bool_attr(el: &Element, name: &str, default: bool) -> bool {
     attr(el, name).map_or(default, |v| values::parse_bool(v).unwrap_or(false))
 }
 
-fn point_attr(el: &Element, name: &str, default: [i32; 2]) -> [i32; 2] {
+pub(super) fn point_attr(el: &Element, name: &str, default: [i32; 2]) -> [i32; 2] {
     match attr(el, name) {
         None => default,
         Some(v) => {
@@ -102,7 +102,7 @@ fn point_attr(el: &Element, name: &str, default: [i32; 2]) -> [i32; 2] {
     }
 }
 
-fn id_list(el: &Element, name: &str) -> Vec<String> {
+pub(super) fn id_list(el: &Element, name: &str) -> Vec<String> {
     attr(el, name)
         .map(|v| values::identifier_list(v).map(str::to_owned).collect())
         .unwrap_or_default()
@@ -460,8 +460,17 @@ pub struct LocationTypeDef {
     /// `<ChangeTo>` rules: the number of `<Modifier>` / `<Requirement>`
     /// children of each, in order (what the map's save layout needs).
     pub change_rule_modifiers: Vec<usize>,
+    /// The `<ChangeTo>` rules (§9.4).
+    pub change_rules: Vec<super::type_change::ChangeRule>,
     /// `<Store>` settings (`store.md` §2.2).
     pub store: crate::store::StoreSettings,
+    /// `IgnoreGenericEvents` (`events.md` §4.4).
+    pub ignore_generic_events: bool,
+    /// `EventLocationType` (`events.md` §4.4).
+    pub event_location_type: Option<String>,
+    /// `IsValidForAnyOutpostEventOrMission` (legacy `IsAnyOutpost`, default
+    /// `hasoutpost`; `events.md` §4.4).
+    pub valid_for_any_outpost: bool,
 }
 
 impl LocationTypeDef {
@@ -587,12 +596,18 @@ impl LocationTypeDef {
             }
         });
         let mut change_rule_modifiers = Vec::new();
+        let mut change_rules = Vec::new();
         for child in &el.children {
             if child.is("areasettings") {
                 if let Some(s) = parse_area_setting(child, &identifier, errors) {
                     area_settings.push(s);
                 }
             } else if child.is("changeto") {
+                change_rules.push(super::type_change::ChangeRule::parse(
+                    &identifier,
+                    child,
+                    errors,
+                ));
                 change_rule_modifiers.push(
                     child
                         .children
@@ -636,7 +651,15 @@ impl LocationTypeDef {
             force_type_name: opt("forcelocationtypename"),
             area_settings,
             change_rule_modifiers,
+            change_rules,
             store: crate::store::StoreSettings::parse_type(el),
+            ignore_generic_events: bool_attr(el, "ignoregenericevents", false),
+            event_location_type: opt("eventlocationtype"),
+            valid_for_any_outpost: bool_attr(
+                el,
+                "isvalidforanyoutposteventormission",
+                bool_attr(el, "isanyoutpost", bool_attr(el, "hasoutpost", true)),
+            ),
             identifier,
         }
     }
@@ -748,6 +771,10 @@ pub struct FactionDef {
     pub max_reputation: f32,
     /// `menuorder`.
     pub menu_order: i32,
+    /// `reputationrecoverythreshold` (`reputation.md` §4.6).
+    pub recovery_threshold: f32,
+    /// `reputationrecoveryperworldstep` (0 = no recovery).
+    pub recovery_per_world_step: f32,
 }
 
 /// An outpost parameter set's end-location index (§2.6).
@@ -899,6 +926,8 @@ impl MapContent {
                 min_reputation: f.min_reputation,
                 max_reputation: f.max_reputation,
                 menu_order: f.menu_order,
+                recovery_threshold: f.recovery_threshold,
+                recovery_per_world_step: f.recovery_per_world_step,
             })
             .collect();
 

@@ -947,11 +947,12 @@ When C focuses a character F (INT §4.4) and is not in label mode — unless one
 items has an active `StatusHUD` with texts on that sees F (then §13.6 draws them):
 - start = C's draw position + unit(F − C) × min(|F − C|, 200) (the drag distance limit),
   to screen; pen = start − (Font width of "T" / 2, Font height of "T");
-- name (info display name, else display name) in SubHeadingFont, name colour (§12.2),
-  background black × 0.7 padding 2; pen y += its height;
+- name (info display name, else display name) in SubHeadingFont **without forced upper
+  case** (the font's `forceuppercase` is overridden here; same for the title), name colour
+  (§12.2), background black × 0.7 padding 2; pen y += its height;
 - F's title (if any, and F is not on team 1) the same way;
-- pen x += 10 g; then green (`gui.Green`) SmallFont lines with black background padding
-  2, each formatted with `[key]` = the binding's display text (cached per language):
+- pen x += 10 g; then green (`gui.Green`) SmallFont lines with an **opaque** black
+  background (not × 0.7) padding 2, each formatted with `[key]` = the binding's display text (cached per language):
   - `PlayHint` (`Use`) if F is a pet that can play with C and is not incapacitated; pen y
     += SubHeadingFont height of "T";
   - `EatHint` (if C can eat) or `GrabHint` (`Grab`) if F can be dragged by C (INT §12);
@@ -1359,10 +1360,11 @@ goggles: range 3000, red overlay (176, 0, 0, 120), no texts, dead hidden; botani
     `OxygenNormal`/`OxygenReduced`/`OxygenLow`/`NotBreathing` by index clamp(⌊(1 − oxygen /
     100) × 4⌋, 0, 3), colour lerp(`gui.Red`, `gui.Green`, oxygen / 100); if bleeding > 0:
     `MinorBleeding`/`Bleeding`/`HeavyBleeding`/`CatastrophicBleeding` by clamp(⌊bleeding /
-    100 × 4⌋, 0, 3), lerp(Orange, Red, bleeding / 100); then per affliction prefab (summed
-    over limbs, strength > 0, and ≥ `showinhealthscannerthreshold` — except that poison
-    and paralysis types are always listed on non-human characters that are not on the
-    player team): "name: n %" (n = max(int(sum), 1), punctuation per language),
+    100 × 4⌋, 0, 3), lerp(Orange, Red, bleeding / 100); then per affliction prefab the sum over
+    its instances (limbs) with strength > 0 — each **instance** below
+    `showinhealthscannerthreshold` is left out of the sum (checked before summing; corrected
+    2026-12-21 from the reference), except that poison and paralysis types are never left
+    out on non-human characters that are not on the player team (team 1 or 2): "name: n %" (n = max(int(sum), 1), punctuation per language),
     lerp(Orange, Red, sum / max).
   When such a block exists for C's focused character, §10.2 is skipped for it.
 - Thermal goggles: thermal overlay around the reference (range, overlay colour, unpaused
@@ -1878,7 +1880,9 @@ Done:
   projectile hits of the controlled character (`showhealthbar` default true,
   `shownameinhealthbar`), and `Simulation::request_progress` for repair tools, welding,
   detaching, scanners, planters (the callers are hooks until those components exist);
-  **wall bars do not show in game** — code changes required (§10.4, found 2026-12-21):
+  **wall bars did not show in game** — code changes 1–3 below are now in the code (checked by the coordinator
+  2026-12-21: `view/hud.rs` shifts requests by the drift, `world.rs` anchors at (x − w/2, y + h/2), bars keep
+  the controlled character's sub as parent); item 4 (the in-game check) is still open (§10.4, found 2026-12-21):
   1. `abyssal/src/view/hud.rs` (progress block of `tick`, ~line 613): every bar position
      from the simulation (`ProgressRequest::position`, `item_interaction_rects`) is in
      simulation world space, but `HudCamera` is the drawn frame of the viewer; shift each
@@ -1922,12 +1926,14 @@ crosshair match the structure of the references.
 Deviations and hooks:
 - §12 is drawn in the GUI list (screen space, above lighting and LOS), not in the world
   pass; visibility is "inside the view" (no line-of-sight check, no floor rule).
-- Pressure: "in pressure" = no hull (the hull's lethal pressure is not read yet).
+- Pressure (2026-12-21): "in pressure" = no hull, or the hull's lethal pressure > 0
+  (`Simulation::hull_lethal_pressure`); docking hulls are found too (their freed id is not
+  in the id index).
 - Treatment clicks, drops on the window (§7.9) and CPR clicks are reported to the client
   and logged: the simulation has no treatment or CPR API yet. Prediction bars (§7.6) are
   not drawn. The prosthesis tick box and panel are not built.
 - §8 overlays stay under the HUD (see §8.5). §9 give-in button, §11 world indicators,
-  §13.4–§13.7 (sprayer, attach prompt, status HUD, controllers/turret HUD parts), §15
+  §13.4, §13.5, §13.7 (sprayer, attach prompt, controllers/turret HUD parts), §15
   boss/mission bars and §10.6–§10.7 world/floating messages are hooks (not drawn).
 - Multiplayer smoothing (displayed-vitality delay, strength spring) is not modelled
   (single player).
@@ -2036,3 +2042,26 @@ Corrections for other specs (apply with this change):
   `character-hud.md` §10.1–§10.3 and §7.1.
 - `character-health.md` §15.5: healing cooldown start on opening another character's
   window is character-hud.md §7.1.
+
+**Applied (2026-12-21, items/lights agent):**
+- §13.6 status HUD (`crates/abyssal/src/view/status_hud.rs`, hooked into `view/hud.rs`):
+  equipped (non-`Any` slot) items with a `StatusHUD` component are active with the wearer as
+  reference; 0.5 s refresh of the characters in range (dead ones per `showdeadcharacters`);
+  the line-of-sight test is done each frame against the frame's LOS segments (the original
+  ray-casts at the refresh); overlay = `UIGlow` over the screen in `overlaycolor`; health
+  block of the visible character closest to the mouse with the alpha fade: name colour per
+  team, `Deceased` + cause of death, focused-character hints (`HealHint`, `GrabHint`;
+  `PlayHint` and custom interaction texts are not added), `Unconscious`, `Stunned`, oxygen
+  and bleeding lines, afflictions summed per prefab with the scanner threshold applied per
+  affliction instance (reference: the threshold is checked on each instance before
+  summing; poison/paralysis exemption for non-human, non-player-team characters). A
+  character covered by a texts-on status HUD gets no §10.2 hover texts. Debug wiring keeps
+  `wiring.md` §5.9 on for 0.5 s (electrician's goggles). Not done: thermal overlay
+  (`thermalgoggles`), plant info panel (`showplantinfo`).
+- §13.8 equipped-item interfaces (`view/machines.rs` `equipped_frame`): one machine HUD
+  per equipped item, built from the components with `drawhudwhenequipped` and a frame
+  (sonar, terminal, custom interface, mini map), gated by alive / not incapacitated / not
+  stunned; actions apply like a selected item's; frames block world input (`frames()`); a
+  selected item shows through the selected path only. Not done: the forced flags for
+  attachable holdables and name tags, `hudpriority`/`hudlayer` selection between
+  equipped components, item catalog / link tool (H&H).

@@ -42,3 +42,16 @@ round-start-failed =
     { $error }
 
     Kayıtların değiştirilmedi.
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+# review
+npc-service-crew = Mürettebat kiralama henüz Abyssal'da uygulanmadı.
+# review
+npc-service-upgrade = Denizaltı yükseltmeleri henüz Abyssal'da uygulanmadı.
+# review
+npc-service-submarines = Denizaltı satın alma ve değiştirme henüz Abyssal'da uygulanmadı.
+# review
+npc-service-clinic = Tıp kliniği henüz Abyssal'da uygulanmadı.
+# review
+npc-service-map = Sefer haritası henüz Abyssal'da uygulanmadı.

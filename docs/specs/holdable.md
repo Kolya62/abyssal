@@ -1260,3 +1260,21 @@ Screenshots of the poses were not taken (a viewer was running on the 4 GB GPU).
   in any left-hand slot", decided before the slot is cleared. Tests §16 15d.
 - *`equiprotationdegrees`* — confirmed (§2.1): the attribute is `equiprotationdegrees`;
   `equiprotation` does not exist; vanilla sets neither. The current code is right; no change.
+
+**§4.1 active rule applied (2026-12-21):** `HoldState::active` = equipped in one of the
+holdable's own non-`Any` slot combinations (every slot of the combination holds the item;
+melee weapons and throwables count only hand slots) and the prefab has a body
+(`hold::equipped_in_own_slots`, `sync_active` each item update). A change switches the
+inheriting child components at once (lights, misc parts). The holdable's `OnActive`
+effects run while active and placed (also when broken) with the owner as character
+(`effects/triggers.rs`), so the flashlight drains its battery only in a hand or on the head;
+the worn placement (§5.3) runs only while active (a diving suit worn in `OuterClothes` is no
+longer teleported to the torso by its two-handed holdable). Real-ragdoll pose test:
+`tests/hold_poses_install.rs` (flashlight idle, revolver and SMG aimed level, captain's pipe,
+both facings).
+Measured on the real vanilla ragdoll (2026-12-21, `hold_poses_install`): every item angle is
+as predicted (flashlight idle and pipe = torso angle τ ≈ ∓0.05 rad, revolver and SMG aimed
+level = 0, both facings); item centres: flashlight idle 2 px, SMG 4 px, revolver **9 px
+below** the §14.8 (1) prediction (the hand does not reach the stretched IK target against
+gravity). The revolver offset is the remaining candidate for "held crooked"; compare with the
+original's screenshot (§14.8 (1)) before changing the hand IK (`animation.md` §7.2).

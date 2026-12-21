@@ -20,6 +20,7 @@ use crate::sim::characters::Character;
 use crate::sim::fire::HullFires;
 use crate::sim::info::team_of;
 use crate::sim::water::{GapState, HullState};
+use abyssal_content::jobs::Team;
 
 // Matches original behaviour: visible-hull distances (§4.1).
 const GAP_DISTANCE: f32 = 500.0;
@@ -133,19 +134,61 @@ pub fn visible(world: &World, hull: Option<Entity>, pos: [f32; 2]) -> Vec<Entity
     out
 }
 
-/// Friendliness of `a` toward `b` (§6.1, the rules that have data).
+/// Friendly teams (`ai-human.md` §6.1 step 5): the same team; the player
+/// teams and friendly NPCs are friendly to each other; team `None` (bandits,
+/// monsters) treats friendly NPCs as friendly.
+pub fn teams_friendly(a: Team, b: Team) -> bool {
+    if a == b {
+        return true;
+    }
+    match a {
+        Team::Team1 | Team::Team2 | Team::None => b == Team::FriendlyNpc,
+        Team::FriendlyNpc => matches!(b, Team::Team1 | Team::Team2),
+    }
+}
+
+/// Friendliness of `a` toward `b` (§6.1). Steps without data yet (the
+/// targeting-disabled timer, husk disguise, prisoners/escortees, pets,
+/// per-bot hostile team lists) are skipped.
 pub fn friendly(world: &World, a: Entity, b: Entity) -> bool {
+    // 1.
     if a == b {
         return true;
     }
     let ta = team_of(world, a);
     let tb = team_of(world, b);
-    let sa = world.get::<Character>(a).map(|c| c.species.clone());
-    let sb = world.get::<Character>(b).map(|c| c.species.clone());
-    if ta != tb {
+    // 5.
+    let same_team = ta == tb;
+    if !same_team && !teams_friendly(ta, tb) {
         return false;
     }
-    sa == sb
+    // 7.
+    let sa = world.get::<Character>(a).map(|c| c.species.clone());
+    let sb = world.get::<Character>(b).map(|c| c.species.clone());
+    if sa != sb {
+        return false;
+    }
+    // 8.
+    if same_team {
+        return true;
+    }
+    // 10. Campaign: a player-team character and an NPC with a human AI.
+    if ta == Team::Team1 || tb == Team::Team1 {
+        let npc = if ta == Team::Team1 { b } else { a };
+        if crate::sim::npcs::has_human_ai(world, npc) {
+            if crate::sim::npcs::friendly_outpost_level(world) {
+                let service = crate::sim::npcs::interaction_type(world, npc);
+                if service != crate::sim::npcs::InteractionType::None
+                    && !service.disabled_by_hostility()
+                {
+                    return true;
+                }
+            }
+            return !crate::sim::npcs::aggressive_due_to_faction(world, npc);
+        }
+    }
+    // 11.
+    true
 }
 
 /// Active (enabled, conscious) non-friendly characters in the hull.

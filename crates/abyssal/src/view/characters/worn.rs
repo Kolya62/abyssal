@@ -49,7 +49,10 @@ pub(super) struct HeldDraw {
     pub scale: f32,
     /// In the right hand.
     pub right_hand: bool,
-    /// Where the simulation placed it.
+    /// Worn by its holdable in a head or clothes slot: drawn at the item's
+    /// own sprite depth (`item-sprites.md` §6.10 step 2).
+    pub worn_depth: Option<f32>,
+    /// Where it is drawn this frame (interpolated).
     pub pose: HeldDrawPose,
 }
 
@@ -157,12 +160,14 @@ pub(super) fn held_sprites(
         };
         // Without that arm the item sits on the character's own layer.
         let (arm_index, arm_depth) = depth_of(arm).unwrap_or((usize::MAX, head.unwrap_or(0.1)));
-        let depth = held_depth(
-            h.right_hand,
-            arm_depth,
-            worn_depths.get(arm_index).map_or(&[], Vec::as_slice),
-            head,
-        );
+        let depth = h.worn_depth.unwrap_or_else(|| {
+            held_depth(
+                h.right_hand,
+                arm_depth,
+                worn_depths.get(arm_index).map_or(&[], Vec::as_slice),
+                head,
+            )
+        });
         let mirror = h.pose.dir < 0.0 && h.can_flip_x;
         let size = [h.src[2], h.src[3]];
         let origin = pixel_origin(h.origin, size, if mirror { -1.0 } else { 1.0 });

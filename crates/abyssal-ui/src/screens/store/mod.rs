@@ -654,6 +654,7 @@ impl StoreScreen {
     /// Builds the whole screen (§9.2–§9.5), keeping the scroll positions.
     #[allow(clippy::too_many_lines)]
     fn build(&mut self, model: &StoreModel, t: &dyn MenuTexts) {
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "layout").entered();
         let scrolls: Vec<Option<f32>> = self
             .built
             .lists

@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use characters::{CharacterFrame, HighlightFrame};
-pub use check::{ImageDiff, render_offscreen};
+pub use check::{ImageDiff, render_offscreen, render_offscreen_sequence};
 pub use overlay::{DebugLine, DebugShapes};
 pub use placement::{
     SubTags, place_sprite, placed_lights, placed_los_segments, placed_occluders, sub_offset,
@@ -443,6 +443,10 @@ pub struct WorldFrame {
     /// Brightness of every light this frame (same order as
     /// [`WorldScene::lights`]; missing entries are 1).
     pub brightness: Vec<f32>,
+    /// Power brightness `b` of every scene light this frame (same order;
+    /// missing entries are 1): 0 for a light whose source is disabled
+    /// (`light-component.md` §8.1).
+    pub light_power: Vec<f32>,
     /// Transforms of moving bodies (indexed by [`WorldSprite::body`] − 1).
     pub bodies: Vec<BodyTransform>,
     /// Line of sight, when there is a view point.
@@ -539,7 +543,7 @@ pub struct ScreenOverlay {
 
 /// How many per-frame lights a frame may carry (shadow-casting ones get a
 /// light volume rebuilt every frame).
-pub const DYNAMIC_LIGHTS: usize = 32;
+pub const DYNAMIC_LIGHTS: usize = 64;
 
 /// Spacing of wave points along a hull (`world-rendering.md` §6.2).
 pub const WAVE_SPACING: f32 = 32.0;

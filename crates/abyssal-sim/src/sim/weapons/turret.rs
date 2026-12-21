@@ -10,7 +10,7 @@
 //! shot), §9 (ammunition), §10 (power), §11 (signals), §13 (the client
 //! pose of a shot's `Fired` event: the end-of-tick barrel).
 //!
-//! Not modelled (hooks): auto-operate (§12, AI), skill gain, talents and
+//! Not modelled (hooks): auto-operate (§12, AI), talents and
 //! tinkering (their terms are 0), flips (§3.5), ropes, lights turned with
 //! the barrel, network events. Links are taken as loaders without the
 //! prefab's allowed-links filter.
@@ -364,6 +364,7 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         0.0
     };
     let mut winding_up = false;
+    let mut rotated = false;
     with_turret(world, e, |st| {
         st.reload -= DT;
         if user_removed {
@@ -415,8 +416,30 @@ pub(crate) fn update(world: &mut World, e: Entity) {
                 v *= 1.0 + (p.firing_rotation_speed_modifier - 1.0) * ease;
             }
             rotate_step(st, k, c, v, DT);
+            rotated = true;
         }
     });
+    // §5 step 4: weapons skill gain per second of operation (no gain in a
+    // campaign's friendly outpost level).
+    if rotated
+        && let Some(u) = user
+        && world.get::<crate::sim::info::Info>(u).is_some()
+        && !world
+            .get_resource::<crate::sim::npcs::NpcState>()
+            .is_some_and(|n| n.campaign && n.outpost_level)
+    {
+        let g = crate::sim::info::skills::site_gain(
+            world,
+            abyssal_content::jobs::settings::GainKind::Turret,
+        );
+        crate::sim::info::skills::apply_skill_gain(
+            world,
+            u,
+            "weapons",
+            g * DT,
+            abyssal_content::jobs::info::DEFAULT_MAX_GAIN,
+        );
+    }
     if winding_up {
         let args = ApplyArgs {
             character: user,

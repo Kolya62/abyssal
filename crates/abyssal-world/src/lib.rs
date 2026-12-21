@@ -5,6 +5,7 @@
 //! missions, events, economy and the round flow (`docs/ARCHITECTURE.md` §4,
 //! ADR 0021). Never depends on rendering, audio or UI crates.
 
+pub mod campaign;
 pub mod flow;
 pub mod level;
 pub mod map;

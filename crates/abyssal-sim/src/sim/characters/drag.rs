@@ -144,7 +144,9 @@ pub fn can_be_healed_by(world: &World, target: Entity, healer: Entity) -> bool {
         .get_resource::<super::health::Healths>()
         .and_then(|h| h.0.get(&id))
         .is_some_and(|h| h.params.use_health_window);
-    if !window {
+    // Service NPCs have their health window disabled
+    // (`npc-interactions.md` §2.1 step 3).
+    if !window || crate::sim::npcs::health_window_disabled(world, target) {
         return false;
     }
     let friendly = crate::sim::ai::hulls::friendly(world, target, healer);

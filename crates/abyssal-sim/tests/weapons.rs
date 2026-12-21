@@ -258,6 +258,11 @@ const ITEMS: &str = r#"<Items>
   <Item identifier="lamp" scale="0.5"><Sprite texture="l.png" sourcerect="0,0,40,20"/>
     <Body width="40" height="20" density="10"/>
     <Holdable slots="Any,RightHand,LeftHand" holdpos="30,-50" aimpos="60,0" handle1="-20,0"/></Item>
+  <Item identifier="torch" scale="0.5"><Sprite texture="l.png" sourcerect="0,0,40,20"/>
+    <Body width="40" height="20" density="10"/>
+    <Holdable slots="Any,RightHand,LeftHand,Head" holdpos="30,-50" aimpos="60,0" handle1="-20,0">
+      <LightComponent range="300" IsOn="true"/>
+    </Holdable></Item>
   <Item identifier="vest"><Sprite texture="v.png" sourcerect="0,0,32,32"/>
     <Wearable slots="Any,Card"><sprite texture="v.png" limb="Torso" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="Head" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="Waist" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="LeftThigh" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="LeftLeg" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="LeftFoot" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="RightThigh" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="RightLeg" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="RightFoot" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="LeftArm" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="LeftForearm" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="LeftHand" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="RightArm" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="RightForearm" sourcerect="0,0,8,8"/><sprite texture="v.png" limb="RightHand" sourcerect="0,0,8,8"/>
       <damagemodifier afflictionidentifiers="gunshotwound" damagemultiplier="0.5" deflectprojectiles="true"/>
@@ -887,6 +892,41 @@ fn plain_holdable_gets_a_pose() {
     // The hold position pulls the hand: the right hand is disabled for the
     // stance code, so the lamp hangs at about the hold angle 0.
     assert!(pose.angle.is_finite());
+}
+
+/// `holdable.md` §4.1, `light-component.md` §4.2, §5.3: a light nested
+/// in a holdable shines only while the holdable is equipped in one of its
+/// own slots (hand, head), not in the hotbar or on the floor; an unpowered
+/// light fades in to 1.
+#[test]
+fn holdable_child_light_follows_the_equip() {
+    let chars = characters();
+    let mut sim = build("");
+    let ch = walker(&mut sim, &chars, -300.0, true);
+    let torch = sim.spawn_item_in_inventory(ch, "torch").expect("torch");
+    let lit = |sim: &Simulation| {
+        sim.item_lights()
+            .into_iter()
+            .find(|l| l.item == torch)
+            .expect("light")
+    };
+    for _ in 0..10 {
+        sim.tick();
+    }
+    assert!(!lit(&sim).enabled, "dark in the hotbar");
+    assert!(sim.hold_item(ch, torch));
+    for _ in 0..44 {
+        sim.tick();
+    }
+    let l = lit(&sim);
+    assert!(l.enabled, "lit in the hand");
+    // 44 updates of 10 % toward 1 (§15): ≥ 0.98.
+    assert!(l.brightness > 0.97, "{l:?}");
+    assert!(sim.drop_item(torch, Some(ch)));
+    for _ in 0..5 {
+        sim.tick();
+    }
+    assert!(!lit(&sim).enabled, "dark on the floor");
 }
 
 /// `item_bodies`: an item spawned loose in a hull gets a free body and

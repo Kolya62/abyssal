@@ -1389,37 +1389,33 @@ gap, deferred entry in `TickSet::Deferred`, limb impact queue processed at the s
 the physics stage, `ApplyImpact` on the crew) and `contact.rs` (the sub body's handler in
 the shared listener); crew damage in `health/mod.rs` (`apply_crew_hits`). §6.4.1: the
 viewer turns submarine forces on and neutralises the ballast once; hull water feeds
-buoyancy every tick (`water::sync_submarine_water`). Not yet: docked subs, enemy-AI
-attack mass and multiplier, limbs pinned against level cells (no level bodies), items
-and ranged structure damage in `ApplyImpact`, camera shake, the AI cannot-enter override
-in the deferred entry; diagonal gaps use the gap's horizontal flag only. Tests: unit
+buoyancy every tick (`water::sync_submarine_water`). Since 2026-12-21 limb records run
+in the one record-ordered queue of `sub_level.rs` (§6.8.6), `ApplyImpact` goes to the sub
+and each docked sub, and every call runs its ranged structure damage (0 for limbs) and
+collision sound; §6.7.6 step 1 uses the enemy-AI attack mass and multiplier. Not yet:
+limbs pinned against level cells (§6.7.6 steps 3–5), items in `ApplyImpact`; diagonal
+gaps use the gap's horizontal flag only. Tests: unit
 tests for examples A, B, C, F; `tests/characters.rs` doorway entry and collisions;
 install test `a_hammerhead_against_humpback_does_not_run_it_away` (terminal speed about
 1.7 m/s, ballast water 162 216 as in the §6.4.1 example).
 
-**Level contacts (2026-12-21)**, `crates/abyssal-sim/src/sim/sub_level.rs`,
-`level_forces.rs`, `physics.rs`:
+**Level contacts (2026-12-21; corrected to §6.8 the same day)**,
+`crates/abyssal-sim/src/sim/sub_level.rs`, `level_forces.rs`, `physics.rs`:
 - §6.7.5 level branch: a listener layer around every other handler records each begin
-  event of a sub body with a level cell fixture (cave batches and extra walls; barriers
-  are not cells) with v = sub − level body velocity, the first manifold point and the
-  normal turned to point from the level toward the sub; processed at the start of the next
-  physics stage after the limb impacts (Abyssal keeps two queues, so limb and level
-  impacts of one step are not interleaved in event order — **wrong**, §6.8.6).
-- §6.3: closing speed v · (−n) ≥ 3, then × 3; `ApplyImpact` with dir = n (from the level
-  toward the sub — **wrong**: the original passes −n, §6.8.1) on this sub and each
-  docked sub (`DockedSubs` order), step 6 once per call (range impact × 50, damage
-  impact × 3, the same level-wall damage to destructible level walls), a damage-on-touch
-  wall adds `wall-damage.md` §4.5 touch damage (range 500); client sounds per
-  `world-audio.md` §9. §6.7.8: dropped while a session's round time < 10 s.
-- §6.4.1 step 4 and step 8 were implemented from the old summary (Abyssal approximation,
-  `level_forces.rs`); the exact rules are now §6.8.2–§6.8.3 and the differences are listed
-  in §6.8.9 (spec settled 2026-12-21; code not yet corrected).
-- Depth kill (§6.4.1): a sub body whose world y < −1 000 000 is stopped and disabled;
-  characters there die in their own update (`character-health.md` §7.1). Coordinate
-  confirmed (world display y); the remaining differences are in §6.8.9.
-- Tests: `crates/abyssal-sim/tests/sub_level.rs` (impact damage and sound, the 10 s rule,
-  body order), unit tests in `level_forces.rs` and `sub_level.rs`, install test
-  `abyssal-world/tests/sub_level_install.rs` (Humpback driven into a level wall).
+  event of a sub body with a level cell fixture with v = sub − level body velocity, the
+  first manifold point and the normal turned to point from the level toward the sub. Limb
+  and level records share one record counter and are processed in record order per sub
+  (§6.8.6) at the start of the next physics stage.
+- §6.8.1–§6.8.7 and the depth rules §6.8.4–§6.8.5 as specified; what is still missing is
+  listed at the end of §6.8.9.
+- Tests: `crates/abyssal-sim/tests/sub_level.rs` (depth timers 600 / 3601, frozen and
+  test-mode cases, depth kill with an unkillable character, the §6.8.1 floor example, a
+  side wall at 5 m/s, the 10 s rule, the −90 000 current, body order), unit tests in
+  `level_forces.rs` (§6.8.2 table, vertical examples, hard limit, raw-normal dislodge
+  test), `sub_level.rs` (impact value, depth ratio, unclamped sound range, sound structure
+  choice) and `crates/abyssal/src/view/ice_impacts.rs` (draw counts); install test
+  `abyssal-world/tests/sub_level_install.rs` (first wall pass at update 600, Humpback
+  driven into a level wall: unclamped range, ice impacts).
 
 #### 6.7.9 Worked examples
 
@@ -1562,7 +1558,8 @@ rule.
 3. Hard limit, on the unmodified d: d > 200 000 → P.x < 0: v.x := max(0, v.x); else
    v.x := min(0, v.x) (written to the body). The force below still applies.
 4. d > 150 000 → d := d + f32(((d − 150 000) × 0.01)²) (the product in f32, the square in
-   double, rounded to f32 by the add).
+   double — exact for an f32 operand — rounded to f32 **before** the add, then an f32 add;
+   corrected 2026-12-21 against the reference, which casts the power to f32 first).
 5. F = 0.5 × d newtons (sim units), **independent of mass**; total force += (+F, 0) when
    P.x < 0, else (−F, 0).
 6. Client: if the controlled character's submarine is this sub, camera shake
@@ -1775,50 +1772,49 @@ non-campaign level (console `teleportsub`, then let it drift out) and log its
 velocity each second with no engine: it must approach 5.5 m/s for M = 100 000 kg at
 60 000 px past the margin (scale by the logged mass).
 
-#### 6.8.9 Abyssal implementation differences (code must change)
+#### 6.8.9 Abyssal implementation differences
 
 Found 2026-12-21 against `crates/abyssal-sim/src/level_forces.rs`, `physics.rs`
-(`apply_submarine_forces`, `level_contact_normals`), `sim/sub_level.rs`:
-1. Outside-bounds force: Abyssal uses an acceleration × mass (1 m/s² linear to 150 000 px
-   from the edge, then + 10 m/s² × t²) measured from the **edge**. The original: F =
-   0.5 × d N, mass-independent, d measured from the **30 000 px margin**; quadratic term
-   ((d − 150 000) × 0.01)² added to d; hard limit at d > 200 000 (230 000 px from the edge).
-2. Vertical rule: Abyssal compares the sub **centre** with H / bottom and zeroes v.y moving
-   away. The original compares the **world borders'** top / bottom and writes
-   v.y = min(v.y, (H − top) × 0.01) / max(v.y, (B − bottom) × 0.01) (`else if`), which
-   drives the sub back.
-3. Dislodge normals: Abyssal turns each normal toward the sub; the original uses the raw
-   A → B normals. Filter by the other **body**'s user data being a level cell (Abyssal
-   filters the fixture tag; equal while every level-cell body carries only cell fixtures).
-4. Level impact direction: `sub_level.rs` passes `hit.normal` (level → sub) to
-   `apply_impact`; the original passes **−n**.
-5. Two queues (limb first, then level) → one queue in record order (§6.8.6), e.g. a
-   shared sequence number from the listener for limb and level records.
-6. Sounds: every `ApplyImpact` call plays `StructureBlunt` (Abyssal marks them `slash`
-   when the wall damages on touch); the touch damage plays its own `StructureSlash` from
-   its own range-500 result (Abyssal: `sound: None`); no sound when the result is empty
-   (Abyssal always queues one); first-entry/strictly-larger choice including 0-damage
-   entries; `collision_sound_range` must not clamp.
-7. Touch damage only when the touched cell is destructible (equivalent for vanilla walls).
-8. Depth kill: also zero force/torque (`ResetDynamics`); kill **and disable** every
-   character whose submarine is the sub in the same update (`character-health.md` §7.1:
-   Abyssal does not disable); respawn-shuttle exception (multiplayer); a disabled sub body
-   must still run the depth damage on later ticks (Abyssal `continue`s for every disabled
-   body).
-9. Depth damage: two timers (sound, damage), both starting at **10** (Abyssal: one timer
-   starting at 0); the 60 s grace gates only the wall pass, the damage timer is not reset
-   while gated (Abyssal skips the whole step, sound included, until 60 s); τs is redrawn
-   after the pressure sound and τd after the wall loop (Abyssal draws the next interval
-   first); the camera shake for every wall that passed the draw (Abyssal only for damaged
-   walls); the pressure-sound offset uses min(Borders width, height) (Abyssal: hull
-   bounds); walls = every wall-list structure of the sub (prefab with a body).
-10. Ranged damage is applied inside each `ApplyImpact` / wall step (before the next call
-    and before the next sub's update); Abyssal batches it after all subs. The order of the
-    damage calls is kept, so only reads between them differ (e.g. a destructible level wall
-    broken by sub 0's impact still has contacts for sub 1's dislodge and limb checks);
-    move it inline when the queue is merged.
-11. Not implemented: ice particles (§6.8.7), items in `ApplyImpact` (§6.7.7 step 5, already
-    listed in §6.7.8a).
+(`apply_submarine_forces`, `level_contact_normals`), `sim/sub_level.rs`; **all fixed the
+same day** except where noted:
+1. **Fixed.** Outside-bounds force: F = 0.5 × d N, mass-independent, d from the 30 000 px
+   margin, quadratic term past 150 000, hard limit at d > 200 000 (`level_forces.rs`).
+2. **Fixed.** Vertical rule from the world borders' top / bottom (own borders kept per sub
+   body in `physics.rs`), `else if`, velocity written.
+3. **Fixed.** Dislodge uses the raw A → B normals, filtered by the other **body**'s user
+   data (cave batches and extra walls).
+4. **Fixed.** Level `ApplyImpact` with dir = −n.
+5. **Fixed.** One queue in record order: the character listener and the level layer share
+   a record counter; `sub_level::submarine_level_update` merges limb and level records
+   per sub and sorts them by record number.
+6. **Fixed.** Every `ApplyImpact` call (level and limb records) plays `StructureBlunt`
+   from its own ranged-damage result (limb calls run the ranged pass with damage 0);
+   the touch damage plays its own `StructureSlash`; no sound for an empty result;
+   first-entry / strictly-larger choice; unclamped range.
+7. **Fixed.** Touch damage only for destructible walls (`LevelRuntime::damage_on_touch`
+   returns 0 for walls that are not destructible).
+8. **Fixed.** Depth kill: velocities, force and torque reset, body disabled, every
+   character of the sub killed (Pressure) and disabled, respawn-shuttle exception, records
+   kept for the next update; a disabled body still runs the depth damage. The character's
+   own check (`character-health.md` §7.1 step 1) disables, kills and stops, and also
+   compares its submarine's world y. Difference left: Abyssal's own check runs inside the
+   health step of the character update (after the dead / frozen checks), not at its very
+   start, so an already dead character below the limit is disabled only by the sub's
+   loop.
+9. **Fixed.** Depth damage: two timers starting at 10, grace gates only the wall pass,
+   redraws after the sound / after the wall loop, shake for every wall that passed the
+   draw, pressure offset from min(own borders width, height), walls = every wall-list
+   structure of the sub.
+10. **Fixed.** Ranged damage runs inside each `ApplyImpact` call and wall step, before the
+    next call and the next sub's update.
+11. **Fixed:** ice particles (`crates/abyssal/src/view/ice_impacts.rs`, from
+    `Simulation::take_level_ice_impacts`). **Not implemented:** items in `ApplyImpact`
+    (§6.7.7 step 5), limbs pinned against level cells (§6.7.6 steps 3–5), sub–sub
+    impacts.
+Order inside the sub update: Abyssal runs §6.4.1 steps 1 and 9 for every sub in
+`sub_level.rs`, then steps 3–8 for every sub in the physics scene (before the step). The
+only reads this can change: sub k's dislodge check sees level-wall contacts after later
+subs' impacts and depth passes have broken walls (the original: before).
 
 ## 7. Test plan
 
@@ -2046,7 +2042,7 @@ creation order (`level-generation.md` §26, §33 "Body creation order"), with th
 positions computed from the level height; the extra walls' runtime (§3.6 moving walls) runs in
 the level stage (`abyssal-sim/src/sim/level.rs`, hook from `abyssal-world`). The sub body
 collides with them by its mask. The §6.3 level impacts, the §6.4 outside-bounds forces and
-dislodge check (approximations) and the §6.4.1 depth kill: see §6.7.8a "Level contacts".
+dislodge check and the §6.4.1 depth kill (exact, §6.8): see §6.7.8a "Level contacts".
 Not done: items outside every hull living in world space
 (all items are put in their sub's hidden space; one vanilla item starts outside the
 hulls: a railgun shell on top of `ClownSelkieHeavilyArmed`), item water forces, sub

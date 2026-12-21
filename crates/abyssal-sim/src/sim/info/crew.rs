@@ -193,6 +193,7 @@ impl Simulation {
             species: &species_id,
             has_specifier_tags: specifier,
             looks: looks.as_ref(),
+            head: None,
             names: content.names(&species_id),
             traits: &content.traits,
             name,

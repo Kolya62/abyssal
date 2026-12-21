@@ -1260,3 +1260,11 @@ the position `B`.
 - `S/Map/Levels/LevelData.cs` — no item state kept (§13).
 - `L/Utils/ToolBoxCore.cs` — numeric id hash; matches the shipped `BarotraumaCore.dll` for all vanilla resource ids (§2.6, §18.1).
 - Shipped `Barotrauma.dll` / `DedicatedServer.dll` 1.15.40.0 — IL call sequences of `Level.GenerateItems`, `PlaceResources`, `GetAllValidClusterLocations`, `LevelResource`, `Holdable.AttachToWall`/`GetAttachTargetCell` compared with the reference: they match (`source = "decompiled"`, reason: confirm the shipped build equals the public source; nothing new learned from it, §18.1).
+
+## Implementation status (Abyssal)
+
+2026-12-21: `<LevelResource>` is a component (removed from the content loader's
+not-a-component list), so the 35 vanilla resource items have the original's component
+indices (test `prefabs::item::tests::level_resource_is_a_component`); saved `<LevelResource>`
+elements now match it by name instead of being kept as unknown elements. Its behaviour
+(§2.4, §9) is not implemented yet.

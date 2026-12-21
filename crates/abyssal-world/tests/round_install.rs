@@ -85,6 +85,7 @@ fn content() -> RoundContent {
         .map(|d| abyssal_config::campaign::CampaignPresets::parse(&d.root))
         .expect("Data/campaignsettings.xml");
     RoundContent {
+        events: None,
         prefabs: Arc::new(prefabs),
         characters: Arc::new(characters),
         crew: Arc::new(crew),
@@ -239,6 +240,7 @@ fn a_new_campaign_starts_and_its_on_load_save_loads() {
         save_path: save.clone(),
         seed: "abyssal".to_owned(),
         settings: abyssal_config::CampaignSettings::default(),
+        appearance: Vec::new(),
         crew: vec![
             ("captain".to_owned(), "Ann".to_owned()),
             ("engineer".to_owned(), "Bo".to_owned()),
@@ -467,6 +469,7 @@ fn a_new_campaign_round_is_in_its_level() {
             save_path: scratch.0.join("New campaign.save"),
             seed: "abyssal".to_owned(),
             settings: abyssal_config::CampaignSettings::default(),
+            appearance: Vec::new(),
             crew: vec![
                 ("captain".to_owned(), "Ann".to_owned()),
                 ("engineer".to_owned(), "Bo".to_owned()),
@@ -750,6 +753,7 @@ fn a_new_campaign_docking_corridor_is_inside_hulls() {
             save_path: scratch.0.join("New campaign.save"),
             seed: seed.to_owned(),
             settings: abyssal_config::CampaignSettings::default(),
+            appearance: Vec::new(),
             crew: vec![("captain".to_owned(), "Ann".to_owned())],
         };
         let session = GameSession::new_campaign(setup, &content, 1).expect("session");
@@ -792,4 +796,188 @@ fn a_test_round_docking_corridor_is_inside_hulls() {
     )
     .expect("test round");
     check_docking_corridor(&mut round, 60);
+}
+
+fn wait_summary_ready(flow: &mut RoundFlow<RoundBuilderImpl>) {
+    let started = Instant::now();
+    loop {
+        flow.poll();
+        match flow.state() {
+            FlowState::Summary { ready: true } => return,
+            FlowState::MainMenu | FlowState::GameOver => {
+                panic!("the next round failed: {:?}", flow.take_events())
+            }
+            _ => {}
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(900),
+            "the next round build did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Campaign chain step 1b on the user's save (a copy): the loaded round
+/// reaches the level's end exit, the round ends with a transition (summary,
+/// map effects, world steps, round-end save with a backup), the next round
+/// builds behind the summary screen and runs; the written save loads and
+/// builds the same round twice (`round-flow.md` §8–§11).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR and ABYSSAL_SAVE_DIR"]
+fn the_users_campaign_continues_into_the_next_round() {
+    use abyssal_world::campaign::round_state::refresh_transition;
+    use abyssal_world::campaign::transition::TransitionKind;
+    use abyssal_world::flow::{JobContext, RoundBuilder};
+    use abyssal_world::session::GameSession;
+    let Some(dir) = std::env::var_os("ABYSSAL_SAVE_DIR").map(PathBuf::from) else {
+        eprintln!("ABYSSAL_SAVE_DIR not set; skipped");
+        return;
+    };
+    let Some(save) = list_saves(std::slice::from_ref(&dir)).into_iter().next() else {
+        eprintln!("no save in {}; skipped", dir.display());
+        return;
+    };
+    let original = std::fs::read(&save).unwrap();
+    let scratch = Scratch::new("campaign-next");
+    let copy = scratch.0.join("copy.save");
+    std::fs::copy(&save, &copy).unwrap();
+    let content = Arc::new(content());
+    let builder = Arc::new(RoundBuilderImpl::new(Arc::clone(&content)));
+    let mut flow = RoundFlow::new(Arc::clone(&builder), JobMode::Thread);
+    flow.set_seed_source(Box::new(|| 3));
+    flow.command(FlowCommand::LoadSave {
+        load: copy.clone(),
+        save: copy.clone(),
+    })
+    .unwrap();
+    wait_ready(&mut flow);
+    flow.command(FlowCommand::RoundShown).unwrap();
+    let mut round = flow.take_round().expect("live round");
+    let level = round.campaign.level.clone();
+    let data = level.data.clone().expect("a level");
+    eprintln!(
+        "round 1: {} {:?} start {:?} end {:?}",
+        data.seed, data.level_type, level.start, level.end
+    );
+    for _ in 0..60 {
+        round.sim.tick();
+    }
+    // Drive the main sub to the level's end exit.
+    let main = round.info.main_sub;
+    let lvl = round.level.level.clone().expect("generated level");
+    let pos = round.sim.physics().submarine_world_position(main).unwrap();
+    let target = [lvl.end_exit.x as f32, lvl.end_exit.y as f32];
+    round
+        .sim
+        .move_submarine(main, [target[0] - pos[0], target[1] - pos[1]]);
+    refresh_transition(&mut round.view(), &content);
+    // An outpost level without a destination: the map's choice (here the
+    // first unlocked neighbour) makes "leave" available.
+    if round.campaign.available.next.is_none()
+        && data.level_type == abyssal_world::map::LevelType::Outpost
+    {
+        let s = round.session.as_mut().unwrap();
+        let cur = s.map.current_location.unwrap();
+        let to = s.map.locations[cur]
+            .connections
+            .iter()
+            .map(|&c| &s.map.connections[c])
+            .find(|c| !c.locked)
+            .map(|c| c.other(cur))
+            .expect("a neighbour");
+        abyssal_world::campaign::transition::select_location(&mut s.map, to);
+        eprintln!("destination chosen: {to}");
+        refresh_transition(&mut round.view(), &content);
+    }
+    let available = round.campaign.available.clone();
+    eprintln!(
+        "available: {} next {:?} button {:?}",
+        available.kind.name(),
+        available.next.as_ref().map(|n| &n.seed),
+        round.campaign.button
+    );
+    assert_ne!(available.kind, TransitionKind::None, "at the end exit");
+    assert!(available.next.is_some(), "a next level");
+    let kind = available.kind;
+    let destination = if kind == TransitionKind::Leave {
+        round.session.as_ref().unwrap().map.selected_location
+    } else {
+        level.end
+    };
+    flow.return_round(round);
+    flow.command(FlowCommand::EndRound(kind)).unwrap();
+    let summary = flow.summary().cloned().expect("summary");
+    eprintln!(
+        "summary: {} [{}] steps {} crew {:?}",
+        summary.header.key,
+        summary.header.location,
+        summary.world_steps,
+        summary
+            .crew
+            .iter()
+            .map(|c| (&c.name, c.status.text_key()))
+            .collect::<Vec<_>>()
+    );
+    assert!(!summary.crew.is_empty());
+    wait_summary_ready(&mut flow);
+    flow.command(FlowCommand::RoundShown).unwrap();
+    let mut next = flow.take_round().expect("next round");
+    let next_data = next.campaign.level.data.clone().expect("next level");
+    eprintln!(
+        "round 2: {} {:?} start {:?} end {:?}",
+        next_data.seed, next_data.level_type, next.campaign.level.start, next.campaign.level.end
+    );
+    assert_ne!(next_data.seed, data.seed, "a different level");
+    match kind {
+        TransitionKind::Next => assert_eq!(next.campaign.level.start, destination, "arrived"),
+        TransitionKind::Leave => {
+            assert_eq!(next.campaign.level.start, level.start, "left from here");
+            assert_eq!(next.campaign.level.end, destination, "towards the choice");
+        }
+        _ => {}
+    }
+    assert!(!next.info.crew.is_empty());
+    for _ in 0..60 {
+        next.sim.tick();
+    }
+    flow.return_round(next);
+    flow.command(FlowCommand::Quit).unwrap();
+    flow.shutdown();
+    // The round-end save went to the copy, with a backup of the old copy.
+    let written = std::fs::read(&copy).unwrap();
+    assert_ne!(written, original, "the round-end save was written");
+    let backups: Vec<_> = std::fs::read_dir(&scratch.0)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".copy.save.bk"))
+        .collect();
+    assert!(!backups.is_empty(), "backup made: {backups:?}");
+    assert_eq!(
+        std::fs::read(&save).unwrap(),
+        original,
+        "the user's save is untouched"
+    );
+    // The written save loads and builds the same round twice.
+    let a = GameSession::load(&copy, &copy, &content, 9).unwrap();
+    let b = GameSession::load(&copy, &copy, &content, 9).unwrap();
+    assert_eq!(a.map.current_location, b.map.current_location);
+    if kind == TransitionKind::Next {
+        assert_eq!(a.map.current_location, destination);
+    }
+    let ids = |s: GameSession| {
+        let r = builder.start_round(s, &JobContext::detached()).unwrap();
+        (
+            r.records
+                .submarines
+                .iter()
+                .map(|s| s.entities.iter().map(|e| e.id.0).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            r.info.crew.clone(),
+            r.campaign.level.data.as_ref().map(|d| d.seed.clone()),
+        )
+    };
+    let (ia, ib) = (ids(a), ids(b));
+    assert_eq!(ia, ib, "deterministic build from the round-end save");
+    eprintln!("loaded round level: {:?}", ia.2);
 }

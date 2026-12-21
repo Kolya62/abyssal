@@ -818,3 +818,13 @@ vertical geometry, power bridge, undock, signals incl. `on_dock` order, cooldown
 ignored install test `tests/docking_install.rs` (Kastrull + drone placed at (1428, −733),
 docked and locked at load with the §18.1 hulls and gap, weld holds, undock and redock;
 Remora + drone docked at load).
+
+**Client drawing (2026-12-21):** the docking hulls and the lock's convex hulls (§8.1 step 9,
+§8.2 step 10: zero-width segments from the locking port to its partner along the port's
+two edges, 1 px wide in Abyssal) that exist when the view builds its scene (subs docked at
+load, outposts at round start) join the static scene: light-map hull fill (black ambient),
+hull water from the simulation, light shadows and LOS (`view/scene.rs` `add_docking`,
+`Simulation::docking_drawing`). The port lights follow the simulation (`<IsActive>` on
+`docked`, `light-component.md`). The HUD finds docking hulls for oxygen and the pressure
+warning. Not done: hulls and convex hulls created or removed while the view runs (docking
+and undocking during play) are not added to or removed from the scene.

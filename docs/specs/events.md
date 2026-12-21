@@ -1473,9 +1473,21 @@ Done:
   `triggerevent`), cancel, the next-round queue (held by the manager, not saved yet).
 - The manager runs at the start of every tick, before the schedule (module docs).
 
+Round start (2026-12-21, outpost NPCs agent): `crates/abyssal-sim/src/sim/events/round_start.rs`
+implements §4.2 (settings on the synced stream, round seed), §4.3–§4.5 (allowed sets, the weighted
+set pick without fallback, select-always and additive sets, `CreateEvents` for random and full
+sets with the adjusted commonness, event counts and finished counts, the slot-ordered selected
+map), §4.7 step 2 (the outpost parameters' `triggerevents`) and §5.1 steps 5–9 with §5.2–§5.5
+(pending sets, threshold and cooldown). Campaign rounds call it in outpost levels only
+(`crates/abyssal-world/src/round/mod.rs` `events_round_start`, before the outpost NPCs), so the
+mission events of `outpostevents` run with their outpost NPC speakers. Simplifications: intensity
+is 0, the crew is never away, the distance travelled is 0, sets without `allowatstart` never
+start, no reset time, no per-ruin/cave/wreck filters, no unlock-path event (§4.7 step 1), no
+non-repeatable registration, `ExtraEventManagerDifficulty` 0, no destination requirements.
+
 Not yet (need the level, campaign or multiplayer):
-- §4 round start (settings choice, round seed, set selection, `CreateEvents`), §5.2–§5.6
-  gates, §6 intensity, §7 progress and crew-away, §8 history, §13 saves, §14 network.
+- §4 in location connections (monster events), §5.6 reset time, §6 intensity, §7 progress and
+  crew-away, §8 history, §13 saves, §14 network.
 - §10 monster, artifact and malfunction events: instances are created but do nothing.
 - §9.1 destination requirements (no campaign map), §9.6 location variables (empty).
 - §12 event log UI and persistence (entries are kept by the manager and sent to the client).

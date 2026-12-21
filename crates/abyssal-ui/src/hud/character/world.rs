@@ -315,8 +315,17 @@ pub fn draw_others(
     for o in others {
         let pos = [o.position[0], o.position[1] + HUD_INFO_HEIGHT];
         let d = (cursor_world[0] - o.position[0]).hypot(cursor_world[1] - o.position[1]);
-        let alpha = (1.0 - (d - 100.0) / 200.0).clamp(0.2, 1.0);
-        if let Some(name) = o.name.as_ref().filter(|_| !o.focused && zoom > 0.4) {
+        // Characters offering a campaign interaction keep full alpha.
+        let alpha = if o.interaction {
+            1.0
+        } else {
+            (1.0 - (d - 100.0) / 200.0).clamp(0.2, 1.0)
+        };
+        let tag = o.name.as_ref().map(|n| match &o.title {
+            Some(t) => format!("{n}\n{t}"),
+            None => n.clone(),
+        });
+        if let Some(name) = tag.as_ref().filter(|_| !o.focused && zoom > 0.4) {
             let size = paint::measure(ui, "Font", name);
             let world = [pos[0], pos[1] + 5.0 + 5.0 / zoom];
             let s = camera.to_screen(world);

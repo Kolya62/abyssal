@@ -71,6 +71,9 @@ pub struct EventFrame {
     pub sounds: Vec<UiSound>,
     /// The pointer is over a box: no world clicks.
     pub mouse_on_ui: bool,
+    /// The player used a service NPC (`npc-interactions.md` §4): the window
+    /// the game screen opens.
+    pub service: Option<super::npcs::ServiceWindow>,
 }
 
 /// The event HUD of the view.
@@ -296,18 +299,23 @@ impl EventView {
             out.sounds.push(UiSound::Select);
             out.mouse_on_ui = true;
         }
-        // Using an NPC that offers an interaction (`npc-interactions.md` §3).
+        // Using an NPC that offers an interaction (`npc-interactions.md` §3):
+        // events take `Talk`/`Examine`, service types open their window.
         if let Some(c) = controlled
             && hits.contains(&self.use_key)
             && let Some(view) = sim.interaction(c)
             && let Some(npc) = view.focused_character
-            && sim
+        {
+            if sim
                 .event_snapshot()
                 .interactions
                 .iter()
                 .any(|(n, _)| *n == npc)
-        {
-            sim.event_interact(npc, c);
+            {
+                sim.event_interact(npc, c);
+            } else if sim.npc_view(npc).is_some_and(|v| v.kind.is_service()) {
+                out.service = super::npcs::use_service(sim, npc, c);
+            }
         }
         // Interface and inventory highlights of this frame.
         for id in std::mem::take(&mut self.ui_highlights) {
@@ -533,21 +541,21 @@ impl EventView {
         };
         let viewer = super::hud::frame_position(&me.collider, alpha, drift);
         let camera = hud.hud_camera();
-        let events = sim.event_snapshot();
-        // Bubbles beside the heads of NPCs whose name tag is drawn.
+        let npcs = sim.npc_views();
+        // Bubbles beside the heads of NPCs whose name tag is drawn, while
+        // their interaction is allowed (§6.2).
         let mut bubbles = Vec::new();
         if camera.zoom > BUBBLE_MIN_ZOOM {
             for o in hud.others() {
                 if o.name.is_none() || o.focused {
                     continue;
                 }
-                let Some(&(_, talk)) = events.interactions.iter().find(|(n, _)| n.0 == o.character)
-                else {
+                let Some(n) = npcs.iter().find(|n| n.id.0 == o.character) else {
                     continue;
                 };
-                if !talk {
+                let Some(style) = super::npcs::bubble_style(n.kind).filter(|_| n.allowed) else {
                     continue;
-                }
+                };
                 let Some(s) = snapshot.iter().find(|s| s.id.0 == o.character) else {
                     continue;
                 };
@@ -560,16 +568,14 @@ impl EventView {
                         let p = super::hud::frame_position(&s.collider, alpha, drift);
                         [p[0], p[1] + 100.0]
                     });
-                bubbles.push(Bubble {
-                    head,
-                    style: "CampaignInteractionBubble.Talk".to_owned(),
-                });
+                bubbles.push(Bubble { head, style });
             }
         }
         markers::draw_bubbles(&mut self.ui, list, &camera, &bubbles);
-        // Interaction icons: NPCs with a type, then the tutorial icons.
+        // Interaction icons: characters with a type (character list order,
+        // §6.3), then the tutorial icons.
         let mut targets = Vec::new();
-        let mut push = |id: EntityId, style: &str, examine: bool| {
+        let mut push = |id: EntityId, style: &str, examine: bool, label: Option<String>| {
             let Some(s) = snapshot.iter().find(|s| s.id == id) else {
                 return;
             };
@@ -583,20 +589,24 @@ impl EventView {
             targets.push(IconTarget {
                 position,
                 style: style.to_owned(),
-                label: None,
+                label,
                 same_hull: s.hull.is_some() && s.hull == me.hull,
             });
         };
-        for (npc, talk) in &events.interactions {
-            let style = if *talk {
-                "CampaignInteractionIcon.Talk"
-            } else {
-                "CampaignInteractionIcon.Examine"
+        for n in &npcs {
+            let Some(style) = super::npcs::icon_style(n.kind) else {
+                continue;
             };
-            push(*npc, style, !*talk);
+            let label = super::npcs::title(n, &self.texts);
+            push(
+                n.id,
+                &style,
+                n.kind == abyssal_sim::sim::npcs::InteractionType::Examine,
+                label,
+            );
         }
         for (e, style) in &self.icons {
-            push(*e, style, false);
+            push(*e, style, false, None);
         }
         markers::draw_icons(&mut self.ui, list, &camera, viewer, &targets, mouse);
     }

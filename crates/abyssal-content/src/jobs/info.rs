@@ -337,6 +337,10 @@ pub struct CharacterInfo {
     pub team: Team,
     /// Job items were given (true after the first spawn).
     pub start_items_given: bool,
+    /// Experience points (`talents/01-experience.md` §1).
+    pub experience: i32,
+    /// Additional talent points (0…100).
+    pub additional_talent_points: i32,
 }
 
 /// How the job of a new info is chosen (§5.1 step 6).
@@ -359,6 +363,10 @@ pub struct NewInfo<'a> {
     pub has_specifier_tags: bool,
     /// The species' head data (`None`: no heads configured).
     pub looks: Option<&'a HeadLooks>,
+    /// A ready head (preset, attachments, colours; no head draws, §5.1
+    /// steps 4–5): the New Game panel's appearance. Ignored when its preset
+    /// is not one of `looks`.
+    pub head: Option<HeadChoice>,
     /// The species' names.
     pub names: Option<&'a SpeciesNames>,
     /// Personality traits.
@@ -398,6 +406,8 @@ impl CharacterInfo {
             personality: None,
             team: Team::None,
             start_items_given: false,
+            experience: 0,
+            additional_talent_points: 0,
         }
     }
 
@@ -418,6 +428,8 @@ impl CharacterInfo {
             personality: None,
             team: Team::None,
             start_items_given: false,
+            experience: 0,
+            additional_talent_points: 0,
         };
         if !new.has_specifier_tags {
             info.name = new.name.to_owned();
@@ -430,7 +442,10 @@ impl CharacterInfo {
         }
         // Steps 4–5: head preset, attachments, colours.
         if let Some(looks) = new.looks.filter(|l| !l.presets.is_empty()) {
-            let choice = looks.roll(rng);
+            let choice = match new.head.filter(|h| h.preset < looks.presets.len()) {
+                Some(ready) => ready,
+                None => looks.roll(rng),
+            };
             info.head = Some(InfoHead::new(looks, choice));
         }
         // Step 6: job.
@@ -529,5 +544,50 @@ impl CharacterInfo {
             h ^= string_to_int(job.identifier());
         }
         h
+    }
+}
+
+// Matches original behaviour: base 450, +500 per level
+// (`talents/01-experience.md` §2.1).
+/// Experience needed to reach `level` from 0: 450·n + 250·n·(n − 1).
+pub fn experience_for_level(level: i32) -> i64 {
+    let n = i64::from(level.max(0));
+    450 * n + 250 * n * (n - 1)
+}
+
+/// The level for an amount of experience (§2.1): the largest n whose
+/// requirement is reached; 0 below 450.
+pub fn level_for_experience(experience: i32) -> i32 {
+    let e = i64::from(experience);
+    let mut level = 0;
+    while level < i32::MAX && experience_for_level(level + 1) <= e {
+        level += 1;
+    }
+    level
+}
+
+impl CharacterInfo {
+    /// The experience level (§2.1).
+    pub fn level(&self) -> i32 {
+        level_for_experience(self.experience)
+    }
+
+    /// Talent points from levels and additional points (§2.2, without the
+    /// unlocked talents).
+    pub fn total_talent_points(&self) -> i32 {
+        self.level().saturating_add(self.additional_talent_points)
+    }
+
+    /// The gain rule (§3.1): `amount` × (1 + `multiplier_stat`), truncated;
+    /// negative results change nothing. Returns (old, new) when applied.
+    pub fn give_experience(&mut self, amount: i32, multiplier_stat: f32) -> Option<(i32, i32)> {
+        let m = 1.0 + multiplier_stat;
+        let amount = (amount as f32 * m) as i32;
+        if amount < 0 {
+            return None;
+        }
+        let old = self.experience;
+        self.experience = old.saturating_add(amount);
+        Some((old, self.experience))
     }
 }

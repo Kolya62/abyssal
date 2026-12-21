@@ -1597,7 +1597,81 @@ fn view(world: &World, e: Entity) -> Option<DockingPortView> {
     })
 }
 
+/// A docking hull as the client draws it (light-map fill, water, LOS):
+/// sub-local rect (x left, y top, Y up).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockingHullView {
+    /// Its (freed) game id, as hull snapshots report it.
+    pub id: Option<EntityId>,
+    /// Submarine.
+    pub sub: usize,
+    /// Rect (sub-local).
+    pub rect: Rect,
+}
+
+/// A client convex hull of a lock (§8.1 step 9, §8.2 step 10): a zero-width
+/// segment from the locking port to its partner along one edge, sub-local
+/// in the locking port's submarine.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockingOccluderView {
+    /// Submarine of the locking port.
+    pub sub: usize,
+    /// Start (sub-local).
+    pub a: [f32; 2],
+    /// End (sub-local).
+    pub b: [f32; 2],
+}
+
 impl super::Simulation {
+    /// The docking hulls and the client convex hulls of every lock
+    /// (`docking-port.md` §8, §14).
+    pub fn docking_drawing(&self) -> (Vec<DockingHullView>, Vec<DockingOccluderView>) {
+        let world = self.world();
+        let mut hulls = Vec::new();
+        let mut occluders = Vec::new();
+        let Some(ports) = world.get_resource::<DockingPorts>() else {
+            return (hulls, occluders);
+        };
+        for &p in &ports.0 {
+            let Some(port) = world.get::<DockingPort>(p) else {
+                continue;
+            };
+            let Some(created) = &port.created else {
+                continue;
+            };
+            for &h in &created.hulls {
+                if let (Some(sub), Some(state)) = (sub_of(world, h), world.get::<HullState>(h)) {
+                    hulls.push(DockingHullView {
+                        id: world.get::<GameId>(h).map(|g| g.0),
+                        sub,
+                        rect: state.rect,
+                    });
+                }
+            }
+            let (Some(q), Some(sp), Some(r)) =
+                (port.partner, sub_of(world, p), world.get::<LocalRect>(p))
+            else {
+                continue;
+            };
+            let r = r.0;
+            let (pw, qw) = (world_center(world, p), world_center(world, q));
+            let c = r.center();
+            for i in 0..2 {
+                let (a, d) = if port.def.horizontal {
+                    ([c[0], (r.y - r.h * i) as f32], [qw[0] - pw[0], 0.0])
+                } else {
+                    ([(r.x + r.w * i) as f32, c[1]], [0.0, qw[1] - pw[1]])
+                };
+                occluders.push(DockingOccluderView {
+                    sub: sp,
+                    a,
+                    b: [a[0] + d[0], a[1] + d[1]],
+                });
+            }
+        }
+        (hulls, occluders)
+    }
+
     /// Every docking port in creation order.
     pub fn docking_ports(&self) -> Vec<DockingPortView> {
         let world = self.world();

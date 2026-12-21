@@ -63,6 +63,9 @@ pub struct AttackMemory {
     pub frozen: bool,
     /// Dead at the last attack.
     pub was_dead: bool,
+    /// The latest single hit's damage per attacker (`reputation.md` §4.1
+    /// uses it instead of the accumulated amount).
+    pub latest: Vec<(Entity, f32)>,
 }
 
 impl AttackMemory {
@@ -264,6 +267,12 @@ pub fn on_attacked(
     }
     let real = damage;
     let total = damage;
+    if let Some(a) = attacker {
+        match m.latest.iter_mut().find(|l| l.0 == a) {
+            Some(l) => l.1 = damage,
+            None => m.latest.push((a, damage)),
+        }
+    }
     let player = is_player(world, victim);
     if ch.incapacitated || ch.stun > 0.0 {
         if !player {
@@ -409,6 +418,30 @@ pub fn respond(
         if let Some(mode) = mode {
             let delay = (real > 1.0).then(|| super::controller::reaction_time(world));
             add_combat(world, victim, c, attacker, mode, delay);
+        }
+        // `reputation.md` §4.1: the campaign checks the teams and the
+        // controlled attacker; the damage is the latest hit's.
+        if victim_ch.as_ref().is_some_and(|v| v.alive)
+            && let (Some(npc), Some(by)) = (
+                victim_ch.as_ref().map(|v| v.id),
+                world.get::<Character>(attacker).map(|a| a.id),
+            )
+        {
+            let latest = c
+                .brain
+                .attacks
+                .latest
+                .iter()
+                .find(|l| l.0 == attacker)
+                .map_or(real, |l| l.1);
+            crate::sim::campaign::push_event(
+                world,
+                crate::sim::campaign::CampaignEvent::NpcAttacked {
+                    npc,
+                    attacker: by,
+                    damage: latest,
+                },
+            );
         }
         return;
     }

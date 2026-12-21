@@ -174,6 +174,22 @@ pub(crate) fn run_component_on_active(world: &mut World, e: Entity, k: usize) {
     if !comp.mask.contains(ActionType::OnActive) {
         return;
     }
+    // The holdable (`holdable.md` §4.1): while active and its body is
+    // enabled (held, or worn in one of its own head/clothes slots), also
+    // when broken (its broken update is the normal update).
+    if let Some(active) = crate::sim::weapons::hold::component_active(world, e, k) {
+        let placed = world
+            .get::<crate::sim::weapons::Weapon>(e)
+            .is_some_and(|w| w.hold.pose.is_some());
+        if active && placed {
+            let args = ApplyArgs {
+                character: root_character(world, e),
+                ..ApplyArgs::new(STEP)
+            };
+            apply_component_effects(world, e, k, ActionType::OnActive, &args);
+        }
+        return;
+    }
     if world
         .get::<ItemCondition>(e)
         .is_some_and(|c| c.value <= 0.0)

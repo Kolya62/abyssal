@@ -347,10 +347,16 @@ pub(crate) struct VolumeVertex {
     pub alpha: f32,
     /// Index into the per-light brightness buffer.
     pub index: f32,
-    /// Padding.
-    pub pad: f32,
+    /// Texture rotation (rad, counter-clockwise).
+    pub rotation: f32,
     /// Light colour (alpha scales intensity).
     pub color: [f32; 4],
+    /// Texture origin (0–1, V down).
+    pub origin: [f32; 2],
+    /// Half size of the square the polygon was built in.
+    pub half_size: f32,
+    /// Padding.
+    pub pad: f32,
 }
 
 /// Appends the mesh of one light volume: a fan from the light to the
@@ -372,8 +378,11 @@ pub(crate) fn push_mesh(
         range: light.range,
         alpha,
         index: index as f32,
-        pad: 0.0,
+        rotation: light.rotation,
         color: light.color,
+        origin: light.origin,
+        half_size: half_size(light),
+        pad: 0.0,
     };
     out.reserve(n * 9);
     for i in 0..n {
@@ -392,13 +401,24 @@ pub(crate) fn push_mesh(
     }
 }
 
+/// Half size of the square around the light that its texture can reach:
+/// the range for a centred texture, more when the texture origin is off
+/// centre (a cone texture with origin (0, 0.5) reaches 2 × range ahead,
+/// `world-rendering.md` §4.4, `light-component.md` §2.2).
+pub(crate) fn half_size(light: &WorldLight) -> f32 {
+    let off = (light.origin[0] - 0.5)
+        .abs()
+        .max((light.origin[1] - 0.5).abs());
+    light.range * (1.0 + 2.0 * off)
+}
+
 /// Builds the volume of a light against `occluders` (`None` when the
 /// polygon has fewer than three vertices).
 pub(crate) fn light_polygon(light: &WorldLight, occluders: &[Occluder]) -> Option<Vec<[f32; 2]>> {
     if light.range.is_nan() || light.range < 1.0 {
         return None;
     }
-    visibility_polygon(light.position, light.range, occluders)
+    visibility_polygon(light.position, half_size(light), occluders)
 }
 
 #[cfg(test)]

@@ -373,6 +373,8 @@ pub struct HudView {
     /// The client treatment cooldown runs until then
     /// (`medical-treatment.md` §2.1 step 3: 0.5 s wall clock).
     treatment_cooldown: Option<std::time::Instant>,
+    /// Status HUDs of equipped items (`character-hud.md` §13.6).
+    status: super::status_hud::StatusHud,
 }
 
 /// The client treatment cooldown (`medical-treatment.md` §8).
@@ -380,6 +382,12 @@ pub struct HudView {
 const TREATMENT_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl HudView {
+    /// A top-centre message (`character-hud.md` §10.5) from outside the
+    /// HUD (campaign notices); returns the sound to play.
+    pub fn notice(&mut self, text: &str, color: Color) -> Option<UiSound> {
+        self.hud.message(text, color)
+    }
+
     /// Builds the HUD with the install's styles, fonts, texts and the
     /// affliction and job data.
     pub fn new(
@@ -494,7 +502,15 @@ impl HudView {
             pending: None,
             out: CharHudOutput::default(),
             treatment_cooldown: None,
+            status: super::status_hud::StatusHud::default(),
         })
+    }
+
+    /// Only the cursor position, while another screen (the open tab menu)
+    /// takes the mouse: the HUD's widgets get no hover, but the cursor it
+    /// draws still follows the pointer.
+    pub fn track_cursor(&mut self, p: [f32; 2]) {
+        self.input.mouse = p;
     }
 
     /// Feeds one window event.
@@ -838,6 +854,7 @@ impl HudView {
         self.model = self.build_model(
             sim, controlled, prefabs, characters, camera, size, drift, heads,
         );
+        self.update_status(sim, controlled, prefabs, drift, dt);
         let (on_inventory, dragging, slot_selected) = inventory;
         self.model.mouse_on_inventory = on_inventory;
         self.model.dragging = dragging;
@@ -857,6 +874,61 @@ impl HudView {
         self.input.escape = false;
         self.out = self.hud.update(&mut self.ui, &self.model, &input);
         self.out.clone()
+    }
+
+    /// The status HUDs of equipped items (`character-hud.md` §13.6); a
+    /// character they show information for gets no hover texts (§10.2).
+    fn update_status(
+        &mut self,
+        sim: &Simulation,
+        controlled: Option<EntityId>,
+        prefabs: &MapPrefabs,
+        drift: [f32; 2],
+        dt: f32,
+    ) {
+        let snapshot = abyssal_sim::sim::characters::snapshot(sim.world());
+        let my_team = controlled
+            .and_then(|c| snapshot.iter().find(|s| s.id == c))
+            .and_then(|s| s.info.as_ref())
+            .map_or(Team::Team1, |i| i.team);
+        let colors = [
+            self.named("gui.TextColorNormal", Color::rgba(228, 217, 167, 255)),
+            self.named("gui.Red", Color::rgba(255, 0, 0, 255)),
+            self.named("gui.Green", Color::rgba(0, 255, 0, 255)),
+            self.named("gui.Orange", Color::rgba(255, 165, 0, 255)),
+        ];
+        let language = self.ui.resources().language.clone();
+        let mut status = std::mem::take(&mut self.status);
+        let name_color = |s: &CharacterSnapshot| self.name_color(s, my_team);
+        status.update(
+            &super::status_hud::Inputs {
+                sim,
+                controlled,
+                prefabs,
+                afflictions: &self.reg,
+                texts: &self.texts,
+                language: &language,
+                characters: &snapshot,
+                drift,
+                colors,
+                name_color: &name_color,
+            },
+            dt,
+        );
+        self.status = status;
+        if self
+            .model
+            .focus_character
+            .as_ref()
+            .is_some_and(|f| self.status.covers(EntityId(f.character)))
+        {
+            self.model.focus_character = None;
+        }
+    }
+
+    /// Debug wiring from an equipped status HUD (`wiring.md` §5.9).
+    pub fn debug_wiring(&self) -> bool {
+        self.status.debug_wiring()
     }
 
     /// Applies the window actions of the last update.
@@ -938,6 +1010,8 @@ impl HudView {
         self.model
             .others
             .retain(|o| !los_blocked(eye, o.position, segments));
+        self.status
+            .hide_occluded(&|p| los_blocked(eye, p, segments));
     }
 
     /// Moves the world-space parts of the model to this frame: this frame's
@@ -973,6 +1047,7 @@ impl HudView {
             screen: self.model.camera.screen,
         };
         place_world_parts(&mut self.model, camera, own, &at);
+        self.status.place(&at);
         // The crosshair's barrel (§13.3): the pose after this frame's
         // ticks, as the held item is drawn (held items are not
         // interpolated), so the crosshair and the pointer under this frame's
@@ -1010,6 +1085,10 @@ impl HudView {
     /// Draw steps 2–4 and 6 of §4.4: prompts, labels, progress bars and
     /// the crosshair.
     pub fn draw_prompts(&mut self, list: &mut UiDrawList) {
+        // Pass B (§4.4 step 6, §13.8 part 3): status HUD overlays and
+        // health information.
+        self.status
+            .draw(&mut self.ui, list, &self.model.camera, self.input.mouse);
         self.hud
             .draw_prompts(&mut self.ui, list, &self.model, &self.texts);
     }
@@ -1165,6 +1244,8 @@ impl HudView {
         if let Some(f) = view.focused_character
             && let Some(s) = snapshot.iter().find(|x| x.id == f)
         {
+            let npc = sim.npc_view(f);
+            let name_of = |k: &str| self.bindings.get(&k.to_ascii_lowercase()).cloned();
             model.focus_character = Some(FocusCharacter {
                 character: f.0,
                 position: draw(s.collider.position),
@@ -1172,9 +1253,13 @@ impl HudView {
                     .info
                     .as_ref()
                     .map_or_else(|| s.species.clone(), |i| i.name.clone()),
-                name_color: self.name_color(s, my_team),
+                name_color: self.npc_name_color(npc.as_ref(), s, my_team),
                 can_grab: sim.can_drag_character(c, f),
                 can_heal: sim.can_heal_character(c, f),
+                title: self.npc_title(npc.as_ref(), s),
+                hint: npc
+                    .as_ref()
+                    .and_then(|n| crate::view::npcs::hover_hint(n, &self.texts, &name_of)),
             });
         }
         // Labels (§10.3).
@@ -1236,14 +1321,19 @@ impl HudView {
             }
             let friendly = s.info.as_ref().is_some_and(|i| i.team == my_team);
             let show_bar = damaged && friendly;
+            let npc = sim.npc_view(s.id);
             model.others.push(OtherCharacter {
                 character: s.id.0,
                 position: p,
                 name: s.info.as_ref().map(|i| i.name.clone()),
-                name_color: self.name_color(s, my_team),
+                name_color: self.npc_name_color(npc.as_ref(), s, my_team),
                 alive: s.alive,
                 health: if show_bar { ratio } else { None },
                 focused: view.focused_character == Some(s.id),
+                title: self.npc_title(npc.as_ref(), s),
+                interaction: npc
+                    .as_ref()
+                    .is_some_and(|n| n.kind != abyssal_sim::sim::npcs::InteractionType::None),
             });
         }
         // Crosshair (§13.3); an operated turret's crosshair along its
@@ -1289,6 +1379,34 @@ impl HudView {
             }
         }
         model
+    }
+
+    /// The name colour of a character offering a campaign interaction: its
+    /// bubble style's colour while the interaction is allowed
+    /// (`npc-interactions.md` §6.2), else [`Self::name_color`].
+    fn npc_name_color(
+        &self,
+        npc: Option<&abyssal_sim::sim::npcs::NpcView>,
+        s: &CharacterSnapshot,
+        my_team: Team,
+    ) -> Color {
+        npc.filter(|n| n.allowed)
+            .and_then(|n| crate::view::npcs::bubble_style(n.kind))
+            .and_then(|st| self.ui.resources().styles.style(&st).map(|x| x.color))
+            .unwrap_or_else(|| self.name_color(s, my_team))
+    }
+
+    /// An NPC's title for name tags and hover texts (not team 1,
+    /// `character-hud.md` §10.2, §12.3).
+    fn npc_title(
+        &self,
+        npc: Option<&abyssal_sim::sim::npcs::NpcView>,
+        s: &CharacterSnapshot,
+    ) -> Option<String> {
+        if s.info.as_ref().is_some_and(|i| i.team == Team::Team1) {
+            return None;
+        }
+        crate::view::npcs::title(npc?, &self.texts)
     }
 
     fn name_color(&self, s: &CharacterSnapshot, my_team: Team) -> Color {
@@ -1436,7 +1554,10 @@ impl HudView {
             main_limb_health: main,
             silhouette: species.silhouette.clone(),
             uses_window: h.params.use_health_window,
-            in_pressure: s.hull.is_none(),
+            // §6.6 step 2: no hull, or the hull's lethal pressure > 0.
+            in_pressure: s
+                .hull
+                .is_none_or(|hull| sim.hull_lethal_pressure(hull).is_some_and(|p| p > 0.0)),
             hull_oxygen: s
                 .hull
                 .and_then(|hull| sim.hull_oxygen_fraction(hull))
@@ -1666,6 +1787,8 @@ mod frame_placement_tests {
             alive: true,
             health: None,
             focused: false,
+            title: None,
+            interaction: false,
         }
     }
 
@@ -1742,6 +1865,8 @@ mod frame_placement_tests {
             name_color: Color::WHITE,
             can_grab: false,
             can_heal: false,
+            title: None,
+            hint: None,
         });
         let at = |id: u16| (id == 2).then_some([50.0, 60.0]);
         place_world_parts(&mut model, HudCamera::default(), None, &at);

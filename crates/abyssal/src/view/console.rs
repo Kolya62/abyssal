@@ -397,6 +397,11 @@ impl ViewConsole {
         }
     }
 
+    /// Wiring debug mode (`debugwiring`, `wiring.md` §5.9)?
+    pub fn debug_wiring(&self) -> bool {
+        self.toggles.debug_wiring
+    }
+
     /// Line of sight on (`los`)?
     pub fn los(&self) -> bool {
         self.toggles.los

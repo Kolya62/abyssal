@@ -83,6 +83,9 @@ pub struct LightDef {
     pub sprite_alpha: Option<f32>,
     /// Light texture override (default `Content/Lights/pointlight_bright.png`).
     pub texture: Option<SpriteDef>,
+    /// The light source's fixed extra rotation (`rotation`, degrees in the
+    /// file, radians here; `light-component.md` §2.2, §7.3).
+    pub source_rotation: f32,
 }
 
 /// A door (§4.8).
@@ -585,7 +588,6 @@ const NOT_COMPONENTS: &[&str] = &[
     "fabricate",
     "preferredcontainer",
     "trigger",
-    "levelresource",
     "suitabletreatment",
     "skillrequirementhint",
     "swappableitem",
@@ -684,6 +686,7 @@ fn parse_light(el: &Element, component: usize, ctx: TextureContext<'_>) -> Light
             .and_then(|v| abyssal_xml::values::parse_f32(v.trim()).ok()),
         sprite: sprite_el.and_then(|s| parse_sprite(s, ctx, false).ok()),
         texture,
+        source_rotation: f32_or(el, "rotation", 0.0).to_radians(),
     }
 }
 
@@ -1167,5 +1170,21 @@ mod tests {
         // 10 → [10]; 50: last lower is index 0 → [50, 10];
         // 30: last lower is index 1 (10) → [50, 30, 10].
         assert_eq!(order, vec![50.0, 30.0, 10.0]);
+    }
+
+    #[test]
+    fn level_resource_is_a_component() {
+        // level-resources.md §2.4: the `<LevelResource>` element is also a
+        // component, so it takes a component index (audit 2026-12-21 §5).
+        let p = item(
+            r#"<Item identifier="ore"><Sprite texture="t.png" sourcerect="0,0,8,8"/>
+                 <LevelResource deattachduration="2"/>
+                 <Holdable slots="Any,RightHand,LeftHand"/>
+                 <LightComponent range="100"/>
+               </Item>"#,
+        );
+        let names: Vec<&str> = p.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["LevelResource", "Holdable", "LightComponent"]);
+        assert_eq!(p.lights[0].component, 2);
     }
 }

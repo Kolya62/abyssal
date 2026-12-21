@@ -288,6 +288,7 @@ pub(crate) fn build_item(
     if !active_when.0.is_empty() {
         world.entity_mut(entity).insert(active_when);
     }
+    super::lights::build(world, entity, prefab, item, prefab.has_body);
     if !misc.0.is_empty() {
         world.entity_mut(entity).insert(misc);
         super::misc_items::finish_load(world, entity);
@@ -396,6 +397,11 @@ fn apply_active_conditionals(world: &mut World, e: Entity) {
     };
     let id = world.get::<super::GameId>(e).map(|g| g.0);
     for (k, on) in results {
+        // A light whose inherited parent is inactive keeps its state
+        // (`light-component.md` §4.2).
+        if !super::lights::conditionals_allowed(world, e, k) {
+            continue;
+        }
         if let Some(id) = id {
             let mut net = world.resource_mut::<PowerNet>();
             if let Some(dev) = net.device_of_mut(id, k) {
@@ -421,7 +427,12 @@ fn update_slot(
     round_time: f64,
 ) {
     match slot.part {
-        Part::Device(d) => update_device(world, power, d, round_time),
+        Part::Device(d) => {
+            update_device(world, power, d, round_time);
+            // A light's brightness and visibility (`light-component.md`
+            // §5.1); nothing for other powered components.
+            super::lights::update(world, e, slot.component);
+        }
         Part::Door => {
             if let Some(open) = doors::update_door(world, e)
                 && let Some(p) = power

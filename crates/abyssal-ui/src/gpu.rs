@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use abyssal_font::{FontError, TextItem, TextRenderer};
 use abyssal_render::{
@@ -14,7 +14,64 @@ use abyssal_render::{
 
 use rayon::prelude::*;
 
-use crate::draw::{DrawCmd, TextureKey, UiDrawList};
+use crate::draw::{DrawCmd, GuiWarm, TextureKey, UiDrawList};
+
+/// Background-loaded GUI textures uploaded per frame at most
+/// (`docs/adr/0027-interface-hitches.md`).
+pub const PRELOAD_PER_FRAME: usize = 2;
+/// A frame stops taking preloaded textures once it uploaded this many
+/// bytes (one large sheet is enough for a frame).
+const PRELOAD_BYTES_PER_FRAME: usize = 4 << 20;
+/// Warmed-up font faces taken over per frame at most.
+const FONTS_PER_FRAME: usize = 1;
+
+/// One decoded GUI texture file: RGBA8 pixels or the error text.
+type Decoded = Result<image::RgbaImage, String>;
+
+/// Reads and decodes a GUI texture file. The only decoder of GUI files, so
+/// a preloaded texture is the same texture a first use would load.
+fn decode(path: &Path) -> Decoded {
+    std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| {
+            image::load_from_memory(&bytes)
+                .map(image::DynamicImage::into_rgba8)
+                .map_err(|e| e.to_string())
+        })
+}
+
+/// The background loader of a GUI preload list: a thread that decodes the
+/// files in list order, handing them over through a short queue.
+#[derive(Debug)]
+struct Preload {
+    warm: GuiWarm,
+    receiver: Option<mpsc::Receiver<(Arc<Path>, Decoded)>>,
+}
+
+impl Preload {
+    fn start(warm: GuiWarm) -> Self {
+        let (send, receive) = mpsc::sync_channel(PRELOAD_PER_FRAME);
+        let files = Arc::clone(&warm.textures);
+        let spawned = std::thread::Builder::new()
+            .name("gui preload".into())
+            .spawn(move || {
+                for path in files.iter() {
+                    // Stops when the renderer dropped the receiver.
+                    if send.send((Arc::clone(path), decode(path))).is_err() {
+                        return;
+                    }
+                }
+            });
+        let receiver = match spawned {
+            Ok(_) => Some(receive),
+            Err(e) => {
+                tracing::warn!("gui preload thread: {e}");
+                None
+            }
+        };
+        Self { warm, receiver }
+    }
+}
 
 /// GPU state for drawing GUI draw lists into targets of one format.
 #[derive(Debug)]
@@ -25,6 +82,8 @@ pub struct UiRenderer {
     batch: SpriteBatch,
     /// Sprite slots of finished videos, reused by the next video.
     free_video_slots: Vec<TextureId>,
+    /// The current background preload.
+    preload: Option<Preload>,
 }
 
 impl UiRenderer {
@@ -42,7 +101,96 @@ impl UiRenderer {
             textures,
             batch: SpriteBatch::default(),
             free_video_slots: Vec::new(),
+            preload: None,
         })
+    }
+
+    /// Starts a new background preload when `warm` is new, then takes a few
+    /// finished loads and warmed-up fonts (`docs/adr/0027-interface-hitches.md`).
+    /// What is drawn never waits for this: a texture or face needed before
+    /// it arrives is loaded on the spot, as without a preload.
+    fn warm_up(&mut self, gpu: &GpuContext, warm: Option<&GuiWarm>) {
+        if let Some(warm) = warm
+            && self.preload.as_ref().is_none_or(|p| p.warm != *warm)
+        {
+            tracing::info!(
+                "gui preload: {} texture files{}",
+                warm.textures.len(),
+                if warm.fonts.is_some() {
+                    ", fonts warming up"
+                } else {
+                    ""
+                }
+            );
+            self.text.set_warmup(warm.fonts.clone());
+            self.preload = Some(Preload::start(warm.clone()));
+        }
+        if self.text.warmup().is_some() {
+            self.text
+                .adopt_warm(gpu, &mut self.sprites, FONTS_PER_FRAME);
+        }
+        let Some(receiver) = self.preload.as_mut().and_then(|p| p.receiver.as_ref()) else {
+            return;
+        };
+        let mut bytes = 0;
+        let mut ready = Vec::new();
+        while ready.len() < PRELOAD_PER_FRAME && bytes < PRELOAD_BYTES_PER_FRAME {
+            match receiver.try_recv() {
+                Ok((path, decoded)) => {
+                    bytes += decoded.as_ref().map_or(0, |i| i.as_raw().len());
+                    ready.push((path, decoded));
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if let Some(p) = self.preload.as_mut() {
+                        p.receiver = None;
+                    }
+                    break;
+                }
+            }
+        }
+        for (path, decoded) in ready {
+            let key = TextureKey::File(path);
+            if !self.textures.contains_key(&key) {
+                let _hitch =
+                    tracing::trace_span!(target: "abyssal::hitch", "texture_upload").entered();
+                self.store_file(gpu, key, decoded);
+            }
+        }
+    }
+
+    /// True when no background preload is running or it handed over every
+    /// file, and every warmed-up face was taken over (tests, measurements).
+    pub fn warm_up_done(&self) -> bool {
+        let textures = self.preload.as_ref().is_none_or(|p| p.receiver.is_none());
+        let fonts = self.text.warmup().is_none_or(|w| {
+            w.is_done()
+                && w.faces()
+                    .iter()
+                    .all(|f| self.text.has_face(f) || w.get(f).is_none())
+        });
+        textures && fonts
+    }
+
+    /// Uploads a decoded file texture under `key` (a failed one is
+    /// remembered as missing, so its error is reported once).
+    fn store_file(&mut self, gpu: &GpuContext, key: TextureKey, decoded: Decoded) {
+        let TextureKey::File(path) = &key else {
+            return;
+        };
+        let loaded = match decoded {
+            Ok(image) => {
+                let (w, h) = image.dimensions();
+                let texture =
+                    Texture::from_rgba(gpu, w, h, image.as_raw(), &path.display().to_string());
+                Some((self.sprites.add_texture(gpu, texture), [w as f32, h as f32]))
+            }
+            Err(e) => {
+                tracing::warn!("{}: {e}", path.display());
+                None
+            }
+        };
+        self.textures.insert(key, loaded);
     }
 
     /// GPU memory of the loaded GUI textures (glyph atlases not counted).
@@ -65,6 +213,7 @@ impl UiRenderer {
     /// Loads textures that are not loaded yet. Files are read and decoded in
     /// parallel on the worker pool; only the GPU upload happens here.
     fn load(&mut self, gpu: &GpuContext, keys: &[TextureKey]) {
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "texture_load").entered();
         for key in keys {
             if let TextureKey::Image(image) = key
                 && !self.textures.contains_key(key)
@@ -97,35 +246,20 @@ impl UiRenderer {
             .collect();
         wanted.sort();
         wanted.dedup();
+        for path in &wanted {
+            // What a preload missed (`RUST_LOG=abyssal::hitch=debug`).
+            tracing::debug!(
+                target: "abyssal::hitch",
+                "GUI texture loaded on first use: {}",
+                path.display()
+            );
+        }
         let decoded: Vec<_> = wanted
             .par_iter()
-            .map(|path| {
-                let image = std::fs::read(path.as_ref())
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| {
-                        image::load_from_memory(&bytes)
-                            .map(image::DynamicImage::into_rgba8)
-                            .map_err(|e| e.to_string())
-                    });
-                (*path, image)
-            })
+            .map(|path| (Arc::clone(path), decode(path)))
             .collect();
         for (path, image) in decoded {
-            let loaded = match image {
-                Ok(image) => {
-                    let (w, h) = image.dimensions();
-                    let texture =
-                        Texture::from_rgba(gpu, w, h, image.as_raw(), &path.display().to_string());
-                    Some((self.sprites.add_texture(gpu, texture), [w as f32, h as f32]))
-                }
-                Err(e) => {
-                    // Remembered as missing so the error is reported once.
-                    tracing::warn!("{}: {e}", path.display());
-                    None
-                }
-            };
-            self.textures
-                .insert(TextureKey::File(Arc::clone(path)), loaded);
+            self.store_file(gpu, TextureKey::File(path), image);
         }
     }
 
@@ -163,6 +297,7 @@ impl UiRenderer {
     /// Prepares `list` for drawing: loads textures, rasterises glyphs and
     /// fills the sprite batch. Call before [`UiRenderer::draw`].
     pub fn prepare(&mut self, gpu: &GpuContext, list: &UiDrawList) {
+        self.warm_up(gpu, list.warm.as_ref());
         let missing: Vec<TextureKey> = list
             .cmds
             .iter()
@@ -312,6 +447,42 @@ fn to_pixels([x, y, w, h]: [f32; 4]) -> ClipRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preload_hands_over_files_in_list_order_with_first_use_pixels() {
+        let dir = std::env::temp_dir().join(format!("abyssal-gui-preload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut files: Vec<Arc<Path>> = Vec::new();
+        for (i, name) in ["c.png", "a.png", "b.png", "missing.png"]
+            .iter()
+            .enumerate()
+        {
+            let path = dir.join(name);
+            if *name != "missing.png" {
+                let px = [i as u8 * 60, 10, 200, 255].repeat(6);
+                image::save_buffer(&path, &px, 3, 2, image::ExtendedColorType::Rgba8).expect("png");
+            }
+            files.push(Arc::from(path.as_path()));
+        }
+        let warm = GuiWarm {
+            textures: files.clone().into(),
+            fonts: None,
+        };
+        let preload = Preload::start(warm);
+        let receiver = preload.receiver.as_ref().expect("thread");
+        let got: Vec<(Arc<Path>, Decoded)> = receiver.iter().collect();
+        let order: Vec<&Arc<Path>> = got.iter().map(|(p, _)| p).collect();
+        assert_eq!(order, files.iter().collect::<Vec<_>>(), "list order");
+        for (path, decoded) in &got {
+            assert_eq!(decoded, &decode(path), "same pixels as a first use");
+        }
+        assert!(
+            got[3].1.is_err(),
+            "a missing file is handed over as an error"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn clip_rounds_outwards_and_clamps() {

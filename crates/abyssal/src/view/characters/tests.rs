@@ -682,7 +682,7 @@ fn captain_gear_draw_list() {
         worn(2, slot::HEADSET),
         worn(3, slot::OUTER_CLOTHES),
     ];
-    let w = views.worn(&art, &c, &items);
+    let w = views.worn(&art, &c, &items, 1.0);
     let frame = CharacterFrame {
         textures: views.textures.clone(),
         ..CharacterFrame::default()
@@ -738,7 +738,7 @@ fn captain_gear_draw_list() {
     assert!(close(hand.sprites[0].depth, 0.10005 - STEP));
     // Without the cap the normal hair is back.
     c.worn.remove(0);
-    let w = views.worn(&art, &c, &items);
+    let w = views.worn(&art, &c, &items, 1.0);
     let head = limb_parts_worn(&visual, &c, 1, 1.0, None, &w, &mut grids);
     assert_eq!(head.sprites[2].sprite.src, [256.0, 0.0, 128.0, 128.0]);
 }
@@ -777,7 +777,7 @@ fn hide_other_wearables_and_hidden_by_item() {
     let visual = views.create_with(Arc::clone(&art), EntityId(1), 0, None);
     let mut c = snapshot(1, &art, 1.0, None);
     c.worn = vec![worn(1, slot::INNER_CLOTHES), worn(0, slot::OUTER_CLOTHES)];
-    let w = views.worn(&art, &c, &items);
+    let w = views.worn(&art, &c, &items, 1.0);
     let frame = CharacterFrame {
         textures: views.textures.clone(),
         ..CharacterFrame::default()
@@ -812,7 +812,10 @@ fn held_revolver_follows_the_pose_behind_the_right_arm() {
             position: [120.0, 60.0],
             angle: 0.3,
             dir: -1.0,
+            prev_position: [120.0, 60.0],
+            prev_angle: 0.3,
         }),
+        worn: false,
     }];
     let chars = [c];
     let ambient = |_: EntityId| None;

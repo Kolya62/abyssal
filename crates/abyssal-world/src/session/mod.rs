@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use abyssal_config::CampaignSettings;
+use abyssal_content::characters::appearance::HeadChoice;
 use abyssal_content::jobs::InfoIdCounter;
 use abyssal_core::random::MtRandom;
 use abyssal_formats::save::archive::{SaveArchive, SubEntry};
@@ -47,6 +48,19 @@ pub struct NewCampaignSetup {
     pub settings: CampaignSettings,
     /// The crew in column order: job identifier and name.
     pub crew: Vec<(String, String)>,
+    /// The panel's choices for `crew`, same order (`campaign-setup.md`
+    /// §6.4): job variant and head. Missing entries are rolled when the
+    /// first round starts.
+    pub appearance: Vec<MemberAppearance>,
+}
+
+/// What the New Game panel chose for a crew member besides job and name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemberAppearance {
+    /// The job variant (item set).
+    pub variant: i32,
+    /// Head preset, attachments and colours (`None`: rolled).
+    pub head: Option<HeadChoice>,
 }
 
 /// A crew member of a new campaign that has no record yet: its info is
@@ -58,6 +72,10 @@ pub struct NewMember {
     pub job: String,
     /// The name the player kept or typed.
     pub name: String,
+    /// The job variant chosen in the panel (`None`: rolled).
+    pub variant: Option<i32>,
+    /// The head chosen in the panel (`None`: rolled).
+    pub head: Option<HeadChoice>,
 }
 
 /// The running single-player campaign (round-flow §1).
@@ -87,6 +105,25 @@ pub struct GameSession {
     /// Store crates, purchases and sales (`store.md` §5–§7); written into
     /// the campaign's `cargo` element when saving.
     pub trade: crate::store::Trade,
+    /// The level the next round loads, set by a level transition
+    /// (round-flow §8; the original's `NextLevel`). `None` = the initial
+    /// level of §4.
+    pub next_round: Option<NextRound>,
+    /// The level data of the round that runs or ran last (`map` save:
+    /// `currentlocationconnection`, root `nextleveltype`).
+    pub round_level: Option<crate::map::LevelData>,
+    /// The summary of the round that just ended, shown over the next round
+    /// until closed (round-flow §11 step 3).
+    pub pending_summary: Option<crate::campaign::RoundSummary>,
+}
+
+/// The next round's level (round-flow §7.5 "Load a new level").
+#[derive(Debug, Clone, PartialEq)]
+pub struct NextRound {
+    /// The level data.
+    pub data: crate::map::LevelData,
+    /// Mirror flag, computed before the transition changed the location.
+    pub mirror: bool,
 }
 
 fn data(e: impl std::fmt::Display) -> BuildError {
@@ -193,6 +230,9 @@ impl GameSession {
             saved_on_start: true,
             pending_crew: Vec::new(),
             info_ids: InfoIdCounter::default(),
+            next_round: None,
+            round_level: None,
+            pending_summary: None,
         })
     }
 
@@ -301,7 +341,16 @@ impl GameSession {
         let pending_crew = setup
             .crew
             .into_iter()
-            .map(|(job, name)| NewMember { job, name })
+            .enumerate()
+            .map(|(i, (job, name))| {
+                let chosen = setup.appearance.get(i);
+                NewMember {
+                    job,
+                    name,
+                    variant: chosen.map(|a| a.variant),
+                    head: chosen.and_then(|a| a.head),
+                }
+            })
             .collect();
         Ok(Self {
             load_path: setup.save_path.clone(),
@@ -315,6 +364,9 @@ impl GameSession {
             pending_crew,
             info_ids: ids,
             trade: crate::store::Trade::default(),
+            next_round: None,
+            round_level: None,
+            pending_summary: None,
         })
     }
 
@@ -345,6 +397,38 @@ impl GameSession {
     /// (`save-format.md` §5.1, §5.11): the map element and the root's list
     /// attributes. `now` is the save time (Unix seconds).
     pub fn prepare_for_save(&mut self, content: &RoundContent, now: i64) {
+        // `currentlocationconnection` (`campaign-map.md` §13.1): the
+        // connection of the next level when it is a connection level; else
+        // the loaded connection level's when the current location has no
+        // outpost.
+        let next = self.next_round.as_ref().map(|n| &n.data);
+        let current = self.map.current_location;
+        let conn_with = |data: &crate::map::LevelData, only_current: bool| {
+            let map = &self.map;
+            map.connections.iter().position(|c| {
+                (!only_current || current.is_some_and(|l| c.locations.contains(&l)))
+                    && c.level.as_ref().is_some_and(|l| l.seed == data.seed)
+            })
+        };
+        let current_has_outpost = current
+            .and_then(|i| self.map.locations.get(i))
+            .is_some_and(|l| l.has_outpost(&content.map, self.map.radiation.as_ref()));
+        if next.is_some() || self.round_level.is_some() {
+            self.map.current_location_connection = match next {
+                Some(d) if d.level_type == crate::map::LevelType::LocationConnection => {
+                    Some(conn_with(d, true).map_or(-1, |c| c as i32))
+                }
+                _ => match &self.round_level {
+                    Some(d)
+                        if d.level_type == crate::map::LevelType::LocationConnection
+                            && !current_has_outpost =>
+                    {
+                        Some(conn_with(d, false).map_or(-1, |c| c as i32))
+                    }
+                    _ => None,
+                },
+            };
+        }
         let map_el = crate::map::save::write(&self.map, &content.map);
         let current = self
             .map
@@ -357,11 +441,19 @@ impl GameSession {
             s.current_location_name_format_index = l.name_format_index;
             s.location_type = l.location_type.clone();
         }
+        // Root `nextleveltype`: the next level's type, else the loaded
+        // level's, else the selection's.
         let next_level = self
-            .map
-            .selected_connection
-            .and_then(|c| self.map.connections.get(c))
-            .and_then(|c| c.level.as_ref())
+            .next_round
+            .as_ref()
+            .map(|n| &n.data)
+            .or(self.round_level.as_ref())
+            .or_else(|| {
+                self.map
+                    .selected_connection
+                    .and_then(|c| self.map.connections.get(c))
+                    .and_then(|c| c.level.as_ref())
+            })
             .or_else(|| current.and_then(|l| l.level.as_ref()))
             .map(|l| l.level_type.as_str().to_owned());
         if let Some(t) = next_level {

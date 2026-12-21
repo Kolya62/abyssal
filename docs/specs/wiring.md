@@ -1111,3 +1111,13 @@ limits; length limit and snap; locks; shock roll rate and exemptions), unit test
 `sim/wiring/nodes.rs`, `save.rs`, `hud/machines/connection_panel.rs` (§13.1 layout numbers),
 ignored `tests/wiring_install.rs` (every Humpback panel holds the `.sub`'s links, ends and
 hanging wires).
+
+**§5.9 / §7.10 debug wiring (2026-12-21):** on while the console `debugwiring` toggle is on
+or for 0.5 s after an equipped status HUD with `debugwiring` (electrician's goggles,
+`character-hud.md` §13.6). Every installed wire with both ends: powered wires as red
+sections, width × lerp(1.5, 2.5, voltage), pulsing at 5 (10 above 1.2 V); signal dots every
+15 px moving at 100 px/s for 1 s after the last signal, coloured by value; drawn in the world
+at alpha 0.2 (depth 0) and in the light map at alpha 0.4 (`view/items/wires.rs`
+`debug_parts`; the simulation records each wire's last signal, `SignalBus::wire_signals`, and
+`Simulation::wire_debug` gives the voltage). Drawn with a flat white texture instead of the
+wire sprite. Not done: connector glows and tooltips on panels (§5.9).

@@ -58,19 +58,23 @@ impl AtlasPage {
         Self {
             rgba: vec![0; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize],
             dirty: true,
-            cursor: (0, 0),
+            cursor: (GAP, GAP),
             row_height: 0,
         }
     }
 
     /// Finds room for a `w`×`h` glyph, left to right, rows as tall as their
-    /// tallest glyph plus the gap.
+    /// tallest glyph plus the gap. Every glyph keeps the gap of empty texels
+    /// on all four sides, also at the page edges, so filtering samples the
+    /// same neighbours wherever a glyph lands: the order glyphs are
+    /// rasterised in (on first use or warmed up ahead,
+    /// `docs/adr/0027-interface-hitches.md`) never changes the image.
     fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        if self.cursor.0 + w > ATLAS_SIZE {
-            self.cursor = (0, self.cursor.1 + self.row_height);
+        if self.cursor.0 + w + GAP > ATLAS_SIZE {
+            self.cursor = (GAP, self.cursor.1 + self.row_height);
             self.row_height = 0;
         }
-        if self.cursor.1 + h > ATLAS_SIZE || w > ATLAS_SIZE {
+        if self.cursor.1 + h + GAP > ATLAS_SIZE || w + 2 * GAP > ATLAS_SIZE {
             return None;
         }
         let at = self.cursor;
@@ -90,6 +94,9 @@ pub struct RasterFont {
     base_height: i32,
     line_height: f32,
     baseline: i32,
+    /// Measures only: glyphs are loaded for their advance, never rendered
+    /// into the atlas.
+    metrics_only: bool,
 }
 
 impl std::fmt::Debug for RasterFont {
@@ -102,7 +109,106 @@ impl std::fmt::Debug for RasterFont {
     }
 }
 
+/// A rasterised face without its FreeType handle: what a background
+/// warm-up hands over (`crate::FontWarmup`). FreeType handles cannot move
+/// between threads; the rasterised glyphs and pages can.
+#[derive(Debug, Clone)]
+pub struct PreparedFont {
+    spec: FaceSpec,
+    glyphs: HashMap<char, Option<GlyphInfo>>,
+    pages: Vec<AtlasPage>,
+    base_height: i32,
+    line_height: f32,
+    baseline: i32,
+}
+
+impl PreparedFont {
+    /// The face it was rasterised from.
+    pub fn spec(&self) -> &FaceSpec {
+        &self.spec
+    }
+
+    /// Characters with a known glyph entry (rasterised or known missing).
+    pub fn knows(&self, c: char) -> bool {
+        self.glyphs.contains_key(&c)
+    }
+
+    /// Atlas pages.
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+}
+
 impl RasterFont {
+    /// Rasterises `chars` (in this order) that are not rasterised yet; for
+    /// dynamic faces, ahead of their first use.
+    pub fn warm(&mut self, chars: &[char]) -> Result<(), FontError> {
+        for &c in chars {
+            self.glyph_untimed(c)?;
+        }
+        Ok(())
+    }
+
+    /// The rasterised state without the FreeType handle.
+    pub fn prepared(&self) -> PreparedFont {
+        PreparedFont {
+            spec: self.spec.clone(),
+            glyphs: self.glyphs.clone(),
+            pages: self.pages.clone(),
+            base_height: self.base_height,
+            line_height: self.line_height,
+            baseline: self.baseline,
+        }
+    }
+
+    /// Continues from a prepared face: opens the FreeType face for glyphs
+    /// not rasterised yet and takes over the prepared glyphs and pages (all
+    /// marked for upload).
+    pub fn from_prepared(
+        library: &freetype::Library,
+        prepared: &PreparedFont,
+    ) -> Result<Self, FontError> {
+        let face = library.new_face(&prepared.spec.file, 0)?;
+        face.set_pixel_sizes(0, prepared.spec.px)?;
+        let mut pages = prepared.pages.clone();
+        for page in &mut pages {
+            page.dirty = true;
+        }
+        Ok(Self {
+            face,
+            spec: prepared.spec.clone(),
+            glyphs: prepared.glyphs.clone(),
+            pages,
+            base_height: prepared.base_height,
+            line_height: prepared.line_height,
+            baseline: prepared.baseline,
+            metrics_only: false,
+        })
+    }
+
+    /// Opens `spec` for measuring only (`docs/adr/0027-interface-hitches.md`):
+    /// the same metrics and advances as [`RasterFont::open`] (the advance
+    /// comes from loading the glyph; rendering it changes nothing), but
+    /// glyphs are loaded when first measured and never rendered, so opening
+    /// a face costs no rasterisation. [`GlyphInfo::rect`] is empty and
+    /// `left`/`top` are 0 for such faces.
+    pub fn open_metrics(library: &freetype::Library, spec: &FaceSpec) -> Result<Self, FontError> {
+        let face = library.new_face(&spec.file, 0)?;
+        face.set_pixel_sizes(0, spec.px)?;
+        face.load_char('T' as usize, LoadFlag::DEFAULT)?;
+        let base_height = (face.glyph().metrics().height >> 6) as i32;
+        Ok(Self {
+            face,
+            spec: spec.clone(),
+            glyphs: HashMap::new(),
+            pages: Vec::new(),
+            base_height,
+            line_height: 1.8 * base_height as f32,
+            baseline: (14 * base_height) / 10,
+            metrics_only: true,
+        })
+    }
+
     /// Opens `spec.file` at `spec.px`. A static font rasterises every
     /// character in U+0020–U+FFFF it has; a dynamic one rasterises on use.
     pub fn open(library: &freetype::Library, spec: &FaceSpec) -> Result<Self, FontError> {
@@ -119,6 +225,7 @@ impl RasterFont {
             base_height,
             line_height: 1.8 * base_height as f32,
             baseline: (14 * base_height) / 10,
+            metrics_only: false,
         };
         if !spec.dynamic {
             let chars: Vec<char> = font
@@ -128,7 +235,7 @@ impl RasterFont {
                 .filter(|c| (0x20..=0xFFFF).contains(&u32::from(*c)))
                 .collect();
             for c in chars {
-                font.glyph(c)?;
+                font.glyph_untimed(c)?;
             }
         }
         Ok(font)
@@ -155,6 +262,15 @@ impl RasterFont {
         if let Some(known) = self.glyphs.get(&c) {
             return Ok(*known);
         }
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "glyphs").entered();
+        self.glyph_untimed(c)
+    }
+
+    /// [`RasterFont::glyph`] without a hitch span (bulk rasterising).
+    fn glyph_untimed(&mut self, c: char) -> Result<Option<GlyphInfo>, FontError> {
+        if let Some(known) = self.glyphs.get(&c) {
+            return Ok(*known);
+        }
         let info = self.rasterise(c)?;
         self.glyphs.insert(c, info);
         Ok(info)
@@ -163,6 +279,17 @@ impl RasterFont {
     fn rasterise(&mut self, c: char) -> Result<Option<GlyphInfo>, FontError> {
         if self.face.get_char_index(c as usize).is_none() {
             return Ok(None);
+        }
+        if self.metrics_only {
+            self.face.load_char(c as usize, LoadFlag::DEFAULT)?;
+            let advance = (self.face.glyph().advance().x as f32 / 64.0).max(0.0);
+            return Ok(Some(GlyphInfo {
+                page: 0,
+                rect: [0; 4],
+                left: 0,
+                top: 0,
+                advance,
+            }));
         }
         self.face
             .load_char(c as usize, LoadFlag::DEFAULT | LoadFlag::RENDER)?;
@@ -228,14 +355,15 @@ mod tests {
     #[test]
     fn atlas_rows_and_pages() {
         let mut page = AtlasPage::new();
-        assert_eq!(page.place(1000, 10), Some((0, 0)));
+        assert_eq!(page.place(1000, 10), Some((2, 2)), "a gap at the page edge");
         assert_eq!(
             page.place(100, 20),
-            Some((0, 12)),
+            Some((2, 14)),
             "new row below the tallest glyph + gap"
         );
-        assert_eq!(page.place(10, 5), Some((102, 12)));
+        assert_eq!(page.place(10, 5), Some((104, 14)));
         assert_eq!(page.place(10, 2000), None);
+        assert_eq!(page.place(1021, 5), None, "no room for the gaps");
     }
 
     /// Rasterises a real font from the game install, if available.
@@ -267,5 +395,13 @@ mod tests {
         };
         let mut cjk = RasterFont::open(&library, &cjk).unwrap();
         assert!(cjk.advance('漢') > 0.0 && cjk.advance('한') > 0.0);
+        // Measuring-only faces measure exactly like rasterised ones.
+        let mut metrics = RasterFont::open_metrics(&library, &spec).unwrap();
+        assert_eq!(metrics.base_height(), font.base_height());
+        assert_eq!(metrics.line_height(), font.line_height());
+        for c in (' '..='~').chain('А'..='я').chain("ёЁ№—«»…".chars()) {
+            assert_eq!(metrics.advance(c), font.advance(c), "{c:?}");
+        }
+        assert!(metrics.pages.is_empty(), "nothing rendered");
     }
 }

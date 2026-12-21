@@ -242,6 +242,8 @@ fn health_key_state_machine() {
         name_color: Color::WHITE,
         can_grab: false,
         can_heal: true,
+        title: None,
+        hint: None,
     });
     assert_eq!(hud.health_key(&model), HealthKey::Pass);
     hud.after_interaction(Some(1), Some(9), None, true, true);

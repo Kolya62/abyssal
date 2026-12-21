@@ -5,12 +5,14 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::sync::Arc;
 
 use abyssal_render::{GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texture, TextureId};
 
 use crate::layout::{GlyphSource, LineAlign, layout_aligned, measure, wrap};
 use crate::raster::{ATLAS_SIZE, FontError, RasterFont};
 use crate::select::{FaceSpec, ResolvedFont};
+use crate::warm::FontWarmup;
 
 /// One text to draw.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +39,11 @@ pub struct TextRenderer {
     library: freetype::Library,
     faces: HashMap<FaceSpec, RasterFont>,
     pages: HashMap<(FaceSpec, usize), TextureId>,
+    /// Faces rasterised ahead of use, taken over when opened.
+    warmup: Option<Arc<FontWarmup>>,
+    /// Measures only: faces open without rasterising
+    /// ([`RasterFont::open_metrics`]); [`TextRenderer::draw`] draws nothing.
+    measuring: bool,
 }
 
 impl std::fmt::Debug for TextRenderer {
@@ -55,14 +62,85 @@ impl TextRenderer {
             library: freetype::Library::init()?,
             faces: HashMap::new(),
             pages: HashMap::new(),
+            warmup: None,
+            measuring: false,
         })
+    }
+
+    /// A renderer that only measures and wraps text (the GUI layout's):
+    /// faces open without rasterising any glyph, with the same metrics
+    /// (`docs/adr/0027-interface-hitches.md`).
+    pub fn measuring() -> Result<Self, FontError> {
+        let mut r = Self::new()?;
+        r.measuring = true;
+        Ok(r)
+    }
+
+    /// Uses `warmup`'s faces from now on for faces not opened yet.
+    pub fn set_warmup(&mut self, warmup: Option<Arc<FontWarmup>>) {
+        self.warmup = warmup;
+    }
+
+    /// Is the face open?
+    pub fn has_face(&self, spec: &FaceSpec) -> bool {
+        self.faces.contains_key(spec)
+    }
+
+    /// The warm-up in use.
+    pub fn warmup(&self) -> Option<&Arc<FontWarmup>> {
+        self.warmup.as_ref()
+    }
+
+    /// Takes over up to `max` warmed-up faces not opened yet and uploads
+    /// their atlas pages (a few per frame, so a frame never uploads them
+    /// all at once). Returns how many it took.
+    pub fn adopt_warm(
+        &mut self,
+        gpu: &GpuContext,
+        sprites: &mut SpriteRenderer,
+        max: usize,
+    ) -> usize {
+        let Some(warmup) = self.warmup.clone() else {
+            return 0;
+        };
+        let mut taken = 0;
+        for spec in warmup.faces() {
+            if taken >= max {
+                break;
+            }
+            if self.faces.contains_key(spec) {
+                continue;
+            }
+            let Some(prepared) = warmup.get(spec) else {
+                continue;
+            };
+            let _hitch = tracing::trace_span!(target: "abyssal::hitch", "font_adopt").entered();
+            match RasterFont::from_prepared(&self.library, &prepared) {
+                Ok(font) => {
+                    self.faces.insert(spec.clone(), font);
+                    self.upload_pages(gpu, sprites, spec);
+                    taken += 1;
+                }
+                Err(e) => tracing::warn!("font {}: {e}", spec.file.display()),
+            }
+        }
+        taken
     }
 
     /// The rasterised face for `spec`, opening it on first use.
     pub fn face(&mut self, spec: &FaceSpec) -> Result<&mut RasterFont, FontError> {
         match self.faces.entry(spec.clone()) {
             Entry::Occupied(entry) => Ok(entry.into_mut()),
-            Entry::Vacant(entry) => Ok(entry.insert(RasterFont::open(&self.library, spec)?)),
+            Entry::Vacant(entry) => {
+                let _hitch = tracing::trace_span!(target: "abyssal::hitch", "glyphs").entered();
+                let prepared = self.warmup.as_ref().and_then(|w| w.get(spec));
+                let font = match prepared {
+                    _ if self.measuring => RasterFont::open_metrics(&self.library, spec)?,
+                    Some(p) => RasterFont::from_prepared(&self.library, &p)?,
+                    None => RasterFont::open(&self.library, spec)?,
+                };
+                Ok(entry.insert(font))
+            }
         }
     }
 
@@ -122,6 +200,9 @@ impl TextRenderer {
             align,
             glyph_colors,
         } = *item;
+        if self.measuring {
+            return Ok(());
+        }
         let text = Self::prepare(font, text);
         let Some(spec) = font.face_for(&text).cloned() else {
             return Ok(());
@@ -180,6 +261,7 @@ impl TextRenderer {
             if !page.dirty {
                 continue;
             }
+            let _hitch = tracing::trace_span!(target: "abyssal::hitch", "glyphs").entered();
             page.dirty = false;
             match self.pages.get(&(spec.clone(), index)) {
                 Some(id) => {

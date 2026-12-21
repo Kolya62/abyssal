@@ -20,7 +20,9 @@ use abyssal_sim::EntityKind;
 use abyssal_sim::outpost::dock::{
     Borders, Port, docked_borders, find_spawn_pos, own_borders, vertical_ports,
 };
-use abyssal_sim::outpost::{self, OutpostLocation, OutpostRequest, choose_params, suitable_params};
+use abyssal_sim::outpost::{
+    self, GeneratedOutpost, OutpostLocation, OutpostRequest, choose_params, suitable_params,
+};
 
 use super::generate::LevelGenError;
 use super::math::Vec2;
@@ -136,7 +138,13 @@ impl Late<'_, '_, '_, '_> {
         if let Some((file, params)) = &preselected
             && !(only_entrance && params.as_ref().is_some_and(|p| !p.entrance_tag.is_empty()))
         {
-            return self.load_outpost_file(*file);
+            let s = self.load_outpost_file(*file)?;
+            // A pre-selected outpost from forced parameters carries them
+            // (its NPCs, crew points; `outpost-generation.md` §3.1, §18.1).
+            if let Some(p) = params {
+                self.record_prebuilt(s, p, *file);
+            }
+            return Some(s);
         }
         // Step 6: legacy path.
         if content.params.is_empty() && self.req.forced_outpost_params.is_none() {
@@ -211,7 +219,9 @@ impl Late<'_, '_, '_, '_> {
                 self.warn(format!("no outpost with the entrance tag \"{tag}\""));
                 return None;
             };
-            return self.load_outpost_file(tagged[k]);
+            let s = self.load_outpost_file(tagged[k])?;
+            self.record_prebuilt(s, &params, tagged[k]);
+            return Some(s);
         }
         let location = loc.map(|l| OutpostLocation {
             display_name: l.display_name.clone(),
@@ -246,6 +256,19 @@ impl Late<'_, '_, '_, '_> {
                 None
             }
         }
+    }
+
+    /// Records the parameters a loaded outpost file carries.
+    fn record_prebuilt(&mut self, sub: usize, params: &OutpostGenerationParams, file: usize) {
+        self.generated.push((
+            sub,
+            GeneratedOutpost {
+                submarine: sub,
+                params: params.identifier.clone(),
+                prebuilt: Some(self.content.outposts.outposts[file].name.clone()),
+                ..GeneratedOutpost::default()
+            },
+        ));
     }
 
     fn load_outpost_file(&mut self, file: usize) -> Option<usize> {

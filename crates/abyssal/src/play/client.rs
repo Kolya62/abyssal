@@ -1070,6 +1070,10 @@ pub fn run(
         if let Some(e) = error {
             client.show_box(Purpose::RoundError(e));
         }
+        // The menu's textures and fonts, loaded in the background
+        // (`play/warm.rs`).
+        let language = client.ui.resources().language.clone();
+        let menu_warm = super::warm::start(&client.content, &language, &mut client.ui, None);
         let mut next = Instant::now();
         let mut last = Instant::now();
         loop {
@@ -1256,8 +1260,16 @@ pub fn run(
                 super::flow::send_menu_request(flow, request, &client.content, &client.settings);
             }
             let mut list = UiDrawList::new(client.ui.screen());
+            list.warm = menu_warm.clone();
             client.menu.draw_background(&mut client.ui, &mut list);
-            client.ui.draw(&mut list);
+            // Custom components: the New Game crew portraits and swatches
+            // (`campaign-setup.md` §6.3.1, §6.6).
+            let new_game = &client.new_game;
+            client.ui.draw_with(&mut list, &mut |ui, id, list| {
+                if let Some(n) = new_game {
+                    n.draw_custom(ui, id, list);
+                }
+            });
             overlay.draw(&mut list);
             console.draw(&mut list);
             frames.write(super::render::Frame {

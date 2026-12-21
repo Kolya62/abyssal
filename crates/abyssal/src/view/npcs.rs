@@ -1,0 +1,204 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The game screen's side of campaign NPC interactions: style names per
+//! interaction type, NPC titles, the hover hint, and using a service NPC
+//! (the window of its type; the store opens with the merchant's store key
+//! and faction). Windows that do not exist yet show an Abyssal notice.
+//!
+//! Rules: `docs/specs/npc-interactions.md` §4.2, §5.2–§5.3, §6.1–§6.4;
+//! `docs/specs/character-info.md` §5 step 8 (titles); `docs/specs/store.md`
+//! §3.8 (merchant faction).
+
+use abyssal_sim::sim::npcs::{InteractionType, NpcView};
+use abyssal_sim::{EntityId, Simulation};
+use abyssal_ui::hud::inventory::HudTexts;
+
+/// The bubble style of a type (`CampaignInteractionBubble.<type>`); a
+/// style missing from the install means "no bubble" (§6.1).
+pub fn bubble_style(kind: InteractionType) -> Option<String> {
+    (kind != InteractionType::None).then(|| format!("CampaignInteractionBubble.{}", kind.name()))
+}
+
+/// The indicator style of a type (`CampaignInteractionIcon.<type>`).
+pub fn icon_style(kind: InteractionType) -> Option<String> {
+    (kind != InteractionType::None).then(|| format!("CampaignInteractionIcon.{}", kind.name()))
+}
+
+/// An NPC's title: `npctitle.<prefab>`, else the title of one of its store
+/// identifiers, in list order (`character-info.md` §5 step 8).
+pub fn title(npc: &NpcView, texts: &dyn HudTexts) -> Option<String> {
+    let prefab = npc.prefab.as_ref()?;
+    std::iter::once(prefab.as_str())
+        .chain(npc.store_identifiers.iter().map(String::as_str))
+        .find_map(|id| texts.text(&format!("npctitle.{id}")))
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// The hover hint of a focused character (§6.4): `CampaignInteraction.<type>`
+/// with `[key]` = the Use binding's name, when the hint shows (§1.2).
+pub fn hover_hint(
+    npc: &NpcView,
+    texts: &dyn HudTexts,
+    name_of: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if npc.kind == InteractionType::None || !npc.allowed || !npc.available {
+        return None;
+    }
+    let text = texts.text(&npc.kind.hint_key())?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let key = name_of("Use").unwrap_or_default();
+    Some(text.replace("[key]", &key))
+}
+
+/// What using a service NPC asks of the game screen (§4.2).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServiceWindow {
+    /// The store with this key; the merchant's faction becomes the store's
+    /// merchant faction (`store.md` §3.8).
+    Store {
+        /// Store key.
+        key: String,
+        /// The merchant's faction (may be empty).
+        faction: String,
+    },
+    /// A window Abyssal does not have yet: the notice names it.
+    NotImplemented(InteractionType),
+}
+
+/// The NPC interaction handler's client part (§4.1 step 2, §4.2) for a
+/// focused NPC whose type is a service: runs the simulation's handler and
+/// returns the window to open (`None`: refused, or `Map`).
+pub fn use_service(sim: &mut Simulation, npc: EntityId, player: EntityId) -> Option<ServiceWindow> {
+    let view = sim.npc_view(npc)?;
+    let kind = sim.npc_interact(npc, player)?;
+    Some(match kind {
+        InteractionType::Store => ServiceWindow::Store {
+            key: view.merchant,
+            faction: view.faction,
+        },
+        other => ServiceWindow::NotImplemented(other),
+    })
+}
+
+/// The own-text key of the "not implemented yet" notice of a window that
+/// does not exist yet.
+pub fn window_name_key(kind: InteractionType) -> &'static str {
+    match kind {
+        InteractionType::Crew => "npc-service-crew",
+        InteractionType::Upgrade => "npc-service-upgrade",
+        InteractionType::PurchaseSub => "npc-service-submarines",
+        InteractionType::MedicalClinic => "npc-service-clinic",
+        _ => "npc-service-map",
+    }
+}
+
+/// Opens the window a service NPC asked for and closes the store when the
+/// merchant's wait routine ended (§4.1, §5.3). Called once per frame.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_service(
+    request: Option<ServiceWindow>,
+    store: &mut super::store::StoreView,
+    session: Option<&mut abyssal_world::session::GameSession>,
+    sim: &mut Simulation,
+    prefabs: &abyssal_content::prefabs::MapPrefabs,
+    controlled: Option<EntityId>,
+    language: Option<&str>,
+) {
+    if !sim.take_npc_waits_ended().is_empty() && store.is_open() {
+        store.close();
+    }
+    let Some(request) = request else {
+        return;
+    };
+    match request {
+        ServiceWindow::Store { key, faction } => {
+            match store.open_from_merchant(&key, &faction, session, sim, prefabs, controlled) {
+                Ok(k) => tracing::info!("store \"{k}\" opened by its merchant"),
+                Err(e) => tracing::warn!("merchant store: {e}"),
+            }
+        }
+        ServiceWindow::NotImplemented(kind) => {
+            let own = abyssal_l10n::fluent::Localizer::new(language);
+            let text = own.tr(window_name_key(kind));
+            tracing::info!("{} window requested (not implemented yet)", kind.name());
+            store.show_notice(&text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct T;
+
+    impl HudTexts for T {
+        fn text(&self, tag: &str) -> Option<String> {
+            match tag {
+                "npctitle.merchantcity" => Some("Merchant".to_owned()),
+                "npctitle.hrmanager" => Some("HR Manager".to_owned()),
+                "CampaignInteraction.Store" => Some("Press [key] to trade".to_owned()),
+                _ => None,
+            }
+        }
+    }
+
+    fn view(kind: InteractionType, prefab: &str, stores: &[&str]) -> NpcView {
+        NpcView {
+            id: EntityId(1),
+            kind,
+            allowed: true,
+            available: true,
+            prefab: Some(prefab.to_owned()),
+            store_identifiers: stores.iter().map(|s| (*s).to_owned()).collect(),
+            merchant: String::new(),
+            faction: String::new(),
+            health_window_disabled: true,
+        }
+    }
+
+    #[test]
+    fn titles_fall_back_to_the_store_identifiers() {
+        let v = view(
+            InteractionType::Store,
+            "merchantuusiturcu",
+            &["merchantuusiturcu", "merchantcity"],
+        );
+        assert_eq!(title(&v, &T).as_deref(), Some("Merchant"));
+        let v = view(InteractionType::Crew, "hrmanager", &[]);
+        assert_eq!(title(&v, &T).as_deref(), Some("HR Manager"));
+        let v = view(InteractionType::Store, "merchantnightclub", &[]);
+        assert_eq!(title(&v, &T), None, "the night-club merchant has none");
+    }
+
+    #[test]
+    fn the_hint_needs_an_allowed_and_available_interaction() {
+        let name_of = |k: &str| (k == "Use").then(|| "E".to_owned());
+        let mut v = view(InteractionType::Store, "merchantcity", &[]);
+        assert_eq!(
+            hover_hint(&v, &T, &name_of).as_deref(),
+            Some("Press E to trade")
+        );
+        v.available = false;
+        assert_eq!(hover_hint(&v, &T, &name_of), None);
+        v.available = true;
+        v.allowed = false;
+        assert_eq!(hover_hint(&v, &T, &name_of), None);
+    }
+
+    #[test]
+    fn styles_follow_the_type_names() {
+        assert_eq!(
+            bubble_style(InteractionType::PurchaseSub).as_deref(),
+            Some("CampaignInteractionBubble.PurchaseSub")
+        );
+        assert_eq!(
+            icon_style(InteractionType::MedicalClinic).as_deref(),
+            Some("CampaignInteractionIcon.MedicalClinic")
+        );
+        assert_eq!(bubble_style(InteractionType::None), None);
+    }
+}

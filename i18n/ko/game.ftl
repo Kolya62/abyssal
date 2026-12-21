@@ -42,3 +42,16 @@ round-start-failed =
     { $error }
 
     저장 파일은 변경되지 않았습니다.
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+# review
+npc-service-crew = 승무원 고용은 Abyssal에 아직 구현되지 않았습니다.
+# review
+npc-service-upgrade = 잠수함 업그레이드는 Abyssal에 아직 구현되지 않았습니다.
+# review
+npc-service-submarines = 잠수함 구매 및 교체는 Abyssal에 아직 구현되지 않았습니다.
+# review
+npc-service-clinic = 의료 클리닉은 Abyssal에 아직 구현되지 않았습니다.
+# review
+npc-service-map = 캠페인 지도는 Abyssal에 아직 구현되지 않았습니다.

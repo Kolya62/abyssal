@@ -177,6 +177,10 @@ struct SubState {
     /// Sum of hull areas and of hull water (display units²).
     volume: f32,
     water: f32,
+    /// Own borders (`outpost-generation.md` §16.5.1), computed when the
+    /// body is built: the outside-bounds rule (§6.8.2) and the pressure
+    /// sound offset (§6.8.5).
+    borders: crate::outpost::dock::Borders,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -726,12 +730,14 @@ impl PhysicsScene {
                 None
             }
         };
+        let borders = crate::outpost::dock::own_borders(sub, prefabs);
         self.subs.push(SubState {
             body,
             hidden: h,
             is_static,
             volume,
             water,
+            borders,
         });
     }
 
@@ -1179,11 +1185,13 @@ impl PhysicsScene {
         self.level = level;
     }
 
-    /// The normals (pointing from the level toward the sub) of the sub
-    /// body's touching, enabled contacts with level cells, in contact list
-    /// order (§6.4.1 step 8).
+    /// The raw world-manifold normals (fixture A → fixture B, not turned
+    /// toward the sub) of the sub body's enabled, touching contacts whose
+    /// other **body** is a level cell body (cave wall batches and extra
+    /// level walls; not the barriers), in contact-list order
+    /// (`physics.md` §6.8.3 step 2).
     pub fn level_contact_normals(&self, index: usize) -> Vec<Vec2> {
-        use crate::level_bodies::{LEVEL_CELL_TAG, TAG_MASK};
+        use crate::level_bodies::{LEVEL_CELL_TAG, LEVEL_WALL_TAG, TAG_MASK};
         let Some(handle) = self.subs.get(index).and_then(|s| s.body) else {
             return Vec::new();
         };
@@ -1198,24 +1206,21 @@ impl PhysicsScene {
             if !contact.is_touching() || !contact.is_enabled() {
                 continue;
             }
-            let sub_is_a = contact.body_a() == handle;
-            let other = if sub_is_a {
-                contact.fixture_b()
+            let other = if contact.body_a() == handle {
+                contact.body_b()
             } else {
-                contact.fixture_a()
+                contact.body_a()
             };
-            let level_cell = self
-                .solver
-                .fixture(other)
-                .is_some_and(|f| f.user_data & TAG_MASK == LEVEL_CELL_TAG);
+            let level_cell = self.solver.body(other).is_some_and(|b| {
+                let tag = b.user_data & TAG_MASK;
+                tag == LEVEL_CELL_TAG || tag == LEVEL_WALL_TAG
+            });
             if !level_cell {
                 continue;
             }
-            let Some(wm) = self.solver.world_manifold(c) else {
-                continue;
-            };
-            // The manifold normal points from fixture A to fixture B.
-            out.push(if sub_is_a { -wm.normal } else { wm.normal });
+            if let Some(wm) = self.solver.world_manifold(c) {
+                out.push(wm.normal);
+            }
         }
         out
     }
@@ -1308,13 +1313,14 @@ impl PhysicsScene {
         )
     }
 
-    /// Buoyancy and drag of §6.4 (no level bounds, no
-    /// "force upwards" timer).
+    /// §6.4.1 steps 3–8: buoyancy, the outside-bounds current (§6.8.2),
+    /// drag and the dislodge check (§6.8.3); no "force upwards" timer.
     fn apply_submarine_forces(&mut self, index: usize) {
         let (kx, ky) = self.submarine_drag(index);
         let Some(state) = self.subs.get(index) else {
             return;
         };
+        let borders = state.borders;
         let Some(handle) = state.body.filter(|_| !state.is_static) else {
             return;
         };
@@ -1346,14 +1352,14 @@ impl PhysicsScene {
         let total = mass;
         let mut force = Vec2::new(0.0, buoyancy * total * 10.0 * (mass / total));
         let mut velocity = velocity;
-        // Step 4: outside the level's bounds (level only).
+        // Step 4: outside the level's bounds (level only, §6.8.2).
         if let Some(level) = &self.level {
             let p = body.position();
             let o = crate::level_forces::outside_bounds(
                 level,
+                borders,
                 [p.x * SIM_TO_DISPLAY, p.y * SIM_TO_DISPLAY],
                 velocity,
-                mass,
             );
             force += o.force;
             if let Some(v) = o.velocity {
@@ -1375,7 +1381,8 @@ impl PhysicsScene {
         {
             tracing::warn!("submarine force rejected: {e}");
         }
-        // Step 8: the dislodge check (level only).
+        // Step 8: the dislodge check (level only, §6.8.3): the uncapped
+        // total force × 100 once more, with the same current velocity.
         if self.level.is_some()
             && velocity.length_squared() < crate::level_forces::DISLODGE_SPEED_SQUARED
             && crate::level_forces::wedged(&self.level_contact_normals(index))
@@ -1532,6 +1539,12 @@ impl PhysicsScene {
     /// Hidden position H of a submarine in display units.
     pub fn hidden_position(&self, index: usize) -> Option<[f32; 2]> {
         self.subs.get(index).map(|s| s.hidden)
+    }
+
+    /// Own borders of a submarine (`outpost-generation.md` §16.5.1:
+    /// sub-local, y = top), as computed when its body was built.
+    pub fn submarine_borders(&self, index: usize) -> Option<crate::outpost::dock::Borders> {
+        self.subs.get(index).map(|s| s.borders)
     }
 
     /// World position of a submarine (its body position) in display units.

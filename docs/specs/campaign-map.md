@@ -1512,10 +1512,25 @@ layout, legacy reads, round trips). Install tests (`tests/map_install.rs`, `#[ig
 depths of the observed save; load → write → load of the observed map; generation of 11 seeds
 × client/server × with/without Home & Harbor; the observed seed reproduced as in §16 item 9.
 
-Not implemented yet: type changes per world step (§9.4), stores (§9.2), hires (§9.3),
-selection, transitions, world steps and the end of campaign (§10), radiation steps (§12),
-the map screen (§14). The level data and parameter choice duplicate `level/data.rs` and
-`level/params.rs` (written in parallel from `level-generation.md`); to be merged.
+Progression (2026-12-21, campaign chain step 1b): `crates/abyssal-world/src/map/type_change.rs`
+(§9.4: `<ChangeTo>` rules and modifiers parsed into `LocationTypeDef::change_rules`, the
+probability with the original's breadth-first distance walk and its quirks, pending changes
+with the int range, proximity timers keyed (rule, modifier), applying a change with
+`rules::change_type`), `crates/abyssal-world/src/campaign/transition.rs` (§10.1 selection,
+§10.2, §10.3 map effects incl. move to the next location and set location; the selected
+connection stays set after a move, as in the original), `campaign/world_step.rs` (§10.4 steps
+1–7, specials after the steps, §12 radiation step), `campaign/reputation.rs` (§9.1 faction
+recovery; factions now carry `reputationrecoverythreshold` / `reputationrecoveryperworldstep`).
+Stores (§9.2) were done with `store.md`. The session writes `currentlocationconnection` from
+the next level, else from the loaded connection level when the current location has no
+outpost (the original's map save rule). Tests: `campaign::tests` (transition table, map
+effects, world steps with a type change after its delay, recovery), `tests/campaign_rounds.rs`.
+
+Not implemented yet: hires (§9.3), missions in the world steps (§10.4 steps 1 and 5), the
+mission-driven pending type changes (kept, not advanced), the campaign end (§10.6), teleports,
+the type-change notification on screen (logged), the map screen (§14). The level data and
+parameter choice duplicate `level/data.rs` and `level/params.rs` (written in parallel from
+`level-generation.md`); to be merged.
 
 ## Ledger notes (applied 2026-12-21)
 

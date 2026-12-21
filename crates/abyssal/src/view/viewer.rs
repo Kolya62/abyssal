@@ -182,6 +182,9 @@ fn load_scene(
     builder.set_doors(&doors);
     builder.set_item_views(items.dynamic_ids());
     builder.add_world(world);
+    // Docking hulls and their convex hulls (`docking-port.md` §8, §14).
+    let (docking_hulls, docking_segments) = sim.docking_drawing();
+    builder.add_docking(world, &docking_hulls, &docking_segments);
     let item_parts = builder.take_item_parts();
     // Particle textures join the scene's texture list (`particles.md` §8).
     let mut particles = content.particles.clone();
@@ -201,6 +204,15 @@ fn load_scene(
     let door_ids = builder.door_ids().to_vec();
     let wall_ids = builder.wall_ids().to_vec();
     let light_texture = builder.default_light_texture();
+    // Item lights: textures join the scene, static lamps follow the
+    // simulation (`light-component.md`).
+    let scene_lights = builder.light_items().to_vec();
+    items.set_lights(
+        &content.prefabs,
+        &scene_lights,
+        &mut |s| builder.sprite_texture(s).map(|(i, _)| i),
+        light_texture,
+    );
     let turrets = super::turrets::TurretViews::new(
         world,
         &content.prefabs,
@@ -431,6 +443,7 @@ pub fn run(
         sim: round_sim,
         info,
         level: round_level,
+        mut campaign,
     } = round;
     // Set when leaving: the settings in effect, the window size, the
     // action, and the simulation handed back.
@@ -616,6 +629,10 @@ pub fn run(
         // until outpost merchants exist).
         let mut store =
             super::store::StoreView::new(&content, &setup.settings, size, &records, &sim)?;
+        // The campaign's end-round button, destination picker and session
+        // update (`round-flow.md` §7.3, §7.6).
+        let mut campaign_hud = super::campaign::CampaignHud::new(&content, &setup.settings, size)?;
+        let mut end_action: Option<crate::play::flow::ViewAction> = None;
         let mut top_buttons = [abyssal_ui::Rect::default(); 3];
         let health_binding = controls.binding("Health");
         let mut give_materials = false;
@@ -753,6 +770,21 @@ pub fn run(
             )
         };
         let mut console_lines: Vec<&'static str> = Vec::new();
+        // `ABYSSAL_HITCH_TOUR`: opens every interface in turn for the hitch
+        // detector (`hitch_tour.rs`); its key presses join the input.
+        let mut hitch_tour =
+            super::hitch_tour::HitchTour::from_env(&mut sim, &content.prefabs, &health_binding);
+        let mut tour_input: std::collections::VecDeque<InputEvent> = Default::default();
+        // Textures and fonts of every interface the round's items can open,
+        // loaded in the background (`play/warm.rs`).
+        let gui_warm = {
+            let world = sim.world_mut();
+            let mut q = world.query::<&abyssal_sim::sim::components::ItemRef>();
+            let mut present: Vec<usize> = q.iter(world).map(|r| r.prefab).collect();
+            present.sort_unstable();
+            present.dedup();
+            crate::play::warm::start_for(&content, &setup.settings, size, Some(&present))
+        };
         let mut console_settings = setup.settings.clone();
         // The character `freecam` left, to return to (§10.5).
         let mut freecam_from: Option<EntityId> = None;
@@ -762,13 +794,35 @@ pub fn run(
             .map(|(i, id)| (*id, i))
             .collect();
         loop {
+            // The hitch detector's frame (`abyssal_core::hitch`), without the
+            // wait for the next tick.
+            let hitch_frame = tracing::trace_span!(
+                target: "abyssal::hitch",
+                "frame",
+                thread = "client",
+                budget_us = rate.tick().as_micros() as u64
+            )
+            .entered();
+            if let Some(tour) = hitch_tour.as_mut() {
+                tour.frame(&mut sim, controlled, &mut tour_input);
+            }
             loop {
-                let received = input.try_recv();
+                let received = match tour_input.pop_front() {
+                    Some(ev) => Ok(ev),
+                    None => input.try_recv(),
+                };
                 // The open console takes the keyboard (key releases still
                 // reach the world) and the mouse over its window; F3 always.
                 if let Ok(ev) = &received
                     && console.window.event(ev)
                     && !matches!(ev, InputEvent::Key { pressed: false, .. })
+                {
+                    continue;
+                }
+                // The end-round button and the destination picker.
+                if let Ok(ev) = &received
+                    && !pause.blocks_input()
+                    && campaign_hud.event(ev)
                 {
                     continue;
                 }
@@ -807,6 +861,10 @@ pub fn run(
                         inventory.event(ev);
                         machines.event(ev);
                         char_hud.event(ev);
+                    } else if let InputEvent::PointerMoved(p) = ev {
+                        // The HUD draws the cursor: it must follow the
+                        // pointer over the open tab menu too.
+                        char_hud.track_cursor(*p);
                     }
                     if !blocked
                         || matches!(ev, InputEvent::PointerMoved(_))
@@ -967,6 +1025,29 @@ pub fn run(
             ) {
                 sound.play_ui(s);
             }
+            {
+                let mut rv = abyssal_world::round::RoundView {
+                    session: session.as_mut(),
+                    records: &records,
+                    sim: &mut sim,
+                    info: &info,
+                    level: &round_level,
+                    campaign: &mut campaign,
+                };
+                let (sounds, action) = campaign_hud.frame(&mut rv, pause_dt);
+                for s in sounds {
+                    sound.play_ui(s);
+                }
+                if end_action.is_none() {
+                    end_action = action;
+                }
+                for (text, color) in campaign_hud.notices(&mut rv) {
+                    tracing::info!("{text}");
+                    if let Some(s) = char_hud.notice(&text, color) {
+                        sound.play_ui(s);
+                    }
+                }
+            }
             let pause_frame = pause.update(pause_dt, &mut sound, &proxy);
             if pause_frame.quit_game {
                 let _ = proxy.send_event(UserEvent::Exit(None));
@@ -979,7 +1060,7 @@ pub fn run(
             } else if pause_frame.save_quit {
                 Some(crate::play::flow::ViewAction::SaveAndQuit)
             } else {
-                None
+                end_action.take()
             };
             if let Some(action) = action {
                 leaving = Some((pause.settings().clone(), size, action));
@@ -1144,6 +1225,10 @@ pub fn run(
             for (tag, at) in machines.take_tag_sounds() {
                 world_audio.play_tag_at(&tag, at, sound.engine());
             }
+            // Low-voltage light zaps (`light-component.md` §13).
+            for (tag, at) in item_views.light_zap_sounds(&sim, &content.prefabs) {
+                world_audio.play_tag_at(&tag, at, sound.engine());
+            }
             world_audio.rewire_loop(machines.rewire_loop(&sim), sound.engine());
             inventory.set_machine_context(machines.embedded(), machines.frames());
             // HUD hiding by the selected item (`turret-hud.md` §2.2): a
@@ -1292,6 +1377,16 @@ pub fn run(
                 sound.play_ui(*s);
             }
             item_views.set_external_highlights(events.highlighted_items());
+            // Campaign NPC services (`npc-interactions.md` §4.2, §5.3).
+            super::npcs::apply_service(
+                event_out.service.clone(),
+                &mut store,
+                session.as_mut(),
+                &mut sim,
+                &content.prefabs,
+                controlled,
+                setup.settings.language.as_deref(),
+            );
             let ui_mouse = event_out.mouse_on_ui
                 || hud.mouse_on_inventory
                 || hud.mouse_on_window
@@ -1497,7 +1592,21 @@ pub fn run(
                 }
                 particles.update(&env, step, particle_limit);
                 console.tick(&mut sim);
-                sim.tick();
+                {
+                    let _hitch = tracing::trace_span!(target: "abyssal::hitch", "sim").entered();
+                    sim.tick();
+                }
+                if end_action.is_none() {
+                    let mut rv = abyssal_world::round::RoundView {
+                        session: session.as_mut(),
+                        records: &records,
+                        sim: &mut sim,
+                        info: &info,
+                        level: &round_level,
+                        campaign: &mut campaign,
+                    };
+                    end_action = super::campaign::CampaignHud::tick(&mut rv, step);
+                }
                 ai_trace_tick += 1;
                 physics_ticks += 1;
                 if ai_trace_tick.is_multiple_of(60)
@@ -1587,6 +1696,10 @@ pub fn run(
                         sound.engine(),
                     );
                 }
+                // Ice particles of level impacts (`physics.md` §6.8.7).
+                for hit in sim.take_level_ice_impacts() {
+                    super::ice_impacts::ice_impact(&mut particles, &env, &hit);
+                }
                 let repair_events = sim.take_repair_tool_events();
                 repair_fx.tick(&repair_events, &content.prefabs, &mut particles, &env, step);
                 repair_visuals.tick(
@@ -1640,7 +1753,12 @@ pub fn run(
                 if let Some(c) =
                     controlled.and_then(|id| snapshot.characters.iter().find(|c| c.id == id))
                 {
-                    held_prefabs = c.held.iter().map(|h| h.prefab).collect();
+                    held_prefabs = c
+                        .held
+                        .iter()
+                        .filter(|h| !h.worn)
+                        .map(|h| h.prefab)
+                        .collect();
                 }
                 let view = controlled.and_then(|id| sim.interaction(id));
                 if let Some(v) = &view {
@@ -1718,6 +1836,8 @@ pub fn run(
                             .into_iter()
                             .map(|(id, _, p, angle)| (id, (draw_point(p, drift), angle)))
                             .collect(),
+                        debug_wiring: console.debug_wiring() || char_hud.debug_wiring(),
+                        view_centre: camera.camera.position,
                     },
                     &mut |p| character_views.register_texture(p),
                 );
@@ -1787,9 +1907,22 @@ pub fn run(
                 }),
                 _ => None,
             };
+            // Item lights per frame and the static lamps' power brightness
+            // (`light-component.md` §7–§9).
+            let (item_lights, light_power) = item_views.light_frame(
+                &sim,
+                &content.prefabs,
+                &super::items::lights::LightInputs {
+                    characters: &shifted_characters(&sim.snapshot().characters, drift),
+                    alpha: clock.alpha(),
+                    time: started.elapsed().as_secs_f32(),
+                    tick: sim.ticks(),
+                    view: view_rect(&camera.camera, size),
+                },
+            );
             // Fire lights (`fire.md` §14.1): ordinary shadow-casting point
             // lights with the default texture.
-            let dynamic_lights: Vec<abyssal_render::world::WorldLight> = match light_texture {
+            let mut dynamic_lights: Vec<abyssal_render::world::WorldLight> = match light_texture {
                 Some(texture) => fire_visuals
                     .lights(&sim.fires())
                     .map(|l| abyssal_render::world::WorldLight {
@@ -1847,7 +1980,13 @@ pub fn run(
                     .collect(),
                 None => Vec::new(),
             };
+            dynamic_lights.extend(item_lights);
+            // Debug wiring glows in the light map (`wiring.md` §7.10).
+            particle_lists
+                .light_air
+                .extend(item_views.take_debug_light_map());
             let mut ui = UiDrawList::new(size);
+            ui.warm = gui_warm.clone();
             ui.clear = [0.0, 0.0, 0.0, 0.0];
             // A submarine's origin in the drawn frame.
             let sub_origin = |sub: usize| {
@@ -1992,6 +2131,7 @@ pub fn run(
                 );
             }
             store.draw(&mut ui);
+            campaign_hud.draw(&mut ui);
             // Above the HUD, also when `togglehud` hid it (`pause-menu.md`
             // §10).
             pause.draw(&mut ui);
@@ -2016,6 +2156,7 @@ pub fn run(
                         .iter()
                         .map(|l| light_brightness(&l.anim, started.elapsed().as_secs_f32()))
                         .collect(),
+                    light_power,
                     los,
                     bodies,
                     hull_water,
@@ -2038,6 +2179,7 @@ pub fn run(
                 loading: false,
                 videos: Vec::new(),
             });
+            drop(hitch_frame);
             next += rate.tick();
             let now = Instant::now();
             match next.checked_duration_since(now) {
@@ -2065,6 +2207,7 @@ pub fn run(
             sim,
             info,
             level: round_level,
+            campaign,
         };
         return Some((back, round, action));
     }
@@ -2200,6 +2343,7 @@ fn shifted_characters(
             for h in &mut c.held {
                 if let Some(p) = &mut h.pose {
                     p.position = draw_point(p.position, drift);
+                    p.prev_position = draw_point(p.prev_position, drift);
                 }
             }
             c

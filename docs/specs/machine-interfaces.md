@@ -1332,8 +1332,12 @@ the sub's walls only**: rooms (hulls), gaps, items and doors contribute nothing.
   3) × blip scale × 0.08 × √zoom × (view width ÷ 700); colour = gradient by strength over
   the blip type's colour list (below), × blip alpha; drawn twice: once with the blip's
   size × scale × 0.5 rotated to its rotation (or the direction from the centre), once at a
-  jittered position (U(0, 1) along, U(−scale, scale) across) with colour × 0.5 and uniform
-  scale. All random draws use the unsynced client RNG.
+  jittered position (U(0, 1) px outward along the centre direction, U(−scale, scale) px
+  across it) with colour × 0.5, **rotation 0** and the uniform **full** scale (not × 0.5:
+  this soft second copy is what makes blips look large). The mirror draws and the jitter
+  are drawn anew **every frame**. All random draws use the unsynced client RNG.
+  (Rotation, full scale and per-frame draws confirmed from the reference 2026-12-21 after a
+  user screenshot comparison.)
 
 | Blip type | Colour gradient (RGBA) |
 |---|---|

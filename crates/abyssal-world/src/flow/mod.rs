@@ -45,6 +45,10 @@ pub trait RoundBuilder: Send + Sync + 'static {
     type Session: Send + 'static;
     /// A built round: the session and the staging world.
     type Round: Send + 'static;
+    /// The transition kind that ends a round (round-flow §1).
+    type EndKind: Send + Copy + std::fmt::Debug + Default + 'static;
+    /// The round summary (round-flow §12).
+    type Summary: Clone + Send + 'static;
 
     /// Creates a new campaign session (round-flow §2 steps 1–3);
     /// `unsynced_seed` seeds its client-only stream.
@@ -77,6 +81,29 @@ pub trait RoundBuilder: Send + Sync + 'static {
     /// Save and quit (round-flow §14.1 steps 2–5): captures the save from
     /// the live round. `None` when there is nothing to save.
     fn capture_save(&self, round: &mut Self::Round) -> Result<Option<SaveRequest>, BuildError>;
+    /// Ends the live round (round-flow §8, §9; §13.1 with `game_over`):
+    /// summary, map effects, world steps and the round-end save. `None`
+    /// when the transition cannot start (no next level): nothing changed.
+    fn end_round(
+        &self,
+        round: &mut Self::Round,
+        kind: Self::EndKind,
+        game_over: bool,
+    ) -> Option<RoundEndOutcome<Self::Summary>>;
+    /// The session of an ended round, for the next round's build (round-flow
+    /// §11 step 2).
+    fn take_session(&self, round: &mut Self::Round) -> Option<Self::Session>;
+}
+
+/// What ending a round produced (for the flow).
+#[derive(Debug)]
+pub struct RoundEndOutcome<S> {
+    /// The round summary.
+    pub summary: S,
+    /// The round-end save (success only, round-flow §10).
+    pub save: Option<SaveRequest>,
+    /// The next round can be built.
+    pub next: bool,
 }
 
 /// The kind of round.
@@ -111,6 +138,16 @@ pub enum FlowState {
     },
     /// A save is written; the main menu follows (round-flow §14.1).
     Leaving,
+    /// A level transition ended the round; the summary screen is up while
+    /// the next round builds (round-flow §8, §11). `ready` = the next round
+    /// is installed and waits for `RoundShown`.
+    Summary {
+        /// The next round is installed.
+        ready: bool,
+    },
+    /// The crew died: the game-over summary offers Quit and Load
+    /// (round-flow §13.1).
+    GameOver,
 }
 
 /// A command from a client screen (ADR 0021 §2 transition table).
@@ -132,8 +169,14 @@ pub enum FlowCommand<B: RoundBuilder> {
     Reload,
     /// Pause-menu Save and Quit (§14.1).
     SaveAndQuit,
-    /// Pause-menu Main Menu (§14.3).
+    /// Pause-menu Main Menu (§14.3), summary `QuitButton` (§13.1).
     Quit,
+    /// The game screen ends the round with a transition (round-flow §7.3
+    /// step 6, §7.6 "End the round now"); the round was returned first.
+    EndRound(B::EndKind),
+    /// The crew-dead timer ran out (§7.8, §13.1); the round was returned
+    /// first.
+    CrewDead,
 }
 
 impl<B: RoundBuilder> FlowCommand<B> {
@@ -147,6 +190,8 @@ impl<B: RoundBuilder> FlowCommand<B> {
             Self::Reload => "Reload",
             Self::SaveAndQuit => "SaveAndQuit",
             Self::Quit => "Quit",
+            Self::EndRound(_) => "EndRound",
+            Self::CrewDead => "CrewDead",
         }
     }
 }
@@ -189,6 +234,9 @@ pub enum FlowEvent {
     ToMainMenu,
     /// The saving indicator (round-flow §18.2).
     Saving(bool),
+    /// A round ended: show its summary ([`RoundFlow::summary`]); the summary
+    /// screen while the next round builds, or the game-over summary.
+    ShowSummary,
 }
 
 /// The latest state for the client screens (latest wins).
@@ -226,6 +274,11 @@ pub struct RoundFlow<B: RoundBuilder> {
     seeds: Box<dyn FnMut() -> u32 + Send>,
     /// Rounds dropped off the owner thread (joined on shutdown).
     droppers: Vec<std::thread::JoinHandle<()>>,
+    /// The summary of the last round end (summary and game-over screens).
+    summary: Option<B::Summary>,
+    /// The session paths of a game-over round (the summary's Load button,
+    /// §13.1).
+    game_over_paths: Option<(PathBuf, PathBuf)>,
 }
 
 /// A seed from the clock (the original seeds its client-only stream from
@@ -263,6 +316,8 @@ impl<B: RoundBuilder> RoundFlow<B> {
             hook: None,
             seeds: Box::new(clock_seed),
             droppers: Vec::new(),
+            summary: None,
+            game_over_paths: None,
         }
     }
 
@@ -424,6 +479,92 @@ impl<B: RoundBuilder> RoundFlow<B> {
                 self.poll();
                 Ok(())
             }
+            (FlowState::Running { mode }, FlowCommand::EndRound(kind)) => {
+                if self.lent {
+                    return self.refuse(name, "the round is lent to the game screen");
+                }
+                if mode != RoundMode::Campaign {
+                    return self.refuse(name, "the test mode has no transitions");
+                }
+                let Some(mut round) = self.live.take() else {
+                    return self.refuse(name, "no live round");
+                };
+                let Some(out) = self.builder.end_round(&mut round, kind, false) else {
+                    self.live = Some(round);
+                    return self.refuse(name, "no transition available");
+                };
+                self.summary = Some(out.summary);
+                if let Some(request) = out.save {
+                    self.events.push(FlowEvent::Saving(true));
+                    self.writer.submit(request);
+                }
+                match self.builder.take_session(&mut round).filter(|_| out.next) {
+                    Some(session) => {
+                        // §11 step 2: the next round builds behind the
+                        // summary screen; the old world goes into the job.
+                        self.events.push(FlowEvent::ShowSummary);
+                        // The job reads no file: it need not wait for the
+                        // round-end save (ADR 0021 §7).
+                        self.state = FlowState::Summary { ready: false };
+                        self.launch(JobWork::Next(session, Some(Box::new(round))));
+                    }
+                    None => {
+                        self.drop_round(round);
+                        self.state = FlowState::GameOver;
+                        self.events.push(FlowEvent::ShowSummary);
+                    }
+                }
+                Ok(())
+            }
+            (FlowState::Running { mode }, FlowCommand::CrewDead) => {
+                if self.lent {
+                    return self.refuse(name, "the round is lent to the game screen");
+                }
+                if mode != RoundMode::Campaign {
+                    return self.refuse(name, "the test mode has no game over");
+                }
+                let Some(mut round) = self.live.take() else {
+                    return self.refuse(name, "no live round");
+                };
+                // The paths stay for the reload (§13.2).
+                let paths = self.builder.paths(&round);
+                if let Some(out) = self
+                    .builder
+                    .end_round(&mut round, B::EndKind::default(), true)
+                {
+                    self.summary = Some(out.summary);
+                }
+                self.game_over_paths = paths;
+                self.drop_round(round);
+                self.state = FlowState::GameOver;
+                self.events.push(FlowEvent::ShowSummary);
+                Ok(())
+            }
+            (FlowState::Summary { ready: true }, FlowCommand::RoundShown) => {
+                self.state = FlowState::Running {
+                    mode: RoundMode::Campaign,
+                };
+                self.events.push(FlowEvent::RoundStarted);
+                Ok(())
+            }
+            (FlowState::GameOver, FlowCommand::Quit) => {
+                self.game_over_paths = None;
+                self.leave_to_menu();
+                Ok(())
+            }
+            (FlowState::GameOver, FlowCommand::Reload) => {
+                let Some((load, save)) = self.game_over_paths.take() else {
+                    return self.refuse(name, "no save to reload");
+                };
+                let seed = (self.seeds)();
+                self.start_job(
+                    JobWork::Load { load, save, seed },
+                    FlowState::PreparingSession,
+                );
+                Ok(())
+            }
+            (FlowState::Summary { .. }, _) => self.refuse(name, "the next round is being built"),
+            (FlowState::GameOver, _) => self.refuse(name, "game over"),
             (FlowState::PreparingSession, _) => self.refuse(name, "the session is being prepared"),
             (FlowState::Leaving, _) => self.refuse(name, "a save is being written"),
             (FlowState::MainMenu, _) => self.refuse(name, "no round"),
@@ -538,7 +679,14 @@ impl<B: RoundBuilder> RoundFlow<B> {
                 }
             }
             JobMsg::Ready(round) => {
-                if let FlowState::LoadingRound { mode, ready: false } = self.state {
+                if self.state == (FlowState::Summary { ready: false }) {
+                    self.live = Some(*round);
+                    self.lent = false;
+                    self.round += 1;
+                    self.state = FlowState::Summary { ready: true };
+                    self.events
+                        .push(FlowEvent::RoundInstalled { round: self.round });
+                } else if let FlowState::LoadingRound { mode, ready: false } = self.state {
                     // Install between two ticks (ADR §5).
                     self.live = Some(*round);
                     self.lent = false;
@@ -601,6 +749,11 @@ impl<B: RoundBuilder> RoundFlow<B> {
             tracing::warn!("a round was returned that the flow did not lend");
             self.drop_round(round);
         }
+    }
+
+    /// The summary of the last round end.
+    pub fn summary(&self) -> Option<&B::Summary> {
+        self.summary.as_ref()
     }
 
     /// The live round (not while lent).

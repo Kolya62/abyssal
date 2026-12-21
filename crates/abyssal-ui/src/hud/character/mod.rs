@@ -589,6 +589,9 @@ impl CharacterHud {
                         if f.can_heal {
                             hints.push(model.lines.heal_hint.clone());
                         }
+                        if let Some(h) = &f.hint {
+                            hints.push(h.clone());
+                        }
                         let green = paint::named(ui, "gui.Green", Color::rgba(0, 255, 0, 255));
                         focus::draw_hover_texts(
                             ui,

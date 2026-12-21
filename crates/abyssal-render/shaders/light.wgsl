@@ -18,7 +18,9 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var light_texture: texture_2d<f32>;
 @group(1) @binding(1) var light_sampler: sampler;
-@group(2) @binding(0) var<storage, read> brightness: array<f32>;
+// Per light: (animation factor a, power brightness b) (light-component.md
+// §8.2: b is folded into the colour, a applied at draw time).
+@group(2) @binding(0) var<storage, read> brightness: array<vec2<f32>>;
 
 // World position to clip space (Y up in the world, down on screen).
 fn to_clip(world: vec2<f32>) -> vec4<f32> {
@@ -58,10 +60,11 @@ fn vs_light(@builtin(vertex_index) index: u32, l: LightInstance) -> LightOut {
     var out: LightOut;
     out.position = to_clip(world);
     out.uv = corner;
-    // Plain additive sprites scale with the square of the brightness
-    // (`world-rendering.md` §4.4).
-    let b = brightness[u32(l.index)];
-    out.color = l.color * (b * b);
+    // b is folded into all colour channels (`light-component.md` §8.1)
+    // and plain sprites multiply all channels by a again
+    // (`world-rendering.md` §4.4): rgb x alpha scales with a^2 b^2.
+    let f = brightness[u32(l.index)];
+    out.color = l.color * (f.x * f.y);
     return out;
 }
 
@@ -80,7 +83,13 @@ struct VolumeVertex {
     // Vertex colour: 1 inside the polygon, 0 on the rim's outer edge.
     @location(3) alpha: f32,
     @location(4) index: f32,
-    @location(5) color: vec4<f32>,
+    // Texture rotation (rad, counter-clockwise).
+    @location(5) rotation: f32,
+    @location(6) color: vec4<f32>,
+    // Texture origin (0-1, V down) and the texture's half size in world
+    // units (TextureRange).
+    @location(7) origin: vec2<f32>,
+    @location(8) half_size: f32,
 };
 
 struct VolumeOut {
@@ -94,12 +103,18 @@ struct VolumeOut {
 fn vs_volume(v: VolumeVertex) -> VolumeOut {
     var out: VolumeOut;
     out.position = to_clip(v.position);
-    // The light texture spans the light's range around it, V flipped.
-    let offset = (v.position - v.light) / (2.0 * max(v.range, 1e-3));
-    out.uv = vec2<f32>(0.5 + offset.x, 0.5 - offset.y);
+    // The light texture spans 2 x range, placed at its origin and turned
+    // by the light's rotation (world-rendering.md §4.4), V flipped.
+    let d = v.position - v.light;
+    let c = cos(v.rotation);
+    let s = sin(v.rotation);
+    let local = vec2<f32>(d.x * c + d.y * s, -d.x * s + d.y * c) / (2.0 * max(v.range, 1e-3));
+    out.uv = vec2<f32>(v.origin.x + local.x, v.origin.y - local.y);
     out.alpha = v.alpha;
-    // Shadowed volumes scale with the brightness itself.
-    out.color = v.color * brightness[u32(v.index)];
+    // b is folded into all colour channels, a applied once
+    // (`light-component.md` §8.3): rgb x alpha scales with a b^2.
+    let f = brightness[u32(v.index)];
+    out.color = vec4<f32>(v.color.rgb * (f.x * f.y), v.color.a * f.y);
     return out;
 }
 

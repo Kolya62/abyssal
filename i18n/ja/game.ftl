@@ -42,3 +42,16 @@ round-start-failed =
     { $error }
 
     セーブデータは変更されていません。
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+# review
+npc-service-crew = 乗組員の雇用はAbyssalではまだ実装されていません。
+# review
+npc-service-upgrade = 潜水艦のアップグレードはAbyssalではまだ実装されていません。
+# review
+npc-service-submarines = 潜水艦の購入と変更はAbyssalではまだ実装されていません。
+# review
+npc-service-clinic = 医療クリニックはAbyssalではまだ実装されていません。
+# review
+npc-service-map = キャンペーンマップはAbyssalではまだ実装されていません。

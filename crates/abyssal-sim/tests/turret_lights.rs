@@ -26,7 +26,7 @@ const ITEMS: &str = r#"<Items>
   <Item identifier="beam" scale="0.5"><Sprite texture="s.png" sourcerect="0,0,98,81"/>
     <Turret barrelpos="49,24" reload="2" rotationlimits="180,360" recoildistance="0">
       <BarrelSprite texture="s.png" sourcerect="99,0,64,88"/>
-      <LightComponent range="2500" lightcolor="1.0,0.8,0.8,1.0" ison="true" drawbehindsubs="true" ignorecontinuoustoggle="true"/>
+      <LightComponent range="2500" lightcolor="1.0,0.8,0.8,1.0" ison="true" drawbehindsubs="true" ignorecontinuoustoggle="true" inheritparentisactive="false"/>
     </Turret>
     <ConnectionPanel>
       <input name="toggle"/><input name="set_state"/><input name="toggle_light"/><input name="set_light"/>

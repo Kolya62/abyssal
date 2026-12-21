@@ -17,6 +17,20 @@ pub fn render_offscreen(
     frame: &WorldFrame,
     size: (u32, u32),
 ) -> Result<Vec<u8>, CaptureError> {
+    // One frame in, one image out.
+    render_offscreen_sequence(gpu, format, options, &[frame], size)
+        .map(|mut images| images.pop().unwrap_or_default())
+}
+
+/// Draws `frames` one after another with **one** fresh renderer (as the
+/// render thread does across rounds); the RGBA8 pixels of each.
+pub fn render_offscreen_sequence(
+    gpu: &GpuContext,
+    format: wgpu::TextureFormat,
+    options: TextureOptions,
+    frames: &[&WorldFrame],
+    size: (u32, u32),
+) -> Result<Vec<Vec<u8>>, CaptureError> {
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("render check"),
         size: wgpu::Extent3d {
@@ -33,14 +47,18 @@ pub fn render_offscreen(
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut renderer = WorldRenderer::with_textures(gpu, format, options);
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("render check"),
-        });
-    renderer.render(gpu, &mut encoder, frame, &view, size);
-    gpu.queue.submit([encoder.finish()]);
-    crate::read_rgba(gpu, &target)
+    let mut images = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("render check"),
+            });
+        renderer.render(gpu, &mut encoder, frame, &view, size);
+        gpu.queue.submit([encoder.finish()]);
+        images.push(crate::read_rgba(gpu, &target)?);
+    }
+    Ok(images)
 }
 
 /// How two images of the same size differ.

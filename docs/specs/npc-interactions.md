@@ -284,6 +284,9 @@ On Use (§3) with (NPC, player):
      interaction (§1.2) and the player is not incapacitated;
    - when it stops: (client) close the campaign interface (§5.3 "close"); if the NPC is not removed,
      clear its forced order.
+   - An NPC without a human AI: the routine ends at once without closing the interface and without
+     any order (checked in the reference 2026-12-21); the window then stays open until the player
+     closes it.
 
 Derived consequence (**UNVERIFIED** U4): clearing the forced order also discards the "stand at the
 counter" go-to of §2.1 step 5, which is never given back; a merchant served once falls back to its
@@ -961,3 +964,32 @@ tags (CH §12.3), focus finding and the interaction chain without custom interac
 generation without NPC spawning (OG §26). Prerequisites in order: NPC spawning (OG §18), the events
 engine (being written), the campaign session (round flow, ADR 0021), then §2–§6 here; the windows
 need `store.md` and the other tab specs.
+
+2026-12-21 (outpost NPCs agent): **§1–§6 implemented** for campaign rounds.
+- Simulation (`crates/abyssal-sim/src/sim/npcs.rs`): the interaction types (§1.1, wire order),
+  the `OutpostNpc` component (service type, merchant identifier, health window disabled, stay
+  order, identity hash), the effective type (events' `Talk`/`Examine` overwrite the service,
+  §2.2–§2.3), "allowed" with the hostile-faction rule from the campaign's reputations and
+  "available" with the busy objectives (§1.2), the focus preference 0.9 × distance (§3), the
+  health window refusal (§2.1 step 3), the NPC interaction handler with the wait routine
+  (§4.1: forced `wait` order, facing, 300 px, busy, player incapacitated; the client is told
+  when it ends), the stay-at-counter forced go-to (§2.1 step 5) through the new forced order
+  of the objective manager (`ai-human.md` §11.9). Both "Decided" switches exist as
+  `NpcTweaks` (on by default): service restored after an event released the speaker, merchant
+  back to its counter after a visit; off = the original.
+- Client (`crates/abyssal/src/view/events.rs`, `npcs.rs`, `hud.rs`): bubbles for every type with a
+  style while allowed, indicators for every type (no "allowed" check) with the NPC's title as
+  label (§6.1–§6.3), name colour from the bubble style, full name-tag alpha, the title on the
+  name tag and in the hover texts, the green hover hint `CampaignInteraction.<type>` (§6.4).
+  Use on a merchant opens the store with its store key and faction (`store.md` §3.8); the store
+  closes when the wait routine ends. Crew, Upgrade, PurchaseSub and MedicalClinic open an
+  Abyssal notice "… is not implemented in Abyssal yet" (own strings `npc-service-*`).
+- Not yet: the campaign interface container itself (§5: the store screen stands in for it;
+  no pause rule needed since only the map tab pauses), right-click closing (§5.3), the upgrade
+  refusal line (§4.2), `dialoglowrepcampaigninteraction` (§4.2), the `Examine` line-of-sight test
+  (§6.3), item interaction icons (§6.6), `CampaignNPC.<type>` chatter flags (§6.5), the speaker's
+  forced follow order and release (§7 steps 3–4, events engine), multiplayer (§12).
+- Tests: `cargo test -p abyssal-sim --test outpost_npcs`, `cargo test -p abyssal --bin abyssal
+  view::npcs`, `cargo test -p abyssal-ui markers`; install: `cargo test -p abyssal-ui --test
+  npc_markers_install -- --ignored`, `cargo test --release -p abyssal-world --test
+  outpost_npcs_install -- --ignored --nocapture`.

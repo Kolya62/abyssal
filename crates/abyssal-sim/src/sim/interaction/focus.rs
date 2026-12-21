@@ -229,7 +229,16 @@ pub fn focused_character(
             })
             .fold(f32::INFINITY, f32::min)
             * crate::physics::SIM_TO_DISPLAY;
-        if d < CHARACTER_FOCUS && best.is_none_or(|(_, b)| d < b) {
+        // A character offering a campaign interaction wins when 0.9 × its
+        // distance is below the best (`npc-interactions.md` §3).
+        let ranked = if crate::sim::npcs::interaction_type(world, other)
+            != crate::sim::npcs::InteractionType::None
+        {
+            0.9 * d
+        } else {
+            d
+        };
+        if d < CHARACTER_FOCUS && best.is_none_or(|(_, b)| ranked < b) {
             best = Some((other, d));
         }
     }

@@ -42,3 +42,16 @@ round-start-failed =
     { $error }
 
     Seus jogos salvos não foram alterados.
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+# review
+npc-service-crew = A contratação de tripulantes ainda não foi implementada no Abyssal.
+# review
+npc-service-upgrade = As melhorias do submarino ainda não foram implementadas no Abyssal.
+# review
+npc-service-submarines = A compra e a troca de submarinos ainda não foram implementadas no Abyssal.
+# review
+npc-service-clinic = A clínica médica ainda não foi implementada no Abyssal.
+# review
+npc-service-map = O mapa da campanha ainda não foi implementado no Abyssal.

@@ -1,0 +1,30 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The campaign between and around rounds: level exits and transitions,
+//! the round end with its summary, world steps, reputation, and capturing
+//! the live round into the save.
+//!
+//! Rules: `docs/specs/round-flow.md` §7–§10, §12–§14;
+//! `docs/specs/campaign-map.md` §9.4, §10, §12; `docs/specs/reputation.md`;
+//! `docs/specs/submarine-format.md` §4.9; `docs/specs/save-format.md` §5.9,
+//! §8.2, §12.7.
+
+pub mod capture;
+pub mod reputation;
+pub mod round_end;
+pub mod round_state;
+pub mod summary;
+pub mod transition;
+pub mod world_step;
+
+#[cfg(test)]
+mod tests;
+
+/// The target game version as written into regenerated documents
+/// (`save-format.md` §12.6).
+pub const TARGET_VERSION: &str = "1.15.40.0";
+
+pub use round_state::{CampaignRound, RoundNotice, SessionSignal};
+pub use summary::RoundSummary;
+pub use transition::TransitionKind;

@@ -42,3 +42,16 @@ round-start-failed =
     { $error }
 
     Tes sauvegardes n'ont pas été modifiées.
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+# review
+npc-service-crew = Le recrutement d'équipage n'est pas encore implémenté dans Abyssal.
+# review
+npc-service-upgrade = Les améliorations du sous-marin ne sont pas encore implémentées dans Abyssal.
+# review
+npc-service-submarines = L'achat et le changement de sous-marin ne sont pas encore implémentés dans Abyssal.
+# review
+npc-service-clinic = La clinique médicale n'est pas encore implémentée dans Abyssal.
+# review
+npc-service-map = La carte de campagne n'est pas encore implémentée dans Abyssal.

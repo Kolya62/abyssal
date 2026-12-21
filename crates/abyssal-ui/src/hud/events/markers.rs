@@ -116,13 +116,7 @@ pub fn draw_icons(
             && (mouse[0] - p.centre[0]).hypot(mouse[1] - p.centre[1]) < w
         {
             let size = paint::measure(ui, "Font", label);
-            let right = p.centre[0] < camera.screen[0] / 2.0;
-            let x = if right {
-                p.centre[0] + 0.7 * w
-            } else {
-                p.centre[0] - 0.7 * w - size[0]
-            };
-            let y = p.centre[1] - size[1] / 2.0;
+            let [x, y, _, _] = label_rect(p.centre, w, size, camera.screen);
             paint::text(
                 ui,
                 list,
@@ -135,6 +129,25 @@ pub fn draw_icons(
             paint::text(ui, list, "Font", label, [x, y], color, 1.0);
         }
     }
+}
+
+/// The rectangle (x, y, width, height) of an indicator's label of `text`
+/// size beside an icon of width `icon_w` centred at `centre`: right of the
+/// icon on the left half of the screen, else left of it, vertically
+/// centred. Abyssal keeps it on screen (AGENTS.md §5: text never leaves
+/// its element; the original's placement already keeps it there except
+/// for icons at the very top or bottom).
+pub fn label_rect(centre: [f32; 2], icon_w: f32, text: [f32; 2], screen: [f32; 2]) -> [f32; 4] {
+    let right = centre[0] < screen[0] / 2.0;
+    let x = if right {
+        centre[0] + 0.7 * icon_w
+    } else {
+        centre[0] - 0.7 * icon_w - text[0]
+    };
+    let y = centre[1] - text[1] / 2.0;
+    let x = x.clamp(0.0, (screen[0] - text[0]).max(0.0));
+    let y = y.clamp(0.0, (screen[1] - text[1]).max(0.0));
+    [x, y, text[0], text[1]]
 }
 
 /// A near NPC's interaction bubble (§6.2).
@@ -168,5 +181,28 @@ pub fn draw_bubbles(ui: &mut Ui, list: &mut UiDrawList, camera: &HudCamera, bubb
             [at[0] - w / 2.0, at[1] - h / 2.0, w, h],
             st.color,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_sit_beside_the_icon_toward_the_centre_and_on_screen() {
+        let screen = [1280.0, 720.0];
+        // Left half: right of the icon, vertically centred.
+        assert_eq!(
+            label_rect([100.0, 360.0], 35.0, [200.0, 20.0], screen),
+            [124.5, 350.0, 200.0, 20.0]
+        );
+        // Right half: left of the icon.
+        assert_eq!(
+            label_rect([1200.0, 360.0], 35.0, [200.0, 20.0], screen),
+            [975.5, 350.0, 200.0, 20.0]
+        );
+        // Kept on screen at the top edge and for very long labels.
+        let r = label_rect([640.0, 2.0], 35.0, [900.0, 20.0], screen);
+        assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= 1280.0);
     }
 }

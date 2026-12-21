@@ -1152,6 +1152,7 @@ impl<'a> Builder<'a> {
                     tags: Vec::new(),
                     ladder,
                     gap: None,
+                    exit_point_size: [0.0, 0.0],
                 }),
             },
             Meta {

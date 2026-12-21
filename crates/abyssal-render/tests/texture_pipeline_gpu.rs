@@ -12,15 +12,19 @@ use std::sync::Arc;
 
 use abyssal_render::world::{
     Camera, CharacterFrame, HullView, ImageDiff, ParticleLists, SceneSprite, TextureOptions,
-    WorldFrame, WorldLight, WorldScene, WorldSprite, render_offscreen,
+    WorldFrame, WorldLight, WorldScene, WorldSprite, render_offscreen, render_offscreen_sequence,
 };
 use abyssal_render::{Bc7Cache, GpuContext, TextureLoader};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const SIZE: (u32, u32) = (320, 240);
 
-fn temp_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("abyssal-pipeline-gpu-{}", std::process::id()));
+/// A fresh folder per test (tests run in parallel in one process).
+fn temp_dir(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "abyssal-pipeline-gpu-{}-{test}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir
@@ -147,6 +151,7 @@ fn scene_and_frame(dir: &Path) -> WorldFrame {
         lighting: true,
         chromatic_aberration: false,
         brightness: Vec::new(),
+        light_power: Vec::new(),
         bodies: Vec::new(),
         los: None,
         hull_water: Vec::new(),
@@ -169,7 +174,7 @@ fn scene_and_frame(dir: &Path) -> WorldFrame {
 #[ignore = "needs a Vulkan GPU"]
 fn lazy_streamed_pipeline_draws_the_reference_image_and_bc7_stays_close() {
     let gpu = GpuContext::headless().expect("Vulkan GPU");
-    let dir = temp_dir();
+    let dir = temp_dir("reference");
     let frame = scene_and_frame(&dir);
     let draw = |options| render_offscreen(&gpu, FORMAT, options, &frame, SIZE).expect("render");
     let reference = draw(TextureOptions::reference());
@@ -204,6 +209,53 @@ fn lazy_streamed_pipeline_draws_the_reference_image_and_bc7_stays_close() {
         let diff = ImageDiff::of(&reference, &draw(options));
         assert!(!diff.identical(), "BC7 was not used");
         assert!(diff.psnr >= 38.0, "BC7: {diff}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A later round draws its own textures: the render thread keeps one world
+/// renderer across rounds, and every round's scene has generation 1. Scene
+/// B uses the same texture indices as scene A with different files; drawn
+/// after A by the same renderer it must look exactly like B drawn by a fresh
+/// renderer (it used to show A's textures).
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_second_scene_with_the_same_generation_draws_its_own_textures() {
+    let gpu = GpuContext::headless().expect("Vulkan GPU");
+    let dir = temp_dir("two-scenes");
+    let first = scene_and_frame(&dir);
+    let second_dir = dir.join("second");
+    std::fs::create_dir_all(&second_dir).expect("dir");
+    let mut scene_b = (*first.scene).clone();
+    for (i, path) in scene_b.textures.iter_mut().enumerate() {
+        let (w, h) = image::image_dimensions(&**path).expect("size");
+        let name = format!("b{i}.png");
+        *path = write_texture(&second_dir, &name, (w, h), 20 + i as u32);
+    }
+    assert_eq!(scene_b.generation, first.scene.generation);
+    let second = WorldFrame {
+        scene: Arc::new(scene_b),
+        ..first.clone()
+    };
+    for (lazy, prefetch) in [(true, true), (false, false)] {
+        let options = || TextureOptions {
+            loader: TextureLoader::uncompressed(),
+            lazy,
+            prefetch,
+            chunk: 2,
+        };
+        let images = render_offscreen_sequence(&gpu, FORMAT, options(), &[&first, &second], SIZE)
+            .expect("render");
+        let fresh_a = render_offscreen(&gpu, FORMAT, options(), &first, SIZE).expect("render");
+        let fresh_b = render_offscreen(&gpu, FORMAT, options(), &second, SIZE).expect("render");
+        assert!(
+            !ImageDiff::of(&fresh_a, &fresh_b).identical(),
+            "the two scenes must look different"
+        );
+        let diff = ImageDiff::of(&fresh_a, &images[0]);
+        assert!(diff.identical(), "first scene, lazy {lazy}: {diff}");
+        let diff = ImageDiff::of(&fresh_b, &images[1]);
+        assert!(diff.identical(), "second scene, lazy {lazy}: {diff}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

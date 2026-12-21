@@ -23,6 +23,7 @@
 
 mod actions;
 mod conversation;
+pub mod round_start;
 mod runner;
 pub mod selected;
 pub mod targets;
@@ -393,6 +394,8 @@ pub struct EventManager {
     /// Debug toggle (`eventmanager` console command).
     pub enabled: bool,
     next_uid: u64,
+    /// Round start, pending sets, threshold and cooldown (§4, §5.2).
+    pub(crate) round: round_start::RoundState,
 }
 
 /// Read-only state for the client.
@@ -498,6 +501,8 @@ pub(crate) fn update(sim: &mut Simulation, dt: f32) {
     if mgr.enabled {
         mgr.shared.time += f64::from(dt);
         update_objectives(&mut mgr.shared, dt);
+        // §5.1 steps 5–9: pending sets of the round start.
+        mgr.round_update(dt);
         let mut active = std::mem::take(&mut mgr.active);
         runner::dispatch_inputs(sim, &mut mgr.shared, &mut active);
         let mut i = 0;

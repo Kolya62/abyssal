@@ -100,6 +100,10 @@ pub struct HoldState {
     pub equip_time: f32,
     /// The pose of the last placement (held) or teleport (worn).
     pub pose: Option<HeldPose>,
+    /// The pose before the last placement, for interpolated drawing
+    /// (`item-sprites.md` §6.10 step 3): equal to `pose` after a snap
+    /// (equip, worn teleport).
+    pub prev_pose: Option<HeldPose>,
     /// The item body angle (rad) the next placement starts from.
     pub rotation: f32,
     /// Scaled handles of the last held update (sim; zero before the
@@ -107,6 +111,9 @@ pub struct HoldState {
     pub scaled_handles: [Vec2; 2],
     /// Swing noise phase (0..1, §5.4).
     pub swing_phase: f32,
+    /// The holdable component's active flag (§4.1): equipped in one of the
+    /// holdable's own slot combinations. Not saved.
+    pub active: bool,
 }
 
 /// The hold requests of this tick, per character in request order
@@ -241,6 +248,97 @@ pub(crate) fn sync_holder(world: &mut World, e: Entity) {
             }
         }
     }
+}
+
+/// Is the item equipped in one of its holdable's own slot combinations
+/// (`holdable.md` §4.1 rule 1–3): every slot of a non-`Any` combination
+/// of the holdable's `slots` holds the item, in the character inventory
+/// it is in, and the prefab has a body. Melee weapons and throwables
+/// count only their hand slots (`handheld-weapons.md` §4, §5).
+pub(crate) fn equipped_in_own_slots(world: &World, e: Entity) -> bool {
+    let Some(def) = holdable_def(world, e) else {
+        return false;
+    };
+    let Some(w) = world.get::<Weapon>(e) else {
+        return false;
+    };
+    let has_body = world
+        .get_resource::<super::WeaponLibrary>()
+        .and_then(|l| l.facts.get(w.prefab))
+        .is_some_and(|f| f.body.is_some());
+    if !has_body {
+        return false;
+    }
+    let (Some(id), Some(store)) = (gid(world, e), world.get_resource::<Inventories>()) else {
+        return false;
+    };
+    let Some(i) = store.parent(id).and_then(|inv| store.get(inv)) else {
+        return false;
+    };
+    if i.owner_character().is_none() {
+        return false;
+    }
+    let mut types = 0u32;
+    for (k, s) in i.slots.iter().enumerate() {
+        if s.first() == Some(&id) {
+            types |= i.slot_type(k).unwrap_or(0);
+        }
+    }
+    types &= !slot::ANY;
+    if types == 0 {
+        return false;
+    }
+    let hands_only = def.name != "holdable";
+    let Some(prefab) = world
+        .get_resource::<crate::sim::items::RuntimePrefabs>()
+        .and_then(|p| p.0.get(w.prefab).cloned())
+    else {
+        return false;
+    };
+    prefab
+        .inventory
+        .pickables
+        .iter()
+        .filter(|p| p.component == def.component)
+        .flat_map(|p| p.combinations.iter().copied())
+        .any(|c| {
+            let c = if hands_only {
+                c & (slot::RIGHT_HAND | slot::LEFT_HAND)
+            } else {
+                c
+            };
+            c != 0 && c & slot::ANY == 0 && c & types == c
+        })
+}
+
+/// Updates the holdable's active flag (§4.1) and, on a change, the child
+/// components that inherit it (`misc-item-components.md` §1.3,
+/// `light-component.md` §4.2). Inactive → the worn pose is dropped.
+pub(crate) fn sync_active(world: &mut World, e: Entity) {
+    let Some(def) = holdable_def(world, e) else {
+        return;
+    };
+    let now = equipped_in_own_slots(world, e);
+    let before = world.get::<Weapon>(e).is_some_and(|w| w.hold.active);
+    if now == before {
+        return;
+    }
+    if let Some(mut w) = world.get_mut::<Weapon>(e) {
+        w.hold.active = now;
+        if !now {
+            w.hold.pose = None;
+        }
+    }
+    crate::sim::lights::parent_changed(world, e, def.component, now);
+    crate::sim::misc_items::children_follow(world, e, def.component, now);
+}
+
+/// The holdable component's active flag of `item`, when `k` is its
+/// holdable component.
+pub(crate) fn component_active(world: &World, e: Entity, k: usize) -> Option<bool> {
+    let w = world.get::<Weapon>(e)?;
+    let def = w.defs.defs.holdable()?;
+    (def.component == k).then_some(w.hold.active)
 }
 
 /// px → sim.
@@ -420,7 +518,13 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         if !in_inventory || wearer_of(world, e).is_some() {
             crate::sim::ropes::holdable_check(world, e, false, false);
         }
-        place_worn(world, e, &def);
+        // §5.1 gate: only an active holdable updates (worn in one of its
+        // own head or clothes slots, §5.3).
+        if world.get::<Weapon>(e).is_some_and(|w| w.hold.active) {
+            place_worn(world, e, &def);
+        } else if let Some(mut w) = world.get_mut::<Weapon>(e) {
+            w.hold.pose = None;
+        }
         return;
     };
     // `ropes.md` §7.2: not aiming snaps the last projectile's rope.
@@ -499,6 +603,8 @@ fn place_worn(world: &mut World, e: Entity, def: &HoldableDef) {
         if let Some(p) = worn {
             w.hold.rotation = p.angle;
         }
+        // Teleported with the previous transform reset (§5.3).
+        w.hold.prev_pose = worn;
         w.hold.pose = worn;
     }
     if let Some(p) = worn {
@@ -788,6 +894,10 @@ fn place_one(world: &mut World, ch: Entity, item: Entity, req: &HoldRequest) {
         rd.anim.hold_prev_dir = dir;
     }
     if let Some(mut w) = world.get_mut::<Weapon>(item) {
+        // The hand placement keeps the previous transform: drawn gliding
+        // between ticks like the limbs (`item-sprites.md` §6.10 step 3).
+        // The first placement after an equip snaps.
+        w.hold.prev_pose = w.hold.pose.filter(|p| p.space == space).or(Some(pose));
         w.hold.pose = Some(pose);
         w.hold.rotation = r;
     }
@@ -931,6 +1041,9 @@ pub struct HeldItemSnapshot {
     /// Where the item is (world px) and its body angle (rad), when it has
     /// been placed this tick; `None` for held items nothing places yet.
     pub pose: Option<HeldDrawPose>,
+    /// Worn by its holdable in a head or clothes slot (`holdable.md`
+    /// §5.3), not held in a hand.
+    pub worn: bool,
 }
 
 /// The placed pose of a held item in world px.
@@ -942,6 +1055,11 @@ pub struct HeldDrawPose {
     pub angle: f32,
     /// The holder's facing (+1 right, −1 left): the sprite mirrors when −1.
     pub dir: f32,
+    /// Item centre at the previous placement (world px): the item is drawn
+    /// at lerp(previous, current, α) (`item-sprites.md` §6.10 step 3).
+    pub prev_position: [f32; 2],
+    /// Body angle at the previous placement (rad).
+    pub prev_angle: f32,
 }
 
 /// An item worn as a wearable, for drawing (`character-rendering.md` §5.6).
@@ -967,24 +1085,48 @@ pub(crate) fn held_snapshot(world: &World, character: EntityId) -> Vec<HeldItemS
             .find(|&k| i.slot_type(k) == Some(slot::RIGHT_HAND))
             .and_then(|k| i.slots[k].first().copied())
     });
+    // Holdables worn in a head or clothes slot (§5.3) are drawn with the
+    // character too, unless a wearable of theirs is worn
+    // (`item-sprites.md` §6.10 step 1).
+    let facts = crate::sim::inventory::EcsFacts::new(world);
+    let worn: Vec<EntityId> = store
+        .character_inventory(character)
+        .and_then(|inv| store.get(inv))
+        .map(|i| i.all_items())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| !held.contains(id))
+        .filter(|&id| {
+            entity_of(world, id)
+                .and_then(|e| world.get::<Weapon>(e))
+                .is_some_and(|w| w.hold.active && w.hold.pose.is_some())
+                && !facts.as_ref().is_some_and(|f| store.is_worn(f, id, None))
+        })
+        .collect();
     held.into_iter()
-        .filter_map(|id| {
+        .map(|id| (id, false))
+        .chain(worn.into_iter().map(|id| (id, true)))
+        .filter_map(|(id, worn)| {
             let e = entity_of(world, id)?;
             let prefab = world.get::<crate::sim::ItemRef>(e)?.prefab;
-            let pose = world
-                .get::<Weapon>(e)
-                .and_then(|w| w.hold.pose)
-                .map(|p| HeldDrawPose {
+            let w = world.get::<Weapon>(e);
+            let pose = w.and_then(|w| w.hold.pose).map(|p| {
+                let prev = w.and_then(|w| w.hold.prev_pose).unwrap_or(p);
+                HeldDrawPose {
                     position: to_world(world, p.space, p.position),
                     angle: p.angle,
                     dir: p.dir,
-                });
+                    prev_position: to_world(world, prev.space, prev.position),
+                    prev_angle: prev.angle,
+                }
+            });
             Some(HeldItemSnapshot {
                 id,
                 prefab,
-                right_hand: right == Some(id),
+                right_hand: !worn && right == Some(id),
                 scale: super::item_scale(world, e),
                 pose,
+                worn,
             })
         })
         .collect()

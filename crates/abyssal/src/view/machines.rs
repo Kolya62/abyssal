@@ -137,6 +137,20 @@ pub struct MachineView {
     wiring: wiring::WiringUi,
     /// Repair interface state (`repair.md` §7.6, §8).
     repair: repair::RepairClient,
+    /// Interfaces of equipped items (`character-hud.md` §13.8): one HUD
+    /// per item, laid out independently of the selected item's.
+    equipped: Vec<EquippedHud>,
+    /// What a new equipped-item HUD is built with.
+    resources: UiResources,
+    /// The screen size.
+    screen: (u32, u32),
+}
+
+/// The interfaces of one equipped item (`character-hud.md` §13.8).
+struct EquippedHud {
+    item: EntityId,
+    hud: MachineHud,
+    model: Option<MachineModel>,
 }
 
 impl MachineView {
@@ -175,7 +189,7 @@ impl MachineView {
             c.binding("Crouch"),
         ];
         Ok(Self {
-            hud: MachineHud::new(resources, size)?,
+            hud: MachineHud::new(resources.clone(), size)?,
             texts,
             language,
             install_root: content.install_root.clone(),
@@ -202,6 +216,9 @@ impl MachineView {
             level: None,
             wiring: wiring::WiringUi::new(own.tr("circuitbox-filter")),
             repair: repair::RepairClient::default(),
+            equipped: Vec::new(),
+            resources,
+            screen: size,
         })
     }
 
@@ -212,8 +229,17 @@ impl MachineView {
 
     /// Feeds one window event.
     pub fn event(&mut self, ev: &InputEvent) {
-        let focused = self.hud.ui().keyboard_focus().is_some();
+        let focused = self.has_text_focus();
         self.hud.event(ev);
+        for e in &mut self.equipped {
+            e.hud.event(ev);
+        }
+        if let InputEvent::Resized(w, h) = ev
+            && *w > 0
+            && *h > 0
+        {
+            self.screen = (*w, *h);
+        }
         let i = &mut self.input;
         match ev {
             InputEvent::PointerMoved(p) => i.mouse = *p,
@@ -266,6 +292,10 @@ impl MachineView {
     /// Does a text box of an interface have keyboard focus?
     pub fn has_text_focus(&self) -> bool {
         self.hud.ui().keyboard_focus().is_some()
+            || self
+                .equipped
+                .iter()
+                .any(|e| e.hud.ui().keyboard_focus().is_some())
     }
 
     /// Is an interface open?
@@ -280,7 +310,11 @@ impl MachineView {
 
     /// The open frames.
     pub fn frames(&self) -> Vec<Rect> {
-        self.hud.frames()
+        let mut out = self.hud.frames();
+        for e in &self.equipped {
+            out.extend(e.hud.frames());
+        }
+        out
     }
 
     /// Item sounds the interfaces triggered (boost sounds).
@@ -342,8 +376,12 @@ impl MachineView {
         self.input.secondary_clicked = false;
         self.input.escape = false;
         self.wiring_frame(sim, controlled, dt);
+        let hitch = tracing::trace_span!(target: "abyssal::hitch", "machine_model").entered();
         self.model = self.build_model(sim, controlled, prefabs, hud_area, dt);
+        drop(hitch);
+        let hitch = tracing::trace_span!(target: "abyssal::hitch", "machine_ui").entered();
         let mut out = self.hud.update(&input, self.model.as_ref(), &self.texts);
+        drop(hitch);
         if out.close || !out.actions.is_empty() {
             tracing::debug!(
                 "machine interface: close {} actions {:?}",
@@ -357,11 +395,155 @@ impl MachineView {
             }
         }
         out.sounds.append(&mut self.repair.sounds);
+        // Equipped items' interfaces (`character-hud.md` §13.8): their
+        // actions apply like the selected item's; they never close.
+        let hitch = tracing::trace_span!(target: "abyssal::hitch", "machine_equipped").entered();
+        let equipped = self.equipped_frame(sim, controlled, prefabs, hud_area, dt, &input);
+        drop(hitch);
+        out.sounds.extend(equipped.sounds);
         out
+    }
+
+    /// Builds, updates and applies the interfaces of the controlled
+    /// character's equipped items (`character-hud.md` §13.8 parts 1–2):
+    /// every component with `drawhudwhenequipped` and a frame, of every
+    /// item in a non-`Any` slot, while the character is not stunned or
+    /// incapacitated.
+    fn equipped_frame(
+        &mut self,
+        sim: &mut Simulation,
+        controlled: Option<EntityId>,
+        prefabs: &MapPrefabs,
+        hud_area: Rect,
+        dt: f32,
+        input: &MachineInput,
+    ) -> MachineOutput {
+        let mut out = MachineOutput::default();
+        let selected = controlled.and_then(|c| sim.interaction(c)?.selected);
+        let items: Vec<EntityId> = match controlled {
+            Some(c) if sim.equipped_huds_allowed(c) => sim
+                .equipped_items(c)
+                .into_iter()
+                // A selected item shows through the selected path.
+                .filter(|&i| Some(i) != selected)
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.equipped.retain(|e| items.contains(&e.item));
+        let Some(viewer) = controlled else {
+            return out;
+        };
+        for item in items {
+            let model = self.equipped_model(sim, item, viewer, prefabs, hud_area, dt);
+            let Some(model) = model else {
+                self.equipped.retain(|e| e.item != item);
+                continue;
+            };
+            if !self.equipped.iter().any(|e| e.item == item) {
+                match MachineHud::new(self.resources.clone(), self.screen) {
+                    Ok(hud) => self.equipped.push(EquippedHud {
+                        item,
+                        hud,
+                        model: None,
+                    }),
+                    Err(e) => {
+                        tracing::error!("equipped interface: {e}");
+                        continue;
+                    }
+                }
+            }
+            let Some(slot) = self.equipped.iter_mut().find(|e| e.item == item) else {
+                continue;
+            };
+            slot.model = Some(model);
+            let o = slot.hud.update(input, slot.model.as_ref(), &self.texts);
+            out.sounds.extend(o.sounds);
+            out.actions.extend(o.actions);
+        }
+        if let Some(c) = controlled {
+            for a in std::mem::take(&mut out.actions) {
+                self.apply(sim, c, prefabs, &a);
+            }
+        }
+        out
+    }
+
+    /// The equipped-item model of one item: its `drawhudwhenequipped`
+    /// components with a frame (`character-hud.md` §13.8, table).
+    fn equipped_model(
+        &mut self,
+        sim: &mut Simulation,
+        item: EntityId,
+        viewer: EntityId,
+        prefabs: &MapPrefabs,
+        hud_area: Rect,
+        dt: f32,
+    ) -> Option<MachineModel> {
+        let pi = prefab_index(sim, item)?;
+        let prefab = prefabs.items.get(pi)?;
+        let mut panels = Vec::new();
+        for (k, def) in prefab.components.iter().enumerate() {
+            let equipped = def
+                .element
+                .attr("drawhudwhenequipped")
+                .and_then(|v| abyssal_xml::values::parse_bool(v.trim()).ok())
+                .unwrap_or(false);
+            if !equipped {
+                continue;
+            }
+            let Some(frame_el) = def.element.children.iter().find(|c| c.is("guiframe")) else {
+                continue;
+            };
+            let frame = match GuiFrameDef::parse(frame_el) {
+                Ok(f) => f,
+                Err(e) => {
+                    tracing::error!("{}: {e}", prefab.identifier);
+                    continue;
+                }
+            };
+            let props = HudProps::parse(&def.element, None);
+            let kind = match def.name.to_ascii_lowercase().as_str() {
+                "sonar" => self.sonar_model(sim, item, k, pi, &def.element, None),
+                "terminal" => self.terminal_model(sim, item, k, &def.element),
+                "custominterface" => custom_model(sim, item, k),
+                "minimap" => self.monitor_model(sim, item, viewer, prefabs, dt),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                panels.push((
+                    props.hud_layer,
+                    PanelModel {
+                        component: k,
+                        frame,
+                        props,
+                        kind,
+                    },
+                ));
+            }
+        }
+        if panels.is_empty() {
+            return None;
+        }
+        panels.sort_by_key(|(layer, _)| std::cmp::Reverse(*layer));
+        Some(MachineModel {
+            item: item.0,
+            title: super::inventory::item_name(prefab, &self.texts),
+            panels: panels.into_iter().map(|(_, p)| p).collect(),
+            hud_area,
+            disallowed: Vec::new(),
+            language: self.language.clone(),
+            texts: self.frame_texts.clone(),
+            in_use: None,
+        })
     }
 
     /// Draws the frames (before the container slots).
     pub fn draw(&mut self, list: &mut UiDrawList) {
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "machine_draw").entered();
+        // Equipped items' frames first; the selected item's on top.
+        for e in &mut self.equipped {
+            e.hud.draw(list, e.model.as_ref());
+        }
         self.hud.draw(list, self.model.as_ref());
     }
 
@@ -423,6 +605,9 @@ impl MachineView {
 
     /// Draws the tooltip layer.
     pub fn draw_tooltip(&mut self, list: &mut UiDrawList) {
+        for e in &mut self.equipped {
+            e.hud.draw_tooltip(list);
+        }
         self.hud.draw_tooltip(list);
     }
 
@@ -1256,6 +1441,9 @@ impl MachineView {
 
     /// The static scene the status monitor's blueprint is baked from.
     pub fn set_scene(&mut self, scene: Arc<abyssal_render::world::WorldScene>, origin: [f32; 2]) {
+        if crate::play::warm::enabled() {
+            self.bake_textures.prefill(&scene);
+        }
         self.scene = Some((scene, origin));
         self.blueprints.clear();
     }
@@ -1410,9 +1598,40 @@ impl MachineView {
                     0.0
                 }
             });
+        // `machine-interfaces.md` §7.1, `sonar.md` §13.5: a sonar item
+        // with a body (handheld) centres on the item; inside a hull it
+        // shows only that room, outside every sub's outline and the
+        // level.
+        let handheld = sim.item_draw_state(item).is_some_and(|s| s.has_body);
+        let centre = if handheld {
+            sim.item_world_position(item).unwrap_or(sub_pos)
+        } else {
+            sub_pos
+        };
+        let room = if handheld {
+            sim.item_hull_rect(item)
+        } else {
+            None
+        };
+        let outside = handheld && room.is_none();
+        let sub_outline = |s: usize| {
+            let o = sim.physics().submarine_world_position(s)?;
+            Some(
+                sim.submarine_outline(s)?
+                    .iter()
+                    .map(|p| [p[0] * 100.0 + o[0], p[1] * 100.0 + o[1]])
+                    .collect::<Vec<[f32; 2]>>(),
+            )
+        };
         // The connected subs' outlines (§7.4 step 6) when the sonar does
         // not detect sub walls.
         let outlines = match sub {
+            _ if handheld => match room {
+                Some([x, y, w, h]) => vec![vec![[x, y], [x + w, y], [x + w, y - h], [x, y - h]]],
+                None => (0..sim.physics().submarine_count())
+                    .filter_map(sub_outline)
+                    .collect(),
+            },
             Some(s) if !so.detect_submarine_walls => sim
                 .submarine_outline(s)
                 .map(|o| {
@@ -1428,6 +1647,7 @@ impl MachineView {
         let contacts = sim
             .sonar_sources()
             .into_iter()
+            .filter(|_| room.is_none())
             .map(|c| SonarContact {
                 position: c.position,
                 offset: c.offset,
@@ -1446,10 +1666,12 @@ impl MachineView {
         self.sonar_tick = now;
         let pings: Vec<SonarPingView> = so.pings[..so.active_pings.min(so.pings.len())]
             .iter()
-            .map(|p| SonarPingView {
+            .enumerate()
+            .map(|(i, p)| SonarPingView {
                 state: p.state,
                 directional: p.directional,
                 direction: p.direction,
+                current: so.current_ping == Some(i),
             })
             .collect();
         let steering = steering_el.and_then(|(panel_k, sk, sel)| {
@@ -1498,7 +1720,7 @@ impl MachineView {
         // active pings (not for a sonar that detects sub walls, which
         // stays inside its hull).
         let level_lines = match &self.level {
-            Some(level) if !pings.is_empty() && !so.detect_submarine_walls => {
+            Some(level) if !pings.is_empty() && (!so.detect_submarine_walls || outside) => {
                 let live = |i: usize| {
                     let wall = level.extra_walls.get(i)?;
                     if wall.body.is_static {
@@ -1510,7 +1732,7 @@ impl MachineView {
                         !t.enabled,
                     ))
                 };
-                let q = abyssal_world::level::Vec2::new(sub_pos[0], sub_pos[1]);
+                let q = abyssal_world::level::Vec2::new(centre[0], centre[1]);
                 abyssal_world::level::sonar::sonar_lines(level, q, so.range() / so.zoom(), &live)
                     .into_iter()
                     .map(|l| abyssal_ui::hud::machines::SonarLevelLine {
@@ -1534,7 +1756,7 @@ impl MachineView {
             pings,
             signal,
             range: so.range(),
-            center: sub_pos,
+            center: centre,
             distortion,
             outlines,
             contacts,

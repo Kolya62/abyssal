@@ -452,6 +452,9 @@ Inputs: species, optional name, optional original name, optional **job** (ready-
 5. **Attachments** and **colours** on S: hair, beard, moustache, face attachment (one
    weighted draw each), then hair colour, facial hair colour, skin colour (one weighted draw
    each) — `character-rendering.md` §13.3.
+   Abyssal: a caller may supply a ready head (preset, attachments, colours) instead —
+   the New Game panel's appearance (`campaign-setup.md` §6.4), whose infos the original
+   creates in the panel itself; then steps 4–5 make no draws.
 6. **Job**: a supplied job is used as is (no draws). Else, with a job prefab: a new job
    with that variant, skills rolled on **S** (§4.2). Else: a random job (§3.6) on the
    **unsynced** stream regardless of S.
@@ -1242,8 +1245,7 @@ Implemented (2026-12-20) from this spec only:
   are drawn from the info; drowning sounds and character `Die` sounds use the head
   tags.
 
-Not yet (hooks): saving/loading infos (§12), network (§13), talents, experience and
-campaign (§14), NPC prefabs, job override (§5.8), steering/turret/fabricator/CPR/
+Not yet (hooks): network (§13), talents (§14), NPC prefabs, job override (§5.8),
 healing/hostile-damage/wall-repair gain sites (the systems do not call them yet; the
 settings' `GainKind`s exist), held items' stat values, `GainSkillPastMaximum`,
 Wi-Fi team of runtime job items, the "unequip automatically" flag, traitor guidelines,
@@ -1260,3 +1262,20 @@ Campaign records (2026-12-21): `crates/abyssal-world/src/round/crew.rs` reads sa
 random job, personality by identifier; §5.4 name generation for an empty name is not done)
 and writes records for new crew (§12.1); the campaign crew spawn follows §10.3–§10.4 with
 saved inventories restored partially (`round-flow.md` §28 item 3).
+
+New campaign crew (2026-12-21): the New Game panel's head (preset, attachments,
+colours), name and job variant are used for the first round's infos (§5.1 steps 4–5
+take a ready head without draws); the variant, which records do not save, is applied
+to the first round's spawned infos.
+
+Campaign continuation (2026-12-21, campaign chain step 1b): the info carries experience and
+additional talent points (`talents/01-experience.md` §1–§3.1: level thresholds, the gain rule
+`CharacterInfo::give_experience`; loaded from and written to the `<Character>` record); the
+round-end and save-and-quit saves write the live skills, experience, health and inventory
+(`abyssal-world/src/campaign/capture.rs`). Gain sites added: manual steering (helm, ×
+clamp(|V| ÷ 100, 0, 1) per second, not while docked in a campaign; `machines/devices.rs`)
+and turret operation (weapons per second, not in a campaign's outpost level;
+`weapons/turret.rs`), both through "apply skill gain"; repair, sabotage, fabricating, CPR and
+`<GiveSkill>` were already wired. Not yet: skill and experience notifications on screen
+(the `InfoEvent::SkillChanged` events exist), experience sources (missions, events,
+abilities), level-up talent points used by talents.

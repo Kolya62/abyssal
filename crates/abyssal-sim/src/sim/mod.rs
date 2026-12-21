@@ -8,6 +8,7 @@ pub mod ai;
 pub mod audio;
 pub mod ballast_flora;
 pub mod camera;
+pub mod campaign;
 pub mod characters;
 pub mod clock;
 pub mod components;
@@ -17,6 +18,7 @@ pub mod decals;
 pub mod docking;
 pub mod doors;
 pub mod effects;
+pub mod equipped;
 pub mod events;
 pub mod fabricators;
 pub mod fire;
@@ -28,10 +30,12 @@ pub mod item_bodies;
 pub mod item_view;
 pub mod items;
 pub mod level;
+pub mod lights;
 pub mod machines;
 pub mod medical;
 pub mod minimap;
 pub mod misc_items;
+pub mod npcs;
 pub mod power;
 pub mod repair;
 pub mod repair_tool;
@@ -334,6 +338,7 @@ impl Simulation {
         docking::build(&mut world, records, prefabs);
         misc_items::build(&mut world, records, prefabs);
         events::build(&mut world, records, prefabs);
+        npcs::build(&mut world);
         ballast_flora::build(&mut world, records, prefabs);
 
         let mut schedule = tick_schedule();
@@ -374,6 +379,8 @@ impl Simulation {
     pub fn tick(&mut self) {
         // The event manager runs first (`events` module docs).
         events::update(self, STEP as f32);
+        // Campaign NPC interactions (`npc-interactions.md` §4.1).
+        npcs::update(self);
         self.schedule.run(&mut self.world);
     }
 
@@ -591,10 +598,31 @@ impl Simulation {
 
     /// Oxygen ÷ volume of a hull (`None` for an unknown hull).
     pub fn hull_oxygen_fraction(&self, hull: EntityId) -> Option<f32> {
-        let e = self.world.get_resource::<EntityIndex>()?.get(hull)?;
-        let h = self.world.get::<HullState>(e)?;
+        let h = self.hull_state(hull)?;
         let volume = h.volume();
         Some(if volume > 0.0 { h.oxygen / volume } else { 0.0 })
+    }
+
+    /// Lethal pressure of a hull (`None` for an unknown hull).
+    pub fn hull_lethal_pressure(&self, hull: EntityId) -> Option<f32> {
+        self.hull_state(hull).map(|h| h.lethal)
+    }
+
+    /// A hull's state by game id. Docking hulls carry a freed id that is
+    /// not in the id index (`docking-port.md` §8.1 step 7), so they are
+    /// found among the hulls.
+    fn hull_state(&self, hull: EntityId) -> Option<&HullState> {
+        if let Some(e) = self.world.get_resource::<EntityIndex>()?.get(hull)
+            && let Some(h) = self.world.get::<HullState>(e)
+        {
+            return Some(h);
+        }
+        self.world
+            .resource::<EntityOrder>()
+            .hulls
+            .iter()
+            .find(|&&e| self.world.get::<GameId>(e).is_some_and(|g| g.0 == hull))
+            .and_then(|&e| self.world.get::<HullState>(e))
     }
 
     /// Extracts what the client draws.

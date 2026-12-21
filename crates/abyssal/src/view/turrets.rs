@@ -758,6 +758,7 @@ mod tests {
             sprite: None,
             sprite_alpha: None,
             texture: None,
+            source_rotation: 0.0,
         };
         // The saved light (Humpback's coilgun: range 2048), not the
         // prefab's 2500.

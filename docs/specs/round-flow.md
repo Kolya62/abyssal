@@ -1321,35 +1321,65 @@ ADR 0021's round flow and the campaign session, written from this spec:
   `abyssal play --save <file>` loads a save at start; `play --sub` goes through
   `StartTest`.
 
+**Round end and transitions (campaign chain step 1b, 2026-12-21)**, written from §7–§13, §14.1,
+`campaign-map.md` §9.4, §10, §12, `reputation.md` and `submarine-format.md` §4.9:
+
+- `crates/abyssal-world/src/campaign/`: `transition.rs` (§7.4 exits incl. exit points and the
+  closest sub, the leaving sub, subs left behind; §7.5 available transition; §7.6 button
+  label; `campaign-map.md` §10.3 map effects, set location, move to the next location with
+  the `campaign.location.*` metadata; world steps per round), `round_state.rs` (per-tick
+  session update: round duration, NPC damage → reputation, the theft scan, the crew-dead
+  timer §7.8, automatic transitions §7.3 step 6, the end-round button), `round_end.rs` (§8
+  steps 1–11c, §9.1 steps 1–4, §10.5, §13.1 "nothing saved"), `summary.rs` (§12 content),
+  `world_step.rs` (`campaign-map.md` §10.4 with type changes §9.4 and radiation §12),
+  `reputation.rs`, `capture.rs` (sub regeneration, crew health/inventory/skills/XP capture).
+- Flow (`flow/mod.rs`): states `Summary { ready }` and `GameOver`, commands `EndRound(kind)`
+  and `CrewDead`; the next round builds on the build thread from the session (the old round
+  dropped there, ADR 0021 §3); the round-end save goes to the save writer with a backup.
+  Save and Quit (§14.1) and the round-end save now capture the live round.
+- Client: the end-round button and an Abyssal destination picker (`view/campaign.rs`,
+  `abyssal-ui/src/screens/round_summary.rs`), the summary screen and the game-over summary
+  (`play/summary.rs`).
+
 **Stubs and gaps** (in order of importance):
 
-1. **Level** (§5.1 step 7, 2026-12-21): generated and installed (bodies in the simulation's
-   physics world, size and real-world depth, runtime walls; drawn by the client). Gaps are
-   those of `level-generation.md` §33 (wrecks, beacon, resources, outpost power-up, level
-   creatures) plus: docking refusal (§5.2 step 3) and hostility are not modelled (every
-   start outpost of an outpost level is docked to), the level waypoints are not used by
-   the AI, level impacts on the sub (`physics.md` §6.3) and the outside-bounds forces
-   (§6.4) are not applied, level objects are placed but not drawn, and the sonar does not
-   show level walls yet (`sonar-level-content.md` §4 has no line routine in the UI). The
-   test mode's `play --sub X --level SEED [--level-params ID] [--level-difficulty N]
-   [--level-mirror]` is an Abyssal development option (plain `outpost` locations at both
-   ends).
-2. **Save capture** (§14.1 steps 2–5, `save-format.md` §8.2): Save and Quit writes the
-   session as loaded or last saved (map, crew records, wallet, sub entry) with a backup;
-   the round's own state (regenerated sub document, crew health, inventories, orders,
-   creatures) needs the submarine and item writers (`save-format.md` §12.11).
-3. **Saved inventories** are restored partially: prefab, `condition` and slots only;
-   prosthetic-slot items are not placed first (`save-format.md` §5.9.4).
-4. Not yet: missions (§5.1 step 4, §5.2 steps 6–10), event manager round start, outpost
-   NPCs, creatures from the save, purchased items, upgrades and services (§5.4 steps 2,
-   3a–3b, 3f–3h), the initial camera sequence (§6.2), round-start messages (§6.1),
-   per-tick session systems (§7), transitions, summary, game over, campaign end (§8–§15),
-   crew management (§16), faction hostility (docking refusal and the crew-inside rule
-   treat every faction as friendly), `hideentitysubcategories`, the "cheats enabled" box.
-5. The setup crew of a new campaign has no appearance choice yet (the New Game panel's
-   portraits are stubs): heads are rolled when the first round starts.
-6. The client builds the scene after the loading screen closes (ADR §5 asks for it behind
+1. **Missions** (§5.1 step 4, §5.2 steps 6–10, §9 step 3c): not modelled; the summary shows
+   `nomission`; no mission money, experience or reputation. Event round-end actions (§9 step
+   3a), talents (3c–3d), achievements and hints are hooks.
+2. **Summary presentation** (§11 step 3): the next round starts when the player closes the
+   summary after the build finished (the original runs the round behind the open summary).
+   The overlay sprite and the 5 s camera transition and fade of §8 step 11a–b are not drawn;
+   crew rows show the job name instead of the icon and do not fade in; reputation rows have
+   no bars. Game over shows the summary screen with Quit/Load instead of the summary over the
+   still running world.
+3. **Destination choice**: the campaign map screen does not exist; clicking the end-round
+   button without a *back*/*next* transition opens a list of the displayed location's
+   unlocked neighbours (Abyssal stand-in). Not done: the fuel check and the low-fuel box
+   (§7.6 step 1), the outpost safety check and the no-mission prompt of the map's Start
+   button, the subs-left-behind prompt, the auto-open on *next-empty* (§7.6 "Auto-open"),
+   teleports, *same*, the campaign end (§15) — *end* is recognised but no end screen runs;
+   the button's tutorial rule (hidden while tutorial objectives are unfinished and the main
+   sub is still docked to the start outpost) and its suicide-button offset.
+4. **Save capture**: crew health, inventories (items with their source elements; ID cards
+   and instance tags written and restored), skills, experience and last controlled are
+   captured; orders are not written (dropped; the original writes the reachable ones);
+   creatures (§10 `creatures`) keep the loaded element; §9.1 step 1's drop of stolen items
+   carried inside a foreign outpost is not done; §9.1 steps 5–9 beyond dead crew
+   leaving the crew are not done (despawning dead characters, despawn-container ID cards,
+   docking port doors, reactor automatic temperature) — they affect only the live world.
+5. **Saved inventories** are restored partially: prefab, condition, instance tags and ID card
+   only; prosthetic-slot items are not placed first (`save-format.md` §5.9.4).
+6. Not yet: event manager round start in other levels, creatures from the save, upgrades and
+   services (§5.4 steps 2, 3b, 3f–3h), the initial camera sequence (§6.2), round-start
+   messages (§6.1), crew management (§16), faction hostility in docking refusal and the
+   crew-inside rule, `hideentitysubcategories`, the "cheats enabled" box, the saving
+   indicator on screen. Reputation and skill notices show as top-centre HUD messages with the
+   message sound (the original floats them over the controlled character, merged by
+   identifier); money messages come from the store screen.
+7. The client builds the scene after the loading screen closes (ADR §5 asks for it behind
    the screen): the last loading frame stays up for that time.
+8. Money at the round end: there is no round-end income or cost besides mission rewards
+   (§17); purchases and sales change the wallet during the round (`store.md`).
 
 **Settled (coordinator, 2026-12-21, from the reference):** §4 step 1 is right. The
 single-player campaign's initial level is the selected connection's level when a connection is

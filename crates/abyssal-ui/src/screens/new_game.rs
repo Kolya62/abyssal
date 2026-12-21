@@ -4,9 +4,13 @@
 //! The main menu's New Game panel: the single-player campaign setup with a
 //! save/seed/submarine page and a crew page. Rules:
 //! `docs/specs/campaign-setup.md`. Starting the campaign belongs to the game
-//! session; the panel ends in [`NewGameAction::Start`]. Character portraits
-//! and the appearance menu are stubs until character rendering exists
-//! (§9).
+//! session; the panel ends in [`NewGameAction::Start`]. The crew page
+//! (portraits, appearance menu) is in `new_game/crew.rs` (§6).
+
+mod crew;
+mod portrait;
+#[cfg(test)]
+mod tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +18,9 @@ use std::sync::Arc;
 use abyssal_config::campaign::{CampaignPresets, CampaignSettings};
 use abyssal_content::crew::{JobInfo, NamesFile, StartItemSet};
 use abyssal_formats::sub_info::SubInfo;
+
+use crew::CrewPage;
+pub use crew::{CrewArt, CrewChoice};
 
 use crate::color::Color;
 use crate::rect::{Anchor, ScaleBasis};
@@ -71,8 +78,8 @@ pub struct NewGameData {
     pub jobs: Vec<JobInfo>,
     /// The human names file.
     pub names: Option<Arc<NamesFile>>,
-    /// Tags of each human head preset.
-    pub heads: Vec<Vec<String>>,
+    /// Human heads, attachments, colours and their textures (§6.3–§6.6).
+    pub art: Option<Arc<CrewArt>>,
     /// The single-player save folder.
     pub save_folder: PathBuf,
 }
@@ -88,8 +95,8 @@ pub struct StartRequest {
     pub seed: String,
     /// The campaign settings.
     pub settings: CampaignSettings,
-    /// Crew members: job identifier and name, column order.
-    pub crew: Vec<(String, String)>,
+    /// Crew members in column order: job, name, variant and head.
+    pub crew: Vec<CrewChoice>,
 }
 
 /// A question before starting (§7.1 step 7).
@@ -352,19 +359,6 @@ enum Category {
     Custom,
 }
 
-/// One crew member (§6).
-#[derive(Debug, Clone)]
-struct Member {
-    job: usize,
-    name: String,
-    /// The name was typed by the user.
-    named_by_user: bool,
-    head: usize,
-    name_box: NodeId,
-    randomize: NodeId,
-    genders: Vec<(NodeId, String)>,
-}
-
 /// The New Game panel.
 #[derive(Debug)]
 pub struct NewGamePanel {
@@ -389,8 +383,7 @@ pub struct NewGamePanel {
     balance: NodeId,
     settings_button: NodeId,
     next: NodeId,
-    crew_row: NodeId,
-    crew: Vec<Member>,
+    crew: CrewPage,
     back: NodeId,
     start: NodeId,
     window: Option<SettingsWindow>,
@@ -596,6 +589,7 @@ impl NewGamePanel {
             StyleRef::Default,
         );
 
+        let crew = CrewPage::new(crew_row, data.art.clone(), data.names.clone());
         Self {
             data,
             pager,
@@ -617,8 +611,7 @@ impl NewGamePanel {
             balance,
             settings_button,
             next,
-            crew_row,
-            crew: Vec::new(),
+            crew,
             back,
             start,
             window: None,
@@ -939,195 +932,15 @@ impl NewGamePanel {
 
     // ---- page 1: crew (§6) -------------------------------------------------
 
-    fn random_head(&self) -> usize {
-        fastrand::usize(..self.data.heads.len().max(1))
-    }
-
-    fn random_name(&self, head: usize) -> String {
-        let tags = self.data.heads.get(head).cloned().unwrap_or_default();
-        self.data
-            .names
-            .as_ref()
-            .map(|n| n.random_name(&tags))
-            .unwrap_or_default()
-    }
-
     /// §6.1: a new crew and its columns.
     fn randomize_crew(&mut self, ui: &mut Ui, t: &dyn MenuTexts) {
-        for child in ui.children(self.crew_row) {
-            ui.remove(child);
-        }
-        self.crew.clear();
-        let members = abyssal_content::crew::crew_composition(&self.data.jobs);
-        let width = (1.0 / members.len().max(1) as f32).max(0.33);
-        ui.recompute();
-        for (job, _variant) in members {
-            let head = self.random_head();
-            let name = self.random_name(head);
-            let member = self.build_column(ui, t, job, head, name, width);
-            self.crew.push(member);
-        }
+        self.crew.randomize(ui, t, &self.data.jobs);
     }
 
-    fn build_column(
-        &self,
-        ui: &mut Ui,
-        t: &dyn MenuTexts,
-        job: usize,
-        head: usize,
-        name: String,
-        width: f32,
-    ) -> Member {
-        let info = &self.data.jobs[job];
-        let column = ui.group(
-            Some(self.crew_row),
-            Layout::rel(width, 1.0),
-            false,
-            Anchor::TopCenter,
-        );
-        ui.set_focusable(column, false);
-        // Portrait: needs character rendering (§9).
-        let portrait = ui.frame(Some(column), Layout::rel(1.0, 0.275), StyleRef::None);
-        ui.set_focusable(portrait, false);
-        let job_row = ui.frame(Some(column), Layout::rel(1.0, 0.05), StyleRef::None);
-        ui.set_focusable(job_row, false);
-        let job_name = ui.text(
-            Some(job_row),
-            Layout::rel(1.0, 1.0),
-            &t.game(&format!("JobName.{}", info.identifier)),
-            Alignment::CENTER_LEFT,
-            StyleRef::Default,
-        );
-        ui.set_focusable(job_name, false);
-        let color = info
-            .ui_color
-            .as_deref()
-            .and_then(|c| ui.resources().styles.parse_color(c).ok())
-            .unwrap_or(Color::WHITE);
-        ui.set_text_color(job_name, color);
-        let randomize = ui.button(
-            Some(job_row),
-            Layout::rel(1.3, 1.3)
-                .basis(ScaleBasis::Smallest)
-                .anchor(Anchor::BottomRight)
-                .rel_offset(0.01, 0.005),
-            "",
-            Alignment::CENTER,
-            StyleRef::Named("RandomizeButton"),
-        );
-        let name_box = ui.text_box(
-            Some(column),
-            Layout::rel(1.0, 0.1),
-            &name,
-            Alignment::CENTER_LEFT,
-            StyleRef::Default,
-        );
-        ui.set_text_box_max_len(name_box, Some(32));
-        // Appearance menu stub: the category row only (§6.6, §9).
-        let appearance = ui.group(
-            Some(column),
-            Layout::rel(1.0, 0.6),
-            false,
-            Anchor::TopCenter,
-        );
-        ui.set_focusable(appearance, false);
-        let label = ui.text(
-            Some(appearance),
-            Layout::rel(1.0, 0.083),
-            &t.game("gender"),
-            Alignment::CENTER_LEFT,
-            StyleRef::Default,
-        );
-        ui.set_text_options(label, Some("SubHeadingFont"), false, None);
-        ui.set_focusable(label, false);
-        let buttons = ui.group(
-            Some(appearance),
-            Layout::rel(1.0, 0.083),
-            true,
-            Anchor::CenterLeft,
-        );
-        ui.set_group(buttons, 0, 0.05, true);
-        let mut genders: Vec<String> = vec!["male".to_owned(), "female".to_owned()];
-        genders.sort_by_key(|g| std::cmp::Reverse(t.game(g)));
-        let head_tags = self.data.heads.get(head).cloned().unwrap_or_default();
-        let genders = genders
-            .into_iter()
-            .map(|g| {
-                let b = ui.button(
-                    Some(buttons),
-                    Layout::rel(0.5, 1.0),
-                    &t.game(&g),
-                    Alignment::CENTER,
-                    StyleRef::Named("ListBoxElement"),
-                );
-                ui.set_selected(b, head_tags.iter().any(|h| h.eq_ignore_ascii_case(&g)));
-                (b, g)
-            })
-            .collect();
-        Member {
-            job,
-            name,
-            named_by_user: false,
-            head,
-            name_box,
-            randomize,
-            genders,
-        }
-    }
-
-    /// A new head (optionally with a tag) and, for generated names, a new
-    /// name (§6.5).
-    fn switch_head(&mut self, ui: &mut Ui, member: usize, tag: Option<&str>) {
-        let candidates: Vec<usize> = (0..self.data.heads.len())
-            .filter(|&h| {
-                tag.is_none_or(|tag| {
-                    self.data.heads[h]
-                        .iter()
-                        .any(|x| x.eq_ignore_ascii_case(tag))
-                })
-            })
-            .collect();
-        let head = if candidates.is_empty() {
-            self.random_head()
-        } else {
-            candidates[fastrand::usize(..candidates.len())]
-        };
-        let name = self.random_name(head);
-        let tags = self.data.heads.get(head).cloned().unwrap_or_default();
-        let m = &mut self.crew[member];
-        m.head = head;
-        for (b, g) in &m.genders {
-            ui.set_selected(*b, tags.iter().any(|h| h.eq_ignore_ascii_case(g)));
-        }
-        if !m.named_by_user {
-            m.name = name;
-            ui.set_text_box_text(m.name_box, &m.name);
-        }
-    }
-
-    /// Name box focus loss (§6.3).
-    fn commit_name(&mut self, ui: &mut Ui, member: usize) {
-        let text = ui.text_box_text(self.crew[member].name_box);
-        if text.trim().is_empty() {
-            let name = self.random_name(self.crew[member].head);
-            let m = &mut self.crew[member];
-            m.name = name;
-            m.named_by_user = false;
-        } else {
-            let clean: String = text
-                .trim()
-                .replace("\r\n", " ")
-                .replace(['\n', '\r'], " ")
-                .chars()
-                .take(32)
-                .map(|c| if c < ' ' { '?' } else { c })
-                .collect();
-            let m = &mut self.crew[member];
-            m.name = clean;
-            m.named_by_user = true;
-        }
-        let m = &self.crew[member];
-        ui.set_text_box_text(m.name_box, &m.name);
+    /// Draws the panel's custom components (portraits, colour swatches,
+    /// head button outlines); pass to [`Ui::draw_with`].
+    pub fn draw_custom(&self, ui: &Ui, id: NodeId, list: &mut crate::draw::UiDrawList) {
+        self.crew.draw_custom(ui, id, list);
     }
 
     // ---- start (§7) --------------------------------------------------------
@@ -1171,11 +984,7 @@ impl NewGamePanel {
             save_path: self.data.save_folder.join(format!("{name}.save")),
             seed: ui.text_box_text(self.seed),
             settings: self.data.settings.clone(),
-            crew: self
-                .crew
-                .iter()
-                .map(|m| (self.data.jobs[m.job].identifier.clone(), m.name.clone()))
-                .collect(),
+            crew: self.crew.choices(&self.data.jobs),
         };
         let missing: Vec<String> = sub
             .required_packages
@@ -1243,6 +1052,9 @@ impl NewGamePanel {
             return actions;
         }
         for event in events {
+            if self.crew.handle(ui, t, event) {
+                continue;
+            }
             match *event {
                 UiEvent::Clicked(id) if id == self.next => self.set_page(ui, 1),
                 UiEvent::Clicked(id) if id == self.back => self.set_page(ui, 0),
@@ -1283,31 +1095,11 @@ impl NewGamePanel {
                         self.select_sub(ui, t, index);
                     }
                 }
-                UiEvent::Clicked(id) => {
-                    if let Some(i) = self.crew.iter().position(|m| m.randomize == id) {
-                        self.switch_head(ui, i, None);
-                    } else if let Some((i, tag)) =
-                        self.crew.iter().enumerate().find_map(|(i, m)| {
-                            m.genders
-                                .iter()
-                                .find(|(b, _)| *b == id)
-                                .map(|(_, g)| (i, g.clone()))
-                        })
-                    {
-                        self.switch_head(ui, i, Some(&tag));
-                    }
-                }
-                UiEvent::Submitted(id) if self.crew.iter().any(|m| m.name_box == id) => {
-                    ui.release_focus();
-                }
-                UiEvent::FocusLost(id) => {
-                    if let Some(i) = self.crew.iter().position(|m| m.name_box == id) {
-                        self.commit_name(ui, i);
-                    }
-                }
                 _ => {}
             }
         }
+        // §8.1 step 2: head lists, previews, portraits.
+        self.crew.update(ui);
         // §4.2: the placeholder shows while the search box is unfocused.
         let show = ui.keyboard_focus() != Some(self.search);
         if ui.is_visible(self.placeholder) != show {
@@ -1336,44 +1128,5 @@ impl NewGamePanel {
         }
         let _ = self.pager;
         actions
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn save_names() {
-        let dir = std::env::temp_dir().join(format!("abyssal-newgame-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        assert_eq!(numbered_save_name(&dir, "Save"), "Save");
-        std::fs::write(dir.join("Save.save"), b"").expect("fixture");
-        assert_eq!(numbered_save_name(&dir, "Save"), "Save 0");
-        std::fs::write(dir.join("Save 0.save"), b"").expect("fixture");
-        assert_eq!(numbered_save_name(&dir, "Save"), "Save 1");
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(filter_save_name("a:b/c\u{1}d?"), "abcd");
-    }
-
-    #[test]
-    fn seed_and_numbers() {
-        let s = random_seed();
-        assert_eq!(s.len(), 8);
-        assert!(s.chars().all(|c| c.is_ascii_alphanumeric()));
-        assert_eq!(group_thousands(8500), "8,500");
-        assert_eq!(group_thousands(999), "999");
-        assert_eq!(group_thousands(1_234_567), "1,234,567");
-        assert_eq!(
-            compare_names("Azimuth", "azimuth"),
-            std::cmp::Ordering::Less
-        );
-        // UTF-16 order, not code point order: U+FF21 sorts after a surrogate pair.
-        assert_eq!(
-            compare_names("\u{1F600}", "\u{FF21}"),
-            std::cmp::Ordering::Less
-        );
-        assert_eq!(compare_names("Humpback", "Orca2"), std::cmp::Ordering::Less);
     }
 }

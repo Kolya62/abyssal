@@ -86,6 +86,10 @@ pub struct Submarine {
     /// `docking-port.md` §2.4): the parent's port and this sub's port, which
     /// dock and lock when the simulation is built.
     pub docked_at_load: Option<(EntityId, EntityId)>,
+    /// The id offset its file ids were remapped from (§4.2); the save
+    /// writer rebuilds the same remap from the document (`submarine-format.md`
+    /// §4.9). 0 for generated subs.
+    pub id_offset: u16,
 }
 
 impl Submarine {
@@ -916,6 +920,7 @@ impl<'a> Loader<'a> {
                         .collect(),
                     ladder: None,
                     gap: None,
+                    exit_point_size: attr_vec2(el, "exitpointsize", [0.0, 0.0]),
                 }),
             },
             links,
@@ -1138,6 +1143,7 @@ impl World {
             issues: loader.issues,
             parent,
             docked_at_load: own_port.map(|p| (EntityId::NULL, p)),
+            id_offset: offset,
         });
         // Linked subs load after the parent's post-load steps (§4.5).
         for (entity_index, element) in linked {
@@ -1480,7 +1486,20 @@ pub(crate) fn default_item_record(prefab_index: usize, prefab: &ItemPrefab) -> I
         disconnected_wires: Vec::new(),
         connections,
         tags: prefab.tags.clone(),
-        lights: Vec::new(),
+        // Prefab values (`light-component.md` §2.1).
+        lights: prefab
+            .lights
+            .iter()
+            .enumerate()
+            .map(|(li, def)| LightState {
+                light: li,
+                range: def.range,
+                color: def.color,
+                is_on: def.is_on,
+                cast_shadows: def.cast_shadows,
+                draw_behind_subs: def.draw_behind_subs,
+            })
+            .collect(),
         door_open: false,
         attached: false,
         rotation_limits: None,

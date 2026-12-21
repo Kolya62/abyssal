@@ -1526,6 +1526,7 @@ impl InventoryHud {
     // ---- container window (§4) ----
 
     fn build_window(&self, w: &HudWindow, c: &HudContainer) -> WindowView {
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "layout").entered();
         let m = &self.m;
         let capacity = c.slots.len();
         let screen = Rect::new(0, 0, m.w, m.h);

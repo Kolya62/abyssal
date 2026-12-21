@@ -91,6 +91,7 @@ fn content_with(dlc: bool) -> RoundContent {
         .map(|d| abyssal_config::campaign::CampaignPresets::parse(&d.root))
         .expect("Data/campaignsettings.xml");
     RoundContent {
+        events: None,
         prefabs: Arc::new(prefabs),
         characters: Arc::new(characters),
         crew: Arc::new(crew),

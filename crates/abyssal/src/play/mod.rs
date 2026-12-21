@@ -15,8 +15,10 @@ mod mods;
 mod readout;
 pub(crate) mod render;
 pub(crate) mod sound;
+pub(crate) mod summary;
 pub(crate) mod video;
 pub(crate) mod video_test;
+pub(crate) mod warm;
 
 pub use video_test::VideoTest;
 
@@ -794,19 +796,15 @@ pub(crate) fn load_content_with(
     }
 
     // New Game data (`campaign-setup.md` §2.1, §2.2.2, §6).
-    let (heads, names) = match human {
-        Some((owner, doc)) => {
-            let root = doc.root.child("Character").unwrap_or(&doc.root);
-            let resolve = resolve_for(owner);
-            let names = abyssal_content::crew::names_path(root)
-                .and_then(|p| resolve(&p))
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|bytes| Document::parse_bytes(&bytes).ok())
-                .map(|doc| Arc::new(abyssal_content::crew::NamesFile::parse(&doc.root)));
-            (abyssal_content::crew::parse_head_tags(root), names)
-        }
-        None => (Vec::new(), None),
-    };
+    let names = human.and_then(|(owner, doc)| {
+        let root = doc.root.child("Character").unwrap_or(&doc.root);
+        let resolve = resolve_for(owner);
+        abyssal_content::crew::names_path(root)
+            .and_then(|p| resolve(&p))
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| Document::parse_bytes(&bytes).ok())
+            .map(|doc| Arc::new(abyssal_content::crew::NamesFile::parse(&doc.root)))
+    });
     let presets = read_install("Data/campaignsettings.xml")
         .and_then(|bytes| Document::parse_bytes(&bytes).ok())
         .map(|doc| abyssal_config::campaign::CampaignPresets::parse(&doc.root))
@@ -868,7 +866,7 @@ pub(crate) fn load_content_with(
             .collect()
     };
     tracing::info!("{} submarines", subs.len());
-    let new_game = NewGameData {
+    let mut new_game = NewGameData {
         subs,
         packages: Vec::new(),
         settings: abyssal_config::campaign::CampaignSettings::default(),
@@ -876,7 +874,7 @@ pub(crate) fn load_content_with(
         item_sets,
         jobs,
         names,
-        heads,
+        art: None,
         save_folder: PathBuf::new(),
     };
 
@@ -919,6 +917,30 @@ pub(crate) fn load_content_with(
         tracing::warn!("{}: {error}", selected[*package].name);
     }
     tracing::info!("{} character prefabs", characters.species.len());
+    // The New Game crew page's heads and textures (`campaign-setup.md`
+    // §6.3.1, §6.6).
+    new_game.art = human.and_then(|(owner, _)| {
+        let prefab = characters.get("human")?;
+        let ragdoll = characters.scaled_ragdoll("human")?;
+        let looks = abyssal_content::characters::appearance::RagdollAppearance::read(
+            &prefab.element,
+            &ragdoll,
+            None,
+        );
+        let head = ragdoll
+            .limbs
+            .iter()
+            .position(|l| l.limb_type == abyssal_content::characters::LimbType::Head)
+            .and_then(|k| looks.limbs.get(k));
+        let resolve = resolve_for(owner);
+        abyssal_ui::screens::new_game::CrewArt::new(
+            &prefab.element,
+            head.and_then(|h| h.sprite.as_ref()),
+            head.and_then(|h| h.tint_mask.as_deref()),
+            &resolve,
+        )
+        .map(Arc::new)
+    });
     let crew = abyssal_content::jobs::build_from_reports(
         &selected,
         &loaded,

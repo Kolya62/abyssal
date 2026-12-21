@@ -11,8 +11,13 @@ thin LTO and one codegen unit, a `dist` profile with fat LTO, no CPU-specific fl
 
 ## Decision
 
-- **CPU target:** baseline x86-64 for every build (no `target-cpu`, no v2/v3/v4 variants;
-  user decision 2026-12-20). `.cargo/config.toml` sets no rustflags.
+- **CPU target:** **x86-64-v2** for every x86-64 build, Linux and Windows (user decision
+  2026-12-21, replacing the 2026-12-20 "baseline x86-64"): `.cargo/config.toml` sets
+  `-C target-cpu=x86-64-v2` for `cfg(target_arch = "x86_64")`. v2 = SSE3, SSSE3, SSE4.1,
+  SSE4.2, POPCNT, CMPXCHG16B (Intel Nehalem / AMD Bulldozer and newer). Not v3: its FMA lets
+  the compiler fuse multiply-adds, which changes float results and would break parity with
+  the original. `cargo xtask pgo` passes flags through `CARGO_ENCODED_RUSTFLAGS` (which
+  replaces the config's rustflags), so it adds the same CPU flag itself.
 - **Allocator:** `mimalloc` (MIT) stays the global allocator of the binary only (libraries
   and tests use the system allocator). It changes no results.
 - **Profiles:** `release` (thin LTO, 1 CGU) for day-to-day work; `dist` (fat LTO) for builds

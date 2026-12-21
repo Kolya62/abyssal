@@ -215,6 +215,16 @@ impl SpriteList {
     }
 }
 
+/// Does `scene` need a new upload? A different scene object always does,
+/// whatever its generation: every round's scene is built with generation 1,
+/// and the render thread keeps its renderer across rounds, so comparing
+/// generations alone kept drawing the first round's textures and sprite
+/// lists with every later round's indices. The uploaded scene is held, so
+/// its address cannot be reused by a new scene while it is compared.
+pub(crate) fn scene_changed(uploaded: (u64, &Arc<WorldScene>), scene: &Arc<WorldScene>) -> bool {
+    uploaded.0 != scene.generation || !Arc::ptr_eq(uploaded.1, scene)
+}
+
 /// The scene once it is on the GPU.
 #[derive(Debug)]
 struct Uploaded {
@@ -995,7 +1005,10 @@ impl WorldRenderer {
             attr(wgpu::VertexFormat::Float32, 16, 2),
             attr(wgpu::VertexFormat::Float32, 20, 3),
             attr(wgpu::VertexFormat::Float32, 24, 4),
-            attr(wgpu::VertexFormat::Float32x4, 32, 5),
+            attr(wgpu::VertexFormat::Float32, 28, 5),
+            attr(wgpu::VertexFormat::Float32x4, 32, 6),
+            attr(wgpu::VertexFormat::Float32x2, 48, 7),
+            attr(wgpu::VertexFormat::Float32, 56, 8),
         ];
         let volume_buffer = wgpu::VertexBufferLayout {
             array_stride: size_of::<VolumeVertex>() as u64,
@@ -1292,7 +1305,7 @@ impl WorldRenderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("light brightness"),
                 contents: bytemuck::cast_slice(&vec![
-                    1.0_f32;
+                    [1.0_f32; 2];
                     scene.lights.len() + super::DYNAMIC_LIGHTS
                 ]),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
@@ -1679,6 +1692,7 @@ impl WorldRenderer {
         if todo.is_empty() {
             return;
         }
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "texture_load").entered();
         let chunk = self.options.chunk.max(1);
         for indices in todo.chunks(chunk) {
             let decoded: Vec<_> = indices
@@ -1755,6 +1769,8 @@ impl WorldRenderer {
                 .take_ready(super::texture_slots::PREFETCH_PER_FRAME)
             {
                 if matches!(self.textures.get(i as usize), Some(Slot::Unloaded)) {
+                    let _hitch =
+                        tracing::trace_span!(target: "abyssal::hitch", "texture_upload").entered();
                     self.store(gpu, &scene, i, texels);
                 }
             }
@@ -2096,7 +2112,7 @@ impl WorldRenderer {
         if self
             .uploaded
             .as_ref()
-            .is_none_or(|u| u.generation != frame.scene.generation)
+            .is_none_or(|u| scene_changed((u.generation, &u.scene), &frame.scene))
         {
             self.upload(gpu, &frame.scene);
         }
@@ -2235,10 +2251,18 @@ impl WorldRenderer {
             );
         }
         {
-            // Per-frame lights read brightness 1 after the scene's lights.
-            let mut values = frame.brightness.clone();
-            values.resize(up.light_count, 1.0);
-            values.resize(up.light_count + super::DYNAMIC_LIGHTS, 1.0);
+            // Per light: (animation factor, power brightness); per-frame
+            // lights read (1, 1) after the scene's lights (their factors
+            // are in their colour).
+            let mut values: Vec<[f32; 2]> = (0..up.light_count)
+                .map(|i| {
+                    [
+                        frame.brightness.get(i).copied().unwrap_or(1.0),
+                        frame.light_power.get(i).copied().unwrap_or(1.0),
+                    ]
+                })
+                .collect();
+            values.resize(up.light_count + super::DYNAMIC_LIGHTS, [1.0; 2]);
             gpu.queue
                 .write_buffer(&up.brightness, 0, bytemuck::cast_slice(&values));
         }
@@ -2650,6 +2674,21 @@ fn static_volumes<'a>(
 #[cfg(test)]
 mod door_shadow_tests {
     use super::*;
+
+    #[test]
+    fn a_new_scene_object_is_uploaded_even_with_the_same_generation() {
+        let first = Arc::new(WorldScene {
+            generation: 1,
+            ..WorldScene::default()
+        });
+        let next_round = Arc::new(WorldScene {
+            generation: 1,
+            ..WorldScene::default()
+        });
+        assert!(!scene_changed((1, &first), &Arc::clone(&first)));
+        assert!(scene_changed((1, &first), &next_round), "next round");
+        assert!(scene_changed((0, &first), &first), "new generation");
+    }
 
     #[test]
     fn aberration_adds_afflictions_and_radial_distortion() {

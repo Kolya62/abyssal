@@ -593,8 +593,10 @@ pub fn round(
             &screens.settings,
             &content.install_root,
         );
-        screen.repick_tip(&tips(&TextStore::build(&content.text_files, &language)));
+        // Open first: opening clears the previous tip (loading-screen §2.3),
+        // then the round's new tip is picked.
         screen.open_for_round(wait, None);
+        screen.repick_tip(&tips(&TextStore::build(&content.text_files, &language)));
     }
     let rate = screens.rate_hz.clone();
     let mut held: HashSet<String> = HashSet::new();

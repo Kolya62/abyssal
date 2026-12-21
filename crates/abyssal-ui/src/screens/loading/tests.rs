@@ -190,3 +190,16 @@ fn draws_without_install_files() {
         [DrawCmd::Additive(true), DrawCmd::Additive(false)]
     );
 }
+
+/// An in-game load shows a new tip (loading-screen §2.3): opening clears
+/// the previous one, so the round's tip must be picked after opening.
+#[test]
+fn a_round_load_keeps_the_tip_picked_after_opening() {
+    let mut s = LoadingScreen::new(Path::new("/nonexistent"), (1920, 1080));
+    s.offer_tips(&["Startup tip".to_owned()]);
+    assert_eq!(s.tip(), Some("Startup tip"));
+    s.open_for_round(true, None);
+    assert_eq!(s.tip(), None, "opening clears the old tip");
+    s.repick_tip(&["Round tip".to_owned()]);
+    assert_eq!(s.tip(), Some("Round tip"));
+}

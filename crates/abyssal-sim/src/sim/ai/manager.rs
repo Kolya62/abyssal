@@ -50,6 +50,9 @@ pub struct Manager {
     pub wait: f32,
     /// An autonomous objective failed.
     pub failed: bool,
+    /// The forced order imposed by events, missions or campaign NPC
+    /// interactions (§11.1): outranks the current orders.
+    pub forced: Option<(Order, Objective)>,
 }
 
 /// The order priority of a manual priority (§11.9).
@@ -99,6 +102,7 @@ impl Manager {
         self.objectives
             .iter()
             .chain(self.orders.iter().map(|(_, o)| o))
+            .chain(self.forced.iter().map(|(_, o)| o))
             .find(|o| o.uid == uid)
     }
 
@@ -108,22 +112,62 @@ impl Manager {
         self.objectives
             .iter_mut()
             .chain(self.orders.iter_mut().map(|(_, o)| o))
+            .chain(self.forced.iter_mut().map(|(_, o)| o))
             .find(|o| o.uid == uid)
     }
 
-    /// The current order's objective.
+    /// The current order's objective (the forced order first, §11.1).
     pub fn current_order_objective(&self) -> Option<&Objective> {
         let uid = self.current_order?;
-        self.orders.iter().map(|(_, o)| o).find(|o| o.uid == uid)
+        self.forced
+            .iter()
+            .chain(self.orders.iter())
+            .map(|(_, o)| o)
+            .find(|o| o.uid == uid)
     }
 
     /// The order of the current objective (when it is an order).
     pub fn current_order(&self) -> Option<&Order> {
         let uid = self.current?;
-        self.orders
+        self.forced
             .iter()
+            .chain(self.orders.iter())
             .find(|(_, o)| o.uid == uid)
             .map(|(o, _)| o)
+    }
+
+    /// The forced order's identifier (§11.10 "forced order").
+    pub fn forced_order(&self) -> Option<&Order> {
+        self.forced.as_ref().map(|(o, _)| o)
+    }
+
+    /// Sets the forced order (§11.9 "Forced order"): creates its objective
+    /// at the highest order priority and sorts at once. `adjust` may tune
+    /// the objective (campaign NPC go-tos). Returns false when the order
+    /// yields no objective.
+    pub fn set_forced(
+        &mut self,
+        cx: &mut Cx<'_>,
+        order: &Order,
+        adjust: impl FnOnce(&mut Objective),
+    ) -> bool {
+        let Some(mut o) = order_objective(cx, order, 1.0) else {
+            tracing::warn!("forced order {}: no objective", order.identifier());
+            return false;
+        };
+        o.is_order = true;
+        o.order_priority = HIGHEST_ORDER;
+        adjust(&mut o);
+        self.forced = Some((order.clone(), o));
+        self.sort(cx);
+        true
+    }
+
+    /// Clears the forced order and sorts (§11.9).
+    pub fn clear_forced(&mut self, cx: &mut Cx<'_>) {
+        if self.forced.take().is_some() {
+            self.sort(cx);
+        }
     }
 
     /// Current priority (§11.10).
@@ -181,7 +225,16 @@ impl Manager {
                 i.reset();
                 i
             }
-            None => Idle::new(cx.brain.idle, cx),
+            None => {
+                let mut idle = Idle::new(cx.brain.idle, cx);
+                // An outpost NPC stays in its spawn point's hull
+                // (`outpost-generation.md` §18.4 step 5).
+                idle.stay_hull = cx
+                    .world
+                    .get::<crate::sim::npcs::OutpostNpc>(cx.me())
+                    .and_then(|n| n.stay_hull);
+                idle
+            }
         };
         let uid = cx.uid();
         let mut idle = Objective::new(uid, "idle", Kind::Idle(Box::new(idle)));
@@ -237,6 +290,10 @@ impl Manager {
     /// Update (§11.5).
     pub fn update(&mut self, cx: &mut Cx<'_>) {
         let current = self.current;
+        if let Some((_, o)) = &mut self.forced {
+            let c = Some(o.uid) == current;
+            objective::update(o, cx, c, false);
+        }
         for (_, o) in &mut self.orders {
             let c = Some(o.uid) == current;
             objective::update(o, cx, c, false);
@@ -287,6 +344,10 @@ impl Manager {
 
     /// Sort (§11.6).
     pub fn sort(&mut self, cx: &mut Cx<'_>) {
+        let forced = self
+            .forced
+            .as_mut()
+            .map(|(_, o)| (objective::recalculate(o, cx), o.uid));
         let mut best: Option<(f32, u64)> = None;
         for i in (0..self.orders.len()).rev() {
             let p = objective::recalculate(&mut self.orders[i].1, cx);
@@ -294,7 +355,7 @@ impl Manager {
                 best = Some((p, self.orders[i].1.uid));
             }
         }
-        self.current_order = best.map(|(_, u)| u);
+        self.current_order = forced.or(best).map(|(_, u)| u);
         for i in (0..self.objectives.len()).rev() {
             objective::recalculate(&mut self.objectives[i], cx);
         }

@@ -29,3 +29,11 @@ round-start-failed =
     { $error }
 
     Your saves were not changed.
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+npc-service-crew = Hiring crew is not implemented in Abyssal yet.
+npc-service-upgrade = Submarine upgrades are not implemented in Abyssal yet.
+npc-service-submarines = Buying and switching submarines is not implemented in Abyssal yet.
+npc-service-clinic = The medical clinic is not implemented in Abyssal yet.
+npc-service-map = The campaign map is not implemented in Abyssal yet.

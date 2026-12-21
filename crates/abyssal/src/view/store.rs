@@ -9,11 +9,11 @@
 //!
 //! Rules: docs/specs/store.md §5, §6, §9, §10; round-flow.md §18.1.
 //!
-//! **Temporary opening (Abyssal debug):** outpost merchants are not spawned
-//! yet (round-flow §28 item 4, npc-interactions.md), so the store is opened
-//! with the console command `abyssal.store [store key]` in a campaign round
-//! (also bound to nothing by default). Replace with the merchant
-//! interaction once outpost NPCs exist.
+//! The store opens from an outpost merchant ([`StoreView::open_from_merchant`],
+//! `npc-interactions.md` §4.2) with the merchant's faction as the store's
+//! merchant faction (§3.8), and closes when the merchant's wait routine
+//! ends (§5.3). Debug: the console command `abyssal.store [store key]`
+//! opens a store of the current location without a merchant.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -251,6 +251,43 @@ impl StoreView {
         self.refresh(session, sim, prefabs);
         self.screen.open(&self.model, &self.texts);
         Ok(key)
+    }
+
+    /// Opens the store from a merchant (`npc-interactions.md` §4.2): the
+    /// location's store with the merchant's key takes the merchant's
+    /// faction (`store.md` §3.8), then opens as [`Self::open`].
+    pub fn open_from_merchant(
+        &mut self,
+        key: &str,
+        faction: &str,
+        mut session: Option<&mut GameSession>,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        controlled: Option<EntityId>,
+    ) -> Result<String, String> {
+        if let Some(s) = session.as_deref_mut()
+            && let Some(cur) = s.map.current_location
+            && let Some(loc) = s.map.locations.get_mut(cur)
+            && let Some(r) = loc.stores.get_mut(key)
+        {
+            r.merchant_faction = faction.trim().to_owned();
+        }
+        self.open(Some(key), session, sim, prefabs, controlled)
+    }
+
+    /// The store screen is open.
+    pub fn is_open(&self) -> bool {
+        self.screen.is_open()
+    }
+
+    /// Closes the store screen (`npc-interactions.md` §5.3).
+    pub fn close(&mut self) {
+        self.screen.close();
+    }
+
+    /// Shows a notice box with an OK button.
+    pub fn show_notice(&mut self, text: &str) {
+        self.screen.show_notice(text, &self.texts);
     }
 
     /// One frame: the screen, its actions, the recount (§9.7) and the

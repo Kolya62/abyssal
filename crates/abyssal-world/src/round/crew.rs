@@ -35,6 +35,22 @@ pub fn create_info(
     ids: &mut InfoIdCounter,
     rng: &mut MtRandom,
 ) -> CharacterInfo {
+    create_info_with_head(characters, crew, species, job, name, None, ids, rng)
+}
+
+/// [`create_info`] with a ready head (the New Game panel's appearance,
+/// `campaign-setup.md` §6.4): no head draws when `head` is given.
+#[allow(clippy::too_many_arguments)]
+pub fn create_info_with_head(
+    characters: &CharacterPrefabs,
+    crew: &CrewContent,
+    species: &str,
+    job: Option<(Arc<JobPrefab>, i32)>,
+    name: &str,
+    head: Option<HeadChoice>,
+    ids: &mut InfoIdCounter,
+    rng: &mut MtRandom,
+) -> CharacterInfo {
     let prefab = characters.get(species);
     let specifier = prefab.is_some_and(|p| has_specifier_tags(&p.element));
     let looks = prefab
@@ -45,6 +61,7 @@ pub fn create_info(
         species: &species_id,
         has_specifier_tags: specifier,
         looks: looks.as_ref(),
+        head,
         names: crew.names(&species_id),
         traits: &crew.traits,
         name,
@@ -120,6 +137,8 @@ pub fn info_from_record(
         personality,
         team: abyssal_content::jobs::Team::None,
         start_items_given: rec.start_items_given,
+        experience: rec.experience_points.max(0),
+        additional_talent_points: rec.additional_talent_points.clamp(0, 100),
     }
 }
 
@@ -265,6 +284,8 @@ pub fn record_from_info(
         original_name: info.original_name.clone(),
         species_name: info.species.clone(),
         salary: info.salary,
+        experience_points: info.experience,
+        additional_talent_points: info.additional_talent_points,
         start_items_given: info.start_items_given,
         personality: Some(info.personality.clone().unwrap_or_default()),
         last_reward_distribution: -1,
@@ -322,6 +343,7 @@ pub fn restore_inventory(
     inventory: &saved::Inventory,
     sub: Option<usize>,
     at: [f32; 2],
+    sources: &mut std::collections::HashMap<EntityId, abyssal_xml::RawElement>,
 ) -> Vec<String> {
     let mut issues = Vec::new();
     let Some(inv) = sim
@@ -332,7 +354,7 @@ pub fn restore_inventory(
         return issues;
     };
     for item in &inventory.items {
-        let Some(id) = create_saved_item(sim, item, sub, at, &mut issues) else {
+        let Some(id) = create_saved_item(sim, item, sub, at, &mut issues, sources) else {
             continue;
         };
         let placed = item
@@ -349,7 +371,7 @@ pub fn restore_inventory(
                 character.0
             ));
         }
-        fill_containers(sim, id, item, sub, at, &mut issues);
+        fill_containers(sim, id, item, sub, at, &mut issues, sources);
     }
     issues
 }
@@ -360,6 +382,7 @@ fn create_saved_item(
     sub: Option<usize>,
     at: [f32; 2],
     issues: &mut Vec<String>,
+    sources: &mut std::collections::HashMap<EntityId, abyssal_xml::RawElement>,
 ) -> Option<EntityId> {
     let identifier = item.identifier();
     let Some(id) = sim.spawn_item_at(identifier, at, sub) else {
@@ -368,13 +391,28 @@ fn create_saved_item(
         ));
         return None;
     };
-    if let Some(condition) = item
-        .element()
-        .and_then(|e| e.attr("condition"))
-        .and_then(abyssal_xml::format::parse_float_any)
-    {
-        sim.set_item_condition(id, condition);
+    let Some(el) = item.element() else {
+        return Some(id);
+    };
+    // `submarine-format.md` §3.3 step 14: `conditionpercentage`, else the
+    // legacy absolute `condition`.
+    let max = sim.item_draw_state(id).map_or(100.0, |d| d.condition.1);
+    let pct = el
+        .attr("conditionpercentage")
+        .and_then(abyssal_xml::format::parse_float_any);
+    let condition = match pct {
+        Some(p) => Some(p / 100.0 * max),
+        None => el
+            .attr("condition")
+            .and_then(abyssal_xml::format::parse_float_any)
+            .map(|c| c.clamp(0.0, max)),
+    };
+    if let Some(c) = condition {
+        sim.set_item_condition(id, c);
     }
+    let card = el.child("IdCard").map(abyssal_xml::RawElement::to_element);
+    sim.apply_saved_item_state(id, el.attr("tags"), card.as_ref());
+    sources.insert(id, el.clone());
     Some(id)
 }
 
@@ -385,6 +423,7 @@ fn fill_containers(
     sub: Option<usize>,
     at: [f32; 2],
     issues: &mut Vec<String>,
+    sources: &mut std::collections::HashMap<EntityId, abyssal_xml::RawElement>,
 ) {
     let owned: Vec<_> = sim
         .inventories()
@@ -399,7 +438,7 @@ fn fill_containers(
             continue;
         };
         for child in &inner.items {
-            let Some(id) = create_saved_item(sim, child, sub, at, issues) else {
+            let Some(id) = create_saved_item(sim, child, sub, at, issues, sources) else {
                 continue;
             };
             let placed = child
@@ -415,7 +454,7 @@ fn fill_containers(
                     child.identifier()
                 ));
             }
-            fill_containers(sim, id, child, sub, at, issues);
+            fill_containers(sim, id, child, sub, at, issues, sources);
         }
     }
 }

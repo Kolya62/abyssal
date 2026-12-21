@@ -42,3 +42,16 @@ round-start-failed =
     { $error }
 
     Deine Spielstände wurden nicht verändert.
+
+# Notices of outpost NPC services whose window does not exist yet
+# (npc-interactions.md §4.2).
+# review
+npc-service-crew = Das Anheuern von Crew ist in Abyssal noch nicht umgesetzt.
+# review
+npc-service-upgrade = U-Boot-Verbesserungen sind in Abyssal noch nicht umgesetzt.
+# review
+npc-service-submarines = Kauf und Wechsel von U-Booten sind in Abyssal noch nicht umgesetzt.
+# review
+npc-service-clinic = Die Krankenstation ist in Abyssal noch nicht umgesetzt.
+# review
+npc-service-map = Die Kampagnenkarte ist in Abyssal noch nicht umgesetzt.

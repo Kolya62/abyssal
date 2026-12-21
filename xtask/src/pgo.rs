@@ -116,6 +116,11 @@ fn cargo_build(root: &Path, profile: &str, target_dir: &Path, flag: &str) -> Res
         .split_whitespace()
         .map(str::to_owned)
         .collect();
+    // The environment variable replaces `.cargo/config.toml`'s rustflags:
+    // keep its CPU target (ADR 0024).
+    if !flags.iter().any(|f| f.contains("target-cpu")) {
+        flags.push("-Ctarget-cpu=x86-64-v2".to_owned());
+    }
     flags.push(flag.to_owned());
     let encoded = flags.join("\u{1f}");
     let status = Command::new(cargo)

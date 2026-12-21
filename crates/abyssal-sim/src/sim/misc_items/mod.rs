@@ -323,6 +323,9 @@ pub(crate) fn component_active(world: &World, e: Entity, k: usize) -> Option<boo
     {
         return Some(s.active);
     }
+    if let Some(on) = super::weapons::hold::component_active(world, e, k) {
+        return Some(on);
+    }
     let id = world.get::<GameId>(e)?.0;
     world
         .get_resource::<super::power::PowerNet>()?
@@ -381,6 +384,12 @@ fn sync_device(world: &mut World, e: Entity, k: usize, on: bool) {
     {
         d.set_active(on);
     }
+}
+
+/// Children of component `k` owned by this module take its new active
+/// flag (a parent modelled elsewhere, e.g. a holdable, changed).
+pub(crate) fn children_follow(world: &mut World, e: Entity, k: usize, on: bool) {
+    follow_parent(world, e, k, on);
 }
 
 /// Children that inherit component `k`'s active state follow it (§1.3).

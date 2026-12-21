@@ -18,8 +18,9 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var sprite_texture: texture_2d<f32>;
 @group(1) @binding(1) var sprite_sampler: sampler;
-// Light brightness this frame (light sprites follow their light).
-@group(2) @binding(0) var<storage, read> brightness: array<f32>;
+// Per light this frame: (animation factor a, power brightness b)
+// (light-component.md §8.2, §9.3-§9.4; light sprites follow their light).
+@group(2) @binding(0) var<storage, read> brightness: array<vec2<f32>>;
 
 // Moving bodies: rest centre, movement, rotation (counter-clockwise, Y up).
 struct Body {
@@ -115,9 +116,13 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
     out.uv = (instance.src.xy + (skip + corner * extent) * instance.src.zw) / dims;
     var color = instance.color;
     if (instance.light > 0.5) {
-        color = color * brightness[u32(instance.light) - 1u];
+        // The light sprite drawn on the item: colour x b, not animated
+        // (light-component.md §9.4).
+        color = color * brightness[u32(instance.light) - 1u].y;
     } else if (instance.light < -0.5) {
-        color.a = color.a * brightness[u32(-instance.light) - 1u];
+        // In the light map: colour x b, alpha x a (§9.3).
+        let f = brightness[u32(-instance.light) - 1u];
+        color = vec4<f32>(color.rgb * f.y, color.a * f.x);
     }
     out.color = color;
     return out;

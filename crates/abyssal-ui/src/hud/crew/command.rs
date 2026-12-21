@@ -359,6 +359,7 @@ impl CommandWheel {
     }
 
     fn build_level(&mut self, data: &WheelData, model: &CrewModel) {
+        let _hitch = tracing::trace_span!(target: "abyssal::hitch", "layout").entered();
         let kind = self.centre.as_ref().map(|c| c.kind.clone());
         let sizes = self.sizes();
         let d = sizes.distance as f32;

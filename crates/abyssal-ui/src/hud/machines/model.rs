@@ -726,6 +726,9 @@ pub struct SonarPingView {
     pub directional: bool,
     /// Direction (unit, y up).
     pub direction: [f32; 2],
+    /// The sonar's current ping: only its circle is drawn (MI §7.4 step 3);
+    /// the others still make blips until they expire.
+    pub current: bool,
 }
 
 /// A point blip source outside hulls (§7.6): a character body, a limb or

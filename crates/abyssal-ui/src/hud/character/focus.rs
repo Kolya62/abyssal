@@ -266,10 +266,12 @@ pub fn draw_hover_texts(
     let t = paint::measure(ui, "Font", "T");
     let mut pen = [s[0] - t[0] / 2.0, s[1] - t[1]];
     let bg = Color::BLACK.mul_alpha(0.7);
+    // Matches original behaviour: the name and title keep their case (the
+    // SubHeading font otherwise forces upper case).
     let size = paint::text_with_background(
         ui,
         list,
-        "SubHeadingFont",
+        "SubHeadingFont:plain",
         &f.name,
         pen,
         f.name_color,
@@ -277,10 +279,24 @@ pub fn draw_hover_texts(
         2.0,
     );
     pen[1] += size[1];
+    if let Some(title) = &f.title {
+        let size = paint::text_with_background(
+            ui,
+            list,
+            "SubHeadingFont:plain",
+            title,
+            pen,
+            f.name_color,
+            bg,
+            2.0,
+        );
+        pen[1] += size[1];
+    }
     pen[0] += 10.0 * ui.scale().scale;
     let sub_t = paint::measure(ui, "SubHeadingFont", "T")[1];
     for (k, h) in hints.iter().enumerate() {
-        paint::text_with_background(ui, list, "SmallFont", h, pen, green, bg, 2.0);
+        // Hints on an opaque black background (the name's is × 0.7).
+        paint::text_with_background(ui, list, "SmallFont", h, pen, green, Color::BLACK, 2.0);
         pen[1] += if k == 0 { sub_t } else { t[1] };
     }
 }

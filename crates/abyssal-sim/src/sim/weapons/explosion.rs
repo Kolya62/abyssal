@@ -913,8 +913,8 @@ fn emp(world: &mut World, centre: [f32; 2], range: f32, strength: f32, falloff: 
         if repairable && let Some(c) = world.get::<ItemCondition>(e).copied() {
             crate::sim::repair::set_condition(world, e, c.value - c.max * strength * factor);
         }
-        // The first light's flicker (min(EMP × factor × 10, 10) s) is a
-        // client visual: hook until lights have a flicker timer.
+        // The first light's flicker (`light-component.md` §12).
+        crate::sim::lights::emp(world, e, strength * factor);
         // Only the first power container is drained.
         if let Some(d) = battery
             && let Some(mut net) = world.get_resource_mut::<crate::sim::power::PowerNet>()

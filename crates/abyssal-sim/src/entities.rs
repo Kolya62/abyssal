@@ -323,6 +323,9 @@ pub struct WayPoint {
     pub ladder: Option<EntityId>,
     /// `gap`: the gap (door or hatch) the waypoint passes (remapped id).
     pub gap: Option<EntityId>,
+    /// `exitpointsize` (`round-flow.md` §7.4 exit point test; `0,0` = a
+    /// point).
+    pub exit_point_size: [f32; 2],
 }
 
 impl WayPoint {

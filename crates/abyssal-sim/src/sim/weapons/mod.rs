@@ -535,6 +535,7 @@ fn update_weapons(world: &mut World) {
             continue;
         }
         hold::sync_holder(world, e);
+        hold::sync_active(world, e);
         hold::update(world, e);
         ranged::update(world, e);
         melee::update(world, e);

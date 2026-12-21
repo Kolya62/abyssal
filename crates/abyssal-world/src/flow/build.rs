@@ -195,6 +195,9 @@ pub(super) enum JobWork<B: RoundBuilder> {
     },
     /// The test mode's round (ADR 0021 §8).
     Test(B::Test),
+    /// The next round after a level transition (round-flow §11 step 2):
+    /// the old round is dropped first (§5.1 step 3, ADR 0021 §3).
+    Next(B::Session, Option<Box<B::Round>>),
 }
 
 /// What a job reports, in order.
@@ -259,6 +262,21 @@ fn run_job<B: RoundBuilder>(
         JobWork::Test(setup) => {
             let msg = match guarded(|| builder.start_test(setup, cx)) {
                 Ok(round) => JobMsg::Ready(Box::new(round)),
+                Err(error) => JobMsg::Failed {
+                    before_session: false,
+                    error,
+                },
+            };
+            let _ = tx.send(msg);
+            return;
+        }
+        JobWork::Next(session, old) => {
+            drop(old);
+            let msg = match guarded(|| builder.start_round(session, cx)) {
+                Ok(round) => {
+                    let _ = cx.stage(BuildStage::Done);
+                    JobMsg::Ready(Box::new(round))
+                }
                 Err(error) => JobMsg::Failed {
                     before_session: false,
                     error,

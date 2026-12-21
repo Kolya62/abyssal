@@ -641,6 +641,66 @@ ascending `ID` order; player subs use 1…N without holes except Berilia (2 599 
   order of their inline ids — assuming nothing was spawned during Remora's post-load
   (§4.4, UNVERIFIED).
 
+### 4.9 Writing items (original) and regenerating the current submarine (Abyssal)
+
+**Original item element** (an item writes itself the same way into a `.sub` file and into a
+character inventory of the session document, `save-format.md` §5.9.4): attributes `name`
+(the prefab's original name), `identifier`, `ID` (runtime id), `markedfordeconstruction`
+(bool), then when applicable `pendingswap`, `rotation` (≠ 0), `isoverride`, `flippedx`,
+`flippedy`, `availableswaps`, `healthmultiplier` (≠ 1), then `rect` = "x,y,w,h" with x, y the
+item rectangle's top-left relative to its submarine's hidden position (0 without a
+submarine) truncated to integers and w, h the current size for resizable axes else the
+prefab default size, then `linked`, then the item's serializable properties (editable ones
+always, other saveable ones when they differ from their default; `Tags` holds the
+**instance** tags, so ID-card access tags and `name:`/`jobid:` tags live here), then one child
+element per component in component-list order (§3.3.2), upgrades, `itemstats` (§3.3 step 10),
+stored swap states, and finally `conditionpercentage` (G format) with any legacy `condition`
+attribute removed. The `IdCard` component's element carries the §9.1 properties of
+`character-info.md`; `ItemContainer` carries `contained` (§3.3.3).
+
+**Abyssal regeneration** (`save-format.md` §6.3, §12.7). Abyssal does not serialise every
+property and component from scratch. It regenerates the current submarine's document as a
+lossless edit of the document the round loaded:
+
+1. **Ids.** Every entity that came from the document keeps the `ID` it had in the document
+   (so every id reference inside unchanged elements stays valid). Every other written entity
+   (spawned during the round, or carried into the submarine from an outpost) gets a fresh id:
+   the largest numeric `ID` in the document + 1, + 2, … in runtime id order. The two id
+   spaces never overlap. The original writes runtime ids instead; both load to the same
+   entities because the loader remaps every id (§4.2). The id map (runtime → written) is the
+   one every other reference of the same save uses (`save-format.md` §6.4).
+2. **Which items are written**: every live item whose submarine is the main submarine (for an
+   item inside containers: its root container's submarine), except items anywhere inside a
+   character inventory (crew, creatures, NPCs; they are written into the session document)
+   and removed items. Items of the document that are no longer written are dropped with their
+   elements. Non-item entities (structures, hulls, gaps, waypoints, linked-submarine
+   placeholders and their contents) are copied unchanged.
+3. **Kept items**: the source element with these values regenerated from live state:
+   `conditionpercentage` (live condition ÷ max condition × 100, float text G; `condition`
+   removed), `rect` x and y for free items with a physics body (live position, the source
+   width and height kept), `tags` (instance tags joined with `,`; written only when they
+   differ from the source's tag set), the `contained` attribute of each `ItemContainer`
+   child (live contents, slots joined with `,`, stacked items with `;`, written ids; created
+   when the element is missing and the container holds items), and the `IdCard` element's
+   properties when the item has one.
+4. **New items** get a fresh element with the original's attribute order but only the values
+   that matter for loading: `name`, `identifier`, `ID`, `markedfordeconstruction="False"`,
+   `rect` (live position, prefab size), `tags` when the instance tags differ from the
+   prefab's, one `ItemContainer` element with `contained` per container component (in
+   container order) when the item has containers, an `IdCard` element when it is an ID card,
+   then `conditionpercentage`. Every other property loads from the prefab (§3.3 step 7 applies
+   only present attributes), which equals the original's result for items whose properties
+   were never changed at runtime.
+5. **Order**: the document's elements in source order (dropped ones removed), new items
+   appended at the end in runtime id order. The header keeps the source attributes except
+   `gameversion` (`save-format.md` §12.6: the higher of the target version and the loaded
+   one).
+6. Not regenerated yet (kept from the source): hull water and oxygen, door and light states,
+   wiring changes, component states other than those of step 3, `lowfuel`, `checkval`,
+   `cargocapacity`, linked submarines' contents. The original rewrites them from live state;
+   loading either file gives the same entities, with these values as they were at the round
+   start.
+
 ## 5. Load sequence
 
 Creating a sub from a header + root element:
@@ -1072,6 +1132,17 @@ Parity checks (`crates/abyssal-parity`, `#[ignore]`, need `ABYSSAL_GAME_DIR`):
    number form; rectangles actually use the plain integer form (fixed there).
 
 ## 11. Implementation status (Abyssal)
+
+Writer (§4.9, 2026-12-21): `crates/abyssal-world/src/campaign/capture.rs` regenerates the
+current submarine as a lossless edit of the loaded document (ids kept, new items from max + 1,
+removed and character-held items dropped, `conditionpercentage`, moved free items' `rect`,
+instance `tags`, `ItemContainer@contained`, `IdCard` properties; header `gameversion` per
+`save-format.md` §12.6), and writes crew inventory items with the same element rules. The
+loaded submarine records its id offset (`Submarine::id_offset`) so the writer rebuilds the
+loader's remap; waypoints read `exitpointsize` (`WayPoint::exit_point_size`). Tests:
+`campaign::tests::an_unchanged_submarine_regenerates_byte_for_byte`,
+`regeneration_updates_drops_and_adds_items`, `tests/campaign_rounds.rs`. Not regenerated yet:
+step 6 of §4.9.
 
 Implemented (`crates/abyssal-formats/src/sub_file.rs`, `crates/abyssal-sim/src/ids.rs`,
 `entities.rs`, `submarine.rs`; ignored tests `abyssal-sim/tests/real_subs.rs`):

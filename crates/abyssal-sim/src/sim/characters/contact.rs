@@ -82,8 +82,11 @@ pub(crate) struct CharacterContacts<'a> {
     /// Deferred entries found during the step: character slot, hull index.
     pub entries: Vec<(usize, usize)>,
     /// Limb impacts the submarines queued: sub, slot, limb id, velocity,
-    /// point.
-    pub limb_hits: Vec<(usize, usize, usize, Vec2, Vec2)>,
+    /// point, record number.
+    pub limb_hits: Vec<(usize, usize, usize, Vec2, Vec2, u64)>,
+    /// The record counter shared with the level-impact layer, so limb and
+    /// level records keep their event order (physics.md §6.8.6).
+    pub seq: &'a std::cell::Cell<u64>,
 }
 
 impl CharacterContacts<'_> {
@@ -151,8 +154,10 @@ impl CharacterContacts<'_> {
         if collide && let Part::Limb(limb) = part {
             let v = |b: BodyHandle| world.body(b).map_or(Vec2::ZERO, |b| b.linear_velocity());
             let velocity = v(sub_body) - v(other_body);
+            let seq = self.seq.get();
+            self.seq.set(seq + 1);
             self.limb_hits
-                .push((sub, slot, limb, velocity, wm.points[0]));
+                .push((sub, slot, limb, velocity, wm.points[0], seq));
         }
         collide
     }
