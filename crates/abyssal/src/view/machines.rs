@@ -37,6 +37,9 @@ use abyssal_ui::{Color, InputEvent, MouseButton, Rect, UiDrawList, UiResources};
 #[path = "machines_wiring.rs"]
 mod wiring;
 
+#[path = "machines_repair.rs"]
+mod repair;
+
 struct Texts(TextStore);
 
 impl HudTexts for Texts {
@@ -129,6 +132,8 @@ pub struct MachineView {
     /// Connection panel and circuit box state (`wiring.md`,
     /// `circuit-box.md`).
     wiring: wiring::WiringUi,
+    /// Repair interface state (`repair.md` §7.6, §8).
+    repair: repair::RepairClient,
 }
 
 impl MachineView {
@@ -192,6 +197,7 @@ impl MachineView {
             panel_items: Vec::new(),
             sonar_tick: 0,
             wiring: wiring::WiringUi::new(own.tr("circuitbox-filter")),
+            repair: repair::RepairClient::default(),
         })
     }
 
@@ -328,7 +334,7 @@ impl MachineView {
         self.input.escape = false;
         self.wiring_frame(sim, controlled, dt);
         self.model = self.build_model(sim, controlled, prefabs, hud_area, dt);
-        let out = self.hud.update(&input, self.model.as_ref(), &self.texts);
+        let mut out = self.hud.update(&input, self.model.as_ref(), &self.texts);
         if out.close || !out.actions.is_empty() {
             tracing::debug!(
                 "machine interface: close {} actions {:?}",
@@ -341,6 +347,7 @@ impl MachineView {
                 self.apply(sim, c, prefabs, a);
             }
         }
+        out.sounds.append(&mut self.repair.sounds);
         out
     }
 
@@ -481,15 +488,19 @@ impl MachineView {
             && let Ok(frame) = GuiFrameDef::parse(frame_el)
         {
             self.panel_items = vec![selected];
+            // The repair interface shares the panel's priority 10
+            // (`machine-interfaces.md` §14: the two can be active together).
+            let mut panels = vec![PanelModel {
+                component: k,
+                frame,
+                props: HudProps::parse(&def.element, None),
+                kind,
+            }];
+            panels.extend(self.repair_panels(sim, controlled, selected, prefab, dt));
             return Some(MachineModel {
                 item: selected.0,
                 title: super::inventory::item_name(prefab, &self.texts),
-                panels: vec![PanelModel {
-                    component: k,
-                    frame,
-                    props: HudProps::parse(&def.element, None),
-                    kind,
-                }],
+                panels,
                 hud_area,
                 disallowed: Vec::new(),
                 language: self.language.clone(),
@@ -527,6 +538,11 @@ impl MachineView {
                 continue;
             };
             for (k, def) in p.components.iter().enumerate() {
+                // Repair interfaces have their own should-draw rule
+                // (`repair.md` §7.1), added below.
+                if def.name.eq_ignore_ascii_case("repairable") {
+                    continue;
+                }
                 let selectable = def
                     .element
                     .attr("canbeselected")
@@ -629,6 +645,12 @@ impl MachineView {
         }
         let item = selected;
         self.panel_items = items;
+        for p in self.repair_panels(sim, controlled, selected, prefab, dt) {
+            panels.push((p.props.hud_layer, p));
+        }
+        // `interaction.md` §14.2: only the highest `hudpriority` when any
+        // is above 0 (a damaged machine shows only its repair interface).
+        repair::by_priority(&mut panels);
         if panels.is_empty() {
             self.fab = None;
             return None;
@@ -1295,7 +1317,7 @@ impl MachineView {
             // No level: no start or end location.
             level_names: [None, None],
             status: [descent, velocity, depth],
-            docking_mode: false,
+            ..docking_model(sim, item)
         })))
     }
 
@@ -1671,6 +1693,13 @@ impl MachineView {
             MachineAction::CircuitBox(item, ref a) => {
                 self.apply_box(sim, controlled, EntityId(item), a);
             }
+            MachineAction::Repair {
+                item,
+                component,
+                request,
+            } => {
+                self.apply_repair(sim, controlled, EntityId(item), component, request);
+            }
             MachineAction::RechargeSpeed(item, v) => {
                 let id = EntityId(item);
                 let mut net = sim.power_mut();
@@ -1757,6 +1786,9 @@ impl MachineView {
                     s.position = Some(p);
                     s.user = user;
                 }
+            }
+            SteeringAction::ToggleDocking => {
+                sim.press_docking_button(item, Some(controlled));
             }
             SteeringAction::Keys(delta, set_user) => {
                 if let Some(mut s) = sim.steering_mut(item) {
@@ -2065,4 +2097,15 @@ fn sub_motion(sim: &Simulation, item: EntityId) -> (f32, f32, f32) {
         .unwrap_or([0.0; 2]);
     // Sim velocity is in m/s.
     (-v.y * 3.6, v.x * 3.6, -p[1] / 100.0)
+}
+
+/// The docking box state of a nav terminal (`machine-interfaces.md` §6.4,
+/// `engine-steering.md` §11).
+fn docking_model(sim: &Simulation, item: EntityId) -> SteeringModel {
+    let assist = sim.docking_assist(item);
+    SteeringModel {
+        docking_mode: assist.mode,
+        docking_undock: assist.docked,
+        ..SteeringModel::default()
+    }
 }

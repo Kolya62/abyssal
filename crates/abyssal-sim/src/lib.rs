@@ -14,6 +14,7 @@ pub mod ids;
 pub mod physics;
 pub mod sim;
 pub mod submarine;
+pub mod upgrades;
 
 pub use entities::{EntityKind, MapEntity, Rect};
 pub use ids::{EntityId, EntityIds, IdError, IdRemap};

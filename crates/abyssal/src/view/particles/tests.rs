@@ -102,6 +102,7 @@ fn hull(rect: [i32; 4], water: f32) -> EnvHull {
 fn gap(id: u16, rect: [i32; 4], horizontal: bool, links: Vec<usize>) -> EnvGap {
     EnvGap {
         id: EntityId(id),
+        creation: u32::from(id),
         rect,
         sub: 0,
         horizontal,

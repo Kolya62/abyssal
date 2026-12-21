@@ -334,6 +334,9 @@ pub enum CrewAction {
     },
     /// Play a UI sound.
     Sound(UiSound),
+    /// The `TabMenuButton` was clicked: toggle the info tab menu
+    /// (`tab-menu.md` §2.4).
+    ToggleTabMenu,
 }
 
 /// What an update returns.
@@ -450,6 +453,9 @@ pub struct CrewHud {
     /// Minimum width of the chat mode dropdown (widest option + paddings,
     /// `chat.md` §5).
     pub mode_min: i32,
+    /// The info tab menu is open (its button is drawn selected,
+    /// `tab-menu.md` §2.4).
+    pub tab_menu_open: bool,
     scales: (u32, u32, f32, f32),
     tip: Option<Tip>,
     mouse: [f32; 2],
@@ -480,6 +486,7 @@ impl CrewHud {
             reports: Vec::new(),
             crew_preference: crew_open,
             mode_min: 0,
+            tab_menu_open: false,
             scales: (w, h, hud_scale, inventory_scale),
             tip: None,
             mouse: [0.0; 2],
@@ -599,6 +606,7 @@ impl CrewHud {
                         1 if model.can_issue => {
                             self.command.open(self.layout.g, None, &self.data, model)
                         }
+                        2 => out.actions.push(CrewAction::ToggleTabMenu),
                         _ => {}
                     }
                 }
@@ -747,7 +755,7 @@ impl CrewHud {
         }
         let buttons = layout::top_buttons(&self.layout, self.toggle_sprite_size(ui));
         let styles = ["CrewListToggleButton", "CommandButton", "TabMenuButton"];
-        let selected = [self.list.open, self.command.open, false];
+        let selected = [self.list.open, self.command.open, self.tab_menu_open];
         for (i, b) in buttons.iter().enumerate() {
             let hover = b.contains(mouse);
             let state = match (hover, selected[i]) {

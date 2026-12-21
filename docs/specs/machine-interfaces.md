@@ -2054,8 +2054,10 @@ drags freezing (§2.9.3 last-but-one point) follow the generic scroll bar, which
 skips its update while disabled.
 
 Assumptions and deviations:
-1. Repair and connection-panel interfaces are not drawn yet, so `hudpriority` never hides
-   the machine interfaces (with a screwdriver equipped the original shows only those two).
+1. `hudpriority` (INT §14.2) is applied by the view: when any active interface has a
+   priority above 0 only the highest stay, so a damaged machine shows only its repair
+   frame (§14, contents `repair.md` §8, 2026-12-21) and a screwdriver selection shows the
+   connection panel with the repair frame.
 2. Saved frame offsets and locks live in the client for the session; they are not written
    to the item's `GuiFrameOffset`/`LockGuiFramePosition` or saves.
 3. The reactor's temperature column is sized after layout (meter = column − 2 buttons − 2
@@ -2154,6 +2156,20 @@ Visible; test `point_blip_worked_examples`). The rules were:
      offset of length `sonarsize`; fade clamp(size, 0.1, p); scale clamp(0.1 × size,
      0.1, 10)).
 
-Not yet: the in-world battery charge indicator (§9.5), the repair interface (§14),
-connection panel (§15), screenshot parity against the original (§19.2), other
-resolutions.
+Not yet: the in-world battery charge indicator (§9.5), screenshot parity against the
+original (§19.2), other resolutions. The repair interface (§14) is done (`repair.md`
+status; `repair_interface_layout` checks scenario K's frame (568, 741, 400, 180)); the
+connection panel (§15) follows the wiring spec.
+
+Long-text fix (2026-12-21, `HANDOFF.md` 0i): the shared normalize helper (`frame.rs`
+`normalize`, §2.8) now requests horizontal auto-scaling on every block before measuring
+(`normalize_with` adds vertical); before, blocks without their own auto-scale stayed at scale
+1, so the junction box's Russian left labels ("Энергия"/"Нагрузка", `LargeFont`) overflowed
+their 40 % cells and were clipped. `Ui::set_auto_scale` now also reaches tick-box labels
+(indicator lights). The digital display value now follows §2.8: scale = max((height − 10) ÷
+`DigitalFont` line height, 0.1), limited so "8888" fits the width, the same for both
+displays. Every interface that normalizes (pump, engine, reactor, junction box, steering,
+sonar, custom interface, fabricator) gets the fix. Ignored install test
+`crates/abyssal-ui/tests/machine_labels_install.rs` (Russian, install fonts: overflowing
+`LargeFont` labels shrink to their blocks with one common scale). Not yet re-checked on
+screen (the user's game was running).

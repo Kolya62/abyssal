@@ -457,6 +457,13 @@ pub trait InventoryBackend {
     /// Can the controlled character still interact with the item (drags
     /// are trimmed and cancelled, §8.4)?
     fn can_interact(&self, item: ItemId) -> bool;
+    /// Offers an item to the open health window (§8.5 step 1,
+    /// `medical-treatment.md` §2.2): `mouse` is the drop point, `None` when
+    /// the mouse position is ignored (quick use). True when the window
+    /// took it (a treatment was applied, or a dead patient claimed it).
+    fn treat(&mut self, _item: ItemId, _mouse: Option<[f32; 2]>) -> bool {
+        false
+    }
 }
 
 /// Game texts the interface needs (`abyssal-l10n`).

@@ -253,11 +253,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/TabMenu.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: implemented (tab-menu.md): crew, submarine, character tabs; mission and reputation from fixtures; multiplayer boundary."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/TalentMenu.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: stat panel, footer and locked tree layout (tab-menu.md §8); talent rules are phase 5."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/UISprite.cs"

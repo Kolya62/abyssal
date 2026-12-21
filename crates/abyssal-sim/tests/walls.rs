@@ -204,8 +204,18 @@ fn breach_gaps_let_water_in_and_free_their_ids() {
     assert_eq!(sim.world().resource::<Ids>().0.len(), before);
     let gap = sim.wall(SHELL).expect("wall").sections[3].gap.expect("gap");
     assert!(sim.world().get::<BreachGap>(gap).is_some());
+    // It keeps the id it took and freed (`submarine-format.md` §4.4), outside
+    // the id index: never looked up by id.
+    let id = sim
+        .world()
+        .get::<abyssal_sim::sim::GameId>(gap)
+        .expect("taken id")
+        .0;
     assert!(
-        sim.world().get::<abyssal_sim::sim::GameId>(gap).is_none(),
+        sim.world()
+            .resource::<abyssal_sim::sim::EntityIndex>()
+            .get(id)
+            .is_none(),
         "never looked up by id"
     );
     for _ in 0..120 {

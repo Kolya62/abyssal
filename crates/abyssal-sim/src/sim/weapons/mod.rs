@@ -530,7 +530,15 @@ fn update_weapons(world: &mut World) {
         ranged::update(world, e);
         melee::update(world, e);
         throwable::update(world, e);
-        projectile::update(world, e);
+        // Rope and projectile in their activation order (`ropes.md` §1):
+        // a rope activated first sees the previous tick's sticking.
+        if super::ropes::rope_first(world, e) {
+            super::ropes::update(world, e);
+            projectile::update(world, e);
+        } else {
+            projectile::update(world, e);
+            super::ropes::update(world, e);
+        }
         turret::update(world, e);
     }
 }
@@ -927,6 +935,7 @@ impl Simulation {
                 source: None,
                 attacker,
                 ignored_cover: None,
+                ignored_subs: &[],
             },
         );
         true

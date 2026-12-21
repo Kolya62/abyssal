@@ -881,3 +881,195 @@ fn last_active_window() {
     let lost = 100.0 - condition(&sim, pump);
     assert!((0.1..=0.15).contains(&lost), "{lost}");
 }
+
+/// §7.1, §8: the interface's should-draw rule and its contents: nothing on
+/// an intact item, the interface below the threshold with the tool held,
+/// the skill line with the viewer's level, and the fixer's own interface
+/// while it repairs above the threshold.
+#[test]
+fn interface_should_draw_rule() {
+    let mut sim = room(
+        r#"<Item ID="3" name="" identifier="pump" rect="40,-120,40,40"><Pump flowpercentage="0" IsOn="True"/></Item>"#,
+        1,
+    );
+    let pump = EntityId(3);
+    let (ch, tool) = repairer(&mut sim, Some("wrench"));
+    assert!(sim.set_character_skill(ch, "mechanical", 30.0));
+    let shown = |sim: &Simulation| sim.repair_interfaces(ch, pump)[0].shown;
+    assert!(!shown(&sim), "not selected");
+    assert!(sim.select_item(ch, Some(pump)));
+    assert!(!shown(&sim), "intact");
+    assert!(sim.set_item_condition(pump, 40.0));
+    let v = &sim.repair_interfaces(ch, pump)[0];
+    assert!(v.shown && v.needs_repair);
+    assert_eq!(v.component, 1);
+    assert_eq!(v.skills.len(), 1);
+    assert_eq!(v.skills[0].identifier, "mechanical");
+    assert_eq!(v.skills[0].required, 55);
+    assert_eq!(v.skills[0].level, 30.0);
+    assert_eq!((v.condition, v.default_max), (40.0, 100.0));
+    assert!(!v.traitor && !v.tinkerable);
+    // Without the tool: nothing.
+    let wrench = tool.expect("wrench");
+    assert!(sim.drop_item(wrench, Some(ch)));
+    assert!(sim.select_item(ch, Some(pump)));
+    assert!(!shown(&sim), "no tool");
+    let wrench = sim.spawn_item_in_inventory(ch, "wrench").expect("wrench");
+    assert!(sim.equip_item(ch, wrench));
+    assert!(sim.select_item(ch, Some(pump)));
+    // Above the threshold only the fixer sees it, until full.
+    assert!(sim.set_item_condition(pump, 85.0));
+    assert!(!shown(&sim), "above the threshold");
+    sim.start_repair(ch, pump, RepairAction::Repair)
+        .expect("start");
+    let v = &sim.repair_interfaces(ch, pump)[0];
+    assert!(v.shown && v.viewer_is_fixer && v.action == RepairAction::Repair);
+}
+
+/// The interface's buttons (§7.2, §7.6): a Repair request on the component
+/// starts at the next update and repairs to full; a quick-time press boosts
+/// only the fixer.
+#[test]
+fn interface_buttons_repair() {
+    let mut sim = room(
+        r#"<Item ID="3" name="" identifier="pump" rect="40,-120,40,40"><Pump flowpercentage="0" IsOn="True"/></Item>"#,
+        1,
+    );
+    let pump = EntityId(3);
+    let (ch, _) = repairer(&mut sim, Some("wrench"));
+    assert!(sim.set_character_skill(ch, "mechanical", 50.0));
+    assert!(sim.set_item_condition(pump, 40.0));
+    assert!(sim.select_item(ch, Some(pump)));
+    let k = sim.repair_interfaces(ch, pump)[0].component;
+    assert_eq!(
+        sim.component_repair_boost(ch, pump, k, true),
+        Err(RepairError::Unavailable),
+        "no boost before repairing"
+    );
+    sim.request_component_repair(ch, pump, k, RepairAction::Repair)
+        .expect("request");
+    sim.tick();
+    let v = &sim.repair_interfaces(ch, pump)[0];
+    assert!(v.viewer_is_fixer, "started by the request");
+    let before = condition(&sim, pump);
+    sim.component_repair_boost(ch, pump, k, true)
+        .expect("boost");
+    assert!((condition(&sim, pump) - (before + 3.0 * 0.475)).abs() < 1e-4);
+    let mut n = 0;
+    while !completed(&sim.take_repair_events()) {
+        sim.tick();
+        n += 1;
+        assert!(n < 1000, "no completion");
+    }
+    assert!(condition(&sim, pump) > 99.99);
+    assert!(
+        !sim.repair_interfaces(ch, pump)[0].shown,
+        "completion deselects: the interface closes"
+    );
+}
+
+/// §3 step 7.1, `animation.md` §12.1: while fixing, the fixer is in the
+/// UsingItem state with both hands pulled toward the item (within reach);
+/// stopping ends the pose. Bots start through the same entry point.
+#[test]
+fn fix_animation_targets_the_item() {
+    use abyssal_content::characters::LimbType;
+    use abyssal_sim::sim::characters::{AnimState, Ragdoll, anim};
+    let mut sim = room(
+        r#"<Item ID="3" name="" identifier="pump" rect="40,-120,40,40"><Pump flowpercentage="0" IsOn="True"/></Item>"#,
+        1,
+    );
+    let pump = EntityId(3);
+    let (ch, _) = repairer(&mut sim, Some("wrench"));
+    assert!(sim.set_character_skill(ch, "mechanical", 0.0));
+    assert!(sim.set_item_condition(pump, 40.0));
+    assert!(sim.select_item(ch, Some(pump)));
+    sim.start_repair(ch, pump, RepairAction::Repair)
+        .expect("start");
+    for _ in 0..20 {
+        sim.tick();
+    }
+    let e = sim.world().resource::<EntityIndex>().get(ch).expect("ch");
+    let rd = sim.world().get::<Ragdoll>(e).expect("ragdoll");
+    assert_eq!(rd.anim.state, AnimState::UsingItem);
+    let solver = sim.physics().solver();
+    // The pump's centre (60, −140) in metres; the hand target sits up to
+    // 100 × ((c ÷ M) mod 0.1) px above it, clamped to the arm's reach.
+    let item = [0.6f32, -1.4f32];
+    for t in [LimbType::RightHand, LimbType::LeftHand] {
+        let i = rd.limb_of_type(t).expect("hand");
+        let limb = &rd.limbs[i];
+        assert!(anim::pull_enabled(solver, limb), "{t:?} pulled");
+        let target = anim::pull_target(solver, limb).expect("target");
+        let torso = rd.limb_of_type(LimbType::Torso).expect("torso");
+        let torso = solver.body(rd.limbs[torso].body).expect("body").position();
+        let to_item = |p: abyssal_physics::Vec2| (p.x - item[0]).hypot(p.y - item[1]);
+        assert!(
+            to_item(target) < to_item(torso),
+            "{t:?}: target {target:?} reaches toward the item"
+        );
+    }
+    assert!(sim.stop_repair(ch, pump));
+    let rd = sim.world().get::<Ragdoll>(e).expect("ragdoll");
+    assert_eq!(rd.anim.state, AnimState::None, "the pose ends");
+}
+
+/// §3 step 7.1: movement is never allowed while fixing: walking input is
+/// overridden (the fixer stops and faces the item), and a fixer out of
+/// arm reach is walked toward the item.
+#[test]
+fn fixing_allows_no_movement() {
+    use abyssal_sim::sim::characters::Ragdoll;
+    let mut sim = room(
+        r#"<Item ID="3" name="" identifier="pump" rect="40,-120,40,40"><Pump flowpercentage="0" IsOn="True"/></Item>"#,
+        1,
+    );
+    let pump = EntityId(3);
+    let (ch, _) = repairer(&mut sim, Some("wrench"));
+    assert!(sim.set_item_condition(pump, 40.0));
+    assert!(sim.select_item(ch, Some(pump)));
+    sim.start_repair(ch, pump, RepairAction::Repair)
+        .expect("start");
+    // Walking left, away from the pump: the fix animation zeroes it and
+    // faces the item (it is within reach).
+    assert!(sim.set_character_input(
+        ch,
+        Some(MovementInput {
+            left: true,
+            ..MovementInput::default()
+        })
+    ));
+    for _ in 0..3 {
+        sim.tick();
+    }
+    let e = sim.world().resource::<EntityIndex>().get(ch).expect("ch");
+    let rd = sim.world().get::<Ragdoll>(e).expect("ragdoll");
+    assert_eq!(rd.target_movement.x, 0.0, "stopped");
+    assert_eq!(
+        sim.repair_progress(pump).expect("p").fixer,
+        Some(ch),
+        "still fixing"
+    );
+}
+
+/// `character-hud.md` §11.4: the broken-item list holds items below the
+/// icon threshold (half the repair threshold) with a clear line from the
+/// character, at any distance; interactability is a separate flag test.
+#[test]
+fn broken_item_markers_and_interactable_flag() {
+    let mut sim = room(
+        r#"<Item ID="3" name="" identifier="pump" rect="-600,-120,40,40"><Pump flowpercentage="0" IsOn="True"/></Item>"#,
+        1,
+    );
+    let pump = EntityId(3);
+    let (ch, _) = repairer(&mut sim, None);
+    assert!(sim.set_item_condition(pump, 50.0));
+    assert!(sim.broken_item_markers(ch).is_empty(), "above 40 %");
+    assert!(sim.set_item_condition(pump, 30.0));
+    let list = sim.broken_item_markers(ch);
+    assert_eq!(list.len(), 1, "660 px away, no distance check");
+    assert_eq!(list[0].id, pump);
+    assert_eq!(list[0].position, [-580.0, -140.0]);
+    assert!(sim.item_interactable_by(ch, pump));
+    assert!(!sim.item_interactable_by(ch, EntityId(999)));
+}

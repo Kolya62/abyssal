@@ -10,6 +10,7 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 use super::light_volume::{self, VolumeVertex};
+use super::placement;
 use super::{
     SceneSprite, WHITE_TEXTURE, WaterColumn, WorldFrame, WorldScene, WorldSprite, water_columns,
 };
@@ -20,6 +21,12 @@ pub(crate) const SCREEN_SHADER: &str = include_str!("../../shaders/screen.wgsl")
 pub(crate) const WATER_SHADER: &str = include_str!("../../shaders/water.wgsl");
 pub(crate) const LIGHT_SHADER: &str = include_str!("../../shaders/light.wgsl");
 pub(crate) const LOS_SHADER: &str = include_str!("../../shaders/los.wgsl");
+
+/// How far (world units, either axis) a submarine may move from where its
+/// lights, light volumes and LOS segments were placed before they are
+/// placed again; sprites and water follow exactly. Keeps a welded sub's
+/// sub-unit joint jitter from rebuilding light volumes every frame.
+const SUB_TOLERANCE: f32 = 0.5;
 
 /// Format of the intermediate targets (8-bit like the original's).
 const TARGET: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -140,7 +147,7 @@ fn texture_runs(sprites: &[SceneSprite], base: u32) -> Vec<(u32, Range<u32>)> {
 struct ParticleBuffer {
     buffer: Option<wgpu::Buffer>,
     capacity: usize,
-    runs: [Vec<(u32, Range<u32>)>; 9],
+    runs: [Vec<(u32, Range<u32>)>; 10],
 }
 
 impl ParticleBuffer {
@@ -252,6 +259,17 @@ struct Uploaded {
     /// Moving body transforms (storage) and how many fit.
     bodies: wgpu::Buffer,
     body_capacity: usize,
+    /// Submarine offsets (storage, one `vec4` per sub, offset in `xy`) and
+    /// how many fit (`placement.rs`).
+    subs: wgpu::Buffer,
+    sub_capacity: usize,
+    /// The sub offsets the lights, light volumes and LOS segments were last
+    /// placed with.
+    sub_applied: Vec<[f32; 2]>,
+    /// The scene's lights at `sub_applied`.
+    placed_lights: Vec<super::WorldLight>,
+    /// Each sub's shadow-caster box as built (by load index).
+    caster_bounds: Vec<Option<[f32; 4]>>,
     /// The damage shader's bind group and its per-section damage buffer.
     wall_group: wgpu::BindGroup,
     wall_damage: wgpu::Buffer,
@@ -333,6 +351,11 @@ pub struct WorldRenderer {
     characters: super::character_pass::CharacterPass,
     /// Grain, post-process effects and health overlays (§3.2 steps 16–17).
     screen_fx: super::screen_fx::ScreenFx,
+    /// This frame's light-map glows: gap glow (slot 0), halo (slot 1), and
+    /// the electrical discharge arcs (slot 2, light map and final image).
+    glows: super::overlay::FrameSprites,
+    /// Debug lines over the finished image (console debug drawing).
+    debug: super::overlay::DebugPass,
 }
 
 fn blend(src: wgpu::BlendFactor, dst: wgpu::BlendFactor) -> wgpu::BlendState {
@@ -564,7 +587,7 @@ impl WorldRenderer {
         let one_uniform = uniform_layout(device, 1);
         let storage_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light brightness and bodies"),
-            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+            entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
@@ -662,6 +685,12 @@ impl WorldRenderer {
                     format: wgpu::VertexFormat::Float32,
                     offset: 64,
                     shader_location: 7,
+                },
+                // `pad[1]`: the sprite's submarine (`placement.rs`).
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32,
+                    offset: 72,
+                    shader_location: 9,
                 },
             ],
         };
@@ -1038,6 +1067,8 @@ impl WorldRenderer {
             particles: ParticleBuffer::default(),
             characters: super::character_pass::CharacterPass::new(gpu, &one_uniform, TARGET),
             screen_fx,
+            glows: super::overlay::FrameSprites::default(),
+            debug: super::overlay::DebugPass::new(gpu, surface),
         }
     }
 
@@ -1112,7 +1143,8 @@ impl WorldRenderer {
         let fill: Vec<SceneSprite> = scene
             .hulls
             .iter()
-            .map(|h| {
+            .enumerate()
+            .map(|(i, h)| {
                 let a = h.ambient[3];
                 SceneSprite {
                     texture: WHITE_TEXTURE,
@@ -1123,7 +1155,8 @@ impl WorldRenderer {
                         rotation: 0.0,
                         light: 0.0,
                         body: 0.0,
-                        pad: [0.0; 3],
+                        // The fill moves with the hull's sub.
+                        pad: [0.0, scene.subs.hull(i) as f32, 0.0],
                         src: [0.0, 0.0, 1.0, 1.0],
                         color: [h.ambient[0] * a, h.ambient[1] * a, h.ambient[2] * a, 1.0],
                     },
@@ -1144,44 +1177,10 @@ impl WorldRenderer {
         let hull_capacity = columns.len().max(16);
         let hull_count = columns.len() as u32;
 
-        // Lights: background lights first, then the others; shadow-casting
-        // ones (never background lights) become light volumes (§4.4), the
-        // rest plain sprites.
+        let (lights, light_textures, behind, normal) = light_buffer(gpu, &scene.lights);
         let shadowed = |l: &super::WorldLight| l.cast_shadows && !l.behind_subs;
-        let mut instances = Vec::new();
-        let mut light_textures = Vec::new();
-        let mut order: Vec<usize> = (0..scene.lights.len())
-            .filter(|&i| scene.lights[i].behind_subs)
-            .collect();
-        let behind = 0..order.len() as u32;
-        order.extend(
-            (0..scene.lights.len())
-                .filter(|&i| !scene.lights[i].behind_subs && !shadowed(&scene.lights[i])),
-        );
-        let normal = behind.end..order.len() as u32;
-        for &i in &order {
-            let l = &scene.lights[i];
-            instances.push(LightInstance {
-                position: l.position,
-                range: l.range,
-                index: i as f32,
-                color: l.color,
-                origin: l.origin,
-                rotation: l.rotation,
-                pad: 0.0,
-            });
-            light_textures.push(l.texture);
-        }
-        let lights = (!instances.is_empty()).then(|| {
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("lights"),
-                    contents: bytemuck::cast_slice(&instances),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
         let door_applied: Vec<f32> = scene.door_shadows.iter().map(|d| d.open).collect();
-        let occluders = shadow_occluders(scene, &door_applied);
+        let occluders = shadow_occluders(scene, &door_applied, &[]);
         let started = std::time::Instant::now();
         let volume_lights: Vec<usize> = (0..scene.lights.len())
             .filter(|&i| shadowed(&scene.lights[i]))
@@ -1194,9 +1193,9 @@ impl WorldRenderer {
             .zip(light_polygons(&refs, &occluders))
             .collect();
         let mut volumes = VolumeBuffer::default();
-        volumes.write(gpu, static_volumes(scene, &shadow_lights));
+        volumes.write(gpu, static_volumes(&scene.lights, &shadow_lights));
         let vertices: usize = volumes.draws.iter().map(|d| d.1.len()).sum();
-        let (los_segments, los_ends) = los_buffers(gpu, scene, &door_applied);
+        let (los_segments, los_ends) = los_buffers(gpu, scene, &door_applied, &[]);
         tracing::info!(
             "world scene: {} textures, {} sprites, {} lights ({} light volumes, {} vertices, \
              built in {:.1} ms)",
@@ -1221,13 +1220,19 @@ impl WorldRenderer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             });
         let bodies = body_buffer(gpu, 16);
-        let brightness_group = self.storage_group(gpu, &brightness, &bodies);
+        let subs = sub_buffer(gpu, 16);
+        let brightness_group = self.storage_group(gpu, &brightness, &bodies, &subs);
         let (wall_group, wall_damage) = self.wall_group(gpu, scene);
         self.uploaded = Some(Uploaded {
             brightness,
             brightness_group,
             bodies,
             body_capacity: 16,
+            subs,
+            sub_capacity: 16,
+            sub_applied: Vec::new(),
+            placed_lights: scene.lights.clone(),
+            caster_bounds: placement::caster_bounds(scene),
             wall_group,
             wall_damage,
             light_count: scene.lights.len(),
@@ -1327,6 +1332,7 @@ impl WorldRenderer {
         gpu: &GpuContext,
         brightness: &wgpu::Buffer,
         bodies: &wgpu::Buffer,
+        subs: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("light brightness and bodies"),
@@ -1340,8 +1346,74 @@ impl WorldRenderer {
                     binding: 1,
                     resource: bodies.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: subs.as_entire_binding(),
+                },
             ],
         })
+    }
+
+    /// Places the lights, light volumes and LOS segments at the frame's sub
+    /// offsets (`placement.rs`) when a sub moved more than half a unit from
+    /// where they were last placed: the lights of the moved subs and the
+    /// lights reaching a moved sub's casters (before or after) get new
+    /// volumes.
+    fn update_sub_placement(&mut self, gpu: &GpuContext, frame: &WorldFrame) {
+        let Some(up) = &mut self.uploaded else { return };
+        let moved = placement::moved_subs(&up.sub_applied, &frame.sub_offsets, SUB_TOLERANCE);
+        if moved.is_empty() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let scene = Arc::clone(&up.scene);
+        let mut boxes: Vec<[f32; 4]> = Vec::new();
+        let n = up.sub_applied.len().max(frame.sub_offsets.len());
+        up.sub_applied.resize(n, [0.0; 2]);
+        for &i in &moved {
+            let now = frame.sub_offsets.get(i).copied().unwrap_or([0.0; 2]);
+            if let Some(Some(b)) = up.caster_bounds.get(i) {
+                boxes.push(placement::shifted_box(*b, up.sub_applied[i]));
+                boxes.push(placement::shifted_box(*b, now));
+            }
+            up.sub_applied[i] = now;
+        }
+        up.placed_lights = placement::placed_lights(&scene, &up.sub_applied);
+        let (lights, textures, behind, normal) = light_buffer(gpu, &up.placed_lights);
+        up.lights = lights;
+        up.light_textures = textures;
+        up.behind = behind;
+        up.normal = normal;
+        let (segments, ends) = los_buffers(gpu, &scene, &up.door_applied, &up.sub_applied);
+        up.los_segments = segments;
+        up.los_ends = ends;
+        let affected: Vec<usize> = up
+            .shadow_lights
+            .iter()
+            .enumerate()
+            .filter(|(_, (i, _))| {
+                let in_moved = scene
+                    .subs
+                    .light(*i)
+                    .checked_sub(1)
+                    .is_some_and(|s| moved.contains(&(s as usize)));
+                in_moved
+                    || up
+                        .placed_lights
+                        .get(*i)
+                        .is_some_and(|l| boxes.iter().any(|b| placement::light_reaches(l, *b)))
+            })
+            .map(|(k, _)| k)
+            .collect();
+        if !affected.is_empty() {
+            rebuild_volumes(gpu, up, &scene, &affected);
+        }
+        tracing::debug!(
+            "sub placement: {} sub(s) moved, {} light volumes rebuilt in {:.2} ms",
+            moved.len(),
+            affected.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
     }
 
     /// Rebuilds the light volumes of the lights reached by doors that moved
@@ -1367,26 +1439,26 @@ impl WorldRenderer {
             return;
         }
         if moved.iter().any(|&d| scene.door_shadows[d].los.is_some()) {
-            let (segments, ends) = los_buffers(gpu, &scene, &up.door_applied);
+            let (segments, ends) = los_buffers(gpu, &scene, &up.door_applied, &up.sub_applied);
             up.los_segments = segments;
             up.los_ends = ends;
         }
-        let reaches = |l: &super::WorldLight, d: &super::DoorShadow| {
-            let [x, top, w, h] = d.rect;
-            x + w >= l.position[0] - l.range
-                && x <= l.position[0] + l.range
-                && top >= l.position[1] - l.range
-                && top - h <= l.position[1] + l.range
+        // Door rects at their sub's applied offset.
+        let door_box = |d: usize| {
+            let [x, top, w, h] = scene.door_shadows[d].rect;
+            let o = placement::sub_offset(&up.sub_applied, scene.subs.door(d));
+            placement::shifted_box([x, top - h, x + w, top], o)
         };
         let affected: Vec<usize> = up
             .shadow_lights
             .iter()
             .enumerate()
             .filter(|(_, (i, _))| {
-                scene
-                    .lights
-                    .get(*i)
-                    .is_some_and(|l| moved.iter().any(|&d| reaches(l, &scene.door_shadows[d])))
+                up.placed_lights.get(*i).is_some_and(|l| {
+                    moved
+                        .iter()
+                        .any(|&d| placement::light_reaches(l, door_box(d)))
+                })
             })
             .map(|(k, _)| k)
             .collect();
@@ -1394,16 +1466,7 @@ impl WorldRenderer {
             return;
         }
         let started = std::time::Instant::now();
-        let occluders = shadow_occluders(&scene, &up.door_applied);
-        let refs: Vec<&super::WorldLight> = affected
-            .iter()
-            .map(|&k| &scene.lights[up.shadow_lights[k].0])
-            .collect();
-        for (k, polygon) in affected.iter().zip(light_polygons(&refs, &occluders)) {
-            up.shadow_lights[*k].1 = polygon;
-        }
-        up.volumes
-            .write(gpu, static_volumes(&scene, &up.shadow_lights));
+        rebuild_volumes(gpu, up, &scene, &affected);
         tracing::debug!(
             "door shadows: {} light volumes rebuilt in {:.2} ms",
             affected.len(),
@@ -1625,6 +1688,28 @@ impl WorldRenderer {
         self.draw_runs(pass, self.particles.list(slot), pipeline, camera);
     }
 
+    /// Additive light-map glows of slot `slot` (0 gap glow, 1 halo, 2
+    /// electrical arcs).
+    fn draw_glows(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize) {
+        self.draw_frame_sprites(pass, slot, &self.light_camera_group);
+    }
+
+    /// Additive per-frame sprites of slot `slot` through `camera`.
+    fn draw_frame_sprites(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        slot: usize,
+        camera: &wgpu::BindGroup,
+    ) {
+        let (buffer, runs) = self.glows.list(slot);
+        self.draw_runs(
+            pass,
+            SpriteListRef { buffer, runs },
+            &self.sprite_additive,
+            camera,
+        );
+    }
+
     fn draw_runs(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1714,7 +1799,7 @@ impl WorldRenderer {
         if shadowed.is_empty() {
             return;
         }
-        let occluders = shadow_occluders(&up.scene, &up.door_applied);
+        let occluders = shadow_occluders(&up.scene, &up.door_applied, &up.sub_applied);
         let refs: Vec<&super::WorldLight> = shadowed.iter().map(|(_, l)| *l).collect();
         let polygons = light_polygons(&refs, &occluders);
         up.dynamic_volumes.write(
@@ -1850,16 +1935,24 @@ impl WorldRenderer {
                 t.water_group = group;
             }
         }
-        // Water columns of this frame's hull water.
-        if !frame.hull_water.is_empty() {
+        // Water columns of this frame's hull water, each hull at its sub's
+        // offset.
+        if !frame.hull_water.is_empty() || !frame.sub_offsets.is_empty() {
             let columns: Vec<WaterColumn> = frame
                 .scene
                 .hulls
                 .iter()
                 .enumerate()
-                .flat_map(|(i, h)| match frame.hull_water.get(i) {
-                    Some(w) if w.surface.is_finite() => water_columns(h.rect, w.surface, &w.waves),
-                    _ => water_columns(h.rect, h.surface, &[]),
+                .flat_map(|(i, h)| {
+                    let [dx, dy] =
+                        placement::sub_offset(&frame.sub_offsets, frame.scene.subs.hull(i));
+                    let rect = [h.rect[0] + dx, h.rect[1] + dy, h.rect[2], h.rect[3]];
+                    match frame.hull_water.get(i) {
+                        Some(w) if w.surface.is_finite() => {
+                            water_columns(rect, w.surface + dy, &w.waves)
+                        }
+                        _ => water_columns(rect, h.surface + dy, &[]),
+                    }
                 })
                 .collect();
             if let Some(up) = &mut self.uploaded {
@@ -1878,23 +1971,52 @@ impl WorldRenderer {
         {
             let capacity = frame.bodies.len().next_power_of_two();
             let bodies = body_buffer(gpu, capacity);
-            let group = self.storage_group(gpu, &up.brightness, &bodies);
+            let group = self.storage_group(gpu, &up.brightness, &bodies, &up.subs);
             if let Some(up) = &mut self.uploaded {
                 up.bodies = bodies;
                 up.brightness_group = group;
                 up.body_capacity = capacity;
             }
         }
+        // Grow the submarine buffer the same way.
+        if let Some(up) = &self.uploaded
+            && frame.sub_offsets.len() > up.sub_capacity
+        {
+            let capacity = frame.sub_offsets.len().next_power_of_two();
+            let subs = sub_buffer(gpu, capacity);
+            let group = self.storage_group(gpu, &up.brightness, &up.bodies, &subs);
+            if let Some(up) = &mut self.uploaded {
+                up.subs = subs;
+                up.brightness_group = group;
+                up.sub_capacity = capacity;
+            }
+        }
+        self.update_sub_placement(gpu, frame);
         self.update_door_shadows(gpu, frame);
         self.update_dynamic_lights(gpu, frame);
         self.particles.upload(gpu, &frame.particles);
         self.characters.prepare(gpu, &frame.characters);
+        self.glows.upload(
+            gpu,
+            &[&frame.gap_glows, &frame.halos, &frame.electrical_arcs],
+        );
+        self.debug
+            .prepare(gpu, &frame.debug_lines, &frame.camera, size);
         let (Some(up), Some(t)) = (&self.uploaded, &self.targets) else {
             return;
         };
         if !frame.bodies.is_empty() {
             gpu.queue
                 .write_buffer(&up.bodies, 0, bytemuck::cast_slice(&frame.bodies));
+        }
+        {
+            // Every slot is written, so subs missing this frame read zero.
+            let mut offsets = vec![[0.0f32; 4]; up.sub_capacity];
+            for (slot, o) in offsets.iter_mut().zip(&frame.sub_offsets) {
+                *slot = [o[0], o[1], 0.0, 0.0];
+            }
+            gpu.queue
+                .write_buffer(&up.subs, 0, bytemuck::cast_slice(&offsets));
         }
         if !frame.wall_damage.is_empty() && !up.scene.wall_sections.is_empty() {
             let n = frame.wall_damage.len().min(up.scene.wall_sections.len());
@@ -1965,6 +2087,8 @@ impl WorldRenderer {
                 &self.sprite_replace,
                 &self.light_camera_group,
             );
+            // Gap glow at open breaches (§8.3), before the blackout.
+            self.draw_glows(&mut pass, 0);
             self.screen_pass(&mut pass, &self.black_out, &t.damageable_group);
             self.draw_list(
                 &mut pass,
@@ -1981,6 +2105,8 @@ impl WorldRenderer {
             // §10.1); the frame has none otherwise.
             self.characters
                 .draw_silhouettes(&mut pass, &self.light_camera_group);
+            // Electrical discharges (`misc-item-components.md` §2.13).
+            self.draw_glows(&mut pass, 2);
             self.draw_lights(&mut pass, up, up.normal.clone());
             self.draw_volumes(&mut pass, up, &up.volumes);
             self.draw_dynamic_lights(&mut pass, up, false);
@@ -1991,6 +2117,8 @@ impl WorldRenderer {
                 &self.sprite_additive,
                 &self.light_camera_group,
             );
+            // The halo (§4.5 step 4), last.
+            self.draw_glows(&mut pass, 1);
         }
         // 1. LOS texture (§5.2).
         if let Some(view) = &frame.los {
@@ -2036,6 +2164,9 @@ impl WorldRenderer {
         {
             let mut pass = begin(encoder, "scene", &t.map.view, Some([0.0; 4]));
             self.screen_pass(&mut pass, &self.copy_replace, &t.background_group);
+            // Hull decals lie behind everything else of the batch
+            // (`decals.md` §9.1).
+            self.draw_particles(&mut pass, 9, &self.sprite_alpha, &self.camera_group);
             // Characters: the sorted batch interleaved by depth, then the
             // deferred batch (`character-rendering.md` §3).
             self.draw_back_with_characters(&mut pass, up, frame);
@@ -2079,8 +2210,10 @@ impl WorldRenderer {
             self.screen_pass(&mut pass, &self.copy_alpha, &t.damageable_group);
             // 11. Entities over water with the per-frame items interleaved.
             self.draw_front_with_items(&mut pass, up, frame);
-            // 12. Additive water particles in hulls.
+            // 12. Additive water particles in hulls, then electrical
+            // discharges.
             self.draw_particles(&mut pass, 5, &self.sprite_additive, &self.camera_group);
+            self.draw_frame_sprites(&mut pass, 2, &self.camera_group);
             if frame.lighting {
                 self.screen_pass(&mut pass, &self.multiply, &t.lightmap_group);
             }
@@ -2110,6 +2243,11 @@ impl WorldRenderer {
             // overlay (`character-hud.md` §8.2–§8.3), before the GUI.
             self.screen_fx.draw_overlays(&mut pass);
         }
+        // Debug drawing over the world image, under the GUI.
+        if self.debug.has_lines() {
+            let mut pass = begin(encoder, "debug lines", surface, None);
+            self.debug.draw(&mut pass);
+        }
     }
 }
 
@@ -2128,9 +2266,14 @@ fn post_aberration(setting: bool, fx: &super::ScreenEffects) -> [f32; 4] {
     [-0.02 - 0.03 * a - r, -0.01 - 0.015 * a - r, -r, 0.0]
 }
 
-/// LOS segments (doors cut to their closed part) and their penumbra ends.
-fn los_lists(scene: &WorldScene, door_open: &[f32]) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
-    let segments = los_segments_now(scene, door_open);
+/// LOS segments (doors cut to their closed part) and their penumbra ends,
+/// each at its sub's offset.
+fn los_lists(
+    scene: &WorldScene,
+    door_open: &[f32],
+    offsets: &[[f32; 2]],
+) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    let segments = placement::placed_los_segments(scene, door_open, offsets);
     let ends = segments
         .iter()
         .flat_map(|s| [[s[0], s[1], s[2], s[3]], [s[2], s[3], s[0], s[1]]])
@@ -2138,33 +2281,25 @@ fn los_lists(scene: &WorldScene, door_open: &[f32]) -> (Vec<[f32; 4]>, Vec<[f32;
     (segments, ends)
 }
 
-/// The LOS segments of this frame: the scene's segments with every door's
-/// segment cut to its closed part at `door_open` (one amount per
-/// [`WorldScene::door_shadows`] entry). The CPU uses the same list as the
-/// LOS pass, e.g. to hide what the pass darkens.
+/// The LOS segments of this frame as built: the scene's segments with
+/// every door's segment cut to its closed part at `door_open` (one amount
+/// per [`WorldScene::door_shadows`] entry). The CPU uses
+/// [`placement::placed_los_segments`] (the same list at the frame's sub
+/// offsets) to hide what the pass darkens.
 pub fn los_segments_now(scene: &WorldScene, door_open: &[f32]) -> Vec<[f32; 4]> {
-    let mut doors: Vec<Option<(usize, &super::DoorShadow)>> = vec![None; scene.los_segments.len()];
-    for (i, d) in scene.door_shadows.iter().enumerate() {
-        if let Some(slot) = d.los.and_then(|s| doors.get_mut(s as usize)) {
-            *slot = Some((i, d));
-        }
-    }
-    scene
-        .los_segments
-        .iter()
-        .zip(&doors)
-        .flat_map(|(&s, door)| match door {
-            Some((i, d)) => d.los_segments(s, door_open.get(*i).copied().unwrap_or(d.open)),
-            None => vec![s],
-        })
-        .collect()
+    placement::placed_los_segments(scene, door_open, &[])
 }
 
 type LosBuffer = Option<(wgpu::Buffer, u32)>;
 
 /// Uploads the LOS segment and penumbra end buffers.
-fn los_buffers(gpu: &GpuContext, scene: &WorldScene, door_open: &[f32]) -> (LosBuffer, LosBuffer) {
-    let (segments, ends) = los_lists(scene, door_open);
+fn los_buffers(
+    gpu: &GpuContext,
+    scene: &WorldScene,
+    door_open: &[f32],
+    offsets: &[[f32; 2]],
+) -> (LosBuffer, LosBuffer) {
+    let (segments, ends) = los_lists(scene, door_open, offsets);
     let upload = |label: &str, data: &[[f32; 4]]| {
         (!data.is_empty()).then(|| {
             (
@@ -2181,17 +2316,74 @@ fn los_buffers(gpu: &GpuContext, scene: &WorldScene, door_open: &[f32]) -> (LosB
     (upload("los segments", &segments), upload("los ends", &ends))
 }
 
-/// Static occluders plus the closed parts of the doors at these open amounts.
-fn shadow_occluders(scene: &WorldScene, door_open: &[f32]) -> Vec<super::Occluder> {
-    let mut out = scene.occluders.clone();
-    out.extend(
-        scene
-            .door_shadows
+/// Static occluders plus the closed parts of the doors at these open
+/// amounts, at the subs' offsets.
+fn shadow_occluders(
+    scene: &WorldScene,
+    door_open: &[f32],
+    offsets: &[[f32; 2]],
+) -> Vec<super::Occluder> {
+    placement::placed_occluders(scene, door_open, offsets)
+}
+
+/// The plain scene lights in one instance buffer: background lights first,
+/// then the others; shadow-casting ones (never background lights) become
+/// light volumes (§4.4) instead. Returns the buffer, the texture of each
+/// instance and the two instance ranges.
+fn light_buffer(
+    gpu: &GpuContext,
+    lights: &[super::WorldLight],
+) -> (Option<wgpu::Buffer>, Vec<u32>, Range<u32>, Range<u32>) {
+    let shadowed = |l: &super::WorldLight| l.cast_shadows && !l.behind_subs;
+    let mut order: Vec<usize> = (0..lights.len())
+        .filter(|&i| lights[i].behind_subs)
+        .collect();
+    let behind = 0..order.len() as u32;
+    order.extend((0..lights.len()).filter(|&i| !lights[i].behind_subs && !shadowed(&lights[i])));
+    let normal = behind.end..order.len() as u32;
+    let mut instances = Vec::with_capacity(order.len());
+    let mut textures = Vec::with_capacity(order.len());
+    for &i in &order {
+        let l = &lights[i];
+        instances.push(LightInstance {
+            position: l.position,
+            range: l.range,
+            index: i as f32,
+            color: l.color,
+            origin: l.origin,
+            rotation: l.rotation,
+            pad: 0.0,
+        });
+        textures.push(l.texture);
+    }
+    let buffer = (!instances.is_empty()).then(|| {
+        gpu.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("lights"),
+                contents: bytemuck::cast_slice(&instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+    });
+    (buffer, textures, behind, normal)
+}
+
+/// Recomputes the visibility polygons of these shadow lights (indices into
+/// `Uploaded::shadow_lights`) against the current casters and rewrites the
+/// static light volumes.
+fn rebuild_volumes(gpu: &GpuContext, up: &mut Uploaded, scene: &WorldScene, affected: &[usize]) {
+    let occluders = shadow_occluders(scene, &up.door_applied, &up.sub_applied);
+    let polygons = {
+        let refs: Vec<&super::WorldLight> = affected
             .iter()
-            .zip(door_open)
-            .flat_map(|(d, &open)| d.occluders(open)),
-    );
-    out
+            .filter_map(|&k| up.placed_lights.get(up.shadow_lights[k].0))
+            .collect();
+        light_polygons(&refs, &occluders)
+    };
+    for (k, polygon) in affected.iter().zip(polygons) {
+        up.shadow_lights[*k].1 = polygon;
+    }
+    up.volumes
+        .write(gpu, static_volumes(&up.placed_lights, &up.shadow_lights));
 }
 
 /// True when a door moved enough to rebuild shadows (`world-rendering.md`
@@ -2213,6 +2405,15 @@ fn column_buffer(gpu: &GpuContext, capacity: usize) -> wgpu::Buffer {
     })
 }
 
+fn sub_buffer(gpu: &GpuContext, capacity: usize) -> wgpu::Buffer {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("submarine offsets"),
+        size: (capacity.max(1) * size_of::<[f32; 4]>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 fn body_buffer(gpu: &GpuContext, capacity: usize) -> wgpu::Buffer {
     gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("moving bodies"),
@@ -2224,12 +2425,12 @@ fn body_buffer(gpu: &GpuContext, capacity: usize) -> wgpu::Buffer {
 /// The static light volumes in scene order: light, brightness index and
 /// polygon (lights without a polygon have no volume).
 fn static_volumes<'a>(
-    scene: &'a WorldScene,
+    lights: &'a [super::WorldLight],
     shadow_lights: &'a [(usize, Option<Vec<[f32; 2]>>)],
 ) -> impl Iterator<Item = (&'a super::WorldLight, usize, &'a [[f32; 2]])> {
     shadow_lights
         .iter()
-        .filter_map(|(i, polygon)| Some((scene.lights.get(*i)?, *i, polygon.as_deref()?)))
+        .filter_map(|(i, polygon)| Some((lights.get(*i)?, *i, polygon.as_deref()?)))
 }
 #[cfg(test)]
 mod door_shadow_tests {

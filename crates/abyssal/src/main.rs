@@ -107,6 +107,10 @@ enum Command {
         /// before the supplies are placed (reproducible contents).
         #[arg(long, value_name = "SEED", allow_negative_numbers = true)]
         supplies_seed: Option<i32>,
+        /// Submarine view: seed of the unsynced random stream (wear delays,
+        /// AI draws); without it the clock seeds it like the original.
+        #[arg(long, value_name = "N")]
+        seed: Option<u32>,
     },
     /// Validate the game install and all content packages, then print a report.
     CheckInstall {
@@ -155,6 +159,7 @@ fn main() -> ExitCode {
             supplies,
             no_supplies,
             supplies_seed,
+            seed,
         }) => {
             let script = play::TestInput {
                 click,
@@ -168,6 +173,7 @@ fn main() -> ExitCode {
                 reactor_on,
                 supplies: (!no_supplies).then_some(supplies),
                 supplies_seed,
+                seed,
             };
             match play::run(
                 &config,

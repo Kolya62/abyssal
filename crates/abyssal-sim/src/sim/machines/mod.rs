@@ -182,67 +182,24 @@ pub fn build(world: &mut EcsWorld, records: &World, prefabs: &MapPrefabs) {
             matchable.push((entity, sub_index, &prefab.identifier, &item.tags));
             let (sub_of_item, centre) = item_position(e, sub_index, &by_id);
             let hull = hulls::find_item_hull(&hull_rects, sub_of_item, centre);
-            let has_panel = prefab
-                .components
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case("connectionpanel"));
-            let mut pump: Option<PumpState> = None;
-            let mut vent: Option<VentState> = None;
-            let mut generator: Option<OxygenGeneratorState> = None;
+            if machine_states(world, entity, prefab, item, hull, e.rect.center()) {
+                auto_linking.push(entity);
+            }
             for (k, def) in prefab.components.iter().enumerate() {
-                let saved = item.components.get(k).and_then(Option::as_ref);
-                match def.name.to_ascii_lowercase().as_str() {
-                    "pump" if pump.is_none() => {
-                        let mut p = PumpState::new(k, &def.element, saved);
-                        p.hull = hull;
-                        p.has_panel = has_panel;
-                        p.ballast_tag = item.tags.iter().any(|t| t.eq_ignore_ascii_case("ballast"));
-                        pump = Some(p);
-                    }
-                    "vent" if vent.is_none() => {
-                        let mut v = VentState::new(k, &def.element, saved);
-                        v.hull = hull;
-                        v.centre = e.rect.center();
-                        if !v.auto_link.is_empty() {
-                            auto_linking.push(entity);
+                if def.name.eq_ignore_ascii_case("steering") {
+                    let saved = item.components.get(k).and_then(Option::as_ref);
+                    let mut level = NEUTRAL_BALLAST_DEFAULT;
+                    for el in std::iter::once(&def.element).chain(saved) {
+                        if let Some(v) = el
+                            .attr("neutralballastlevel")
+                            .and_then(parse_serialized_f32)
+                            && !v.is_nan()
+                        {
+                            level = v.clamp(0.0, 1.0);
                         }
-                        vent = Some(v);
                     }
-                    "oxygengenerator" if generator.is_none() => {
-                        let timer = range_f32(
-                            &mut world.resource_mut::<Unsynced>().0,
-                            0.0,
-                            INITIAL_REFRESH_MAX,
-                        );
-                        let mut g = OxygenGeneratorState::new(k, &def.element, saved, timer);
-                        g.hull = hull;
-                        generator = Some(g);
-                    }
-                    "steering" => {
-                        let mut level = NEUTRAL_BALLAST_DEFAULT;
-                        for el in std::iter::once(&def.element).chain(saved) {
-                            if let Some(v) = el
-                                .attr("neutralballastlevel")
-                                .and_then(parse_serialized_f32)
-                                && !v.is_nan()
-                            {
-                                level = v.clamp(0.0, 1.0);
-                            }
-                        }
-                        ballast.steering.push((sub_index, level));
-                    }
-                    _ => {}
+                    ballast.steering.push((sub_index, level));
                 }
-            }
-            let mut spawned = world.entity_mut(entity);
-            if let Some(p) = pump {
-                spawned.insert(p);
-            }
-            if let Some(v) = vent {
-                spawned.insert(v);
-            }
-            if let Some(g) = generator {
-                spawned.insert(g);
             }
         }
     }
@@ -312,6 +269,68 @@ fn auto_link(
             }
         }
     }
+}
+
+/// The pump, vent and oxygen generator states of one item (at load, and
+/// for items created at runtime). Returns true when its vent links itself
+/// automatically.
+pub(crate) fn machine_states(
+    world: &mut EcsWorld,
+    entity: Entity,
+    prefab: &abyssal_content::prefabs::ItemPrefab,
+    item: &crate::entities::Item,
+    hull: Option<Entity>,
+    centre: [f32; 2],
+) -> bool {
+    let has_panel = prefab
+        .components
+        .iter()
+        .any(|c| c.name.eq_ignore_ascii_case("connectionpanel"));
+    let mut pump: Option<PumpState> = None;
+    let mut vent: Option<VentState> = None;
+    let mut generator: Option<OxygenGeneratorState> = None;
+    let mut auto = false;
+    for (k, def) in prefab.components.iter().enumerate() {
+        let saved = item.components.get(k).and_then(Option::as_ref);
+        match def.name.to_ascii_lowercase().as_str() {
+            "pump" if pump.is_none() => {
+                let mut p = PumpState::new(k, &def.element, saved);
+                p.hull = hull;
+                p.has_panel = has_panel;
+                p.ballast_tag = item.tags.iter().any(|t| t.eq_ignore_ascii_case("ballast"));
+                pump = Some(p);
+            }
+            "vent" if vent.is_none() => {
+                let mut v = VentState::new(k, &def.element, saved);
+                v.hull = hull;
+                v.centre = centre;
+                auto = !v.auto_link.is_empty();
+                vent = Some(v);
+            }
+            "oxygengenerator" if generator.is_none() => {
+                let timer = range_f32(
+                    &mut world.resource_mut::<Unsynced>().0,
+                    0.0,
+                    INITIAL_REFRESH_MAX,
+                );
+                let mut g = OxygenGeneratorState::new(k, &def.element, saved, timer);
+                g.hull = hull;
+                generator = Some(g);
+            }
+            _ => {}
+        }
+    }
+    let mut spawned = world.entity_mut(entity);
+    if let Some(p) = pump {
+        spawned.insert(p);
+    }
+    if let Some(v) = vent {
+        spawned.insert(v);
+    }
+    if let Some(g) = generator {
+        spawned.insert(g);
+    }
+    auto
 }
 
 /// Registers the machine systems: the draw inputs before the power solve

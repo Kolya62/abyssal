@@ -924,6 +924,8 @@ fn launch_checked(
         if !ignore_power {
             drain(world, e, p);
         }
+        // The turret's AI target sound to its maximum (`turrets.md`).
+        crate::sim::ai::targets::raise_to_max(world, e, false);
         if found.is_empty() {
             launch_one(world, e, p, user, None);
         } else {
@@ -1143,7 +1145,14 @@ fn launch_one(
             damage_multiplier: p.damage_multiplier,
             extra_impulse: p.launch_impulse,
         };
+        let previous = world
+            .get::<Weapon>(e)
+            .and_then(|w| w.turret.as_ref())
+            .and_then(|t| t.active_projectiles.last().copied());
         super::projectile::internal_launch(world, proj, &launch);
+        // The rope between turret and projectile (§8 step 7, `ropes.md`
+        // §4.3).
+        crate::sim::ropes::turret_launched(world, e, proj, previous);
         with_turret(world, e, |st| st.active_projectiles.push(proj));
         // 8.8 Inherit the submarine's velocity.
         if let (Some(s), Some(b)) = (own_sub, world.get::<Weapon>(proj).and_then(|w| w.body))

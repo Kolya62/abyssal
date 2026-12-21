@@ -348,6 +348,7 @@ pub fn build(
         head_height: None,
         torso_height: None,
         anim: super::anim::Animator::default(),
+        dragged: false,
     };
     // Joint creation refreshes the categories and places the rest pose; the
     // categories are refreshed once more afterwards (§2.1 step 5). Not in a

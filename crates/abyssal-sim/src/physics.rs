@@ -23,7 +23,7 @@
 //! scene's solver; [`PhysicsScene::step_with`] runs their collision
 //! handler. Not done yet: level bodies, item water forces and sub
 //! transitions, the submarine body's own collision handler (character entry
-//! through gaps, impacts on the sub), docking joints, the out-of-bounds
+//! through gaps, impacts on the sub), the out-of-bounds
 //! forces of §6.4.
 
 use std::collections::HashMap;
@@ -42,6 +42,10 @@ use abyssal_physics::{
 use crate::entities::{EntityKind, Item, MapEntity, Rect, Structure};
 use crate::sim::walls::{self, WallGeometry};
 use crate::{EntityId, Submarine, World};
+
+// Matches original behaviour: docking joints (`docking-port.md` §5.1).
+const DOCK_WELD_FREQUENCY: f32 = 1.0;
+const DOCK_DISTANCE_JOINT: (f32, f32, f32) = (0.01, 1.0, 0.8);
 
 /// Collision categories and the masks the game uses (physics.md §2.1, §2.3).
 pub mod category {
@@ -124,6 +128,7 @@ const NEUTRAL_BALLAST: f32 = 0.07;
 const DRAG_X: f32 = 0.01;
 const DRAG_Y: f32 = 0.05;
 const DRAG_MAX: f32 = 0.1;
+const ATTACHED_MASS_DIVISOR: f32 = 5000.0;
 // Matches original behaviour: force helper limits (§6.6).
 const MAX_FORCE: f32 = 1e10;
 const DEFAULT_SPEED_CAP: f32 = 64.0;
@@ -216,6 +221,13 @@ pub struct PhysicsScene {
     options: SceneOptions,
     ticks: u64,
     issues: Vec<String>,
+    /// The connected (docked) set of each submarine, itself included
+    /// (`docking-port.md` §11); empty = only itself.
+    connected: Vec<Vec<usize>>,
+    /// Character mass (kg) by limb body, refreshed every tick by the
+    /// character stage: the "attached-character mass" of the sub drag
+    /// (§6.4) counts joints on a sub body whose other body is a limb.
+    limb_masses: HashMap<BodyHandle, f32>,
 }
 
 impl std::fmt::Debug for PhysicsScene {
@@ -525,29 +537,46 @@ pub fn item_density(spec: &ItemBodySpec, id: EntityId) -> f32 {
     density.max(MIN_DENSITY)
 }
 
-/// Limits a force like the game's force helper (§6.6): rejects absurd
-/// values, and reduces a speeding-up force so the speed along it stays at
-/// most `cap` after one step; slowing forces pass unchanged. UNVERIFIED in
-/// detail (physics.md §6.6 summarises the helper).
+/// The game's capped force helper (§6.6, exact): `None` = the force is
+/// dropped (not finite, |F|² < 0.01, no mass, invalid cap, or out of range
+/// after clamping). When the new speed |v + Δv| would exceed `cap`, Δv is
+/// clamped to max(cap − |v|, 0) for a force along the motion, to cap + |v|
+/// for one that turns or reverses it; a pure slowing force passes.
 pub(crate) fn limit_force(force: Vec2, velocity: Vec2, mass: f32, cap: f32) -> Option<Vec2> {
-    if !force.is_valid() || force.x.abs() > MAX_FORCE || force.y.abs() > MAX_FORCE {
+    // Matches original behaviour: forces this small are dropped.
+    const MIN_FORCE_SQUARED: f32 = 0.01;
+    if !force.is_valid() || !cap.is_finite() || mass <= 0.0 {
         return None;
     }
-    let length = force.length();
-    if length <= 0.0 || mass <= 0.0 {
-        return Some(force);
+    if force.length_squared() < MIN_FORCE_SQUARED {
+        return None;
     }
-    let dir = Vec2::new(force.x / length, force.y / length);
-    let along = velocity.x * dir.x + velocity.y * dir.y;
-    if along < 0.0 {
-        return Some(force);
+    let dv = Vec2::new(force.x / mass * GAME_STEP, force.y / mass * GAME_STEP);
+    let next = velocity + dv;
+    let mut f = force;
+    if next.length_squared() > cap * cap {
+        let speed = velocity.length();
+        let along = velocity.x * force.x + velocity.y * force.y;
+        let turns = next.x * force.x + next.y * force.y;
+        let limit = if along > 0.0 {
+            Some((cap - speed).max(0.0))
+        } else if turns > 0.0 {
+            Some(cap + speed)
+        } else {
+            None
+        };
+        if let Some(limit) = limit {
+            let added = dv.length();
+            if added > limit && added > 0.0 {
+                let k = limit / added;
+                f = Vec2::new(dv.x * k * mass / GAME_STEP, dv.y * k * mass / GAME_STEP);
+            }
+        }
     }
-    let next = along + length / mass * GAME_STEP;
-    if next <= cap {
-        return Some(force);
+    if !f.is_valid() || f.x.abs() > MAX_FORCE || f.y.abs() > MAX_FORCE {
+        return None;
     }
-    let allowed = (cap - along).max(0.0) * mass / GAME_STEP;
-    Some(Vec2::new(dir.x * allowed, dir.y * allowed))
+    Some(f)
 }
 
 impl PhysicsScene {
@@ -572,6 +601,8 @@ impl PhysicsScene {
             options,
             ticks: 0,
             issues: Vec::new(),
+            connected: Vec::new(),
+            limb_masses: HashMap::new(),
         };
         let hidden = hidden_positions(world, options.level_height);
         for (index, sub) in world.submarines.iter().enumerate() {
@@ -1126,9 +1157,47 @@ impl PhysicsScene {
         }
     }
 
-    /// Buoyancy and drag of §6.4 (no docked subs, no level bounds, no
-    /// "force upwards" timer, no attached characters yet).
+    /// Sets the character mass of every limb body (the attached-character
+    /// term of the sub drag, §6.4).
+    pub fn set_limb_masses(&mut self, masses: HashMap<BodyHandle, f32>) {
+        self.limb_masses = masses;
+    }
+
+    /// The attached-character mass of a sub body (§6.4): over every joint
+    /// on it whose other body is a limb, that limb's character mass, once
+    /// per joint.
+    pub fn attached_character_mass(&self, index: usize) -> f32 {
+        let Some(handle) = self.subs.get(index).and_then(|s| s.body) else {
+            return 0.0;
+        };
+        let Some(body) = self.solver.body(handle) else {
+            return 0.0;
+        };
+        body.joints()
+            .filter_map(|j| {
+                let joint = self.solver.joint(j)?;
+                let (a, b) = (joint.body_a(), joint.body_b());
+                let other = if a == handle { b? } else { a };
+                self.limb_masses.get(&other).copied()
+            })
+            .sum()
+    }
+
+    /// The water drag coefficients (horizontal, vertical) of a sub body
+    /// (§6.4): 0.01 and 0.05, each + attached-character mass ÷ 5000,
+    /// capped at 0.1.
+    pub fn submarine_drag(&self, index: usize) -> (f32, f32) {
+        let extra = self.attached_character_mass(index) / ATTACHED_MASS_DIVISOR;
+        (
+            (DRAG_X + extra).min(DRAG_MAX),
+            (DRAG_Y + extra).min(DRAG_MAX),
+        )
+    }
+
+    /// Buoyancy and drag of §6.4 (no level bounds, no
+    /// "force upwards" timer).
     fn apply_submarine_forces(&mut self, index: usize) {
+        let (kx, ky) = self.submarine_drag(index);
         let Some(state) = self.subs.get(index) else {
             return;
         };
@@ -1140,23 +1209,29 @@ impl PhysicsScene {
         };
         let mass = body.mass();
         let velocity = body.linear_velocity();
-        let fraction = if state.volume > 0.0 {
-            state.water / state.volume
-        } else {
-            0.0
-        };
+        // Buoyancy over the hulls of the connected dynamic subs (§6.4,
+        // `docking-port.md` §11); the force on this body is its share.
+        let (mut water, mut volume) = (state.water, state.volume);
+        if let Some(set) = self.connected.get(index) {
+            for &other in set.iter().filter(|&&o| o != index) {
+                if let Some(o) = self.subs.get(other).filter(|o| !o.is_static) {
+                    water += o.water;
+                    volume += o.volume;
+                }
+            }
+        }
+        let fraction = if volume > 0.0 { water / volume } else { 0.0 };
         let mut buoyancy = NEUTRAL_BALLAST - fraction;
         if buoyancy > 0.0 {
             buoyancy *= 2.0;
         } else {
             buoyancy = buoyancy.max(-0.5);
         }
-        // Only this sub is "connected": total mass = own mass.
+        // The force is b × total × 10 × (mass ÷ total), i.e. this body's
+        // share; the total cancels.
         let total = mass;
         let mut force = Vec2::new(0.0, buoyancy * total * 10.0 * (mass / total));
         if velocity.length_squared() > 0.0001 {
-            let kx = DRAG_X.min(DRAG_MAX);
-            let ky = DRAG_Y.min(DRAG_MAX);
             let drag = Vec2::new(
                 -velocity.x.signum() * velocity.x * velocity.x * kx * mass,
                 -velocity.y.signum() * velocity.y * velocity.y * ky * mass,
@@ -1396,6 +1471,275 @@ impl PhysicsScene {
     pub fn issues(&self) -> &[String] {
         &self.issues
     }
+
+    // -----------------------------------------------------------------------
+    // Docking (`docking-port.md` §5.1, §7, §8; physics.md §3.3)
+    // -----------------------------------------------------------------------
+
+    /// Sets the connected (docked) set of every submarine, itself included
+    /// (`docking-port.md` §11); buoyancy sums water and volume over it.
+    pub fn set_connected_sets(&mut self, sets: Vec<Vec<usize>>) {
+        self.connected = sets;
+    }
+
+    /// A docking joint between two submarine bodies (`docking-port.md`
+    /// §5.1): anchors in world px; a weld (frequency 1 Hz, collide-connected
+    /// off) or the soft distance joint (length 0.01 m, 1 Hz, damping 0.8,
+    /// collide-connected on).
+    pub fn create_docking_joint(
+        &mut self,
+        a: usize,
+        b: usize,
+        anchor_a: [f32; 2],
+        anchor_b: [f32; 2],
+        weld: bool,
+    ) -> Option<abyssal_physics::JointHandle> {
+        let (ha, hb) = (self.submarine_body(a)?, self.submarine_body(b)?);
+        let (ba, bb) = (self.solver.body(ha)?, self.solver.body(hb)?);
+        let local_a = ba.local_point(to_sim(anchor_a));
+        let local_b = bb.local_point(to_sim(anchor_b));
+        let reference = bb.angle() - ba.angle();
+        let kind = if weld {
+            abyssal_physics::JointKindDef::Weld(abyssal_physics::WeldJointDef {
+                local_anchor_a: local_a,
+                local_anchor_b: local_b,
+                reference_angle: reference,
+                frequency_hz: DOCK_WELD_FREQUENCY,
+                damping_ratio: 0.0,
+                body_b_infinite_mass: false,
+            })
+        } else {
+            abyssal_physics::JointKindDef::Distance(abyssal_physics::DistanceJointDef {
+                local_anchor_a: local_a,
+                local_anchor_b: local_b,
+                length: DOCK_DISTANCE_JOINT.0,
+                frequency_hz: DOCK_DISTANCE_JOINT.1,
+                damping_ratio: DOCK_DISTANCE_JOINT.2,
+            })
+        };
+        let mut def = abyssal_physics::JointDef::new(ha, hb, kind);
+        def.collide_connected = !weld;
+        match self.solver.create_joint(&def) {
+            Ok(j) => Some(j),
+            Err(e) => {
+                tracing::warn!("docking joint failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// Removes a joint (no-op when it is gone already).
+    pub fn destroy_joint(&mut self, joint: abyssal_physics::JointHandle) {
+        if self.solver.joint(joint).is_some()
+            && let Err(e) = self.solver.destroy_joint(joint)
+        {
+            tracing::warn!("joint removal failed: {e}");
+        }
+    }
+
+    /// The world anchors of a joint in px (A, B).
+    pub fn joint_anchors(
+        &self,
+        joint: abyssal_physics::JointHandle,
+    ) -> Option<([f32; 2], [f32; 2])> {
+        Some((
+            to_display(self.solver.joint_anchor_a(joint)?),
+            to_display(self.solver.joint_anchor_b(joint)?),
+        ))
+    }
+
+    /// Mass of a submarine body (0 without one).
+    pub fn submarine_mass(&self, index: usize) -> f32 {
+        self.submarine_body(index)
+            .and_then(|b| self.solver.body(b))
+            .map_or(0.0, |b| b.mass())
+    }
+
+    /// True when the submarine body exists and is dynamic.
+    pub fn submarine_dynamic(&self, index: usize) -> bool {
+        self.submarine_body(index)
+            .and_then(|b| self.solver.body(b))
+            .is_some_and(|b| b.body_type() == BodyType::Dynamic)
+    }
+
+    /// Writes a submarine body's linear velocity (sim units); invalid
+    /// values are ignored.
+    pub fn set_submarine_velocity(&mut self, index: usize, velocity: Vec2) {
+        if !velocity.is_valid() {
+            return;
+        }
+        if let Some(b) = self.submarine_body(index)
+            && let Err(e) = self.solver.set_linear_velocity(b, velocity)
+        {
+            tracing::warn!("submarine velocity: {e}");
+        }
+    }
+
+    /// Moves a submarine body by `delta` world px (its interior stays in
+    /// hidden space).
+    pub fn move_submarine(&mut self, index: usize, delta: [f32; 2]) {
+        let Some(b) = self.submarine_body(index) else {
+            return;
+        };
+        let Some(p) = self.solver.body(b).map(|x| to_display(x.position())) else {
+            return;
+        };
+        if let Err(e) =
+            self.solver
+                .set_transform(b, to_sim([p[0] + delta[0], p[1] + delta[1]]), 0.0)
+        {
+            tracing::warn!("submarine move: {e}");
+        }
+    }
+
+    /// Adds a rectangle fixture to a submarine body (sub-local px centre
+    /// and size), e.g. the docking outside blocker (`docking-port.md` §8.5).
+    pub fn add_submarine_box(
+        &mut self,
+        index: usize,
+        center: [f32; 2],
+        size: [f32; 2],
+        density: f32,
+        filter: Filter,
+        user_data: u64,
+    ) -> Option<FixtureHandle> {
+        let body = self.submarine_body(index)?;
+        let shape = PolygonShape::new_oriented_box(
+            size[0] / 2.0 * DISPLAY_TO_SIM,
+            size[1] / 2.0 * DISPLAY_TO_SIM,
+            to_sim(center),
+            0.0,
+        )
+        .ok()?;
+        let mut def = FixtureDef::new(shape).density(density).filter(filter);
+        def.user_data = user_data;
+        match self.solver.create_fixture(body, def) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                tracing::warn!("submarine fixture: {e}");
+                None
+            }
+        }
+    }
+
+    /// Removes a fixture (no-op when it is gone).
+    pub fn remove_fixture(&mut self, fixture: FixtureHandle) {
+        if self.solver.fixture(fixture).is_some()
+            && let Err(e) = self.solver.destroy_fixture(fixture, &mut NoListener)
+        {
+            tracing::warn!("fixture removal: {e}");
+        }
+    }
+
+    /// A static edge body in submarine `index`'s hidden space between two
+    /// sub-local points (px), category Wall, friction `friction`.
+    pub fn create_static_edge(
+        &mut self,
+        index: usize,
+        a: [f32; 2],
+        b: [f32; 2],
+        friction: f32,
+    ) -> Option<BodyHandle> {
+        let h = self.hidden_position(index)?;
+        let shape = abyssal_physics::EdgeShape::new(
+            to_sim([h[0] + a[0], h[1] + a[1]]),
+            to_sim([h[0] + b[0], h[1] + b[1]]),
+        )
+        .ok()?;
+        let body = self
+            .solver
+            .create_body(&BodyDef {
+                body_type: BodyType::Static,
+                ..BodyDef::default()
+            })
+            .ok()?;
+        if let Err(e) = self
+            .solver
+            .create_fixture(body, FixtureDef::new(shape).friction(friction))
+        {
+            tracing::warn!("edge body: {e}");
+        }
+        Some(body)
+    }
+
+    /// A static rectangle body in submarine `index`'s hidden space (sub-local
+    /// px centre, half size), category Wall, density 1.
+    pub fn create_static_box(
+        &mut self,
+        index: usize,
+        center: [f32; 2],
+        half: [f32; 2],
+        user_data: u64,
+    ) -> Option<BodyHandle> {
+        let h = self.hidden_position(index)?;
+        let shape =
+            PolygonShape::new_box(half[0] * DISPLAY_TO_SIM, half[1] * DISPLAY_TO_SIM).ok()?;
+        let body = self
+            .solver
+            .create_body(&BodyDef {
+                body_type: BodyType::Static,
+                position: to_sim([h[0] + center[0], h[1] + center[1]]),
+                user_data,
+                ..BodyDef::default()
+            })
+            .ok()?;
+        let filter = Filter {
+            categories: category::WALL,
+            mask: category::ALL,
+            group: 0,
+        };
+        if let Err(e) = self
+            .solver
+            .create_fixture(body, FixtureDef::new(shape).density(1.0).filter(filter))
+        {
+            tracing::warn!("static box: {e}");
+        }
+        Some(body)
+    }
+
+    /// Destroys a body this scene's callers created (no-op when gone).
+    pub fn destroy_body(&mut self, body: BodyHandle) {
+        if self.solver.body(body).is_some()
+            && let Err(e) = self.solver.destroy_body(body, &mut NoListener)
+        {
+            tracing::warn!("body removal: {e}");
+        }
+    }
+
+    /// Half size (px) of the first polygon fixture of an entity's interior
+    /// body (a door's body size, `docking-port.md` §8.4).
+    pub fn body_half_size(&self, id: EntityId) -> Option<[f32; 2]> {
+        let body = self.solver.body(*self.bodies.get(&id)?)?;
+        let fixture = self.solver.fixture(*body.fixtures().first()?)?;
+        let Shape::Polygon(p) = fixture.shape() else {
+            return None;
+        };
+        let (mut hx, mut hy) = (0.0f32, 0.0f32);
+        for v in p.vertices() {
+            hx = hx.max(v.x.abs());
+            hy = hy.max(v.y.abs());
+        }
+        Some([hx * SIM_TO_DISPLAY, hy * SIM_TO_DISPLAY])
+    }
+
+    /// True when the first fixture of an entity's interior body is a sensor.
+    pub fn body_is_sensor(&self, id: EntityId) -> bool {
+        self.bodies
+            .get(&id)
+            .and_then(|b| self.solver.body(*b))
+            .and_then(|b| b.fixtures().first().copied())
+            .and_then(|f| self.solver.fixture(f))
+            .is_some_and(|f| f.is_sensor())
+    }
+
+    /// Enables or disables a body (door bodies of docked ports).
+    pub fn set_body_enabled(&mut self, body: BodyHandle, on: bool) {
+        if self.solver.body(body).is_some_and(|b| b.is_enabled() != on)
+            && let Err(e) = self.solver.set_enabled(body, on, &mut NoListener)
+        {
+            tracing::warn!("body enable: {e}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1487,16 +1831,41 @@ mod tests {
 
     #[test]
     fn force_limit() {
+        let step = GAME_STEP;
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
         let f = Vec2::new(0.0, 6000.0);
         // Below the cap: unchanged.
         assert_eq!(limit_force(f, Vec2::ZERO, 100.0, 64.0), Some(f));
         // At the cap: nothing more in that direction.
-        let capped = limit_force(f, Vec2::new(0.0, 64.0), 100.0, 64.0).unwrap();
+        let capped = limit_force(f, Vec2::new(0.0, 64.0), 100.0, 64.0).expect("force");
         assert_eq!(capped.y, 0.0);
-        // Slowing forces pass.
+        // A pure slowing force passes.
         assert_eq!(limit_force(f, Vec2::new(0.0, -80.0), 100.0, 64.0), Some(f));
+        // Tiny forces are dropped; no mass or an invalid cap drops too.
         assert_eq!(
-            limit_force(Vec2::new(2e10, 0.0), Vec2::ZERO, 1.0, 64.0),
+            limit_force(Vec2::new(0.05, 0.05), Vec2::ZERO, 1.0, 64.0),
+            None
+        );
+        assert_eq!(limit_force(f, Vec2::ZERO, 0.0, 64.0), None);
+        assert_eq!(limit_force(f, Vec2::ZERO, 1.0, f32::NAN), None);
+        // The trigger is the total new speed: a force perpendicular to a
+        // fast motion is clamped to cap + |v| of added velocity.
+        let side =
+            limit_force(Vec2::new(0.0, 10_000.0), Vec2::new(63.0, 0.0), 1.0, 64.0).expect("force");
+        assert!(close(side.y * step, 64.0 + 63.0), "{side:?}");
+        // Along the motion near the cap: the rest up to the cap (total |v|).
+        let along =
+            limit_force(Vec2::new(600.0, 0.0), Vec2::new(15.0, 0.0), 1.0, 16.0).expect("force");
+        assert!(close(along.x * step, 1.0), "{along:?}");
+        // Reversing past the cap: cap + |v|.
+        let rev =
+            limit_force(Vec2::new(-6000.0, 0.0), Vec2::new(15.0, 0.0), 1.0, 16.0).expect("force");
+        assert!(close(rev.x * step, -31.0), "{rev:?}");
+        // The range check comes after clamping.
+        let huge = limit_force(Vec2::new(2e10, 0.0), Vec2::ZERO, 1.0, 64.0).expect("force");
+        assert!(close(huge.x * step, 64.0));
+        assert_eq!(
+            limit_force(Vec2::new(2e10, 0.0), Vec2::ZERO, 1e9, 64.0),
             None
         );
     }

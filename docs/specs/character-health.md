@@ -376,10 +376,13 @@ and impulses; the ragdoll spec owns severing):
    (`afflictions.md` §3.4 with M = 100; no limb vitality multipliers, no resistances, no
    100/M scaling: it is the damage as a 100-HP body would take it before resistances).
    Strengths are **not** clamped here (a copy may exceed max strength; the decrease is
-   evaluated at the clamped strength). **[client]** hit sounds/particles; if the character
-   bleeds: bleeding damage = Σ vitality decrease of the result's bleeding-class afflictions;
-   when > 0 and the character is in a hull and has a blood decal, a blood decal of size
-   `clamp(bleeding damage / 5, 0.5, 1)` at the limb's position.
+   evaluated at the clamped strength). **[client]** hit sounds/particles. **[authority]**
+   If the character bleeds: bleeding damage = Σ vitality decrease of the result's
+   bleeding-class afflictions; when > 0 and the character is in a hull and has a blood
+   decal, a blood decal of size `clamp(bleeding damage / 5, 0.5, 1)` at the limb's position
+   (not a network event). This step is shared code, but a client refuses a decal whose
+   network flag is false (`decals.md` §4.2 step 1), so only the authority creates it; clients
+   receive it through the hull decal event (`decals.md` §10.2).
 5. `ApplyDamage(limb, result)`: each affliction admitted by §5.3 on the hit limb's health
    (limb-specific) or whole body.
 6. Afterwards (`DamageLimb`): missions notified; attacked handlers (AI, karma, damage

@@ -181,8 +181,8 @@ overrides the prefab value (`submarine-format.md`).
 | `FixDurationHighSkill` | 10 | yes | 0–100 | Seconds for a full repair at degree of success 1. |
 | `SkillRequirementMultiplier` | 1 | yes | — | Scales every required skill level in this component (upgrade `decreaselowskillfixduration`: −10 % per level, together with `FixDurationLowSkill` −10 %). |
 | `CauseDeterioration` | false | no | — | Writing true marks the item "in use" for the next 1 s (§4.1). |
-| `header` | — | no | — | Text id of the interface title; fallback the item prefab's `header`, then the literal `name` attribute. |
-| `Description` | "" | no | — | **[client]** Text under the title. |
+| `header` | — | no | — | Text id of the interface title. Lookup chain (each step with the usual English fallback, `texts.md` §3.1): this element's `header` id → the item element's `header` id → this element's `name` attribute as a literal → empty string. **Never** the item's display name. Vanilla: 44 `mechanicalrepairsheader` + 16 `electricalrepairsheader`; the 20 header-less `Repairable` elements are the wrecked variants (`variantof`), which inherit their base's header, so every vanilla title resolves. |
+| `Description` | "" | no | — | **[client]** Text under the title. A **literal**, shown as written (not looked up as a text id). No vanilla item sets it. |
 | `showrepairuithreshold`, `airepairthreshold` | — | — | — | Legacy names: when present on the prefab component element, the first one found (in that order) is parsed as an invariant float and becomes `RepairThreshold` (a saved instance value still wins). |
 
 Inherited component attributes used here: `selectkey` (vanilla `Action` → the `Use`
@@ -275,8 +275,15 @@ update:
 6. **No fixer**: tick counter += 1; when it reaches 10, reset it and run the
    deterioration step with dt × 10 (§4.2). End of update.
 7. **Fixer present** (the counter is frozen):
-   1. Fix animation hook: the fixer's arms work at the item's world position, hand
-      motion amplitude (0, 100 × ((`c` ÷ `M`) mod 0.1)) (animation spec).
+   1. Fix animation (`animation.md` §12.1 "using an item"): hand target = the item's
+      world position, extra hand movement (0, 100 × ((`c` ÷ `M`) mod 0.1)) px, and
+      **movement not allowed**, always (climbing or not, any action). So while fixing,
+      the fixer's movement target is zeroed, they face the item and step or swim
+      toward it only when it is beyond arm reach; the only exception is the general
+      one in §12.1 (a selected secondary item whose controller has a fixed direction).
+      It runs on every peer that reaches this step, before sub-step 3, so multiplayer
+      clients animate their own and remote fixers too. (The "movement allowed unless
+      climbing" rule in §12.1 belongs to timed picking, not to repair.)
    2. If the fixer has this item selected but no longer has the required items, the
       selection is cleared (also on clients).
    3. Multiplayer clients stop here.
@@ -720,11 +727,15 @@ When full condition is reached during a repair:
 
 ### 7.6 Quick-time boost (repair only)
 
-**[client]** While the local character is the fixer with action Repair:
-- A slider value `t` starts at 0.5 s. While the fixer has the item selected: if the
-  cooldown > 0 it counts down by dt and, when it ends, `t` := 0.5; otherwise `t` −= dt ×
-  (`t` ÷ 0.5) every update (exponential approach to 0, ≈ 0.5 e^(−2·time); reset to 0.5 if
-  it ever goes negative).
+**[client]** Slider state per component, on every client:
+- A slider value `t` starts at 0.5 s (interface creation). While **any** fixer exists
+  (any action, local or remote) and has the item selected, every update (§3 step 1): if
+  the cooldown > 0 it counts down by dt and, when it ends, `t` := 0.5; otherwise `t` −=
+  dt × (`t` ÷ 0.5) (exponential approach to 0, ≈ 0.5 e^(−2·time); reset to 0.5 if it ever
+  goes negative). While the fixer has the item deselected, `t` and the cooldown freeze.
+  `t` := 0.5 and cooldown := 0 when repairing stops (§7.7, on the peer that stops it) and
+  when a client receives a component state with no fixer (§10). So an observer sees the
+  slider moving while someone else repairs; only the presses below are local.
 - Pressing the repair button (button-down) while repairing: success := cooldown ≤ 0 and
   `t` ÷ 0.5 ≤ `c` ÷ (`M` ÷ `m`) (the slider has moved left of the progress bar's fill).
   UI sound "increase" on success, "decrease" on failure; a failure during the cooldown
@@ -818,33 +829,89 @@ leave the update before the tinker branch).
 
 ## 8. Interface (hook)
 
-Code-built inside the component's `<GuiFrame>` (machine-interface spec): a vertical
-group (80 % × 75 % of the frame, centred, 5 % spacing) with the header (large font), the
-description (small font, wrapped), the "required repair skills" heading and one line per
-skill ("- <skill name>: <round(level × multiplier)>", red when the character's level is
-below it); a horizontal row (20 % height) with the progress bar (60 %, style
-`DeviceProgressBar`) and the Repair button (40 %); a row (15 %) with the Sabotage and
-Tinker buttons (small style, hidden unless relevant). Behaviour:
-- progress bar fill = `c` ÷ (`M` ÷ `m`), colour gradient red → orange → green by fill;
-  above the default max: "high reputation" colours and an overlay text "N%" (N = round(`c`
-  ÷ default max × 100));
-- the quick-time slider (2 px wide, 10 px taller than the bar) at `t` ÷ 0.5 of the bar
-  width; tinted green when the press would succeed (by `c` ÷ `M`, a harmless mismatch
-  with the rule), green/red flash during the cooldown;
-- Repair enabled when no action runs or the viewer is the fixer, and the item is not full;
-  label "Repairing" + 1–3 animated dots (2 per second) while the viewer repairs;
-- Sabotage visible to traitors, enabled when no action runs (or the viewer runs another
-  one) and the percentage > `MinSabotageCondition`; Tinker visible when tinkerable,
-  enabled when the viewer can tinker and is not already tinkering;
-- text ids: `RepairButton`, `Repairing`, `SabotageButton`, `Sabotaging`, `TinkerButton`
-  (fallback "Tinker"), `Tinkering` (fallback "Tinkering"), `RequiredRepairSkills`,
-  `SkillName.<id>`; changing `SkillRequirementMultiplier` rebuilds the interface.
+Code-built inside the component's `<GuiFrame>` (machine-interface spec). General layout
+rules (layout groups, stretch, text blocks that take their height from their text) are
+the GUI layout spec's; this section lists what is built.
+
+**Tree** (vertical layout group, 80 % × 75 % of the frame, centred, children anchored
+top-centre, stretch on, relative spacing 5 %, focusable):
+
+| # | Child | Size | Font / style | Notes |
+|---|---|---|---|---|
+| 1 | Header text | 100 % × **15 %** (relative) | `LargeFont` | top-centre aligned; text from §2.1 `header` |
+| 2 | Description text | 100 % × 0 → height from its text | `SmallFont`, wrapped | `Description` literal (§2.1); empty → stays 0 high |
+| 3 | "Required skills" heading | 100 % × 0 → height from its text | **`SubHeadingFont`** | text id `RequiredRepairSkills` |
+| 4… | One line per required skill | 100 % × 0 → height from its text | **`SmallFont`** | "`   - `" (three spaces, dash, space) + the text `SkillName.<id>` and round(level × multiplier) joined by the language's ":" punctuation rule (`texts.md`); colour `gui.Red` when the viewer's skill level < level × multiplier (unrounded), else `TextColorNormal`, refreshed every HUD draw |
+| n | Bar row (horizontal group) | 100 % × **20 %** | — | stretch on, relative spacing **2 %**; min size = the Repair button's min size at creation |
+| n.1 | Progress bar | 60 % × 100 % | style `DeviceProgressBar`, initial colour `gui.Green`, fill 0 | child overlay text: whole bar, `SubHeadingFont`, centred, outside layout |
+| n.2 | Repair button | 40 % × 100 %, anchor top-centre | **default button style** (`GUIButton`) | text `RepairButton`; text auto-scales horizontally; min width = 1.2 × the text's measured width (min height kept) |
+| n+1 | Extra row (horizontal group) | 100 % × **15 %** | — | stretch on, absolute spacing 5 px × UI scale; min height = the Sabotage button's min height; takes part in the vertical layout only while visible |
+| n+1.1 | Sabotage button | full row | `GUIButtonSmall` | text `SabotageButton`; in the row's layout only while visible |
+| n+1.2 | Tinker button | full row | `GUIButtonSmall` | text `TinkerButton`; in the row's layout only while visible |
+
+The text-sized children are not fixed-size: the stretch pass scales them with the header
+and the rows to fill the group (layout spec). With both extra buttons visible they split
+the row equally.
+
+**Every HUD draw** (in this order; the frame and all its children are drawn **only** here,
+by this component, never by the normal GUI pass):
+1. D = `M` ÷ `m`. Bar fill = clamp(`c` ÷ D, 0, 1). Bar colour = 3-stop gradient
+   (`gui.Red`, `gui.Orange`, `gui.Green`) at the fill.
+2. Slider colour = white.
+   - During the quick-time cooldown (§7.6): slider colour = `gui.Green` if the last press
+     succeeded, else `gui.Red` × 0.5 (all four channels). Bar colour := 3-stop gradient
+     (bar colour, slider colour, white) at cooldown ÷ 0.5, so the bar flashes white,
+     passes through the slider colour and settles back.
+   - Otherwise, when a press now would succeed by the client's check (`t` ÷ 0.5 ≤
+     `c` ÷ `M`; a harmless mismatch with §7.6, which uses D): slider colour =
+     lerp(white, `gui.Green`, 0.5).
+3. Draw the frame with its children.
+4. Draw the slider on top: a filled rectangle 2 px wide at x = inner.x + trunc(`t` ÷ 0.5 ×
+   inner.width), y = inner.y − 5, height inner.height + 10, where *inner* is the bar's
+   full-fill area: the bar rectangle minus its style padding, minus the fill sprite's
+   9-slice left/right borders (scaled as drawn) in x. The slider is drawn whether or not
+   anyone is repairing; with nobody fixing it rests at the right end (`t` = 0.5, §7.6).
+5. If `c` > D: overlay text visible with "N%" (N = round(`c` ÷ D × 100)); else hidden.
+   (The original also sets a "high reputation" colour here, after the draw; it is
+   overwritten by step 1 before the next draw, so it never shows — §16. The bar above
+   the default max is therefore full and `gui.Green`, or the cooldown tint. The overlay's
+   visibility change also shows one frame late; not observable.)
+6. Buttons:
+   - Repair: enabled when (no action runs or the viewer is the fixer) and the item is not
+     full; text "Repairing" (`Repairing`) + 1–3 dots (((total time × 2) as integer)
+     mod 3 + 1) while the viewer is the fixer with Repair, else `RepairButton`.
+   - Sabotage: visible to traitors; enabled when (no action runs, or the viewer is the
+     fixer with another action) and `ConditionPercentage` (of `M`) >
+     `MinSabotageCondition`; text `Sabotaging` + dots while the viewer sabotages.
+   - Tinker: visible when tinkerable by the viewer (§7.11); enabled when (no action runs,
+     or the viewer is the fixer with another action) and the viewer can tinker; text
+     `Tinkering` + dots while the viewer tinkers.
+   - Extra row visible when either button is.
+7. Skill line colours (table above).
+
+Input: Repair and Sabotage buttons start their action on click release (client event,
+§10); button-down on either is a quick-time press (§7.6). Tinker has no press.
+
+Texts: `RepairButton`, `Repairing`, `SabotageButton`, `Sabotaging`, `TinkerButton`,
+`Tinkering`, `RequiredRepairSkills`, `SkillName.<id>`, all normal lookups with the English
+fallback (`texts.md` §3.1). The original adds English literals behind `TinkerButton` and
+`Tinkering` only, but both ids exist in all 13 vanilla languages, so the literals can only
+show when neither the selected language nor English has them (a broken or replaced
+English pack). Abyssal does not hard-code them; it shows the id in that case (AGENTS §6).
+Changing `SkillRequirementMultiplier` rebuilds the interface.
 
 ## 9. Client visuals and sounds (hooks)
 
-- Damage particles: §2.2 emitters, every update while in their range (also during
+- Damage particles: §2.2 emitters, every update while the percentage relative to default
+  max is within the emitter's [min, max] range, inclusive at both ends (also during
   psychosis "fake broken", which shows the item as broken: fake-broken timer, cleared
-  when the controlled character has no psychosis).
+  when the controlled character has no psychosis). Each emit uses the particle spec's
+  emitter step with: position = the item's **world position** (no offset), hull guess =
+  the item's current hull, base angle **0** (so the direction comes only from the
+  emitter's own angle range, unmirrored, not rotated with the item or flipped with it),
+  particle rotation 0, velocity/size/amount multipliers 1, no colour multiplier, no
+  base velocity. The emitter's own initial delay, emit interval and distance range
+  apply as in the particle spec. Not run for hidden items (§3 step 1).
 - Broken sprites (`map-entity-prefabs.md`, rendering spec): chosen by the percentage
   relative to default max (0 while fake broken). Vanilla machines have two: one at ≤ 80 %
   and one at 0 % (large engine: ≤ 1 %, coilgun loader: fade-in up to 99 %). Doors use the
@@ -1102,6 +1169,11 @@ Notes for the comparison:
     not the target: an engine told to run at 100 % without power never reaches |f| > 1
     and does not wear; a broken engine's force decays 10 %/tick but it cannot wear at 0.
 19. Repair and sabotage add dt ÷ (`F` ÷ `H`) per tick, in that f32 order (§7.4 step 6).
+20. The interface's "above default max" bar colour (a gradient between the reputation-high
+    colours) is set after the bar is drawn and overwritten before the next draw, so it
+    never shows: above the default max the bar is full and green (§8 step 5).
+21. The fix animation never allows movement, even for sabotage and tinkering (§3 step
+    7.1).
 
 ## 17. Test plan
 
@@ -1229,6 +1301,99 @@ None.
 
 ## Implementation status (Abyssal)
 
+Interface, client visuals and the fix animation (2026-12-21, from this spec only):
+- §7.1 should-draw rule and §8 contents: `Simulation::repair_interfaces` (per component:
+  shown, header/description ids, skills with round(level × multiplier) and the viewer's
+  level, c, M, M ÷ m, fixer and action, traitor/tinkerable/can-tinker, sabotage minimum);
+  `abyssal-ui/src/hud/machines/repair.rs` builds the panel inside the component's
+  `<GuiFrame>` (80 % × 75 % group, 5 % spacing; header `LargeFont`, description
+  `SmallFont` wrapped, `RequiredRepairSkills`, skill lines red below the requirement; bar
+  row 20 % with `DeviceProgressBar` 60 % and the Repair button 40 %; Sabotage/Tinker row
+  15 % with `GUIButtonSmall`, hidden unless relevant). Fill gradient `Red` → `Orange` →
+  `Green` (GUI colour slots); the "N%" overlay above the default max; "Repairing" with
+  1–3 dots at 2 steps/s; the 2 px slider 10 px taller than the bar (details below).
+- Buttons: release → `Simulation::request_component_repair` (consumed at the next
+  update, §7.2); button-down on the enabled Repair button while the viewer repairs → the
+  client's `QuickTime::press(c ÷ (M ÷ m))`, UI sound `Increase`/`Decrease`, then
+  `component_repair_boost`. The client slider (`view/machines_repair.rs`) runs per frame
+  while the controlled character is the fixer with Repair and resets otherwise.
+- `interaction.md` §14.2 hudpriority: when any active interface has `hudpriority` > 0
+  only the highest stay (a damaged machine shows only its repair frame); with a
+  screwdriver the connection panel and the repair interface are active together.
+- The viewer's `start_on_select` stand-in is removed; `RepairConfig::start_on_select`
+  stays as a headless test convenience (off by default, documented as not the original's
+  rule).
+- §3 step 7.1 fix animation: `sim/characters/use_item.rs` (`animation.md` §12.1
+  `UpdateUseItem`): UsingItem state with the 0.05 s timer, both hands pulled to the
+  item's world position + (0, 100 × ((c ÷ M) mod 0.1)) px, clamped to 0.9 × arm length
+  from the shoulder before and after the offset, crouch for low targets; the "movement
+  not allowed" branch (stop, face, walk toward) exists but the fix uses movement allowed
+  unless climbing (spec gap below). §7.7 stopping ends the UsingItem state. Bots get it
+  through the same Repairable update (`ai_start_repair` → `fix::start`).
+- §9: damage particles of the §2.2 emitters at the item's world position every tick
+  while the percentage is in [min, max] (`view/repair_visuals.rs`); the `repair` tag loop
+  at every item with a fixer, restarted when it ends, faded out when fixing stops
+  (`view/audio/repair.rs`); HUD broken-item icons (`character-hud.md` §11.1, §11.4:
+  `Simulation::broken_item_markers`, `abyssal-ui/src/hud/character/indicators.rs`);
+  status monitor distortion was already in `sim/minimap.rs`; broken sprites by
+  percentage were already in `view/items/` (items with broken sprites are drawn per
+  frame).
+
+Deviations and gaps of this part:
+- Broken sprites use c ÷ M (`view/items/draw.rs` `condition_percent`), not c ÷ (M ÷ m);
+  equal while `m` = 1 (no talents yet).
+- Fake broken (psychosis) is not modelled (no psychosis yet).
+- Broken-item icons: every loaded submarine counts as the character's team's (no teams or
+  wrecks yet); render culling is the view rectangle.
+- Spec gaps settled from the reference (2026-12-21) and **implemented** (same day):
+  1. §3 step 7.1: the fix animation always uses movement not allowed (`fix::fix_animation`;
+     test `fixing_allows_no_movement`). The fixed-direction secondary controller
+     exception of `animation.md` §12.1 is not modelled.
+  2. §8 tree: stretch on; header relative 15 %, `LargeFont`, top-centre; description
+     `SmallFont` wrapped (always present, 0 high when empty); heading `SubHeadingFont`;
+     skill lines `SmallFont` "   - name: N" with the language's punctuation rule, red
+     below the unrounded level × multiplier; overlay `SubHeadingFont`.
+  3. Bar row: relative spacing 2 %, Repair button anchor top-centre, min width 1.2 × the
+     text width (row min size the same), text auto-squeezed horizontally (the earlier
+     "fit to the longest variant" is gone); extra row absolute spacing 5 px × UI scale,
+     Sabotage/Tinker and the row only in the layout while visible; "Sabotaging"/
+     "Tinkering" get the dots too; button-down on Sabotage while repairing is also a
+     quick-time press.
+  4. No reputation colour: the fill is the clamped gradient; above the default max only
+     the overlay shows.
+  5. Slider colours and the bar flash of §8 step 2 (`bar_color`, `slider_color`).
+  6. Slider geometry of §8 step 4: inner area = the bar minus its style padding (from the
+     fill child); the fill sprite's slice borders are **not** subtracted yet (vanilla
+     `DeviceProgressBar` fill has none, `gui-layout.md` §10.11). The slider is drawn at
+     rest (right end) when nobody fixes.
+  7. §7.6 sliders per component of the selected item run while any fixer (any action)
+     works, reset on stop; presses count only while the viewer repairs.
+  8. `Description` literal; header chain element id → item `header` id → element `name`
+     literal → empty (`machines_repair::resolve_header`).
+  9. §9 emitters get the item's current hull (hull at its world position) as the guess.
+     Not run-for-hidden-items: not checked (snapshots carry no hidden flag).
+  - `character-hud.md` §11.4: list rebuilt every 1 s with the visibility ray and render
+    culling (view rectangle at the rebuild); per frame only `item_interactable_by`; the
+    distance alpha from C (full to 500, 0 at 1000); indicator range [100, ∞) from the
+    camera centre.
+
+Tests: `crates/abyssal-ui/src/hud/machines/repair.rs` (button rules, overlay, dots, slider
+geometry), `crates/abyssal-ui/src/hud/machines/tests.rs` (`repair_interface_layout`:
+frame (568, 741, 400, 180), bar 192 × 27 at x 608, button 128 × 27 at x 800;
+`repair_interface_buttons`: release starts, press while repairing is a quick-time press,
+disabled when someone else works or full; `repair_fill_colours`),
+`crates/abyssal-sim/tests/repair.rs` (`interface_should_draw_rule`,
+`interface_buttons_repair`, `fix_animation_targets_the_item`),
+`crates/abyssal/src/view/machines_repair.rs` (hudpriority filter, slider runs only while
+repairing), `crates/abyssal/src/view/audio/repair.rs` (loop starts, follows, restarts,
+fades), `crates/abyssal/src/view/repair_visuals.rs` (emitter range ends),
+`crates/abyssal-ui/src/hud/character/indicators.rs` (§11.1 range, fade, clamp, arrow,
+de-overlap); ignored install tests
+`crates/abyssal-sim/tests/repair_install.rs::humpback_interface_repairs_pump_and_junction_box`
+(Use key with wrench/screwdriver, interface shown, Repair requests, 441 ticks each from
+30 % at skill 100) and `crates/abyssal/src/view/viewer.rs::the_repair_interface_repairs_a_pump`
+(only the repair frame (400 × 180) shows; a click on Repair starts and completes it).
+
 Machines audit fixes (2026-12-20): the engine's in-use test, delay multiplier and stress
 use the smoothed force (§4.1–§4.3); the repair/sabotage increment is dt ÷ (F ÷ H) in this
 f32 order (`math::repair_increment`, §7.4 step 6); power-net condition writes
@@ -1277,7 +1442,8 @@ Done:
 - API for interaction and AI: `request_repair` (interface button: consumed at the item's
   next update), `start_repair` (immediate, AI/network), `stop_repair`, `repair_progress`,
   `item_repair(_mut)`; `RepairConfig::start_on_select` turns the interaction's
-  `RepairStarted` event into a Repair request (stand-in for the interface, off by default).
+  `RepairStarted` event into a Repair request (headless test convenience, off by default;
+  the viewer uses the interface).
 - `SimSnapshot::repairs`: condition, percent of default max, broken, needs repair, icon,
   fixer, action, deteriorating, delay, stress, forced time.
 
@@ -1288,7 +1454,8 @@ Stand-ins and hooks:
   `Sabotaged` with the skills that gain (`SkillSettings.xml` values not read yet).
 - Not modelled: campaign multipliers (§1.1, §2.5 `RepairFailMultiplier`), `Quality`,
   impacts (§5.6: instance impact properties are not loaded), network events (§10: state
-  changes are reported as `RepairEvent`s), AI (§12), interface and client visuals (§8–§9).
+  changes are reported as `RepairEvent`s). AI (§12) is in `sim/ai`; interface and client
+  visuals (§8–§9): see the section above.
 - Pump and oxygen generator draw use condition ÷ M for the repair threshold
   (`power::MachineDraw::repair_factor`), not the percentage of the default max; equal while
   `m` = 1.

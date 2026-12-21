@@ -17,6 +17,8 @@ pub mod health;
 pub mod items;
 pub mod muffle;
 pub mod out;
+pub mod repair;
+pub mod ropes;
 pub mod weapons;
 
 use std::collections::HashMap;
@@ -31,6 +33,7 @@ use abyssal_content::round_sound::{
     ActionType, CharacterSoundState, CharacterSounds, RoundSound, limb_sound,
     parse_character_sounds,
 };
+use abyssal_sim::sim::ai::enemy::{EnemyEvent, EnemyState};
 use abyssal_sim::sim::characters::health::HealthEvent;
 use abyssal_sim::sim::{CharacterEvent, CharacterSnapshot, MachineEvent};
 use abyssal_sim::{EntityId, Simulation};
@@ -247,10 +250,14 @@ pub struct WorldAudio {
     /// Heartbeat and drowning of the controlled character.
     health: health::HealthSounds,
     weapons: weapons::WeaponAudio,
+    /// Rope snap and reel sounds (`ropes.md` §12).
+    ropes: ropes::RopeAudio,
     time: f64,
     flooded: bool,
     /// The connection panel's rewiring loop (`wiring.md` §5.10).
     rewire: Option<VoiceId>,
+    /// Item repair loops (`repair.md` §9).
+    repair: repair::RepairLoops,
 }
 
 impl WorldAudio {
@@ -348,9 +355,11 @@ impl WorldAudio {
             fire: FireSounds::default(),
             health: health::HealthSounds::default(),
             weapons: weapons::WeaponAudio::new(Box::new(|_| None)),
+            ropes: ropes::RopeAudio::default(),
             time: 0.0,
             flooded: false,
             rewire: None,
+            repair: repair::RepairLoops::default(),
         }
     }
 
@@ -441,6 +450,8 @@ impl WorldAudio {
         self.time += f64::from(dt);
         let character_events = sim.take_character_events();
         let health_events = sim.take_health_events();
+        let enemy_events = sim.take_enemy_events();
+        let rope_events = sim.take_rope_events();
         let _ = sim.drain_wall_events();
         let sim: &Simulation = sim;
         let flow = abyssal_sim::sim::water::flow_view(sim.world());
@@ -601,6 +612,24 @@ impl WorldAudio {
                 _ => None,
             })
             .collect();
+        // `medical-treatment.md` §2.1 step 4.3: a treatment plays the
+        // component's success/failure sounds, then its `OnUse` sounds.
+        let treated: Vec<(EntityId, usize, bool)> = inputs
+            .interaction_events
+            .iter()
+            .filter_map(|e| match e {
+                abyssal_sim::sim::interaction::InteractionEvent::Treated {
+                    item,
+                    component,
+                    success,
+                    ..
+                } => sim
+                    .world()
+                    .get::<abyssal_sim::sim::GameId>(*item)
+                    .map(|g| (g.0, *component, *success)),
+                _ => None,
+            })
+            .collect();
         // `prosthetics.md` §8: the install sound of a fitted prosthesis.
         let fitted: Vec<(EntityId, usize)> = sim
             .prosthetic_events()
@@ -667,6 +696,18 @@ impl WorldAudio {
                         ActionType::OnUse
                     };
                     c.play(kind, None, &env, &cx, &mut out, decoder, rng);
+                }
+                if let Some(&(_, _, success)) =
+                    treated.iter().find(|(i, kk, _)| *i == id && *kk == k)
+                {
+                    let kind = if success {
+                        ActionType::OnSuccess
+                    } else {
+                        ActionType::OnFailure
+                    };
+                    for kind in [kind, ActionType::OnUse] {
+                        c.play(kind, None, &env, &cx, &mut out, decoder, rng);
+                    }
                 }
                 if fitted.contains(&(id, k)) {
                     c.play(
@@ -735,10 +776,32 @@ impl WorldAudio {
                     voice: CharacterVoice::new(sounds_of.interval, rng),
                     steps: StepTimes::default(),
                 });
-            if c.alive {
-                // The idle/attack attempts need an AI (§8.3): no AI exists,
-                // so a due timer only waits.
-                let _ = state.voice.count_down(dt);
+            if c.alive && state.voice.count_down(dt) {
+                // §8.3: enemy AI characters try an idle or attack sound;
+                // a refused play leaves the timer due (retried next
+                // update). Human AI species with sounds are not modelled.
+                let wanted = match sim.enemy_state(c.id) {
+                    Some(EnemyState::Attack) if rng.bool() => Some(CharacterSoundState::Attack),
+                    Some(EnemyState::PlayDead | EnemyState::Freeze | EnemyState::Hiding) | None => {
+                        None
+                    }
+                    Some(_) => Some(CharacterSoundState::Idle),
+                };
+                if let Some(wanted) = wanted {
+                    state.voice.play(
+                        wanted,
+                        1.0,
+                        0.0,
+                        &sounds_of,
+                        c.info.as_ref().map(|i| i.head_tags.as_slice()),
+                        c.collider.position,
+                        c.hull.and_then(|h| hull_index.get(&h).copied()),
+                        &cx,
+                        &mut out,
+                        decoder,
+                        rng,
+                    );
+                }
             }
             // Splashes: a limb entering the water downwards fast in the
             // same hull (§8.5).
@@ -830,10 +893,12 @@ impl WorldAudio {
                         &mut self.rng,
                     );
                 }
+                // Restored severing has no sound (`ragdoll.md` §9.5 step 6).
                 CharacterEvent::Severed {
                     character,
                     joint,
                     point,
+                    disable_effects: false,
                     ..
                 } => {
                     let Some(c) = snapshots.iter().find(|c| c.id == *character) else {
@@ -881,6 +946,7 @@ impl WorldAudio {
                         &mut self.rng,
                     );
                 }
+                CharacterEvent::Severed { .. } => {}
             }
         }
         for e in &health_events {
@@ -930,6 +996,54 @@ impl WorldAudio {
                 _ => {}
             }
         }
+        // Attack sounds (min gap 3 s) and damage sounds (min gap 2 s) of
+        // §8.3.
+        for e in &enemy_events {
+            let (character, wanted, gap) = match *e {
+                EnemyEvent::AttackSound { character } => {
+                    (character, CharacterSoundState::Attack, 3.0)
+                }
+                EnemyEvent::Damaged {
+                    character,
+                    damage,
+                    attacker,
+                } => {
+                    let enough = if attacker {
+                        damage > 0.01
+                    } else {
+                        damage > 1.0
+                    };
+                    if !enough || sim.enemy_state(character) == Some(EnemyState::PlayDead) {
+                        continue;
+                    }
+                    (character, CharacterSoundState::Damage, 2.0)
+                }
+            };
+            let Some(c) = snapshots.iter().find(|c| c.id == character && c.alive) else {
+                continue;
+            };
+            let sounds_of = species_sounds(
+                &mut self.species,
+                inputs.characters,
+                &c.species,
+                &*self.resolve,
+            );
+            if let Some(state) = self.characters.get_mut(&character) {
+                state.voice.play(
+                    wanted,
+                    1.0,
+                    gap,
+                    &sounds_of,
+                    c.info.as_ref().map(|i| i.head_tags.as_slice()),
+                    c.collider.position,
+                    c.hull.and_then(|h| hull_index.get(&h).copied()),
+                    &cx,
+                    &mut out,
+                    &mut self.decoder,
+                    &mut self.rng,
+                );
+            }
+        }
         // Weapons and status-effect sounds (§6.7, §7, §8.5, §9).
         let mut play = weapons::Play2 {
             cx: &cx,
@@ -945,6 +1059,13 @@ impl WorldAudio {
             inputs.prefabs,
             inputs.weapon_events,
             self.time,
+            &mut play,
+        );
+        self.ropes.tick(
+            sim,
+            inputs.prefabs,
+            &rope_events,
+            self.weapons.resolve(),
             &mut play,
         );
     }
@@ -1080,6 +1201,33 @@ impl WorldAudio {
                 }
             }
         }
+    }
+
+    /// The item repair loops (`repair.md` §9): tag `repair` at every item
+    /// in `fixing` (item, world position), restarted whenever it is not
+    /// playing; faded out when the item leaves the list.
+    pub fn repair_loops(&mut self, fixing: &[(EntityId, [f32; 2])], engine: Option<&AudioEngine>) {
+        let graph = HullGraph::default();
+        let cx = Cx {
+            listener: self.listener,
+            graph: &graph,
+            hearing: None,
+            controlled: None,
+            dt: abyssal_sim::sim::STEP as f32,
+        };
+        let mut out = EngineOut {
+            engine,
+            voices: &mut self.voices,
+        };
+        let sounds = &self.sounds;
+        let decoder = &mut self.decoder;
+        let rng = &mut self.rng;
+        let mut start = |out: &mut dyn Output, p: [f32; 2]| {
+            play_tag(
+                "repair", p, None, None, None, &cx, sounds, out, decoder, rng,
+            )
+        };
+        self.repair.update(fixing, &mut out, &mut start);
     }
 
     /// A one-shot item sound at a world position (`world-audio.md` §5.5

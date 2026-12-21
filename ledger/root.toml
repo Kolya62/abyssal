@@ -26,7 +26,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/DebugConsole.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: implemented (debug-console.md §20; abyssal-ui/src/console, play/console.rs, view/console.rs)."
+notes = "Abyssal: implemented (debug-console.md §20; abyssal-ui/src/console, play/console.rs, view/console.rs). Abyssal: debugdraw draws bodies, hulls/gaps, waypoints/paths, AI targets, wall damage texts (view/debug_draw.rs, sim/debug_view.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameMain.cs"

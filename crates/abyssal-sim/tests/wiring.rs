@@ -187,7 +187,9 @@ const ITEMS: &str = r##"<Items>
   <Item identifier="jbox"><Sprite texture="j.png" sourcerect="0,0,55,88"/>
     <ConnectionPanel selectkey="Action" canbeselected="true" hudpriority="10" msg="ItemMsgRewireScrewdriver">
       <RequiredItem items="screwdriver" type="Equipped"/>
-      <output name="signal_out"/></ConnectionPanel></Item>
+      <output name="signal_out"/></ConnectionPanel>
+    <Repairable selectkey="Action" RepairThreshold="80" fixDurationHighSkill="5" fixDurationLowSkill="25" hudpriority="10">
+      <RequiredItem items="screwdriver" type="Equipped"/></Repairable></Item>
   <Item identifier="terminal"><Sprite texture="t.png" sourcerect="0,0,16,16"/><Terminal/>
     <ConnectionPanel canbeselected="true"><input name="signal_in"/><input name="set_state"/>
       <output name="signal_out" maxplayerconnectablewires="1"/></ConnectionPanel></Item>
@@ -866,6 +868,12 @@ fn circuit_box_loads_and_passes_through() {
 #[test]
 fn screwdriver_opens_the_panel() {
     let mut sim = sim_with(r#"<Item name="" ID="3" identifier="jbox" rect="40,-110,55,88"/>"#);
+    // The viewer's repair stand-in (no repair interface yet): selecting a
+    // repairable starts a repair. On an intact item it must not, or the
+    // finished "repair" deselects the item and closes the panel.
+    let mut repair = sim.repair_config();
+    repair.start_on_select = true;
+    sim.set_repair_config(repair);
     let ch = walker(&mut sim, 0.0);
     let at = [67.0, -154.0];
     let press = |sim: &mut Simulation| {

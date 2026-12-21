@@ -167,12 +167,29 @@ fn hud_character(sim: &Simulation, store: &Inventories, owner: EntityId) -> Opti
     })
 }
 
+/// The open health window as a drop target (`medical-treatment.md` §2.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TreatTarget {
+    /// Whose health the window shows.
+    pub patient: EntityId,
+    /// The hovered limb health.
+    pub hovered: Option<usize>,
+    /// The selected limb health.
+    pub selected: Option<usize>,
+    /// The window frame (x, y, w, h; screen px).
+    pub frame: [f32; 4],
+    /// The client treatment cooldown has run out (§2.1 step 3).
+    pub ready: bool,
+}
+
 /// The simulation behind the interface.
 struct SimBackend<'a> {
     sim: &'a mut Simulation,
     controlled: EntityId,
     names: &'a HashMap<ItemId, String>,
     prefabs: &'a MapPrefabs,
+    treat: Option<TreatTarget>,
+    treated: &'a mut bool,
 }
 
 impl InventoryBackend for SimBackend<'_> {
@@ -308,6 +325,45 @@ impl InventoryBackend for SimBackend<'_> {
             .inventories()
             .is_some_and(|i| i.parent(EntityId(item)).is_some())
     }
+
+    fn treat(&mut self, item: ItemId, mouse: Option<[f32; 2]>) -> bool {
+        use abyssal_sim::sim::medical::TreatmentRefusal as R;
+        let Some(t) = self.treat else {
+            return false;
+        };
+        if let Some(m) = mouse {
+            let [x, y, w, h] = t.frame;
+            if m[0] < x || m[1] < y || m[0] > x + w || m[1] > y + h {
+                return false;
+            }
+        }
+        // The client cooldown swallows the drop (§2.1 step 3).
+        if !t.ready {
+            return true;
+        }
+        let limb = if mouse.is_some() {
+            t.hovered.or(t.selected)
+        } else {
+            t.selected
+        };
+        match self
+            .sim
+            .treat_limb_health(self.controlled, t.patient, EntityId(item), limb)
+        {
+            Ok(()) => {
+                *self.treated = true;
+                true
+            }
+            // Dead patients and other items are refused but handled (§2.2).
+            Err(R::Dead | R::NotTreatment) => true,
+            Err(R::Unknown) => false,
+            Err(e) => {
+                // UI warnings (`Warning.RequiresUserIntactHand`, …): hook.
+                tracing::info!("treatment refused: {e:?}");
+                true
+            }
+        }
+    }
 }
 
 /// Mouse and keyboard state between frames.
@@ -351,6 +407,10 @@ pub struct InventoryView {
     container_tags: Vec<abyssal_content::container_tags::ContainerTag>,
     /// A health window is open (`character-hud.md` §7.1: Right layout).
     health_window_open: bool,
+    /// The open health window as a treatment drop target.
+    treat_target: Option<TreatTarget>,
+    /// A treatment was applied since [`InventoryView::take_treated`].
+    treated: bool,
     /// H and L of `turret-hud.md` §2.1: the own inventory is hidden /
     /// gets no input.
     hud_hidden: bool,
@@ -434,6 +494,8 @@ impl InventoryView {
             machine_frames: Vec::new(),
             container_tags: content.container_tags.clone(),
             health_window_open: false,
+            treat_target: None,
+            treated: false,
             hud_hidden: false,
             hud_locked: false,
             turret: None,
@@ -577,13 +639,30 @@ impl InventoryView {
             .iter()
             .map(|(k, v)| (*k, v.name.clone()))
             .collect();
+        let mut treated = false;
         let mut backend = SimBackend {
             sim,
             controlled,
             names: &names,
             prefabs,
+            treat: self.treat_target,
+            treated: &mut treated,
         };
-        self.hud.update(&input, &self.model, &mut backend)
+        let out = self.hud.update(&input, &self.model, &mut backend);
+        self.treated |= treated;
+        out
+    }
+
+    /// The open health window as a treatment drop target for the next
+    /// update (`medical-treatment.md` §2.2).
+    pub fn set_treat_target(&mut self, target: Option<TreatTarget>) {
+        self.treat_target = target;
+    }
+
+    /// A treatment was applied through the inventory since the last call
+    /// (the client starts its cooldown).
+    pub fn take_treated(&mut self) -> bool {
+        std::mem::take(&mut self.treated)
     }
 
     /// The containers machine interfaces draw inside their frames and the
@@ -655,6 +734,7 @@ impl InventoryView {
             flags: d.flashes.flags,
             flash_time: d.flashes.timer,
             bar_scale: d.bar_scale,
+            no_signal: d.no_signal,
         });
     }
 

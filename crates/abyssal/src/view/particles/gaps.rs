@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use abyssal_core::random;
-use abyssal_sim::EntityId;
 
 use super::{Env, EnvGap, ParticleSystem, Spawn, clamp, sign};
 
@@ -29,10 +28,11 @@ struct Prefabs {
     bubbles: Option<usize>,
 }
 
-/// Per-gap particle timers (`T`, §2), keyed by the gap's game id.
+/// Per-gap particle timers (`T`, §2), keyed by the gap's creation index
+/// (breach gaps made one after another can share a freed id).
 #[derive(Debug, Default)]
 pub struct GapEmitter {
-    timers: HashMap<EntityId, f32>,
+    timers: HashMap<u32, f32>,
 }
 
 /// `Math.Max` of floats: NaN when either is NaN (§5: a NaN density keeps
@@ -137,12 +137,13 @@ impl GapEmitter {
         runs.sort_by_key(|r| r.0);
         for (_, dt, i) in runs {
             let gap = &env.gaps[i];
-            let timer = self.timers.entry(gap.id).or_insert(0.0);
+            let timer = self.timers.entry(gap.creation).or_insert(0.0);
             emit_gap(system, env, gap, dt, timer, prefabs);
         }
         // Gaps that no longer exist (repaired breaches) drop their timers.
         if self.timers.len() > env.gaps.len() {
-            let live: std::collections::HashSet<EntityId> = env.gaps.iter().map(|g| g.id).collect();
+            let live: std::collections::HashSet<u32> =
+                env.gaps.iter().map(|g| g.creation).collect();
             self.timers.retain(|id, _| live.contains(id));
         }
     }

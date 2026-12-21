@@ -924,16 +924,20 @@ Deviations and hooks:
   are API calls without callers.
 - Without `--supplies-seed`, `play --sub` continues the synced stream from its fixed
   start seed, so supplies are the same on every run of a sub.
-- **Code change needed (§5.1):** start item files are read only from `ItemSet` children
-  of the root (`campaign-setup.md` reader). The original handles the root generically:
-  `StartItems` recurses (nested plural elements too), the root may itself be one
-  `ItemSet`, `Override` loads its children as overrides, `Clear` marks an override file,
-  and any other element name is a content error. Entries (any child of a set) are
-  already right.
-- **Code change needed (§5.3, `map-entity-prefabs.md` §6):** `cargocontainername` is
-  currently matched to a crate prefab by identifier, then tag, then prefab name. The
-  original does not map it at all: the attribute is a content error and is otherwise
-  ignored (the item keeps `cargocontaineridentifier` or `metalcrate`).
+- §5.1 done (2026-12-21): start item files are read like generic prefab files
+  (`abyssal_content::crew::read_start_item_file`): `StartItems` recurses (nested plural
+  elements too), the root may be one `ItemSet`, `Override` loads its children as
+  overrides, `Clear` marks the file as an override file (`merge_start_item_files` hides
+  sets of packages with a lower index than the highest-index clearing package,
+  `content-packages.md` §5.2), and any other element name, or a set without an
+  identifier, is a content error (logged with the package name; Abyssal still loads the
+  rest). Tests: `crew::tests::start_item_files_are_read_like_generic_prefab_files`,
+  `clear_hides_start_item_sets_of_lower_priority_indices`.
+- §5.3 done (2026-12-21): `cargocontainername` is a content error on the item prefab
+  (reported with the prefab errors, also for variants) and otherwise ignored: the item
+  keeps `cargocontaineridentifier` or `metalcrate`; the crate lookup matches identifier,
+  then tag, never a prefab name. Test:
+  `preferred::tests::legacy_cargo_container_name_is_an_error_and_ignored`.
 - §12.3 fixture: the spec now names the third prefab `testflares` (as the test does),
   with its numeric id; no code change.
 - Variant `<clearall>` now removes the parent's elements before the variant's own

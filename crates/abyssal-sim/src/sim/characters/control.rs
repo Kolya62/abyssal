@@ -193,12 +193,26 @@ fn controlled_ragdolling(
 }
 
 /// One controller update (first pass of `TickSet::Animation`, §2): the
-/// humanoid or the fish controller.
-pub(crate) fn controller(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
+/// humanoid or the fish controller, with the character this one holds
+/// (`cpr-and-dragging.md` §3, `animation.md` §16.8).
+pub(crate) fn controller(
+    cx: &mut Cx<'_>,
+    me: Entity,
+    ch: &mut Character,
+    rd: &mut Ragdoll,
+    held: Option<&mut super::drag::Held<'_>>,
+    out: &mut super::drag::PassResult,
+) {
     if ch.humanoid {
-        super::humanoid::update(cx, ch, rd);
+        super::humanoid::update(cx, me, ch, rd, held, out);
     } else {
         super::fish::update(cx, ch, rd);
+        if let Some(h) = held
+            && ch.enabled
+            && !ch.removed
+        {
+            super::drag::fish_step(cx, me, ch, rd, h, out);
+        }
     }
 }
 

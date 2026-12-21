@@ -1,0 +1,105 @@
+name: Bug report
+description: Something in Abyssal is broken (crash, wrong behaviour, visual error).
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! A bug we can reproduce is a bug we can fix, so please fill in the steps carefully.
+        English or Russian is fine.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: A short description of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: |
+        Exact steps, in order, from starting Abyssal to seeing the bug.
+        Include the command line (e.g. `abyssal play --sub Humpback --reactor-on`), the submarine, which character you control, keys pressed and items used.
+      placeholder: |
+        1. Run `abyssal play --sub Humpback --reactor-on`
+        2. Walk to the reactor room
+        3. Select the junction box with a screwdriver equipped
+        4. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What should happen? If you know how the original game behaves here, describe it.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What happens instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Often
+        - Sometimes
+        - Once
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Abyssal version or commit
+      description: The release version, or `git rev-parse --short HEAD` for a build from source.
+    validations:
+      required: true
+  - type: input
+    id: game-version
+    attributes:
+      label: Barotrauma version
+      description: The version of your installed game (the target is 1.15.40.0).
+      placeholder: 1.15.40.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system, desktop (Wayland/X11) on Linux, GPU and driver.
+      placeholder: "Linux (CachyOS, KDE Wayland), RTX 3050 Laptop, NVIDIA 570"
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Enabled mods
+      description: List the enabled content packages, or write "none".
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        The terminal output (run with `RUST_LOG=debug` if you can) and/or the debug console log (F3, then `dumptofile`).
+        Crashes: include the panic message.
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or video
+      description: Drag files here. For visual bugs, a screenshot of the original game in the same situation helps a lot.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true

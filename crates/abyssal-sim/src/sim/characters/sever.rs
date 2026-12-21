@@ -356,6 +356,7 @@ pub(crate) fn attempt(world: &mut World, e: Entity, a: &Attempt) -> bool {
                 joint: index,
                 limbs: limbs.clone(),
                 point,
+                disable_effects: false,
             });
             broke.push((index, limbs));
         }
@@ -366,6 +367,28 @@ pub(crate) fn attempt(world: &mut World, e: Entity, a: &Attempt) -> bool {
     let newly: Vec<usize> = broke.iter().flat_map(|(_, l)| l.iter().copied()).collect();
     after_break(world, e, &newly, a.attacker, facts.die_from_beheading);
     true
+}
+
+/// The event of a joint severed while existing state is restored
+/// (`ragdoll.md` §9.5 "disable sever effects"): the midpoint of the joint's
+/// two limbs as they are now.
+pub(crate) fn restored_event(
+    cx: &super::update::Cx<'_>,
+    character: crate::EntityId,
+    rd: &Ragdoll,
+    joint: usize,
+    limbs: Vec<usize>,
+) -> Option<CharacterEvent> {
+    let j = rd.joints.get(joint)?.as_ref()?;
+    let pa = pose(cx.solver, rd.limbs.get(j.limb_a)?.body).position;
+    let pb = pose(cx.solver, rd.limbs.get(j.limb_b)?.body).position;
+    Some(CharacterEvent::Severed {
+        character,
+        joint,
+        limbs,
+        point: cx.world_px(rd, math::mul(pa + pb, 0.5)),
+        disable_effects: true,
+    })
 }
 
 /// What a break does besides the joint (`prosthetics.md` §2.3,
@@ -386,8 +409,25 @@ pub(crate) fn after_break(
         .iter()
         .filter_map(|&i| rd.limbs.get(i).map(|l| l.limb_type))
         .collect();
-    // Hands drop what they hold (not items stuck in the hand).
-    super::prosthetics::drop_hand_items(world, e, newly);
+    // `ragdoll.md` §9.5 step 4: every limb cut off from the main limb is
+    // visited, hands severed earlier included. A hand among them drops
+    // what its slot holds (not items stuck in the hand) and the character
+    // stops dragging (`cpr-and-dragging.md` §2.4). Matches original
+    // behaviour: after one hand is lost, any later sever releases again.
+    let cut_hands: Vec<usize> = rd
+        .limbs
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| {
+            (l.severed || newly.contains(i))
+                && matches!(l.limb_type, LimbType::LeftHand | LimbType::RightHand)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    super::prosthetics::drop_hand_items(world, e, &cut_hands);
+    if !cut_hands.is_empty() {
+        super::drag::release(world, e);
+    }
     // Prostheses serving a severed limb are dropped (§5.6).
     super::prosthetics::drop_for_limbs(world, e, newly);
     // OnSevered of the character (attacker as user, hook).
@@ -407,6 +447,43 @@ pub(crate) fn after_break(
             );
         });
     }
+}
+
+/// Breaks one joint directly (`ragdoll.md` §9.5, without the attempt's
+/// checks or draw): the break, the event, and what a break does besides.
+/// Eating calls it (`animation.md` §16.8). False when refused.
+pub(crate) fn break_joint(world: &mut World, e: Entity, joint: usize) -> bool {
+    let die_from_beheading = world
+        .get::<Character>(e)
+        .and_then(|c| world.get_resource::<Healths>()?.0.get(&c.id))
+        .is_none_or(|h| h.params.die_from_beheading);
+    let mut newly = None;
+    super::for_characters(world, &[e], |cx, ch, rd| {
+        let Some(limbs) = rd.sever(cx.solver, joint, cx.rng) else {
+            return;
+        };
+        let Some(Some(j)) = rd.joints.get(joint).cloned() else {
+            return;
+        };
+        if let (Some(la), Some(lb)) = (rd.limbs.get(j.limb_a), rd.limbs.get(j.limb_b)) {
+            let pa = pose(cx.solver, la.body).position;
+            let pb = pose(cx.solver, lb.body).position;
+            let point = cx.world_px(rd, math::mul(pa + pb, 0.5));
+            cx.out.events.push(CharacterEvent::Severed {
+                character: ch.id,
+                joint,
+                limbs: limbs.clone(),
+                point,
+                disable_effects: false,
+            });
+        }
+        newly = Some(limbs);
+    });
+    let Some(newly) = newly else {
+        return false;
+    };
+    after_break(world, e, &newly, None, die_from_beheading);
+    true
 }
 
 /// The deliberate route (`<SeverLimb>`, the `amputation` affliction,

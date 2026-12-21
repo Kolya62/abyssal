@@ -145,6 +145,8 @@ pub struct Interactor {
     pub can_climb_param: bool,
     /// Species `caneat`.
     pub can_eat_param: bool,
+    /// Species `eatingspeed` (`animation.md` §16.8).
+    pub eating_speed: f32,
     /// Inputs of this tick (controlled characters).
     pub input: InteractionInput,
     /// Aim and Shoot were both held (§2.2 steps 2, 6).
@@ -153,8 +155,11 @@ pub struct Interactor {
     pub selected: Option<Entity>,
     /// The selected secondary item (ladders, secondary controllers).
     pub secondary: Option<Entity>,
-    /// The selected character (dragging, treating; §12).
+    /// The selected character (dragging, treating; §12). Change it through
+    /// [`crate::sim::characters::drag`] so the bookkeeping stays right.
     pub selected_character: Option<Entity>,
+    /// One character that holds this one (`cpr-and-dragging.md` §2.3).
+    pub selected_by: Option<Entity>,
     /// The item under the cursor.
     pub focused_item: Option<Entity>,
     /// The character under the cursor.
@@ -299,6 +304,21 @@ pub enum InteractionEvent {
         /// The `Repairable` component's index.
         component: usize,
     },
+    /// A component of a treatment item was applied through the health
+    /// interface (`medical-treatment.md` §2.1 step 4.3: the client plays
+    /// the component's success/failure and `OnUse` sounds).
+    Treated {
+        /// The healer.
+        healer: Entity,
+        /// The patient.
+        patient: Entity,
+        /// The item.
+        item: Entity,
+        /// Component index.
+        component: usize,
+        /// The skill roll succeeded.
+        success: bool,
+    },
     /// A timed pick completed (`OnPicked` of the component; `inventory.md`
     /// §7.3).
     TimedPickDone {
@@ -407,7 +427,7 @@ pub(crate) fn emit(world: &mut World, event: InteractionEvent) {
 }
 
 /// Pushes an event without effects.
-fn push_event(world: &mut World, event: InteractionEvent) {
+pub(crate) fn push_event(world: &mut World, event: InteractionEvent) {
     let tick = world.get_resource::<super::TickCount>().map_or(0, |t| t.0);
     if let Some(mut out) = world.get_resource_mut::<InteractionEvents>() {
         if out.tick != tick {
@@ -476,6 +496,7 @@ pub(crate) fn on_spawn(world: &mut World, e: Entity, params: &CharacterParams) {
         can_interact_param: params.can_interact,
         can_climb_param: params.can_climb,
         can_eat_param: params.can_eat,
+        eating_speed: params.eating_speed,
         ..Interactor::default()
     });
 }
@@ -506,6 +527,9 @@ pub(crate) fn before_characters(world: &mut World) {
             act::interaction_update(world, e);
         }
     }
+    // The control step reads `CanRunWhileDragging` (`cpr-and-dragging.md`
+    // §1, `animation.md` §4.1).
+    super::characters::drag::refresh_run_flags(world);
 }
 
 /// Character stage, after the body update (§15 steps 3–7): forced
@@ -516,6 +540,8 @@ pub(crate) fn after_characters(world: &mut World) {
         return;
     }
     let chars = super::characters::control::order(world);
+    // The reach check of `Control` (`cpr-and-dragging.md` §2.5).
+    super::characters::drag::reach_check(world);
     for &e in &chars {
         if world.get::<Interactor>(e).is_none() {
             continue;

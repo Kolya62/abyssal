@@ -17,8 +17,8 @@ use abyssal_content::prefabs::{
     candidates,
 };
 use abyssal_render::world::{
-    DoorShadow, HullView, LightAnim, Occluder, SceneLists, SceneSprite, WallView, WorldLight,
-    WorldScene, WorldSprite,
+    DoorShadow, HullView, LightAnim, Occluder, SceneLists, SceneSprite, SubTags, WallView,
+    WorldLight, WorldScene, WorldSprite,
 };
 use abyssal_sim::entities::{Item, Structure};
 use abyssal_sim::{EntityId, EntityKind, MapEntity, Submarine, World};
@@ -64,6 +64,8 @@ struct LosHull {
     min: [f32; 2],
     max: [f32; 2],
     max_stretch: Option<f32>,
+    /// Submarine tag (load index + 1): segments merge only within a sub.
+    sub: u32,
 }
 
 fn sub2(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
@@ -117,7 +119,8 @@ fn merge_los_segments(hulls: &[LosHull]) -> Vec<[f32; 4]> {
                 let dir = [out[0] / out_len, out[1] / out_len];
                 let mut best: Option<([f32; 2], f32)> = None;
                 for (j, n) in hulls.iter().enumerate() {
-                    if i == j {
+                    // Neighbours in the same submarine only (§4.7).
+                    if i == j || n.sub != h.sub {
                         continue;
                     }
                     let touches = e[0] >= n.min[0] - 2.0
@@ -228,6 +231,11 @@ pub struct SceneBuilder<'a> {
     /// Copies of each item's scene sprites (the highlight map draws them,
     /// `item-sprites.md` §17.3).
     item_parts: HashMap<EntityId, Vec<SceneSprite>>,
+    /// Submarine tag (load index + 1) of everything being added; the
+    /// renderer draws it at that sub's offset (`placement.rs`).
+    current_sub: u32,
+    /// Tags of the lights, occluders, doors and hulls (same orders).
+    subs: SubTags,
 }
 
 impl<'a> SceneBuilder<'a> {
@@ -263,6 +271,8 @@ impl<'a> SceneBuilder<'a> {
             item_views: HashSet::new(),
             current_item: None,
             item_parts: HashMap::new(),
+            current_sub: 0,
+            subs: SubTags::default(),
         }
     }
 
@@ -365,6 +375,7 @@ impl<'a> SceneBuilder<'a> {
     fn push(&mut self, list: List, depth: f32, texture: u32, mut sprite: WorldSprite) {
         sprite.body = self.current_body;
         sprite.pad[0] = self.current_wall;
+        sprite.pad[1] = self.current_sub as f32;
         if let Some(id) = self.current_item
             && matches!(list, List::Back | List::Front)
         {
@@ -474,9 +485,11 @@ impl<'a> SceneBuilder<'a> {
 
     /// Adds every loaded submarine.
     pub fn add_world(&mut self, world: &World) {
-        for sub in &world.submarines {
+        for (k, sub) in world.submarines.iter().enumerate() {
+            self.current_sub = k as u32 + 1;
             self.add_submarine(sub);
         }
+        self.current_sub = 0;
     }
 
     fn add_submarine(&mut self, sub: &Submarine) {
@@ -512,6 +525,7 @@ impl<'a> SceneBuilder<'a> {
                         surface
                     };
                     self.hull_ids.push(e.id);
+                    self.subs.hulls.push(self.current_sub);
                     self.hulls.push(HullView {
                         rect,
                         surface,
@@ -809,6 +823,7 @@ impl<'a> SceneBuilder<'a> {
                 [c[0] + x * cs - y * sn, c[1] + x * sn + y * cs]
             });
             if self.light_occluders {
+                self.subs.occluders.push(self.current_sub);
                 self.occluders.push(Occluder { corners });
             }
         }
@@ -847,6 +862,7 @@ impl<'a> SceneBuilder<'a> {
             min,
             max,
             max_stretch,
+            sub: self.current_sub,
         });
     }
 
@@ -1118,6 +1134,7 @@ impl<'a> SceneBuilder<'a> {
             );
             self.light_occluders = true;
             self.door_ids.push(e.id);
+            self.subs.door_shadows.push(self.current_sub);
             self.door_shadows.push(DoorShadow {
                 rect: [p[0] + r.x as f32, p[1] + r.y as f32, r.w as f32, r.h as f32],
                 horizontal: door.horizontal,
@@ -1231,6 +1248,7 @@ impl<'a> SceneBuilder<'a> {
             };
             let light_index = self.lights.len();
             if let Some(texture) = texture {
+                self.subs.lights.push(self.current_sub);
                 self.lights.push(WorldLight {
                     position: at,
                     range: state.range,
@@ -1377,6 +1395,15 @@ impl<'a> SceneBuilder<'a> {
         self.default_light
     }
 
+    /// An install texture drawn whole by per-frame sprites (light-map
+    /// glows): its index and size in texels.
+    pub fn whole_texture(&mut self, raw: &str) -> Option<(u32, [f32; 2])> {
+        let index = self.install_texture(raw)?;
+        let path = self.textures.get(index as usize)?.clone();
+        let (w, h) = image::image_dimensions(path.as_ref()).ok()?;
+        Some((index, [w as f32, h as f32]))
+    }
+
     /// The original's built-in wire sprite (§4.8).
     fn default_wire_sprite(&self) -> Option<SpriteDef> {
         let path = (self.resolve_install)("Content/Items/Electricity/signalcomp.png")?;
@@ -1437,6 +1464,10 @@ impl<'a> SceneBuilder<'a> {
             walls: self.walls,
             wall_sections: self.wall_sections,
             wall_stencil,
+            subs: SubTags {
+                los_segments: self.los_hulls.iter().map(|h| h.sub).collect(),
+                ..self.subs
+            },
             los_segments: merge_los_segments(&self.los_hulls),
             hulls: self.hulls,
             bump_texture: bump,
@@ -1587,6 +1618,7 @@ mod tests {
             min: [a[0].min(b[0]) - t / 2.0, a[1].min(b[1]) - t / 2.0],
             max: [a[0].max(b[0]) + t / 2.0, a[1].max(b[1]) + t / 2.0],
             max_stretch: None,
+            sub: 1,
         };
         let horizontal = wall([0.0, 0.0], [90.0, 0.0], 20.0);
         let vertical = wall([100.0, -50.0], [100.0, 50.0], 20.0);
@@ -1596,6 +1628,10 @@ mod tests {
         // Far walls stay as they are.
         let far = wall([500.0, -50.0], [500.0, 50.0], 20.0);
         let merged = merge_los_segments(&[horizontal, far]);
+        assert_eq!(merged[0], [0.0, 0.0, 90.0, 0.0]);
+        // A wall of another submarine is no neighbour (§4.7).
+        let other = LosHull { sub: 2, ..vertical };
+        let merged = merge_los_segments(&[horizontal, other]);
         assert_eq!(merged[0], [0.0, 0.0, 90.0, 0.0]);
     }
 

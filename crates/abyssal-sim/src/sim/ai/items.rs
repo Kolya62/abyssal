@@ -306,3 +306,16 @@ pub fn contained(world: &World, container: Entity) -> Vec<Entity> {
         .filter_map(|i| entity_of(world, i))
         .collect()
 }
+
+/// Drops an item from wherever it is (inventory or container).
+pub fn drop_item(world: &mut World, dropper: Entity, item: Entity) -> bool {
+    let (Some(cid), Some(iid)) = (id_of(world, dropper), id_of(world, item)) else {
+        return false;
+    };
+    with_world_inventories(world, |s, f| {
+        let was = s.parent(iid).is_some();
+        s.drop_item(f, iid, Some(cid), true, false);
+        was && s.parent(iid).is_none()
+    })
+    .unwrap_or(false)
+}

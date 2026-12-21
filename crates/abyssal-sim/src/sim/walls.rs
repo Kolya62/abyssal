@@ -737,6 +737,8 @@ pub struct WallState {
     pub ai_target: bool,
     /// The AI target's sight range (§9).
     pub ai_sight: f32,
+    /// The prefab says `noaitarget` (`ai-enemy.md` §7.1 step 8).
+    pub no_ai_target: bool,
 }
 
 impl WallState {
@@ -787,8 +789,12 @@ impl WallState {
             indestructible: s.indestructible,
             sections,
             has_damage: false,
-            ai_target: has_body && !wreck && p.tags.iter().any(|t| t.eq_ignore_ascii_case("wall")),
+            ai_target: has_body
+                && !wreck
+                && !p.no_ai_target
+                && p.tags.iter().any(|t| t.eq_ignore_ascii_case("wall")),
             ai_sight: AI_SIGHT_MIN,
+            no_ai_target: p.no_ai_target,
         };
         if has_body {
             let bodies = state.current_bodies();
@@ -851,7 +857,8 @@ impl WallState {
 }
 
 /// Marks a breach gap and remembers its wall ("connected wall", §6.4).
-/// Breach gaps have no [`super::GameId`]: their id is freed at once.
+/// Breach gaps keep the id they took and freed at once as their
+/// [`super::GameId`]; it is not in the id index (never looked up).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BreachGap {
     /// The wall entity.
@@ -1055,21 +1062,17 @@ fn create_breach_gap(world: &mut EcsWorld, wall: Entity, i: usize) -> Option<Ent
         let s = w.sections.get(i)?;
         (w.sub, w.geometry.breach_shape(&s.rect))
     };
-    // The id is taken and freed at once: it is never looked up.
-    {
-        let mut ids = world.resource_mut::<Ids>();
-        match ids.0.take_first_free(1) {
-            Ok(id) => ids.0.free(id),
-            Err(e) => tracing::warn!("breach gap: {e}"),
-        }
-    }
+    // The id is taken and freed at once: it is never looked up, but the
+    // gap keeps it (snapshots and the client's particles list it); then the
+    // glow phase is drawn.
+    let (id, glow_phase) = water::runtime_gap_identity(world);
     let creation = {
         let mut next = world.resource_mut::<NextCreation>();
         let c = next.0;
         next.0 += 1;
         c
     };
-    let gap = GapState::from_record(
+    let mut gap = GapState::from_record(
         &Gap {
             horizontal: shape.horizontal,
             open: 1.0,
@@ -1079,14 +1082,17 @@ fn create_breach_gap(world: &mut EcsWorld, wall: Entity, i: usize) -> Option<Ent
         false,
         creation,
     );
-    let e = world
-        .spawn((
-            SubIndex(sub),
-            LocalRect(shape.rect),
-            gap,
-            BreachGap { wall, section: i },
-        ))
-        .id();
+    gap.glow_phase = glow_phase;
+    let mut spawned = world.spawn((
+        SubIndex(sub),
+        LocalRect(shape.rect),
+        gap,
+        BreachGap { wall, section: i },
+    ));
+    if let Some(id) = id {
+        spawned.insert(super::GameId(id));
+    }
+    let e = spawned.id();
     world.resource_mut::<EntityOrder>().gaps.push(e);
     water::link_gap(world, e);
     Some(e)
@@ -1332,6 +1338,8 @@ pub fn set_damage(
                 diff,
                 attacker,
             });
+        // Health listeners (`misc-item-components.md` §4.4).
+        super::misc_items::inherit::wall_health_changed(world, wall);
     }
     // Step 10.
     if was_hole != is_hole {

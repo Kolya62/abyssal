@@ -70,6 +70,11 @@ pub enum Part {
     /// A deconstructor's own update (`fabricators.md` §4), after its
     /// powered part.
     Deconstructor,
+    /// A docking port (`docking-port.md` §6, §10; [`super::docking`]).
+    Docking,
+    /// A discharger, trigger, propulsion, label or wall-condition
+    /// component (index in the item's [`super::misc_items::MiscParts`]).
+    Misc(usize),
 }
 
 /// One modelled component of an item.
@@ -123,6 +128,13 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
             );
         }
     }
+    world.insert_resource(RuntimePrefabs(
+        prefabs
+            .items
+            .iter()
+            .map(|p| std::sync::Arc::new(p.clone()))
+            .collect(),
+    ));
     let items = world.resource::<PowerNet>().items().len();
     let mut bus = SignalBus::new(items);
     bus.wifi = wifi;
@@ -147,6 +159,8 @@ pub(crate) fn build_item(
     let mut slots = Vec::new();
     let mut parts = LogicParts::default();
     let mut light_index = 0usize;
+    let mut misc = super::misc_items::MiscParts::default();
+    let parents = super::misc_items::component_parents(prefab);
     let door_component = world
         .get::<DoorState>(entity)
         .and(prefab.door.as_ref())
@@ -228,6 +242,17 @@ pub(crate) fn build_item(
             let net = world.resource::<PowerNet>();
             logic::build_slot(&name, k, &def.element, saved, &cx, net)
         };
+        let misc_cx = super::misc_items::BuildCx { prefab, item };
+        if let Some(m) = super::misc_items::build_slot(
+            world,
+            &name,
+            k,
+            parents.get(k).copied().flatten(),
+            &misc_cx,
+        ) {
+            misc.0.push(m);
+            push(Part::Misc(misc.0.len() - 1));
+        }
         if let Some(mut slot) = slot {
             slot.init(world);
             let index = parts.0.len();
@@ -262,6 +287,10 @@ pub(crate) fn build_item(
     }
     if !active_when.0.is_empty() {
         world.entity_mut(entity).insert(active_when);
+    }
+    if !misc.0.is_empty() {
+        world.entity_mut(entity).insert(misc);
+        super::misc_items::finish_load(world, entity);
     }
     if slots.is_empty() {
         return;
@@ -298,6 +327,8 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
         if world.get::<Disabled>(e).is_some() {
             continue;
         }
+        // Step 3: the AI target fade (`ai-core.md` §4.4).
+        crate::sim::ai::targets::item_fade(world, e);
         let power = world.get::<ItemParts>(e).map(|p| p.power);
         let has_fx = world.get::<effects::ItemFx>(e).is_some();
         if power.is_none() && !has_fx {
@@ -331,6 +362,9 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
         }
         // Step 8: InWater / NotInWater.
         effects::item_post_components(world, e);
+        // Light components raise the AI target's sight (`ai-core.md`
+        // §4.7.3).
+        crate::sim::ai::targets::light_tick(world, e);
     }
 }
 
@@ -373,6 +407,7 @@ fn apply_active_conditionals(world: &mut World, e: Entity) {
                 slot.active = on;
             }
         }
+        super::misc_items::apply_conditional(world, e, k, on);
     }
 }
 
@@ -411,6 +446,8 @@ fn update_slot(
         Part::Machine(part) => devices::update(world, e, power, part),
         Part::Fabricator => super::fabricators::run::update_fabricator(world, e),
         Part::Deconstructor => super::fabricators::run::update_deconstructor(world, e),
+        Part::Docking => super::docking::update(world, e),
+        Part::Misc(index) => super::misc_items::update(world, e, power, index),
         Part::Container(index) => {
             super::inventory::update_container(world, e, power, index);
             // Containable effects run at the container's position.
@@ -498,7 +535,15 @@ pub(crate) fn deliver(
             && slot.generic.reaches_default(&name)
             && let Some(input) = generic_input(&name, &signal.value)
         {
-            apply_generic(world, entity, slot.part, &name, &signal.value, input);
+            apply_generic(
+                world,
+                entity,
+                slot.part,
+                &name,
+                &signal.value,
+                input,
+                signal.sender,
+            );
         }
         match slot.part {
             Part::Device(d) => device_signal(world, item, d, conn, signal, skip_plain_transfer),
@@ -518,6 +563,8 @@ pub(crate) fn deliver(
             | Part::Fabricator
             | Part::Deconstructor => {}
             Part::Logic(index) => logic::receive(world, item, entity, index, conn, &name, signal),
+            Part::Docking => super::docking::signal(world, entity, &name, &signal.value),
+            Part::Misc(index) => super::misc_items::signal(world, entity, index, &name, signal),
             Part::Machine(part) => devices::signal(world, entity, part, &name, signal),
         }
     }
@@ -559,7 +606,14 @@ fn apply_generic(
     name: &str,
     value: &str,
     input: GenericInput,
+    sender: Option<Entity>,
 ) {
+    // Triggers and propulsion keep the default handler, item use included
+    // (`misc-item-components.md` §3.7, §5.4).
+    if let Part::Misc(index) = part {
+        super::misc_items::generic(world, entity, index, input, sender);
+        return;
+    }
     if input == GenericInput::Use {
         // "Use" the item once: needs the item use rules (OnUse effects,
         // weapons), which do not exist yet.
@@ -595,8 +649,81 @@ fn apply_generic(
         | Part::Machine(_)
         | Part::Container(_)
         | Part::Fabricator
-        | Part::Deconstructor => {}
+        | Part::Deconstructor
+        | Part::Docking
+        | Part::Misc(_) => {}
     }
+}
+
+/// Every item prefab, for items created at runtime.
+#[derive(bevy_ecs::prelude::Resource, Debug, Default)]
+pub struct RuntimePrefabs(pub Vec<std::sync::Arc<ItemPrefab>>);
+
+/// Gives an item created at runtime (spawns into inventories or the world,
+/// supplies, kits, fabricator output, status-effect spawns, circuit-box
+/// components) what a loaded item gets: its place in the power net
+/// (connections and powered components), its item-loop parts in component
+/// order through [`build_item`], its durability and repair state and its
+/// trigger bodies. Runs once per item.
+pub(crate) fn register_runtime(world: &mut World, e: Entity, prefab_index: usize) {
+    if world.get::<ItemParts>(e).is_some() {
+        return;
+    }
+    let Some(prefab) = world
+        .get_resource::<RuntimePrefabs>()
+        .and_then(|l| l.0.get(prefab_index).cloned())
+    else {
+        return;
+    };
+    let Some(id) = world.get::<super::GameId>(e).map(|g| g.0) else {
+        return;
+    };
+    let record = crate::submarine::default_item_record(prefab_index, &prefab);
+    let rect = world
+        .get::<super::LocalRect>(e)
+        .map(|r| r.0)
+        .unwrap_or_default();
+    let map_entity = crate::MapEntity {
+        id,
+        rect,
+        layer: String::new(),
+        hidden_in_game: false,
+        disabled: false,
+        sprite_depth: None,
+        scale: prefab.scale,
+        links: Vec::new(),
+        kind: EntityKind::Item(Box::new(record.clone())),
+    };
+    let sub_index = world.get::<super::SubIndex>(e).map_or(0, |s| s.0);
+    let mut links = Vec::new();
+    world.resource_mut::<PowerNet>().push_item(
+        sub_index,
+        &map_entity,
+        &record,
+        &prefab,
+        e,
+        &mut links,
+    );
+    let hull_rects = logic::hull_rects(world);
+    let hull = machines::hulls::find_item_hull(&hull_rects, sub_index, rect.center());
+    machines::machine_states(world, e, &prefab, &record, hull, rect.center());
+    devices::device_states(world, e, &prefab, &record, prefab.scale, false);
+    let mut wifi = Vec::new();
+    build_item(
+        world,
+        &hull_rects,
+        sub_index,
+        &map_entity,
+        &record,
+        &prefab,
+        e,
+        &mut wifi,
+    );
+    if let Some(mut bus) = world.get_resource_mut::<SignalBus>() {
+        bus.wifi.extend(wifi);
+    }
+    super::repair::runtime_item_state(world, e, prefab_index, &prefab, &record);
+    super::misc_items::trigger::build_bodies(world, e);
 }
 
 /// Adds a component part built after the item loop's parts (fabricators,

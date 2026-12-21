@@ -349,6 +349,10 @@ pub struct CharacterHealth {
     /// at most [`RECENT_ATTACKS`]); the client's "attacked" reaction
     /// (`character-hud.md` §6.4) reads them.
     pub(crate) recent_attacks: Vec<RecentAttack>,
+    /// Bleeding hits since the character pass last looked (§5.5 step 4,
+    /// blood decals, `decals.md` §7): limb, bleeding damage, hit point
+    /// (`None` = the limb's position). At most [`RECENT_ATTACKS`].
+    pub(crate) pending_blood: Vec<(usize, f32, Option<[f32; 2]>)>,
     /// The last damage taken (§5.5 step 6).
     pub last_damage: Option<LastDamage>,
     next_id: u64,
@@ -441,6 +445,7 @@ impl CharacterHealth {
             speech_impediment: 0.0,
             game_running: true,
             recent_attacks: Vec::new(),
+            pending_blood: Vec::new(),
             last_damage: None,
             next_id: 0,
         };
@@ -1232,6 +1237,52 @@ impl CharacterHealth {
         hit: &LimbHit,
     ) -> AttackResult {
         self.set_stun(reg, stun, false, body, out);
+        let (result, kept) = self.attack_result(
+            reg,
+            rng,
+            body,
+            limb,
+            templates,
+            damage_multiplier,
+            attacker,
+            hit,
+        );
+        self.apply_damage(reg, rng, body, out, limb, &kept, recalc);
+        if self.recent_attacks.len() >= RECENT_ATTACKS {
+            self.recent_attacks.remove(0);
+        }
+        self.recent_attacks.push(RecentAttack {
+            damage: result.damage,
+            attacker,
+        });
+        self.note_blood(reg, &result, limb, None);
+        // §5.5 step 6.
+        if result.damage > 0.0 {
+            self.last_damage = Some(LastDamage {
+                result: result.clone(),
+                time: body.time,
+                attacker,
+                source: hit.source,
+            });
+        }
+        result
+    }
+
+    /// `DamageLimb` steps 3–4 (§5.5): one unsynced draw per template, the
+    /// limb's damage modifiers, the attack result (its copies draw their
+    /// periodic timers). Nothing is admitted to the health.
+    #[allow(clippy::too_many_arguments)]
+    fn attack_result(
+        &mut self,
+        reg: &AfflictionPrefabs,
+        rng: &mut MtRandom,
+        body: &BodyView,
+        limb: usize,
+        templates: &[AttackAffliction],
+        damage_multiplier: f32,
+        attacker: Option<EntityId>,
+        hit: &LimbHit,
+    ) -> (AttackResult, Vec<AttackAffliction>) {
         let mods: &[std::sync::Arc<DamageModifier>] =
             body.modifiers.get(limb).map_or(&[], Vec::as_slice);
         // Step 2: the hit point mirrored through the limb centre, formed in
@@ -1314,24 +1365,63 @@ impl CharacterHealth {
             result.damage += p.nominal_decrease(k.strength);
             result.afflictions.push((k.prefab, k.strength));
         }
-        self.apply_damage(reg, rng, body, out, limb, &kept, recalc);
-        if self.recent_attacks.len() >= RECENT_ATTACKS {
-            self.recent_attacks.remove(0);
-        }
-        self.recent_attacks.push(RecentAttack {
-            damage: result.damage,
-            attacker,
-        });
-        // §5.5 step 6.
-        if result.damage > 0.0 {
-            self.last_damage = Some(LastDamage {
-                result: result.clone(),
-                time: body.time,
-                attacker,
-                source: hit.source,
-            });
-        }
+        (result, kept)
+    }
+
+    /// A cosmetic hit (`animation.md` §16.8, eating a dead body): only
+    /// steps 3–4 of `DamageLimb` with multiplier 1 and no attacker. The
+    /// health does not change; the result feeds the client's particles and
+    /// blood decal.
+    pub fn cosmetic_hit(
+        &mut self,
+        reg: &AfflictionPrefabs,
+        rng: &mut MtRandom,
+        body: &BodyView,
+        limb: usize,
+        templates: &[AttackAffliction],
+        hit: &LimbHit,
+    ) -> AttackResult {
+        let result = self
+            .attack_result(reg, rng, body, limb, templates, 1.0, None, hit)
+            .0;
+        self.note_blood(reg, &result, limb, hit.point);
         result
+    }
+
+    /// §5.5 step 4, blood decal part: if the character bleeds, the
+    /// bleeding damage is Σ vitality decrease of the result's bleeding
+    /// afflictions (with this health's max vitality); a positive one is
+    /// noted for a blood decal (`decals.md` §7).
+    fn note_blood(
+        &mut self,
+        reg: &AfflictionPrefabs,
+        result: &AttackResult,
+        limb: usize,
+        point: Option<[f32; 2]>,
+    ) {
+        if !self.params.does_bleed {
+            return;
+        }
+        let bleeding: f32 = result
+            .afflictions
+            .iter()
+            .filter(|&&(i, _)| reg.prefabs[i].class == AfflictionClass::Bleeding)
+            .map(|&(i, s)| {
+                let p = &reg.prefabs[i];
+                p.vitality_decrease(p.effect_at(s), s, self.max_vitality)
+            })
+            .sum();
+        if bleeding > 0.0 {
+            if self.pending_blood.len() >= RECENT_ATTACKS {
+                self.pending_blood.remove(0);
+            }
+            self.pending_blood.push((limb, bleeding, point));
+        }
+    }
+
+    /// Takes the bleeding hits noted since the last call.
+    pub(crate) fn take_blood(&mut self) -> Vec<(usize, f32, Option<[f32; 2]>)> {
+        std::mem::take(&mut self.pending_blood)
     }
 
     /// The result damage after resistances on a limb type (§5.5 step 6,

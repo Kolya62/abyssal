@@ -205,6 +205,13 @@ pub(crate) fn use_without_character(
             Some(d) if d.defs.turret.as_ref().is_some_and(|t| t.component == k) => {
                 super::turret::try_launch(world, item, user, false)
             }
+            // `misc-item-components.md` §2.4, §5.2: the discharger arms
+            // itself (and reports failure); propulsion needs a user.
+            _ if crate::sim::misc_items::component_use(world, item, k, user)
+                .is_some_and(|ok| !ok) =>
+            {
+                false
+            }
             // `repair-tool.md` §4.1 item 3: the tool runs its own use.
             _ if crate::sim::repair_tool::is_tool(world, item, k) => {
                 crate::sim::repair_tool::use_without_character(world, item, k, dt)

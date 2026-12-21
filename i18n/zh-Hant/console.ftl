@@ -1,0 +1,190 @@
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+# SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+# Abyssal's own debug console lines (zh-Hant): docs/specs/debug-console.md §11.1.
+# The original prints hard-coded English here; these are Abyssal's own words.
+
+# review
+console-no-tokens = 「{ $line }」中沒有可執行的內容。
+# review
+console-unknown-command = 未知指令「{ $name }」。輸入 help 查看清單。
+# review
+console-help-unknown = 沒有名為「{ $name }」的指令。
+# review
+console-cheat-required = 「{ $command }」是作弊指令。請先用 enablecheats 開啟作弊。
+# review
+console-cheat-achievements = 開啟作弊後，在重新啟動遊戲前成就將被停用。
+# review
+console-cheats-enabled = 作弊指令已開啟。
+# review
+console-achievements-off = 本次工作階段剩餘時間內成就已停用。
+# review
+console-not-permitted = 你沒有使用「{ $name }」的權限。
+# review
+console-sent-to-server = 已傳送到伺服器：{ $line }
+# review
+console-warning = 警告：{ $text }
+# review
+console-inner-exception = 原因：{ $text }
+# review
+console-no-matching-character = 沒有符合的角色。
+# review
+console-several-characters = 有多個角色符合。請加上 0 到 { $max } 的編號來選擇。
+# review
+console-character-index-range = 編號超出範圍。請使用 0 到 { $max }。
+# review
+console-character-you = { $name }（你）
+# review
+console-no-controlled-character = 你沒有在控制角色。
+# review
+console-give-no-item = 請指定要給予的物品。
+# review
+console-item-not-found = 沒有物品「{ $item }」。
+# review
+console-item-did-you-mean = 是不是「{ $name }」？
+# review
+console-item-quote-hint = 含空格的名稱請加引號：spawnitem "{ $name }"
+# review
+console-item-spawn-failed = 生成物品失敗（參數：{ $args }）。
+# review
+console-spawn-bad-team = 「{ $value }」不是陣營。
+# review
+console-spawn-bad-crew-flag = 無法將「{ $value }」讀作「加入船員」；使用 { $default }。
+# review
+console-teleport-not-in-round = 只能在回合中傳送。
+# review
+console-teleport-unknown-location = 未知的傳送位置「{ $location }」。
+# review
+console-teleport-no-character = 沒有可傳送的對象；請檢查參數。
+# review
+console-godmode-on = { $name } 的上帝模式：開
+# review
+console-godmode-off = { $name } 的上帝模式：關
+# review
+console-affliction-no-strength = 請指定病症的強度。
+# review
+console-affliction-unknown = 未知病症「{ $name }」。
+# review
+console-affliction-bad-strength = 「{ $value }」不是有效的強度。
+# review
+console-healed = { $name }：已清除傷害和常見病症
+# review
+console-healed-all = { $name }：已清除所有病症
+# review
+console-killed = { $name }：已死亡
+# review
+console-freecam-on = 自由視角：開
+# review
+console-freecam-off = 自由視角：關
+# review
+console-freecam-lost-character = 無法返回之前的角色：角色已死亡或不存在。
+# review
+console-pause-state = { $paused ->
+    [true] 遊戲已暫停
+   *[false] 遊戲已繼續
+}
+# review
+console-pause-multiplayer = 多人遊戲中無法暫停。
+# review
+console-toggle = { $feature }: { $on ->
+    [true] 開
+   *[false] 關
+}
+# review
+console-bind-missing = 請指定按鍵和指令。
+# review
+console-bind-bad-key = 「{ $key }」不是按鍵或滑鼠按鈕。
+# review
+console-bind-done = { $key } 現在執行「{ $command }」。
+# review
+console-bind-duplicate = { $key } 已經執行「{ $existing }」；按下時兩者都會執行。
+# review
+console-unbind-missing = 請指定要解除綁定的按鍵。
+# review
+console-unbind-done = 已移除按鍵綁定。
+# review
+console-savebinds-question = 儲存按鍵綁定可能會讓遊戲難以操作。要儲存 { $count } 個綁定嗎？Y/N
+# review
+console-savebinds-aborted = 未儲存按鍵綁定。
+# review
+console-prefab-entry = - { $name }（{ $tags }），連結：{ $links }
+# review
+console-savebinds-done = 已儲存按鍵綁定。
+# review
+console-savebinds-failed = 無法儲存按鍵綁定：{ $error }
+# review
+console-dump-failed = 無法寫入 { $path }：{ $error }
+# review
+console-log-folder-failed = 無法建立主控台記錄資料夾 { $path }：{ $error }
+# review
+console-log-write-failed = 無法寫入主控台記錄 { $path }：{ $error }
+# review
+console-not-available = 「{ $command }」在 Abyssal 中尚不可用。
+# review
+console-needs-round = 「{ $command }」只能在回合中使用。
+# review
+console-no-tasks = 沒有正在執行的背景工作。
+# review
+console-no-debug-overlay = Abyssal 尚未繪製此除錯檢視。
+# review
+console-objective-usage = 用法：objective add|complete|fail|remove <id> [父 id]
+# review
+console-no-main-menu = 潛艇檢視沒有可返回的主選單。
+# review
+console-kit-missing = 請指定套件：k、m、y、u、f9、f10 或 f11。
+# review
+console-spawn-failed = 無法生成「{ $name }」：{ $error }
+# review
+console-spawn-at-cursor = 尚無生成點：已在游標處生成。
+# review
+console-clipboard-failed = 無法使用剪貼簿：{ $error }
+# review
+console-overlay-fps = FPS：{ $fps }
+# review
+console-debug-wall-damage = 損傷：{ $percent }%
+# review
+console-overlay-frame = 影格：{ $avg } 毫秒（最大 { $max } 毫秒）
+# review
+console-feature-los = 視線
+# review
+console-feature-lighting = 光照
+# review
+console-feature-debugdraw = 除錯繪製
+# review
+console-feature-debugdrawlos = 視線除錯繪製
+# review
+console-feature-debugwiring = 佈線除錯模式
+# review
+console-feature-devmode = 開發者模式
+# review
+console-feature-debugdrawlocalization = 文字鍵除錯繪製
+# review
+console-feature-fpscounter = FPS 計數器
+# review
+console-feature-showperf = 效能統計
+# review
+console-feature-hudlayoutdebugdraw = HUD 版面除錯繪製
+# review
+console-feature-interactdebugdraw = 互動除錯繪製
+# review
+console-feature-hud = HUD
+# review
+console-feature-editwater = 水編輯
+# review
+console-feature-editfire = 放置火焰
+# review
+console-feature-verboselogging = 詳細記錄
+# review
+console-feature-godmode-mainsub = 主潛艇上帝模式
+# review
+console-crewai-enabled = 船員 AI 已啟用
+# review
+console-crewai-disabled = 船員 AI 已停用
+# review
+console-enemyai-enabled = 怪物 AI 已啟用
+# review
+console-enemyai-disabled = 怪物 AI 已停用
+# review
+console-monster-restrictions = 怪物目標限制：{ $set }
+# review
+console-monster-restrictions-bad = 「{ $value }」不是目標限制（請使用 None、PlayerCharacters、PlayerSubmarines，以逗號分隔）。

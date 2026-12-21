@@ -258,6 +258,41 @@ pub fn blocked(world: &World, from: Vec2, to: Vec2, on_stairs: bool) -> bool {
     }
 }
 
+/// Distance (px) to the first wall or item-blocking body hit by a 10 m
+/// horizontal ray from the character (`ai-pathfinding.md` §7.6); ∞ when
+/// nothing is hit. Sensors and hull fixtures are ignored.
+pub fn wall_distance(world: &World, body: &Body, dir: f32) -> f32 {
+    const RAY: f32 = 10.0;
+    let Some(physics) = world.get_resource::<Physics>() else {
+        return f32::INFINITY;
+    };
+    let statics = world.get_resource::<CharacterStatics>();
+    let spaces = Spaces::capture(world);
+    let from = spaces.to_solver(body.world, body.sub);
+    let to = Vec2::new(from.x + dir * RAY, from.y);
+    let solver = physics.0.solver();
+    let mut best = f32::INFINITY;
+    solver.ray_cast_filtered(
+        from,
+        to,
+        category::WALL | category::ITEM_BLOCKING,
+        |fh, _, _, fraction| {
+            let Some(f) = solver.fixture(fh) else {
+                return -1.0;
+            };
+            let hull = statics.is_some_and(|s| {
+                u16::try_from(f.user_data).is_ok_and(|u| s.hulls.contains(&crate::EntityId(u)))
+            });
+            if f.is_sensor() || hull {
+                return -1.0;
+            }
+            best = best.min(fraction);
+            fraction
+        },
+    );
+    best * RAY * 100.0
+}
+
 /// The ladder or button item is interactable by the character.
 pub fn interactable(world: &World, e: Entity, item: Entity) -> bool {
     let spaces = Spaces::capture(world);
@@ -322,6 +357,15 @@ pub fn can_access_door(world: &World, body: &Body, door: Entity) -> bool {
     }
     if !interactable(world, body.e, door) {
         return false;
+    }
+    // A door the character should break (`ai-pathfinding.md` §7.3 step 2):
+    // monsters breaking doors of subs that are not their team's.
+    if body.break_doors
+        && world
+            .get::<crate::sim::ItemCondition>(door)
+            .is_none_or(|c| c.value > 0.0)
+    {
+        return true;
     }
     if d.is_stuck || !body.can_interact || body.hands_disabled {
         return false;
@@ -991,8 +1035,13 @@ impl Nav<'_> {
                     self.steering.reset();
                 } else {
                     if self.steering.wander_timer <= 0.0 || self.steering.wall_distances.is_none() {
-                        let left = self.body.pos[0] - h.rect.x as f32;
-                        let right = (h.rect.x + h.rect.w) as f32 - self.body.pos[0];
+                        // The hull's edges, replaced by the first wall or
+                        // item-blocking body hit by a 10 m ray each way
+                        // (§7.6): machinery and interior walls count.
+                        let left = (self.body.pos[0] - h.rect.x as f32)
+                            .min(wall_distance(self.world, self.body, -1.0));
+                        let right = ((h.rect.x + h.rect.w) as f32 - self.body.pos[0])
+                            .min(wall_distance(self.world, self.body, 1.0));
                         self.steering.wall_distances = Some([left, right]);
                         self.steering.wander_timer = 1.0;
                     }

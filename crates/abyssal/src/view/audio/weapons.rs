@@ -98,6 +98,11 @@ impl WeaponAudio {
             turrets: HashMap::new(),
         }
     }
+
+    /// The content path resolver (rope sounds use it too).
+    pub(super) fn resolve(&self) -> &PathResolve {
+        &*self.resolve
+    }
 }
 
 /// Everything a weapon sound play needs.

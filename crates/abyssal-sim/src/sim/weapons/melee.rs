@@ -172,6 +172,7 @@ pub(crate) fn use_weapon(world: &mut World, user: Entity, item: Entity) -> bool 
         m.hit_items.clear();
         m.impacts.clear();
     }
+    crate::sim::ai::targets::raise_to_max(world, item, true);
     if let (Some(i), Some(u)) = (gid(world, item), gid(world, user)) {
         super::event(world, super::WeaponEvent::Swing { item: i, user: u });
     }

@@ -313,6 +313,9 @@ pub struct CharHudModel {
     pub selected: Option<HudHealth>,
     /// The controlled character's position (world).
     pub own_position: [f32; 2],
+    /// The submarines' positions in the drawn frame, by index (progress
+    /// bars follow their parent sub, §10.4).
+    pub sub_positions: Vec<[f32; 2]>,
     /// Stun (s).
     pub stun: f32,
     /// Incapacitated.

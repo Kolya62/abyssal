@@ -121,7 +121,7 @@ Setting C.selected to a new value (a no-op if unchanged):
 | Holder's hands locked (setting "lock hands" true) | `LockHands` setter |
 | Holder stunned (stun set > 0) | stun setter |
 | Holder ragdolls, dies or becomes incapacitated (the "cannot act" path clears it directly, without resetting the target's joints) | `Control` / health update |
-| Holder loses a hand (severed hand limb) | ragdoll severing |
+| A severing on the holder leaves **any one** hand limb (left or right) cut off from its main limb; the item in that hand slot is dropped too. The check covers every disconnected limb, also a hand severed earlier, so once the holder has lost a hand **every** later severing of any of its joints releases again | ragdoll severing (`ragdoll.md` §9.5 step 4) |
 | Holder uses a controller item itself, or a controller pulls a held character inside | `Controller` select (`interaction.md` §9.2) |
 | A held character becomes attached to a controller (teleport finished) → its holder lets go | `Controller` update |
 | Held character removed: every holder's selection cleared | character removal |
@@ -241,9 +241,12 @@ it is draggable and held, `ragdoll.md` §9.2).
    torso + (0, 0.2 m) (`animation.md` §12.2 `Grab`).
 7. `prevVitality` = T's vitality; *was critical* = prevVitality < 0. `boost` = H's `CPRBoost`
    stat; `skill` = H's `medical` skill level; *oxygen ok* = T's oxygen available ≥ 30.
-8. **[authority]** if oxygen ok: T.oxygen += 0.5 × dt; if boost ≥ 1: T.oxygen := max(T.oxygen,
-   −10); if T.oxygen < −10: T.oxygen += clamp(skill × stabilizationperskill, stabilizationmin,
-   stabilizationmax) × dt.
+8. **[authority]** only if *oxygen ok* (all three sub-steps are inside this condition; without
+   oxygen nothing here runs, not even the boost floor):
+   1. T.oxygen += 0.5 × dt;
+   2. if boost ≥ 1: T.oxygen := max(T.oxygen, −10);
+   3. then, if T.oxygen < −10 (read after sub-steps 1–2): T.oxygen += clamp(skill ×
+      stabilizationperskill, stabilizationmin, stabilizationmax) × dt.
 9. Head pull joint → T's head + (0, 0.8 m) (if both heads exist); torso pull joint → (own torso
    x, collider bottom + torso height − 0.1 m).
 10. **Pump** when the pump timer ≥ 1 (f32 accumulator):
@@ -404,11 +407,15 @@ Unit tests (hand-written character fixtures with mock health and ragdoll):
    overwrite by item use.
 7. CPR numbers: tick counts 62/123/184 with f32 accumulators; oxygen per tick for skills 30/50
    with and without boost; damage per pump; chance clamps; one synced draw per pump from tick 123
-   (seeded stream fixture).
+   (seeded stream fixture). Oxygen-starved target (available < 30) with boost ≥ 1 and oxygen
+   −50: oxygen unchanged by step 8 (no floor, no stabilisation).
 8. Skill-gain gate: was critical → positive, 10 s spacing.
 9. Network: CPR bit accepted only from the controlling client; state message layout with and
    without selection.
-10. Parity scene (`abyssal-parity`): Humpback, an unconscious human at oxygen −40, healer skill
+10. Severing release (§2.4): severing a holder's forearm joint releases; severing the other
+    arm's hand alone releases too (one hand left); after one hand is lost, re-selecting and
+    severing an unrelated joint (a leg) releases again; the held item in the severed hand drops.
+11. Parity scene (`abyssal-parity`): Humpback, an unconscious human at oxygen −40, healer skill
     50, record oxygen and vitality per tick until revival with a fixed synced seed.
 
 ## 12. UNVERIFIED (running game only)
@@ -436,3 +443,59 @@ None.
   docs/specs/cpr-and-dragging.md §5)"
 - `Barotrauma/BarotraumaShared/SharedSource/Characters/SkillSettings.cs` — append:
   "SkillIncreasePerCprRevive use. (spec: docs/specs/cpr-and-dragging.md §4.2)"
+
+## Implementation status (Abyssal)
+
+Implemented (2026-12-21) from this spec only:
+
+- `crates/abyssal-sim/src/sim/characters/drag.rs`: the §1 predicates
+  (`knocked_down`, `can_be_dragged_by`, `can_be_healed_by`, `can_run_while_dragging`,
+  `is_draggable`), the relation with its bookkeeping (§2.2, §2.3: `select`, `release` with the
+  joint reset of input-less targets, `clear` for the "cannot act" path,
+  `release_holders_of`), the reach check (§2.5, run at the start of the interaction stage's
+  after-characters pass), the humanoid drag step (§3.1–§3.3: limb choice, ladder drag, authority
+  sight checks precomputed before the controllers pass, forces 5000/200, mass and distance
+  scaling, break free at 1.4 m, the copied movement of input-less targets, the bot standing
+  point and flip lock), and the non-humanoid step of `animation.md` §16.8 (mass ratio, mouth sight
+  check, eating pulls, impulses and jaw torque; on dead targets the two gate draws with cosmetic
+  hits that never change health (`CharacterHealth::cosmetic_hit`, reported as
+  `HealthEvent::CosmeticHit` for the client), the bite boundary, and at a bite a direct joint
+  break (`sever::break_joint`) or, with nothing severable, removal).
+- The severing release (§2.4): `sever::after_break` releases the hold and drops the hand slot's
+  item whenever any hand limb is cut off from the main limb, hands lost earlier included (the
+  quirk); the drag step's "no hand left" check stays.
+- `crates/abyssal-sim/src/sim/characters/cpr.rs`: §4.1 (button rule `Simulation::toggle_cpr`,
+  `set_cpr` for server/AI, `doing_cpr`), §4.2 per-tick pose and pumps in the holder's controller,
+  and the health side (oxygen, pump damage, the revive roll on `SyncedRng`, skill gain with the
+  10 s gate) right after the controllers pass, in holder order. f32 timers give the §4.3 tick
+  counts (unit test).
+- Wiring: the controllers pass lends the held character to its holder
+  (`characters/mod.rs::controllers`); held ragdolls keep their pull joints (`Ragdoll::dragged`,
+  `animation.md` §5 steps 6 and 9); `CanRunWhileDragging` feeds the control step through
+  `Animator::run_while_dragging`; the interaction update (§2.1) uses the predicates; removing a
+  character releases its holders.
+- Client: the health window's CPR button toggles CPR and shows its state.
+- Tests: `crates/abyssal-sim/tests/dragging.rs` (predicate table, Grab key, two holders, reach
+  check, forces, speed limit, ladder release, CPR start/stop, pump on tick 62 and 123 with the low
+  skill damage, skill 50 oxygen, dead target, test 10 severing release, `animation.md` test 13
+  eating and the bite boundary), unit tests in `cpr.rs`/`drag.rs`; ignored
+  `dragging_install.rs` (Humpback).
+
+Not yet (hooks):
+
+- §5 network fields and the treatment event (no networking yet).
+- §6 putting a held character into a controller (needs the attached teleport of
+  `interaction.md` §9.4 step 6); `Controller` select still only stops dragging.
+- Lock hands / handcuffs, pets, the friendly-access bot rule, ropes.
+- AI rescue (CPR by bots), karma, achievements, "forgive the attacker", scripting hooks.
+- Eating: `OnEating` effects, `healthregenerationwheneating`, dropping the eaten character's
+  inventory, the pet hook.
+
+Interpretation notes:
+
+- §4.2 step 8: the boost floor and the stabilisation are applied only when "oxygen ok".
+  **Confirmed from the reference (2026-12-21)**; the spec now spells this out. No code change.
+- `animation.md` §16.8 eating on a dead target: settled 2026-12-21 and implemented as specced
+  (no health writes; draw order A, [A's hit], B, [B's hit], [sever]). Client particles and the
+  blood decal are hooks fed by `HealthEvent::CosmeticHit` (no blood decals or damage particles
+  exist yet).

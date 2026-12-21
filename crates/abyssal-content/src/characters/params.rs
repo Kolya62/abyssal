@@ -62,6 +62,9 @@ pub struct CharacterParams {
     pub visibility: f32,
     /// `sonardisruption`.
     pub sonar_disruption: f32,
+    /// `blooddecal`: the hull decal of bleeding hits and severing
+    /// (`decals.md` §7; empty = none).
+    pub blood_decal: String,
 }
 
 /// Default sonar range, the default outdoor simple-physics distance.
@@ -100,6 +103,7 @@ impl CharacterParams {
             noise: r.f32("noise", 100.0),
             visibility: r.f32("visibility", 100.0),
             sonar_disruption: r.f32("sonardisruption", 0.0),
+            blood_decal: r.string("blooddecal", "blood").trim().to_owned(),
         }
     }
 }

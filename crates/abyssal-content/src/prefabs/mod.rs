@@ -6,7 +6,9 @@
 //!
 //! Rules: `docs/specs/map-entity-prefabs.md` §1, `content-packages.md` §5.
 
+pub mod ai_target;
 pub(crate) mod attrs;
+pub mod decals;
 pub mod decorative;
 pub mod interaction;
 pub mod inventory;
@@ -19,6 +21,7 @@ pub mod repair_tool;
 pub mod repairable;
 pub mod sprite;
 pub mod structure;
+pub mod upgrades;
 pub mod weapons;
 pub mod wearable;
 
@@ -79,6 +82,12 @@ pub struct MapPrefabs {
     item_ids: HashMap<String, usize>,
     /// Errors, with the package index they belong to.
     pub errors: Vec<(usize, String)>,
+    /// Hull decal prefabs and grime sprites (`decals.md` §3), filled by
+    /// [`build_from_reports`].
+    pub decals: decals::DecalPrefabs,
+    /// Upgrade categories and modules (`upgrades.md` §2–§4), filled by
+    /// [`build_from_reports`].
+    pub upgrades: upgrades::UpgradePrefabs,
 }
 
 fn plural(kind: PrefabKind, name: &str) -> bool {
@@ -466,7 +475,16 @@ pub fn build_from_reports(
             });
         }
     }
-    MapPrefabs::build(&files)
+    let mut out = MapPrefabs::build(&files);
+    out.decals = decals::build_from_reports(selected, reports, installed, install_root, resolver);
+    out.upgrades =
+        upgrades::build_from_reports(selected, reports, installed, install_root, resolver);
+    out.errors.extend(out.decals.errors.iter().cloned());
+    out.errors.extend(out.upgrades.errors.iter().cloned());
+    for (package, w) in out.decals.warnings.iter().chain(&out.upgrades.warnings) {
+        tracing::warn!("package {package}: {w}");
+    }
+    out
 }
 
 #[cfg(test)]

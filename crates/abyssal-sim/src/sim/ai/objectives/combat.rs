@@ -25,6 +25,9 @@ use crate::sim::ai::objective::{Cx, Kind, Objective};
 use crate::sim::characters::Character;
 use crate::sim::interaction::ItemInteract;
 
+// Matches original behaviour: the default cool-down (§10.1).
+const COOLDOWN: f32 = 10.0;
+
 /// Combat modes (§10.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -43,6 +46,10 @@ pub struct Combat {
     pub enemy: Entity,
     /// Mode.
     pub mode: Mode,
+    /// The mode it was created with.
+    pub initial: Mode,
+    /// Cool-down timer (s, §10.4).
+    pub cooldown: f32,
     follow: Option<u64>,
 }
 
@@ -52,6 +59,8 @@ impl Combat {
         Self {
             enemy,
             mode,
+            initial: mode,
+            cooldown: COOLDOWN,
             follow: None,
         }
     }
@@ -67,9 +76,20 @@ impl Combat {
             .is_none_or(|c| c.removed || !c.alive || c.incapacitated)
     }
 
-    /// Completed when the enemy is eliminated (§10.4).
+    /// Cool-down allowed (§10.1): the initial mode is not offensive, the
+    /// mode changed, or the enemy is on the bot's team.
+    fn cooldown_allowed(&self, cx: &Cx<'_>) -> bool {
+        self.initial != Mode::Offensive
+            || self.mode != self.initial
+            || crate::sim::info::team_of(cx.world, cx.me())
+                == crate::sim::info::team_of(cx.world, self.enemy)
+    }
+
+    /// Completed when the enemy is eliminated, or the allowed cool-down ran
+    /// out (§10.4).
     pub fn completed(&self, cx: &Cx<'_>) -> bool {
         Self::eliminated(cx.world, self.enemy)
+            || (self.cooldown_allowed(cx) && self.cooldown <= 0.0)
     }
 
     /// Priority (§10.2).
@@ -129,6 +149,28 @@ impl Combat {
             o.completed = true;
             return;
         };
+        if self.cooldown_allowed(cx) {
+            self.cooldown -= cx.dt;
+        }
+        // Defensive: use a weapon but keep away (§10.10 "Defensive →
+        // retreat").
+        if self.mode == Mode::Defensive {
+            let push = (cx.body.world[0] - target[0]).signum();
+            cx.brain.steering.manual(Vec2::new(push, 0.0));
+            if let Some((weapon, ranged, range)) = Self::weapon(cx.world, me)
+                && items::in_hands(cx.world, me, weapon)
+            {
+                let d = (target[0] - cx.body.world[0]).hypot(target[1] - cx.body.world[1]);
+                let close = if ranged {
+                    d < range
+                } else {
+                    d < range.max(100.0)
+                };
+                face(cx.world, me, cx.body.world[0], target[0]);
+                aim_at(cx.world, me, target, close);
+            }
+            return;
+        }
         let weapon = if self.mode == Mode::Retreat {
             None
         } else {

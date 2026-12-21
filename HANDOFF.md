@@ -3,11 +3,17 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-20 (phases 0–2 done; phase 3 submarine view working; phase 4 started: ECS tick, physics, hull water)._
+_Last updated: 2026-12-21 (phases 0–4 done; phase 5 started: specs for level generation, campaign map, saves, outposts, missions, events, level objects, ruins/wrecks, round flow, Perlin noise written, no phase 5 code yet)._
 
 ---
 
 ## State
+
+**Phase 4 is done (2026-12-21)**: the "test sub" mode (`abyssal play --sub Humpback --reactor-on`) runs physics,
+characters, items and components, power, signals, water and gas, fire, afflictions, crew and enemy AI (incl. bot
+maintenance, diving gear, reactions to attacks), docking, ropes, decals, upgrades, per-sub drawing. Checks:
+`cargo test --workspace` 1592 passed / 0 failed; clippy `-D warnings`, fmt, license-check and i18n-check clean.
+Phase 5 status and the next steps are in "Next steps" items P4 and P5 below.
 
 **Phases 0, 1 and 2 are done** (main menu with all its panels, settings menu with
 all tabs, Mods tab, cursors, UI sounds and menu music). **Phase 3 (submarine view)
@@ -17,7 +23,7 @@ shadows, water and line of sight. What works:
 ```bash
 cargo test --workspace
 cargo xtask i18n-check && cargo xtask license-check
-ABYSSAL_GAME_DIR="/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game" \
+ABYSSAL_GAME_DIR="<install>" \
 ABYSSAL_TEST_MODS_DIR=~/src/abyssal-test-mods cargo test --workspace -- --ignored
 cargo run --release -p abyssal                       # launcher (default)
 cargo run --release -p abyssal -- play               # game window (phase 1 demo)
@@ -326,6 +332,8 @@ Phase 2 so far:
 | Initial supplies (`initial-supplies.md` §16) | `play --sub` runs the placer by default (non-campaign rules, like the test mode), `--no-supplies`, `--supplies-seed <n>`, `--supplies=campaign`; the outpost seed stays language-dependent (2026-12-20) |
 | Loading screen readout strings (`loading-screen.md` D1) | the five original strings are read at runtime from the player's `Barotrauma.dll` `#US` heap by SHA-256 hash, never stored in the repo; fallback random characters (ADR 0018, 2026-12-20) |
 | Windows build, .NET and Steam API | one `abyssal.exe` (static CRT); C# mods use the install's .NET runtime via its `hostfxr`, Steam uses the install's `steam_api64.dll`/`libsteam_api.so` found by file name (no hash list); loaded as-is without Authenticode or emulator checks — Steam emulators are accepted (ADR 0019, updated 2026-12-20) |
+| Ropes in multiplayer (`ropes.md` decisions) | clients play the snap sound when the event flips the flag, and reset the snap timer on the event (fixes of the original's client bugs, no protocol change; phase 6) (2026-12-21) |
+| Contributions (`CONTRIBUTING.md`) | DCO sign-off (`git commit -s`) required on every commit (no legal-copy requirement, user 2026-12-21); AGENTS.md legal rules; bug reports must include steps to reproduce (issue forms in `.github/`) (2026-12-21) |
 | Info tab menu (`tab-menu.md` D1–D4) | no health line; no Reputation tab in `play --sub`; talents area from game data, all locked; sub preview click does nothing (2026-12-21, recommended options under the user's standing instruction) |
 | Debug key H (`crew-and-orders.md`) | spawns a human at the cursor and adds it to the crew, no control switch; switch with the crew list / Z / X (2026-12-20) |
 | Objectives HUD in `play --sub` (`objectives-hud.md`) | empty as in the original; implemented now, tested with console `objective add|complete|fail|remove <id>` (2026-12-20) |
@@ -367,11 +375,11 @@ Phase 2 so far:
 ## Environment
 
 - OS: CachyOS (Arch-based) Linux, shell fish. `rustc 1.100.1`, `cargo` in `/usr/bin`.
-- Project folder: `/home/nikolai/Рабочий стол/abyssal` (the path contains Cyrillic
-  and a space: always quote it).
-- **Game install** (version **1.15.40.0**, Windows build, includes the Home &
-  Harbor DLC): `/home/nikolai/Загрузки/Barotrauma.v1.15.40.0/game`.
-  Use it as `ABYSSAL_GAME_DIR`.
+- Machine-specific paths (project folder, game install, how to launch the game for the
+  user) are in `LOCAL.md` in the repository root. It is not committed (`.gitignore`):
+  read it before running anything that needs the install.
+- **Game install**: version **1.15.40.0**, Windows build, includes the Home & Harbor
+  DLC. Use it as `ABYSSAL_GAME_DIR`.
 - Original user data folder (saves, Workshop mods):
   `~/.local/share/Daedalic Entertainment GmbH/Barotrauma/` — contains one save
   and an empty `WorkshopMods/Installed`.
@@ -453,8 +461,105 @@ Phase 2 so far:
    hidden while stunned/ragdolled > 0.1 s or dead and locked while stunned; crew list scroll bar draws the disabled
    full-length thumb when nothing scrolls (U2); LOS eye = turret barrel while operating a turret (searchlights visible).
    Still to verify in game: walking (worked in the user's last run), turret beams from inside.
-0k. **Open, not assigned yet:** crew row "current task" icon + tooltip ("Current task: Idle") → AI agent (sent);
-   info tab menu (`tab-menu.md`, D1–D4 = (a)) + 0g supplies follow-up + 0i junction box labels → one agent, RUNNING. Console + loading screen DONE (debug keys need `--dev`; readout hashes and console wording questions sent to their spec sessions).
+0k. **Open:** crew row "current task" icon DONE (AI agent; spaces kept in keys, `[roomname]` filled in bot lines, steering clamp+multiply, weld stop rules);
+   info tab menu DONE (`hud/tab_menu/`, `view/tab_menu.rs`) + 0g supplies follow-up DONE + 0i junction box labels DONE (normalize auto-scale). Console + loading screen DONE (debug keys need `--dev`; readout hashes in `play/readout.rs`; console lines via `console-*` Fluent keys, §11.1).
+0l. **Wiring panel closes in the viewer** FIXED (cause: the viewer's `start_on_select` stand-in started a repair on the intact junction box and deselected it; now Repair is pressed only when the item is not full). `repair_install::humpback_timeline_start` FIXED (test bug: the delay counts only while in use; after the power-up the grid is dark ~45 ticks as in the original, `reactor.md` §13; the test now measures each item's countdown start).
+0m. **Doors and hatches cannot be welded in game** DONE headless (welder/cutter work on real Humpback door 265, hatch 395, wall 90; the visible cause was misplaced progress bars: drift + anchor + parent sub fixed; self-damage per §7.6 verified with tests). To confirm in the viewer (user): the fixture
+   tests weld a door (1188 ticks), but in `play --sub Humpback` the welder does not weld doors/hatches. Reproduce on
+   Humpback headless with a real door (e.g. door 265) through the character use path (aim + use, ray from the tool),
+   find what differs from the fixture (ray fixture filter for door bodies, door body category, `Repairable`/weld
+   target selection, hatch orientation), fix, add an install test. Same report: the plasma cutter cuts neither walls
+   nor hatches in game; and the user says the original lets your own cutter/welder hurt you (check `repair-tool.md`
+   §7.3: the user's own limbs vs the ray's ignore list; the spec currently says a skilled user is not burned — verify
+   against the reference via the repair-tool spec session before changing code).
+0p. **Item repair interface and visuals** DONE (repair frame, QTE, particles, repair loop, fix animation, broken icons; `start_on_select` stand-in removed from the viewer; user: no repair animation, no durability shown; high priority,
+   slot): `repair.md` §8 interface (inside the item's GuiFrame: header, description, required skills, DeviceProgressBar
+   with the colour gradient and the quick-time slider, Repair/Sabotage/Tinker buttons, "Repairing..." label), §9
+   visuals and sounds (damage particles, `repair` sound loop, broken icons, status monitor distortion), the fix
+   animation (arms working at the item, `repair.md` §3 step 1, `animation.md`); replace the viewer's
+   `start_on_select` stop-gap with the real interface.
+0r. **Repair interface spec corrections** DONE (repair-UI agent; all 9 items): `repair.md` status lists 9 code changes —
+   fix animation never allows movement (stop, face, approach if out of reach); particles get the item's hull; §8 fonts
+   (LargeFont 15 % header, SmallFont description/skills, SubHeadingFont heading and "N%"), Repair button min width
+   1.2 × text, 2 % row spacing, horizontal text squeeze; no "high reputation" colour (full green + "N%"); slider
+   lerp(white, green, 0.5) when a press would succeed, cooldown green / Red × 0.5 with the bar gradient; the slider runs
+   for every client while any fixer has the item selected, any action; `Description` is plain text; header chain
+   element → item `header` → `name` attribute → empty (never the display name); broken-item icons: interactable flag
+   only, visibility ray once per second, fade from the character (500→1000), hide threshold 100 from the camera centre.
+0s. **Dragging follow-up** DONE (eating is cosmetic, `HealthEvent::CosmeticHit`; any severed hand releases the hold): per `cpr-and-dragging.md` status — eating a dead body
+   applies no health change (only the unsynced draws, particles and the blood decal; hit point = character position;
+   draw order A, hit A, B, hit B, sever; a bite counts when the timer's fraction crosses an integer from > 0.5),
+   `animation.md` §16.8 test 13; release the hold when any hand is severed (and on any later sever while a hand is
+   already lost) in the sever handling (`ragdoll.md` §9.5 step 4), test 10.
+0t. **Enemy AI follow-up** DONE (restriction flags toggle, latch drag mass/5000): monster targeting restriction commands per `debug-console.md`
+   §10.12.6 (flags `None`/`PlayerCharacters`/`PlayerSubmarines`, toggle semantics, first argument only, parse error
+   line, two `console-monster-restrictions*` keys); the water drag term `creature mass / 5000` per sub–limb latch joint
+   (`physics.md`, `ai-enemy.md`; `physics.rs` says "no attached characters yet").
+0u. **Crew maintenance AI fixes** DONE (repair to 100 %, reactor refuel, clock seed + `play --seed <n>`, idle hull wandering; 30-min run stays powered; JB 367 in wet airlock access 568 still reaches 0 %, checking with the AI spec session; user: "machines break too often"; human-AI agent;
+   audit `play-machines-audit.md` in the side-session notes): machines only deteriorate at content rates (no
+   overvoltage/fire/water damage), the original survives because bots repair and refuel. Defects:
+   (1) `ai/objectives/tasks.rs` `repair_target_valid` applies the 80 % threshold to every target; §4.1 skips it for
+   items the loop already has an objective for or the bot's selected item → repairs stop at 86–93 % and loop;
+   (2) `operate.rs` reactor: §5.3 refuel and repair-first missing → blackout at ≈18 min;
+   (3) `view/viewer.rs` `load_scene` uses `SimOptions::default()` unsynced seed 0 → same items wear at the same
+   seconds every session; seed from the clock or `--seed`;
+   (4) suspect: idle bots barely change hulls (mechanic stays in hull 569 for 1200 s) → command room and hull 558
+   never seen/repaired; check `idle.rs` step-10 path search. Tests listed in the audit.
+0v. **Small sim/client bugs found by the graphics agent** DONE (breach gaps keep freed ids, glow phase draws, X in --dev free camera, queued console explosions keep their cursor): breach gaps spawned by `sim/walls.rs` have no
+   `GameId`, so `water::flow_view` and `SimSnapshot::gaps` drop them (gap particles never emit at wall breaches);
+   gaps do not draw their glow phase from the unsynced stream at construction (`hull-water.md` §11, RNG out of step);
+   with `--dev` and a free camera the X key is caught by SelectPreviousCharacter instead of the debug explosion;
+   12 debug explosions at one spot gave the same section damage as 4 (check).
+0w. **Decals/upgrades follow-up** DONE (FuelConsumptionRate setter, §16.4 test, Severed.disable_effects): `FuelConsumptionRate` setter ignores NaN/∞ else
+   `max(0, v)` (upgrades §8); fix the §16.4 test (Humpback has no sonarmonitor; navterminal on Scout/Transport subs);
+   add a "disable sever effects" flag to severing (`CharacterEvent::Severed`), true only when restoring state (health
+   load, husk conversion, prosthesis removal), and skip the blood decal then (decals §7.5).
+0x. **Misc item components** DONE (`sim/misc_items/`; arc sprites and light map of the discharger not yet, §9.4 single-precision note in the spec status): ElectricalDischarger, TriggerComponent, pipe weak points, Propulsion,
+   ItemLabel signals, unknown component elements (`misc-item-components.md`), plus consuming
+   `MachineEvent::ReactorMeltdown` for `ExplosionDamagesOtherSubs=false`.
+0y. **Shared capped force, rope order, spear snap** DONE: `physics::limit_force` to the exact
+   `physics.md` §6.6 rule for every caller; per-item component enable order (`ropes.md` §1: effect-spawned ropes run
+   before the projectile); spear must stay stuck while reeling (`projectiles.md` §10 zero prismatic limits). Known gap:
+   the viewer draws every sub in sub 0's frame, so an undocked drone stays drawn at its load position.
+0z. **Bot reactions to being attacked** DONE (`sim/ai/reactions.rs`; open: CPR exemption now that CPR exists, a test through a real wrench swing, karma/instigators/arrest need later data): `ai-human.md` §6.4–§6.6 attack
+   accumulation, responses (retreat / combat / arrest, friendly-fire thresholds 10/40, accidental bot hits, heal
+   memory, CPR exemption), `DialogAttackedByFriendly` lines, informing other NPCs, §6.5.1 modes, plus combat creation
+   by sensing (§6). Player-team bots never fight their own player (§6.5.1 rule 1): they retreat on damage > minor.
+0aa. **Per-sub drawing frames + discharger arcs** DONE (`WorldFrame::sub_offsets`, `abyssal-render/src/world/placement.rs`, `view/sub_frames.rs`, `view/misc_items.rs`; Typhon2's coil fires nothing in the install test, probably unpowered at load): every sub drawn in its own frame (undocked drones drift
+   visibly); ElectricalDischarger arc sprites and light-map pass (`misc-item-components.md` §2.13).
+0ab. **Door 265 / hull safety / diving gear** DONE (`ai/gear.rs`, `ai/unequip.rs`, `objectives/diving.rs`; seed-7 30-min run repairs 10 reported items incl. JB 367). FIXED: a worn suit/mask gave no oxygen (runtime-created items lacked power-net entries, machine states, loop parts and repair state; one shared path `items::register_runtime` now): settled by the specs. Gates with an
+   empty chosen output send nothing (Humpback's sensor → OR → door chains only close doors; `ai-human.md` §5.6), so
+   JB 367 unreported is legitimate. Hull safety must be recomputed per bot (no copying via `set_unsafe`); the seed-7
+   lock-up between 569 and 571 is original behaviour, so `humpback_thirty_minutes_maintained` must assert what the
+   original guarantees. Diving gear: suit vs mask per §7.1, gap-to-outside, split `brain.protected`, §14.2 priorities,
+   retries, tank step, unequip (§7.4), gear for the path (§15.2 step 9). Typhon2's coil fires nothing because its
+   supercapacitors are saved empty and the reactor is off (original behaviour).
+P4. **Phase 4 commit + push:** the repo github.com/Kolya62/abyssal does not exist yet (gh is logged in as Kolya62).
+   Before the first push, local paths in history (the home folder and the install's download folder name, since
+   commit b8274d5) need the user's decision: rewrite history (git filter-repo) or push as is. The working tree is
+   scrubbed at commit time.
+P5. **Phase 5 started 2026-12-21** (user: "Этап 5 начинай без меня"). Specs written (not yet implemented):
+   `level-generation.md`, `campaign-map.md`, `save-format.md`, `outpost-generation.md` (session notes in the shared
+   notes folder). Decided by the coordinator: save-format §16 (legacy in-install saves go to the save folder; unresolved
+   records kept verbatim), campaign-map §17 items 1 (a) and 2 (both client and server variants). **Waiting for the
+   user:** the Voronoi solver source (level-generation §31.1 / campaign-map §17.3, a licence question) and the
+   dedicated-server probe (level-generation §31.2: running an install executable; not with the local install, see `LOCAL.md`).
+   Level generation and the campaign map are blocked on the Voronoi decision; save format and outpost generation can
+   be implemented. Code agents start after the phase 4 commit and push. Second batch: `round-flow.md` DONE (needs an ADR for the round-flow state machine and the background next-round
+   build before code; §25 decided: error → main menu); `level-objects.md` and `level-ruins-wrecks.md` DONE (Perlin rules in the new `perlin-noise.md`: `perlin.rs` must truncate toward zero and build
+   the noise map in f32 as its §5 says, code not changed yet; outpost placement now in `outpost-generation.md` §16,
+   whole-sub flip in `submarine-format.md` §7.2);
+   `missions.md` DONE (D1: mission mode only as a dev command; D2: keep missing-prefab missions);
+   `events.md` + `event-actions.md` DONE (event set order follows content load order, U1;
+   Home & Harbor actions listed only, phase 8). All phase 5 batch 1–2 specs are written.
+0n. **Dragging, CPR and medical treatment** DONE (`sim/characters/drag.rs`, `cpr.rs`, `sim/medical.rs`; docking and ropes DONE (`sim/docking/`, `sim/ropes/`; Kastrull/Remora load docked), ropes.md MP decisions taken (client snap sound played, client snap timer reset; phase 6); user: G only opens the inventory, characters and monsters cannot be
+   dragged): implement `cpr-and-dragging.md` (grab/drag/CPR, put into controllers),
+   `medical-treatment.md` (health window treatment, bandages/syringes on self and others); then `docking-port.md`,
+   `ropes.md`.
+0q. **Tab menu spec corrections** DONE (tab-menu agent; 1 px stretch rounding noted in the spec): `tab-menu.md` status "Spec corrections after
+   implementation": talent name/tree keys and defaults (§8.3.1), centre group as one stretched horizontal group,
+   branch heights = sum of rows (130/290), Character tab height 662 via the tab button vs 663 via "Manage talents",
+   lock icons inset (not outset) 6 px from the row's bottom-right on every row incl. the primary branch.
 0b. **Crew list, character switching, orders, chat, objectives** DONE (`sim/crew/`, `hud/crew/`, `view/crew.rs`):
    test-mode crew of 3, Z/X switching, command wheel (middle mouse), reports, chat (T/R/B), bubbles; gaps in the
    specs' status sections (contextual orders, target minimap, radio channel panel, AI hooks).
@@ -469,8 +574,8 @@ Phase 2 so far:
    steering, human AI controller, objective manager, orders → objectives, idle, find safety, go-to/follow/wait,
    fix leaks, extinguish, repair, operate reactor/steering/pump, pump water, reduced combat; status sections
    at the end of `ai-core.md`, `ai-pathfinding.md`, `ai-human.md`, `ai-objectives.md`; install tests
-   `abyssal-sim/tests/ai_install.rs`; crew list objective icon + order highlight); then enemy AI, wiring and circuit boxes RUNNING, docking/ropes/medical/CPR/dragging/misc components,
-   decals and upgrades. Phase 4 also still needs: wall damage shader, breach glow and character halo
+   `abyssal-sim/tests/ai_install.rs`; crew list objective icon + order highlight); enemy AI DONE (`sim/ai/enemy/`, `sim/ai/targets.rs`: sonar pings and lit lights attract monsters), wiring and circuit boxes DONE, docking/ropes/medical/CPR/dragging/misc components,
+   decals and upgrades DONE (`sim/decals.rs`, `abyssal-sim/src/upgrades.rs`, `view/decals.rs`; dev command `abyssal.decal blood 1.5`). Phase 4 graphics polish DONE (wall damage verified, gap glow, halo, turret "no signal", debugdraw); also
    (`world-rendering.md` §8.3, §15), monitor blueprint bake, physics parity scenes against the original.
 
 1. **Finish phase 3** (gaps are listed at the end of each phase 3 spec):
@@ -549,11 +654,21 @@ Phase 2 so far:
 - `save-list.md` §5: de-duplicate save paths by canonical path? Accept both
   `/` and `\` in legacy `selectedcontentpackages`?
 
-- Git hosting later: GitHub? Public from the start?
+- **Push (decided: GitHub, public)**: before the first push, rewrite history to drop local paths, or push as is
+  (Next steps P4)?
+- **Voronoi solver source** (`level-generation.md` §31.1): (a) public upstream Fortune port with attribution
+  (recommended), (b) port the third-party parts of the game's files, (c) clean-room. Blocks level generation and
+  the campaign map.
+- **Dedicated-server probe** (`level-generation.md` §31.2): not with the local install.
 - Decided 2026-12-20: remote news/spam list off by default (opt-in), own main
   menu footer, analytics row hidden (ADR 0006).
 
 ## Gotchas
+
+- Machine condition writes (`sim/machines/devices.rs` `set_condition`) go through `repair::set_condition`, so
+  OnBroken runs at the write: the reactor meltdown explodes while its fuel is still counted (`reactor.md` §8.2;
+  install test `humpback_reactor_meltdown_explodes`). Still open: `MachineEvent::ReactorMeltdown` is not consumed,
+  so `ExplosionDamagesOtherSubs=false` is not applied (no effect on Humpback).
 
 - Crew AI (`sim/ai/`): only crew members get a human AI (test/debug humans outside the crew have none,
   so API tests keep full control). The AI stage runs after `interaction::after_characters`; the
@@ -680,16 +795,11 @@ Phase 2 so far:
   own line index instead (was 7.4 s → 0.3 s for loading all content).
 - Numbers: `,` is a group separator, `"1,5"` parses as 15 (`xml-reading.md` §4.3).
 
-- The game in `~/Загрузки` is a Windows build; `Barotrauma.exe` and the DLLs will
+- The game install is a Windows build; `Barotrauma.exe` and the DLLs will
   not run natively on Linux. The parity probe (`tools/parity-probe`) will need
   the .NET runtime with the managed assemblies, or Wine/Proton.
 - Never commit anything from the install or the reference source (`AGENTS.md` §2.3).
-- The copy in `~/Загрузки` has `steam_api64.dll.bak` and a `steam_settings`
-  folder, i.e. a Steam emulator replaced the Steam library. Content files are
-  fine as a data source, but Steam auth, P2P and the DLC ownership check will
-  not behave like a genuine install, so multiplayer compatibility tests need a
-  genuine Steam install (Steam is installed in `~/.local/share/Steam`).
-  Abyssal accepts Steam emulators (`AGENTS.md` §2.3, ADR 0019).
+- Notes about the local install's Steam setup are in `LOCAL.md` (not committed).
 - The install ships HarmonyX, MonoMod, Roslyn (Microsoft.CodeAnalysis) and
   ICSharpCode.Decompiler: vanilla supports C# plugins itself. Lua comes from the
   LuaCs Workshop mod, not vanilla.

@@ -17,6 +17,7 @@ pub mod crew;
 pub mod damage_modifier;
 mod discovery;
 mod enabled;
+pub mod factions;
 pub mod hash;
 pub mod jobs;
 pub mod levels;
@@ -27,11 +28,13 @@ mod order;
 pub mod orders;
 mod package;
 mod path;
+pub mod prefab_files;
 pub mod prefabs;
 pub mod presets;
 pub mod round_sound;
 pub mod sounds;
 pub mod status_effects;
+pub mod talents;
 
 pub use apply::{
     AppliedList, EnablingAttempt, RefusedPackage, apply_mod_list, dependency_display_name,

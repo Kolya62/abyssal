@@ -3,12 +3,19 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Upgrades/UpgradePrefab.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Abyssal: upgrades.md §10: sprites parsed, decorative sprites listed but not drawn; store icon phase 5"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Upgrades/Upgrade.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: upgrades.md §5-§7, §9; abyssal-sim/src/upgrades.rs, sim/upgrades.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Upgrades/UpgradePrefab.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: upgrades.md §2-§5, §13.1-13.2 data; abyssal-content/src/prefabs/upgrades.rs"
+

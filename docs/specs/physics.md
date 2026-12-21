@@ -538,8 +538,8 @@ a freshly loaded vanilla sub.
   the level height on Y; then for each sub in load order up to and including this
   one: negate X, add that sub's border height + 5 000 to Y (this sub's borders are
   still empty, height 0). So the first sub without a level gets (50 000, 15 000).
-  UNVERIFIED: "border" is taken as the bounding box of the sub's hulls (the same box
-  as recentring); it might also include structures.
+  "Border" = the sub's own borders (`outpost-generation.md` §16.5.1: extents from the
+  local origin over collider walls, hulls and static item bodies), not only the hulls.
 - **Items with a `<Body>`** get a free body unless: attached (`Holdable`, §3.3.3:
   no free body), inside a container (body disabled), a wire connected to a
   connection panel (body disabled, §6.2), or disabled (§5 step 10b). Abyssal creates
@@ -981,6 +981,10 @@ only the position correction runs):
   (quadratic beyond a second margin); hard limit stops outward velocity.
 - **Drag** (when speed² > 0.0001): per axis −sign(v)·v²·k·mass with k = 0.01
   horizontal, 0.05 vertical, each + attached-character mass/5000, capped at 0.1.
+  "Attached-character mass" = over every joint on the sub body whose other body is a
+  **limb**, the mass of that limb's character (sum of its limb masses), once per such
+  joint; colliders are not limbs. A latched crawler (one limb weld + one collider weld)
+  adds 23.1 / 5000 = 0.00462 (`ai-enemy.md` §15.8).
 - Total force applied through the game force helper (§6.6) at the body origin
   (no torque matters: fixed rotation). If the sub is nearly still and touches the
   level on opposite sides, ×100 extra force to dislodge it.
@@ -1082,9 +1086,25 @@ water simulation leaves it, and skip only the level-dependent steps.
 
 `PhysicsBody` wraps the library calls with validity checks (values outside
 ±1000 m/s velocity or ±1e10 force/impulse are rejected and logged) and with velocity
-caps: applying a force estimates the next velocity (F/m × dt); if it would exceed
-the cap (default 64 m/s), the force is reduced so speed in the force direction does
-not exceed the cap, but slowing forces are never limited. Impulses with a cap clamp
+caps. **Capped force (exact; settled 2026-12-21)**, cap default 64 m/s:
+1. Ignored entirely if the body is not dynamic, the cap is not a valid number, or
+   |F|² < 0.01. A tiny force is dropped, not applied.
+2. Δv := F / mass × dt (dt = f32 1/60); v' := v + Δv. If |v'|² ≤ cap² → F unchanged.
+3. Otherwise:
+   - if dot(v, F) > 0 (the force pushes along the current velocity), Δv is clamped to length
+     max(cap − |v|, 0);
+   - else if dot(v', F) > 0 (the force turns or reverses the motion), Δv is clamped to length
+     cap + |v|;
+   - else F is unchanged (a pure slowing force).
+
+   In the clamped cases F := clamped Δv × mass / dt.
+4. The (possibly reduced) F is rejected if a component lies outside ±1e10; otherwise it is
+   added to the body at its centre.
+
+The trigger is the **total** new speed |v + Δv|, not the speed along the force. The limits
+use the **total** current speed |v|. A force perpendicular to a fast motion is therefore
+clamped too (dot(v, F) = 0 falls to the second case). `ropes.md` §5.9 states the same rule.
+Impulses with a cap clamp
 the resulting velocity. Water forces on generic bodies: buoyancy (0, mass × 9.6 ×
 multiplier), quadratic drag capped at mass × 500, angular drag −0.08 × ω × mass.
 Items use their own water model (buoyancy from volume = mass/density, drag at the
@@ -1626,12 +1646,16 @@ Done:
   float body size (`wall-damage.md` §7.4).
 - §3.11 hidden positions and which items get a free body.
 - §6.1 physics part of the tick: submarine forces, then one world step of 1/60 s.
+- §3.3 docking joints between sub bodies (weld 1 Hz collide-connected off; distance
+  0.01 m, 1 Hz, damping 0.8, collide-connected on) and §6.4 buoyancy over the connected
+  (docked) dynamic subs (`docking-port.md` §24, `PhysicsScene::create_docking_joint`,
+  `set_connected_sets`).
 - §6.4 buoyancy and drag, behind `SceneOptions::submarine_forces` (off by default:
   without a level and without ballast pumps a sub that is not exactly neutral would
   drift; the sub body then stays where it was put). The force goes through a
-  force-helper reading of §6.6 (rejects |F| > 1e10; a speeding-up force is reduced
-  so the speed along it stays ≤ 64 m/s after one step, slowing forces unchanged) —
-  UNVERIFIED in detail.
+  capped force helper of §6.6 (`physics::limit_force`, the exact rule since
+  2026-12-21: trigger on |v + Δv|, clamp to max(cap − |v|, 0) or cap + |v|, tiny
+  forces dropped, range check after clamping; used by every capped force).
 - Query API in sub-local display units (`item_transform`, `rest_transform`,
   `dynamic_items`); positions are computed from the body's displacement since
   creation so the large hidden offset costs no precision.

@@ -1244,8 +1244,34 @@ hulls"):
   (`item-sprites.md` status) interleave with the front list by depth
   (`SceneLists::front_depths`) and join the characters' sorted batch below water.
 
+Submarines drawn at their own positions (§1.1; 2026-12-21,
+`abyssal-render/src/world/placement.rs`, `crates/abyssal/src/view/sub_frames.rs`): the view
+still draws in sub 0's frame (simulation world minus sub 0's drift since load; the camera of
+`camera.md` is unchanged), and every other submarine is drawn at its own body position in that
+frame. The static scene is built once with each sub where it was loaded and tags each element
+with its sub (load index + 1): sprites in `WorldSprite::pad[1]`, lights, occluders, doors, LOS
+segments and hulls in `WorldScene::subs`. Each frame carries one offset per sub
+(`WorldFrame::sub_offsets` = the sub's current position in the drawn frame − its load
+position). Sprites (all scene lists, walls through the damage shader with the section lookup
+in the built frame, the hull ambient fill) move on the GPU after their body transform; water
+columns move exactly each frame; lights, light volumes, door shadows and LOS segments are
+re-placed on the CPU when a sub moved more than 0.5 units from where they were last placed
+(the lights of the moved subs and every shadow-casting light reaching a moved sub's casters,
+before or after, get new volumes; a welded sub's joint jitter stays below the tolerance).
+Per-frame items, labels, wires, turret barrels and searchlights follow the same offsets;
+characters, particles, decals, gap glows and other simulation positions were already in world
+space. LOS segment merging (§4.7) now merges only within the same submarine. Translation only:
+submarine bodies have fixed rotation (`physics.md` §3.3). Not moved: the console's debug hull
+outlines (scene rects) and the indoor water bump offset (§6.3, not implemented). Docking hulls
+created at run time are still not drawn (`docking-port.md` §24).
+
+Electrical discharges (2026-12-21, `misc-item-components.md` §2.13): `WorldFrame::electrical_arcs`
+is drawn additively into the light map after the character silhouettes (§4.5 step 3) and into
+`final` after the additive particles in subs (§3.2 step 12), through the per-frame sprite
+buffer of the glows (slot 2).
+
 Not yet: merge propagation when
-hulls move (§4.7, static scenes only), halo, gap glow (§8.3), positional
+hulls move (§4.7, static scenes only), positional
 distortions, `lightmapscale` and `visiblelightlimit`, culling (the whole scene is
 drawn every frame), screenshot parity with the original.
 
@@ -1255,6 +1281,30 @@ the scene is built in 14–20 ms. Light volumes (2026-12-20, same machine, 1920�
 other builds running): Humpback's 14 volumes are built in 0.4–0.6 ms at upload, a
 moving door rebuilds 3–10 of them in 0.2–0.5 ms; frame rate 490–800 frames/s against
 340–640 with the mask atlas (noisy, not slower).
+
+Halo, gap glow, damage shader check and debug pass (2026-12-21, from this spec only):
+- §4.5 step 4 halo (`crates/abyssal/src/view/glow.rs`, `WorldFrame::halos`): `pointlight_bright.png`,
+  512 units wide, colour `(0.3 − mean ambient rgb)` on all four channels (≥ 0), drawn with
+  the additive sprite pipeline as the **last** light-map draw; around the controlled
+  character's interpolated collider position, else around every living `human` aboard a
+  submarine. At the Cold Caverns ambient (4,6,8) it adds `0.2765² ≈ 0.0764` (19.5/255)
+  at the centre, the "≈ 19/255" of item 3 above. Only with lighting on.
+- §8.3 gap glow (`view/glow.rs`, `WorldFrame::gap_glows`): drawn additively right after the
+  hull fill and before the wall blackout. A gap qualifies when it is the breach gap of a
+  wall section (`WallSection::gap`), open > 0 and links fewer than two hulls. Abyssal
+  readings (UNVERIFIED, the section leaves them open): the quad is the gap rect's
+  **width × height** × `lerp(0.5, 2, n₀)` centred on the rect, rotated by `n₁ · 2π`,
+  coloured `raise_value(ambient, 0.4) × lerp(0.5, 1, n₂)` (alpha too); `nᵢ` = Perlin
+  `noise01(u, u/2, i)` with `u = 255 · phase + 0.5 · t` (t in seconds); the phase is the gap's own unsynced draw
+  (`GapState::glow_phase`, `hull-water.md` §11).
+- §8.1: the damage shader was already complete; the section lookup and the per-pixel rule
+  now have CPU mirrors with tests (`abyssal-render/src/world/wall_damage.rs`:
+  `WallView::{to_unrotated, from_unrotated, section_at, section_centre}`, the spec formula
+  against a reference texel function, holes growing monotonically with the ratio).
+- Debug lines (Abyssal's own pass, after the post-process into the surface, before the GUI;
+  `world/overlay.rs`, `debug.wgsl`, `WorldFrame::debug_lines`): world-space segments as
+  constant-pixel-width quads, alpha-blended. Used by the console's `debugdraw`
+  (`debug-console.md` §20).
 
 Lights without shadows (2026-12-20): drawn at their texture origin and rotated (§4.4;
 `WorldLight::origin`, `WorldLight::rotation`, `light.wgsl`); scene lights still use the

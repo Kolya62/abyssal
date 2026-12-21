@@ -302,8 +302,34 @@ that hits a wall section applies `−structurefixamount × DS` to it (`wall-dama
 §5); the section's gap is removed once its damage falls below 10 % of the wall's max
 health. The operation reports "done" only when the gap is fixed **and every section of
 the wall** has damage < 0.1, or after 5 s of in-range welding (time-out), or when the bot
-is farther than twice the reach. Hence a bot keeps welding a section down to ~0 after the
-leak itself is gone, and multi-section damage on one wall is welded only until the time-out.
+is farther than twice the reach.
+
+**When welding really stops (a race after the gap is removed).** Fix leak's own
+completion test (gap removed) is **not** evaluated while its operate child exists: it is
+non-concurrent, and the framework runs a parent's completion test only when it has no
+subobjectives (`ai-human.md` §9.4). So removing the gap does not stop the weld by
+itself. Welding goes on until the first of:
+
+1. **Wall done**: every section of the wall < 0.1 → the operation reports "fixed" (the
+   leak-fixed line is spoken, §5.8 step 6), the operate child completes, fix leak has no
+   child left, its completion test passes and it completes;
+2. **Time-out**: 5 s of in-range welding since the operation started → "done", no line;
+   fix leak then completes the same way (the gap is gone);
+3. **Loop drop**: the fix-leaks loop refreshes its target list on its own timer
+   (`1 / clamp(PM × U(0.75, 1.25), 0.1, 1)` s: 1 s half the time, otherwise up to
+   1.33 s at PM 1, `ai-human.md` §10); the removed gap is no longer listed, and the next
+   loop **sync** (every `min(U(0.9, 1.1), target timer)` s) removes the fix-leak child
+   whose target is not listed → welding stops mid-way, no line.
+
+So after the gap disappears welding continues for 0 to about 2.4 s (usually ≤ 1.33 s),
+whatever the phase of the two loop timers is at that moment. In the Humpback example
+(§20.1: about 20 damage left at removal, 1.28 per tick) the section reaches < 0.1 in
+about 16 ticks (0.26 s), so the bot usually finishes it and speaks the line; only a drop
+within those 0.26 s leaves between 0.1 and 20 damage. Slow welders (low skill, failed
+rolls) stop part-way more often. Other damaged sections of the same wall are welded only
+when the sweeping ray hits them, and only until 2 or 3 ends the operation. An
+implementation that refreshes and syncs the loop every tick always stops at the gap
+removal (≈ 19 left, no line): that is **not** the original behaviour.
 
 ## 3. Extinguish fires
 
@@ -434,6 +460,10 @@ repair-tool component (burning removal on characters hit).
 - **Children**: one repair-item objective per target (created once per item even with
   several repairables), "is priority" = the item is the prioritised item. Completion
   removes the item from every crew bot's reported set.
+- **Reports**: an autonomous instance only considers items in its reported set (§1.2);
+  only an instance that is the bot's current order skips that test. Nothing else finds
+  unreported items (no inspection behaviour); rooms behind closed doors are covered in
+  `ai-human.md` §5.6 (Humpback JB 367 example).
 
 ### 4.2 `AIObjectiveRepairItem` (one item)
 
@@ -797,7 +827,8 @@ Crew operation with operate target `T` (gap, or a planter for gardening — out 
    Out of range: the time-out timer := 0 (water forces may push the bot back).
 6. **Leak fixed** = (open ≤ 0 or removed) and (no connected wall or every section's damage
    < 0.1). When fixed, a player-team bot says `DialogLeaksFixed` if the flow target hull has
-   no other open outside gap, else `DialogLeakFixed` (10 s). Return "fixed".
+   no other open outside gap, else `DialogLeakFixed` (10 s). Return "fixed". Under fix
+   leak this is reached only if the wall is done before the loop drops the child (§2.3).
 
 ## 6. Pump water (`AIObjectivePumpWater`, loop over pumps)
 
@@ -1599,7 +1630,7 @@ Every created objective gets the order's identifier and its outpost-ignore flags
 | Weld steering bands | > 0.75 reach (0.5 in water) closer, < 0.25 reach away | §5.8 |
 | Weld facing tolerance / door stuck limits | 45° / 50 (no weld), 90 (give up) | §5.8 |
 | Weld time-out / too far | 5 s in range / > 2 × reach | §5.8 |
-| Leak "fully fixed" | every section damage < 0.1 | §5.8 |
+| Leak "fully fixed" (weld operation) | every section damage < 0.1; races with the loop's target refresh + sync after gap removal | §2.3, §5.8 |
 | Fire severity divisor | 500 px total width | §3.1 |
 | Extinguish fires ignore-list clear | 30 s | §3.1 |
 | Fire distance factor | same hull 1, visible 0.75, else DF(max 5000, at max 0.1, ×3) | §3.2 |
@@ -1716,16 +1747,19 @@ priority is now 58 (operate child exists, it is the loop's current child), the l
 succeeds with probability 0.8 (`U(0, 0.5) ≤ 0.4`) and removes `2.0 × 0.4 = 0.8` damage from
 the section it hits. From the second welding tick on there are two uses per tick (§1.3): if
 every ray hits section 3 (pose-dependent, see UNVERIFIED 2), the expected repair is
-1.28/tick; the gap is removed when damage < 20 after ≈ 55 ticks (≥ 44 at best: 70/1.6), and
-the section is below 0.1 after ≈ 70 ticks (≥ 57 at best) ≈ 1.2 s — well within the 5 s
-time-out. Fuel: −1/s through the item path, plus −1/s on each failed direct use → ≈ 1.2/s,
-≈ 1.4 of 200 units. The welder's user gains `mechanical` from wall repair: 0.1 per repaired
+1.28/tick; the gap is removed when damage < 20 after ≈ 55 ticks (≥ 44 at best: 70/1.6)
+≈ 0.9 s, well within the 5 s time-out. Welding goes on after that (§2.3): the section
+is below 0.1 about 16 ticks later (≈ 70 ticks in all, ≥ 57 at best ≈ 1.2 s), unless the
+fix-leaks loop's next target refresh and sync fall inside those 16 ticks (then welding
+stops with 0.1–20 damage left and no line). Fuel: −1/s through the item path, plus
+−1/s on each failed direct use → ≈ 1.2/s, ≈ 1.4 of 200 units. The welder's user gains `mechanical` from wall repair: 0.1 per repaired
 damage point (base 9.0 for 90; `wall-damage.md` §5 step 9, `character-info.md` §4.6).
 
-**Completion.** With the gap removed and every section < 0.1 the crew operation reports
-"fixed" and the engineer says `DialogLeaksFixed` ("bilge"; no other outside gap open into
-hull 570). The operate child completes → the fix-leak objective sees the gap removed →
-completed → the gap is removed from every crew bot's reported set; no targets remain, the
+**Completion** (usual case, §2.3). With the gap removed and every section < 0.1 the crew
+operation reports "fixed" and the engineer says `DialogLeaksFixed` ("bilge"; no other
+outside gap open into hull 570). The operate child completes → fix leak has no child, its
+completion test sees the gap removed → completed → the gap is removed from every crew
+bot's reported set; no targets remain, the
 fix-leaks priority falls to 0, and idle (or the next objective) takes over. The welder
 stays in the engineer's inventory (unequipping is the idle/AI controller's business).
 
@@ -1895,9 +1929,10 @@ probability is 1/16 when the four supplies cabinets are the only other source).
    check and, on success, the `OnUse` effects (no fuel or extinguisher condition used).
    Repairing an item with a tool (§4.2) uses it once per tick (no shoot input).
 2. Repair-tool reach adds the arm length in metres to pixel values (≈ +1 px).
-3. A leak counts as fixed for the weld operation only when **every** section of its wall is
-   below 0.1 damage; other damaged sections of the same wall are welded only until the 5 s
-   time-out ends the operation.
+3. Removing the gap does not stop welding: fix leak's completion test is skipped while
+   its operate child exists. Welding ends when the whole wall is below 0.1 (line spoken),
+   at the 5 s time-out, or when the loop's next target refresh + sync drops the child
+   (0 to ≈ 2.4 s after the removal). Do not refresh/sync the loop every tick (§2.3).
 4. A welder holding an oxygen tank (accepted by its container) counts as unfuelled for fix
    leak (only `weldingfuel` counts) and the tank is removed by the refuel child.
 5. Extinguish-fire distance factor uses the bot's **Y** as its x coordinate (§3.2).
@@ -1958,7 +1993,10 @@ framework where `ai-human.md` is not implemented yet).
    treated as no fuel, refuel abandon → abandon, crouch box, go-to abandon "too far" vs
    retry); completion only via the operate child.
 3. **Weld crew operation**: reach value (186.07 with the human arm data); steering bands;
-   door stuck 50/90; friendly in line; time-out 5 s; fixed only when all sections < 0.1;
+   door stuck 50/90; friendly in line; time-out 5 s; operation "fixed" only when all
+   sections < 0.1; after gap removal welding continues until wall done / time-out / loop
+   drop (§2.3): with fixed loop timers check both outcomes (line spoken and section < 0.1;
+   drop with ≈ 19 left and no line);
    two uses per tick and fuel consumption only on the item path / failures (seeded
    unsynced stream).
 4. **Extinguish**: severity, visible → 100, Y-for-X distance factor, severe-fire skip with
@@ -2013,6 +2051,11 @@ framework where `ai-human.md` is not implemented yet).
 3. **Tie order of equal weapon candidates** (SMG vs shotgun in the Humpback armory):
    check which one a security bot takes in a fresh non-campaign round; it should be the one
    created first by the item placer.
+4. Welding after the gap is removed (§2.3, derived): damage a Humpback outer wall
+   section, order the mechanic to fix leaks and watch the section with the wall debug
+   view; expected mostly: welding continues after the leak stops, the section ends
+   below 0.1 and the bot says the leak-fixed line; sometimes it stops with up to ≈ 20
+   damage left and no line.
 
 ## Decisions for the user
 
@@ -2121,6 +2164,50 @@ handcuffs, find thieves, explore outside) create an objective that answers
 (mechanic welds a bilge breach when ordered, engineer powers up the reactor, idle
 crew).
 
-Not yet: find diving gear (§12), rescue and treatment (§8), charge batteries (§7),
+**Done 2026-12-21** (the weld keeps the removed gap's wall and position; `DialogLeaksFixed`/`DialogLeakFixed` by the other open outside gaps; loops refresh on `target_interval`; install test: the section ends at 0 with the line). Spec note: §10.4's example "0.1 → 8–13.3 s" cannot come from the formula (the clamp at 0.1 caps it at 10 s; test `loop_target_intervals`). Was required: welding must not stop as soon as the
+gap is removed (§2.3). The loop must refresh its targets on its own timer and sync on its
+own timer (`ai-human.md` §10), not every tick, and fix leak's completion test must be
+skipped while its operate child exists (`ai-human.md` §9.4). Then the bot usually keeps
+welding the section below 0.1 and says the leak-fixed line; only a loop drop within that
+time leaves some damage (< 20; the install test now accepts that for some seeds and
+requires the full weld for at least one).
+Fix leak and the weld measure from the aim source (§2.2 steps 5–7, §5.8 step 2); item
+go-tos use the §15.1 close enough (get item: at least 100). Install test
+`bilge_breach_is_welded_without_stalls`: full bilge breach with no level, seeds 5 and 6,
+welded in 11–14 s and no bot standing still on a task for 10 s.
+
+Not yet: rescue and treatment (§8), charge batteries (§7),
 turrets (§5.5), batteries (§5.6), prepare (§14), inspect noises (§15), escape
 handcuffs (§16), cleanup/load (§17), arresting and weapon/ammo seeking.
+
+Upkeep fixes (2026-12-21, from the machines audit): repair items skips the repair
+threshold, skill and "repaired by another" tests for an item that already has an objective
+or is the bot's selected item (§4.1), so repairs run to 100 % and the item leaves the
+reported sets; the reactor operation implements §5.3 step 2 (0.2 s gate, repair first,
+need more fuel with `r × ((s − 0.3) × 2)²`, spent rods dropped, a contain child for the
+container's containables, too much fuel; s = the operator's degree of success for the
+item's required skills). Install tests: `reported_junction_box_is_repaired_to_full`,
+`engineer_refuels_the_reactor`, `humpback_thirty_minutes_maintained`.
+
+Spec review 2026-12-21 (Humpback seed 7): §12 is implemented only in a reduced form (find
+safety fetches and wears a `deepdiving` suit through get item). The missing rules and the
+required code changes (mask vs suit, gaps to outside, the has-gear test with the oxygen
+source and depth, the oxygen-tank step, priorities, retries, lines, taking gear off) are
+listed once in `ai-human.md` Implementation status, item 3 of that review.
+
+Find diving gear done (2026-12-21): `sim/ai/objectives/diving.rs` (§12: inventory target
+with suitable protection, a suitable suit for a mask request, a worn suit without usable
+oxygen for a mask request, the gear search through get item with wear and the suit
+priority 1000 / 0 / 1, the depth-failure memory, worn masks moved to a free slot after a
+suit, the tank step through contain item at 10 % with remove-existing and the retry at any
+condition, all lines from the install texts: `DialogGetDivingGear`, `DialogGetOxygenTank`,
+`dialoglastoxygentank`, `dialogswappingoxygentank`, `DialogOutOfOxygenTanks`,
+`DialogLowOnOxygenTanks`, `dialogcantfindtoxygen`) and the move-item form of §13 (walk to
+a container and put a specific item in) used for stowing gear (`ai-human.md` §7.4). Get
+item gained the options §12 needs: wear (occupants of the worn slots are moved out and
+re-equipped later, `ai-core.md` §3.9), target condition and percentage level, item
+priority, dangerous pressure (step 2 now abandons under unprotected lethal pressure), no
+gear search for the go-to, remove existing for the contain form (empty items are removed
+first, §13). Not yet: stealing rules, spawning for friendly NPCs, prefab `BotPriority`.
+Open points are listed in `ai-human.md` Implementation status ("Spec questions found while
+implementing").

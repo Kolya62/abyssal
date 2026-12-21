@@ -19,6 +19,7 @@
 //! caches stay in the registry so later requests by file name reuse them
 //! exactly like the original.
 
+pub mod ai;
 pub mod animation;
 pub mod appearance;
 pub mod health;

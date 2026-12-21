@@ -756,3 +756,220 @@ fn switches_lose_their_hover_state() {
         );
     }
 }
+
+const PUMP_REPAIR_FRAME: &str = r#"<GuiFrame relativesize="0.2,0.16" minsize="400,180" maxsize="480,280" anchor="Center" relativeoffset="-0.1,0.27" style="ItemUI" />"#;
+
+fn repair_model(condition: f32) -> RepairModel {
+    RepairModel {
+        header: "Mechanical repairs".into(),
+        skills: vec![RepairSkillLine {
+            name: "Mechanical".into(),
+            required: 55,
+            required_exact: 55.0,
+            level: 30.0,
+        }],
+        condition,
+        max_condition: 100.0,
+        default_max: 100.0,
+        ..RepairModel::default()
+    }
+}
+
+/// Runs press-and-release at a point; returns the actions of both frames.
+fn press_release(h: &mut MachineHud, m: &MachineModel, x: f32, y: f32) -> Vec<MachineAction> {
+    let mut out = Vec::new();
+    move_to(h, m, x, y);
+    for (pressed, held, down) in [(true, true, true), (false, false, false)] {
+        h.event(&InputEvent::Button {
+            button: crate::input::MouseButton::Left,
+            pressed,
+        });
+        let input = MachineInput {
+            mouse: [x, y],
+            primary_held: held,
+            primary_down: down,
+            ..MachineInput::default()
+        };
+        out.extend(h.update(&input, Some(m), &NoTexts).actions);
+    }
+    out
+}
+
+/// `machine-interfaces.md` §14 scenario K and `repair.md` §8: the pump's
+/// repair frame at 1080p, the bar (60 %) and Repair button (40 %) row.
+#[test]
+fn repair_interface_layout() {
+    let mut h = hud();
+    let m = model(
+        PanelKind::Repair(Box::new(repair_model(40.0))),
+        PUMP_REPAIR_FRAME,
+        HudProps::default(),
+    );
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let r = rects(&h);
+    assert_eq!(r["frame"], Rect::new(568, 741, 400, 180));
+    // The group: 80 % × 75 % of the frame (320 × 135), centred, stretched.
+    // Without fonts the text lines are 0 high; the hidden extra row is out
+    // of the layout, so the header (15 %) and the bar row (20 %) share the
+    // height with two 5 % gaps: the bar row gets 0.2 ÷ 0.35 × (135 − …).
+    let (bar, button, header) = (r["bar"], r["repair"], r["header"]);
+    assert_eq!(header.x, 608);
+    assert!(bar.h > 27, "stretched: {bar:?}");
+    // Bar row spacing 2 % of 320: the bar 60 % and the button 40 % of 313.6.
+    assert_eq!((bar.x, bar.w), (608, 188));
+    assert_eq!(button.x, bar.right() + 6);
+    assert!((button.w - 125).abs() <= 1, "{button:?}");
+    assert_eq!((button.y, button.h), (bar.y, bar.h));
+    assert!(header.bottom() <= bar.y);
+
+    // A traitor sees Sabotage: the extra row joins the layout below the bar.
+    let m = model(
+        PanelKind::Repair(Box::new(RepairModel {
+            traitor: true,
+            ..repair_model(40.0)
+        })),
+        PUMP_REPAIR_FRAME,
+        HudProps::default(),
+    );
+    let mut h = hud();
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let r = rects(&h);
+    assert!(r["bar"].h < bar.h, "the bar row shrinks for the extra row");
+    assert!(r["extra"].y >= r["bar"].bottom());
+    assert_eq!(
+        r["sabotage"].w, r["extra"].w,
+        "Sabotage alone fills the row"
+    );
+}
+
+/// `repair.md` §7.2, §7.6, §8: releasing Repair asks to start; once the
+/// viewer repairs, a press is a quick-time press; a full item's button is
+/// disabled.
+#[test]
+fn repair_interface_buttons() {
+    let mut h = hud();
+    let mut m = model(
+        PanelKind::Repair(Box::new(repair_model(40.0))),
+        PUMP_REPAIR_FRAME,
+        HudProps::default(),
+    );
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let b = rects(&h)["repair"];
+    let (x, y) = (b.x as f32 + 10.0, b.y as f32 + 10.0);
+    let start = MachineAction::Repair {
+        item: 7,
+        component: 0,
+        request: RepairRequest::Start(RepairUiAction::Repair),
+    };
+    assert_eq!(press_release(&mut h, &m, x, y), vec![start]);
+    // Repairing: the press is the quick-time press, the release starts
+    // nothing.
+    let repairing = RepairModel {
+        action: RepairUiAction::Repair,
+        viewer_is_fixer: true,
+        quick_time: Some(QuickTimeView {
+            position: 0.3,
+            ..QuickTimeView::default()
+        }),
+        ..repair_model(40.0)
+    };
+    m.panels[0].kind = PanelKind::Repair(Box::new(repairing));
+    assert_eq!(
+        press_release(&mut h, &m, x, y),
+        vec![MachineAction::Repair {
+            item: 7,
+            component: 0,
+            request: RepairRequest::QuickTimePress,
+        }]
+    );
+    // Someone else repairs, or the item is full: disabled.
+    let other = RepairModel {
+        action: RepairUiAction::Repair,
+        ..repair_model(40.0)
+    };
+    m.panels[0].kind = PanelKind::Repair(Box::new(other));
+    assert!(press_release(&mut h, &m, x, y).is_empty());
+    m.panels[0].kind = PanelKind::Repair(Box::new(repair_model(100.0)));
+    assert!(press_release(&mut h, &m, x, y).is_empty());
+}
+
+/// `repair.md` §8: the fill colour runs red → orange → green; above the
+/// default max the reputation colours take over; the overlay shows the
+/// percentage only there.
+#[test]
+fn repair_fill_colours() {
+    let h = hud();
+    let ui = h.ui();
+    let c = |f: f32| repair_fill_color(ui, f);
+    // The GUI colour slots (`gui.Red`, `gui.Orange`, `gui.Green`).
+    let named = |n: &str| ui.resources().styles.color(n).expect("slot");
+    assert_eq!(c(0.0), named("Red"));
+    assert_eq!(c(0.5), named("Orange"));
+    assert_eq!(c(1.0), named("Green"));
+    assert_eq!(
+        c(1.5),
+        named("Green"),
+        "above the default max: full and green"
+    );
+    // §8 step 2: slider colours and the bar flash during the cooldown.
+    let m = repair_model(40.0);
+    let white = Color::WHITE;
+    let rest = QuickTimeView::default();
+    assert_eq!(
+        repair_slider_color(ui, &m, &rest),
+        white,
+        "a press would fail"
+    );
+    let near = QuickTimeView {
+        position: 0.3,
+        ..rest
+    };
+    assert_eq!(
+        repair_slider_color(ui, &m, &near),
+        white.lerp(named("Green"), 0.5),
+        "a press would succeed"
+    );
+    let ok = QuickTimeView {
+        cooldown: 0.5,
+        last_success: true,
+        ..near
+    };
+    assert_eq!(repair_slider_color(ui, &m, &ok), named("Green"));
+    let bad = QuickTimeView {
+        last_success: false,
+        ..ok
+    };
+    let red = named("Red");
+    let half = |v: u8| (f32::from(v) * 0.5) as u8;
+    assert_eq!(
+        repair_slider_color(ui, &m, &bad),
+        Color::rgba(half(red.r), half(red.g), half(red.b), half(red.a))
+    );
+    assert_eq!(
+        repair_bar_color(ui, &m, &ok),
+        white,
+        "the flash starts white"
+    );
+    let mid = QuickTimeView {
+        cooldown: 0.25,
+        ..ok
+    };
+    assert_eq!(
+        repair_bar_color(ui, &m, &mid),
+        named("Green"),
+        "then the slider colour"
+    );
+    let end = QuickTimeView {
+        cooldown: 0.0,
+        ..ok
+    };
+    assert_eq!(
+        repair_bar_color(ui, &m, &end),
+        c(0.4),
+        "then the bar colour"
+    );
+    let mut m = repair_model(110.0);
+    m.max_condition = 120.0;
+    assert_eq!(repair_overlay_text(&m).as_deref(), Some("110%"));
+    assert_eq!(repair_overlay_text(&repair_model(100.0)), None);
+}

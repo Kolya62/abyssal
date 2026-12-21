@@ -26,8 +26,8 @@ mod fix;
 pub mod math;
 mod wear;
 
-use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::prefabs::repairable::{ItemDurabilityDef, RepairableDef, parse_repairable};
+use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
 use abyssal_core::random::range_f32;
 use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Resource, World};
 use bevy_ecs::schedule::Schedule;
@@ -231,9 +231,11 @@ pub struct PrefabKinds {
 /// Simulation-level settings of the repair rules.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct RepairConfig {
-    /// Selecting a `Repairable` with the `Use` key starts a repair as if
-    /// the interface's Repair button were pressed (stand-in until the
-    /// repair interface exists; off by default, §7.1).
+    /// Selecting a damaged `Repairable` with the `Use` key starts a repair
+    /// as if the interface's Repair button were pressed. Not the
+    /// original's rule (§7.1: only the interface starts actions): a
+    /// convenience for headless tests and tools; off by default, and the
+    /// viewer uses the repair interface instead.
     pub start_on_select: bool,
     /// A friendly outpost level is loaded (no spontaneous wear, §4.1).
     pub friendly_outpost: bool,
@@ -346,6 +348,8 @@ pub(crate) fn push_event(world: &mut World, event: RepairEvent) {
 pub struct RepairSnapshot {
     /// Game id of the item.
     pub id: EntityId,
+    /// Item prefab index.
+    pub prefab: usize,
     /// Condition.
     pub condition: f32,
     /// Max condition `M`.
@@ -422,38 +426,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
             let Some(prefab) = prefabs.items.get(item.prefab) else {
                 continue;
             };
-            let def = library.durability[item.prefab];
-            world.entity_mut(entity).insert(Durability {
-                def,
-                health_multiplier: item.health_multiplier,
-                repair_multiplier: item.max_repair_condition_multiplier,
-                indestructible: def.indestructible,
-                invulnerable: item.invulnerable_to_damage,
-            });
-            let mut units = Vec::new();
-            for k in 0..prefab.components.len() {
-                let saved = item.components.get(k).and_then(Option::as_ref);
-                let mut issues = Vec::new();
-                let Some(r) = parse_repairable(prefab, k, saved, &mut issues) else {
-                    continue;
-                };
-                for issue in issues {
-                    errors += 1;
-                    tracing::debug!("repairable: {issue}");
-                }
-                let timer = {
-                    let mut rng = world.resource_mut::<Unsynced>();
-                    range_f32(
-                        &mut rng.0,
-                        r.min_deterioration_delay,
-                        r.max_deterioration_delay,
-                    )
-                };
-                units.push(RepairUnit::new(r, timer));
-            }
-            if !units.is_empty() {
-                world.entity_mut(entity).insert(ItemRepair { units });
-            }
+            errors += item_state(world, entity, library.durability[item.prefab], prefab, item);
         }
     }
     if errors > 0 {
@@ -462,6 +435,67 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
     world.insert_resource(library);
     world.insert_resource(RepairConfig::default());
     world.insert_resource(RepairEvents::default());
+}
+
+/// One item's [`Durability`] and [`ItemRepair`] (at load, and for items
+/// created at runtime); returns the number of content errors.
+pub(crate) fn item_state(
+    world: &mut World,
+    entity: Entity,
+    def: ItemDurabilityDef,
+    prefab: &ItemPrefab,
+    item: &crate::entities::Item,
+) -> usize {
+    let mut errors = 0;
+    world.entity_mut(entity).insert(Durability {
+        def,
+        health_multiplier: item.health_multiplier,
+        repair_multiplier: item.max_repair_condition_multiplier,
+        indestructible: def.indestructible,
+        invulnerable: item.invulnerable_to_damage,
+    });
+    let mut units = Vec::new();
+    for k in 0..prefab.components.len() {
+        let saved = item.components.get(k).and_then(Option::as_ref);
+        let mut issues = Vec::new();
+        let Some(r) = parse_repairable(prefab, k, saved, &mut issues) else {
+            continue;
+        };
+        for issue in issues {
+            errors += 1;
+            tracing::debug!("repairable: {issue}");
+        }
+        let timer = {
+            let mut rng = world.resource_mut::<Unsynced>();
+            range_f32(
+                &mut rng.0,
+                r.min_deterioration_delay,
+                r.max_deterioration_delay,
+            )
+        };
+        units.push(RepairUnit::new(r, timer));
+    }
+    if !units.is_empty() {
+        world.entity_mut(entity).insert(ItemRepair { units });
+    }
+    errors
+}
+
+/// [`item_state`] for an item created at runtime (prefab defaults).
+pub(crate) fn runtime_item_state(
+    world: &mut World,
+    entity: Entity,
+    prefab_index: usize,
+    prefab: &ItemPrefab,
+    item: &crate::entities::Item,
+) {
+    let Some(def) = world
+        .get_resource::<RepairLibrary>()
+        .and_then(|l| l.durability.get(prefab_index).copied())
+    else {
+        return;
+    };
+    item_state(world, entity, def, prefab, item);
 }
 
 /// Registers the repair systems: interface stand-in requests before the
@@ -503,6 +537,15 @@ fn requests_from_selection(world: &mut World) {
         })
         .unwrap_or_default();
     for (character, item, k) in starts {
+        // The Repair button is enabled only while the item is not full
+        // (`repair.md` §9): selecting an intact item (e.g. to rewire it
+        // with the same screwdriver) starts nothing.
+        let full = world
+            .get::<ItemCondition>(item)
+            .is_none_or(|c| c.value >= c.max);
+        if full {
+            continue;
+        }
         if let Some(mut r) = world.get_mut::<ItemRepair>(item)
             && let Some(u) = r.unit_mut(k)
             && (u.fixer.is_none() || u.fixer == Some(character))
@@ -654,6 +697,7 @@ pub fn snapshot(world: &World) -> Vec<RepairSnapshot> {
                 .and_then(|f| world.get::<GameId>(f).map(|g| g.0));
             Some(RepairSnapshot {
                 id: world.get::<GameId>(e)?.0,
+                prefab: world.get::<super::ItemRef>(e)?.prefab,
                 condition: c.value,
                 max_condition: c.max,
                 percent,
@@ -669,6 +713,19 @@ pub fn snapshot(world: &World) -> Vec<RepairSnapshot> {
             })
         })
         .collect()
+}
+
+/// A broken item on a character's HUD (`character-hud.md` §11.4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BrokenItemMarker {
+    /// The item.
+    pub id: EntityId,
+    /// World position (simulation frame).
+    pub position: [f32; 2],
+    /// Condition.
+    pub condition: f32,
+    /// Max condition.
+    pub max_condition: f32,
 }
 
 /// Why a repair request was refused.
@@ -707,11 +764,87 @@ pub struct RepairProgress {
     pub full: bool,
 }
 
+/// One required skill line of the repair interface (§8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepairSkillView {
+    /// Skill identifier (text id `SkillName.<id>`).
+    pub identifier: String,
+    /// Required level shown: round(level × `SkillRequirementMultiplier`).
+    pub required: i32,
+    /// The unrounded level × multiplier (the line is red below it).
+    pub required_exact: f32,
+    /// The viewing character's level (the line is red when below).
+    pub level: f32,
+}
+
+/// What the repair interface of one `Repairable` component shows to a
+/// character (§7.1, §8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepairInterfaceView {
+    /// The component's index among the item's components.
+    pub component: usize,
+    /// The should-draw rule of §7.1 passes.
+    pub shown: bool,
+    /// `header` text id.
+    pub header: Option<String>,
+    /// `Description` text.
+    pub description: String,
+    /// Required skills.
+    pub skills: Vec<RepairSkillView>,
+    /// Condition `c`.
+    pub condition: f32,
+    /// Max condition `M`.
+    pub max_condition: f32,
+    /// Default max condition `M ÷ m`.
+    pub default_max: f32,
+    /// The fixer.
+    pub fixer: Option<EntityId>,
+    /// Its action.
+    pub action: RepairAction,
+    /// The viewing character is the fixer.
+    pub viewer_is_fixer: bool,
+    /// The viewing character is a traitor (Sabotage shown).
+    pub traitor: bool,
+    /// The item is tinkerable for the viewer (Tinker shown).
+    pub tinkerable: bool,
+    /// The viewer can tinker now (Tinker enabled).
+    pub can_tinker: bool,
+    /// `MinSabotageCondition` (percent).
+    pub min_sabotage_condition: f32,
+    /// Below the repair threshold.
+    pub needs_repair: bool,
+}
+
+impl RepairInterfaceView {
+    /// Condition in percent of the default max.
+    pub fn percent(&self) -> f32 {
+        if self.default_max > 0.0 {
+            self.condition / self.default_max * 100.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Full condition (`c ≥ M`).
+    pub fn full(&self) -> bool {
+        self.condition >= self.max_condition
+    }
+}
+
 impl super::Simulation {
     fn repair_entities(
         &self,
         character: EntityId,
         item: EntityId,
+    ) -> Result<(Entity, Entity, usize), RepairError> {
+        self.repair_entities_at(character, item, None)
+    }
+
+    fn repair_entities_at(
+        &self,
+        character: EntityId,
+        item: EntityId,
+        component: Option<usize>,
     ) -> Result<(Entity, Entity, usize), RepairError> {
         let index = self.world().resource::<EntityIndex>();
         let c = index
@@ -726,10 +859,212 @@ impl super::Simulation {
         let k = self
             .world()
             .get::<ItemRepair>(i)
-            .and_then(|r| r.units.first())
+            .and_then(|r| match component {
+                Some(k) => r.unit(k),
+                None => r.units.first(),
+            })
             .map(|u| u.def.component)
             .ok_or(RepairError::NotRepairable)?;
         Ok((c, i, k))
+    }
+
+    /// The repair interfaces of an item for a character (§7.1, §8), one per
+    /// `Repairable` component in component order; empty for unknown
+    /// characters or items without a `Repairable`.
+    pub fn repair_interfaces(
+        &self,
+        character: EntityId,
+        item: EntityId,
+    ) -> Vec<RepairInterfaceView> {
+        let world = self.world();
+        let index = world.resource::<EntityIndex>();
+        let (Some(c), Some(i)) = (index.get(character), index.get(item)) else {
+            return Vec::new();
+        };
+        let (Some(r), Some(cond)) = (world.get::<ItemRepair>(i), world.get::<ItemCondition>(i))
+        else {
+            return Vec::new();
+        };
+        let m = world
+            .get::<Durability>(i)
+            .map_or(1.0, |d| d.repair_multiplier);
+        let default_max = cond.max / m;
+        let percent = if default_max > 0.0 {
+            cond.value / default_max * 100.0
+        } else {
+            0.0
+        };
+        let hidden = world
+            .get::<super::interaction::ItemInteract>(i)
+            .is_some_and(|ii| ii.hidden);
+        let selected = world
+            .get::<super::interaction::Interactor>(c)
+            .is_some_and(|st| st.selected == Some(i));
+        let traitor = world.get::<RepairStats>(c).is_some_and(|s| s.traitor);
+        let tinkerable = fix::tinkerable(world, i, c);
+        let can_tinker = fix::can_tinker(world, i, c);
+        r.units
+            .iter()
+            .map(|u| {
+                let k = u.def.component;
+                let has_items = super::interaction::reach::has_required_items(world, c, i, k).0;
+                let viewer_is_fixer = u.fixer == Some(c);
+                let needs_repair = u.def.below_threshold(percent);
+                let shown = !hidden
+                    && has_items
+                    && selected
+                    && ((traitor && percent > u.def.min_sabotage_condition)
+                        || needs_repair
+                        || (viewer_is_fixer && cond.value < cond.max)
+                        || tinkerable);
+                RepairInterfaceView {
+                    component: k,
+                    shown,
+                    header: u.def.header.clone(),
+                    description: u.def.description.clone(),
+                    skills: u
+                        .def
+                        .skills
+                        .iter()
+                        .map(|s| RepairSkillView {
+                            identifier: s.identifier.clone(),
+                            required: (s.level * u.def.skill_requirement_multiplier).round() as i32,
+                            required_exact: s.level * u.def.skill_requirement_multiplier,
+                            level: crate::sim::info::skill_level(world, c, &s.identifier),
+                        })
+                        .collect(),
+                    condition: cond.value,
+                    max_condition: cond.max,
+                    default_max,
+                    fixer: u.fixer.and_then(|f| world.get::<GameId>(f).map(|g| g.0)),
+                    action: u.action,
+                    viewer_is_fixer,
+                    traitor,
+                    tinkerable,
+                    can_tinker,
+                    min_sabotage_condition: u.def.min_sabotage_condition,
+                    needs_repair,
+                }
+            })
+            .collect()
+    }
+
+    /// The interface's action buttons for component `component` (§7.2,
+    /// §8, single player): like [`Self::request_repair`] on that
+    /// `Repairable`.
+    pub fn request_component_repair(
+        &mut self,
+        character: EntityId,
+        item: EntityId,
+        component: usize,
+        action: RepairAction,
+    ) -> Result<(), RepairError> {
+        let (c, i, k) = self.repair_entities_at(character, item, Some(component))?;
+        self.queue_request(c, i, k, action)
+    }
+
+    fn queue_request(
+        &mut self,
+        c: Entity,
+        i: Entity,
+        k: usize,
+        action: RepairAction,
+    ) -> Result<(), RepairError> {
+        let action = fix::validated_action(self.world(), c, action)?;
+        let mut r = self
+            .world_mut()
+            .get_mut::<ItemRepair>(i)
+            .ok_or(RepairError::NotRepairable)?;
+        let u = r.unit_mut(k).ok_or(RepairError::NotRepairable)?;
+        if u.fixer.is_some_and(|f| f != c) {
+            return Err(RepairError::Busy);
+        }
+        u.request = Some((c, action));
+        Ok(())
+    }
+
+    /// A quick-time press on component `component` (§7.6); see
+    /// [`Self::repair_boost`].
+    pub fn component_repair_boost(
+        &mut self,
+        character: EntityId,
+        item: EntityId,
+        component: usize,
+        success: bool,
+    ) -> Result<(), RepairError> {
+        let (c, i, k) = self.repair_entities_at(character, item, Some(component))?;
+        let unit = self.world().get::<ItemRepair>(i).and_then(|r| r.unit(k));
+        if unit.is_none_or(|u| u.fixer != Some(c) || u.action != RepairAction::Repair) {
+            return Err(RepairError::Unavailable);
+        }
+        fix::boost(self.world_mut(), i, k, success);
+        Ok(())
+    }
+
+    /// The broken-item list of a character's HUD (`character-hud.md`
+    /// §11.4), rebuilt by the client once a second: items with a
+    /// `Repairable` below its repair icon threshold (§2.4) with a clear
+    /// visibility ray from the character (`interaction.md` §3.5), cast
+    /// here, once per rebuild. Every loaded submarine counts as the
+    /// character's team's (no wrecks or teams yet); render culling is the
+    /// client's. The per-frame interactable test is
+    /// [`Self::item_interactable_by`].
+    pub fn broken_item_markers(&self, character: EntityId) -> Vec<BrokenItemMarker> {
+        use super::interaction::reach;
+        let world = self.world();
+        let Some(c) = world.resource::<EntityIndex>().get(character) else {
+            return Vec::new();
+        };
+        let spaces = reach::Spaces::capture(world);
+        let Some(who) = reach::who(world, c, &spaces) else {
+            return Vec::new();
+        };
+        let Some(order) = world.get_resource::<EntityOrder>() else {
+            return Vec::new();
+        };
+        order
+            .items
+            .iter()
+            .filter_map(|&e| {
+                let r = world.get::<ItemRepair>(e)?;
+                let percent = percent_of_default_max(world, e)?;
+                if !r.units.iter().any(|u| u.def.below_icon_threshold(percent)) {
+                    return None;
+                }
+                let position = reach::item_geo(world, e, &spaces)?.position;
+                if reach::visibility_ray(world, &who, position, &spaces).is_some() {
+                    return None;
+                }
+                let cond = world.get::<ItemCondition>(e)?;
+                Some(BrokenItemMarker {
+                    id: world.get::<GameId>(e)?.0,
+                    position,
+                    condition: cond.value,
+                    max_condition: cond.max,
+                })
+            })
+            .collect()
+    }
+
+    /// Is the item interactable by the character (`interaction.md` §3.2:
+    /// the hidden, player-team and non-interactable flags only, no
+    /// distance)? Unknown ids → false.
+    pub fn item_interactable_by(&self, character: EntityId, item: EntityId) -> bool {
+        use super::interaction::reach;
+        let world = self.world();
+        let index = world.resource::<EntityIndex>();
+        let (Some(c), Some(i)) = (index.get(character), index.get(item)) else {
+            return false;
+        };
+        let spaces = reach::Spaces::capture(world);
+        reach::who(world, c, &spaces).is_some_and(|who| reach::interactable(world, &who, i))
+    }
+
+    /// The repair state of every item with a `Repairable` (viewer: repair
+    /// sounds, damage particles, HUD icons), like [`super::SimSnapshot`]'s
+    /// `repairs`.
+    pub fn repair_snapshots(&self) -> Vec<RepairSnapshot> {
+        snapshot(self.world())
     }
 
     /// The interface's action buttons (§7.2, single player): queues
@@ -745,17 +1080,7 @@ impl super::Simulation {
         action: RepairAction,
     ) -> Result<(), RepairError> {
         let (c, i, k) = self.repair_entities(character, item)?;
-        let action = fix::validated_action(self.world(), c, action)?;
-        let mut r = self
-            .world_mut()
-            .get_mut::<ItemRepair>(i)
-            .ok_or(RepairError::NotRepairable)?;
-        let u = r.unit_mut(k).ok_or(RepairError::NotRepairable)?;
-        if u.fixer.is_some_and(|f| f != c) {
-            return Err(RepairError::Busy);
-        }
-        u.request = Some((c, action));
-        Ok(())
+        self.queue_request(c, i, k, action)
     }
 
     /// Starts an action at once (AI and network requests, §7.2, §10, §12):

@@ -708,12 +708,21 @@ Implemented 2026-12-20 from this spec (except §2, the crew HUD agent's):
   ammunition item listed (replaces the earlier wind-up-charge rule).
 - §10: nothing is hit-tested.
 
-Not yet: the "no signal" text (§1, needs the controller's focus target exposed), base HUD
+§1 (2026-12-21): `HudConditions::focus_target` exposes T (the game id of the controller's
+focus target used by C). `view/turrets.rs` builds the HUD for T (or for a turret C selected
+directly), none while C uses the periscope's connection panel (H and not L); the turret's
+parts are drawn as before, then `sonarnosignal` (LargeFont, `gui.Red`, black × 0.66
+background, padding int(10 g), centred at (W/2, 0.3 H)) when T's user is not C or T is not
+actively used (`InventoryHud::draw_turret`, `no_signal_layout`). Before this change the HUD was
+found by "user = C and actively used", so a powerless or idle turret showed nothing.
+
+Not yet: base HUD
 overlays (none on vanilla turrets), the side icons of §7.2 (ignore/deconstruct/stolen marks),
 the health-window dimming of slot icons, talents (turret power cost stat).
 
 Tests: `abyssal-ui` `hud::inventory::turret::tests` (bar and fill rows of §13.1/§13.2, the
 kept-scale quirk, marker 806 and capacity 0, slot rects of §13.1–§13.3, flash outline and
-scale); `abyssal` `view::turrets::tests` (readiness, flash state machine, ammo list);
+scale, `no_signal_is_centred_at_three_tenths`); `abyssal` `view::turrets::tests` (readiness,
+flash state machine, ammo list, `no_signal_unless_operated_by_c`);
 `abyssal-sim/tests/turret_lights.rs::refused_launches_are_reported` (broken loader, low
 power, HUD power without batteries).

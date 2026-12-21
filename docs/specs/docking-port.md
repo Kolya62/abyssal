@@ -687,7 +687,10 @@ not within 1 s, the lock moves P's body (lighter) by the remaining difference.
    outpost port while the joint wants 86 px: the soft phase pulls the subs together and, after
    1 s, the lock moves the lighter sub (the outpost is static, so the sub moves).
 8. A port with a partner but not docked re-docks every tick (client read edge case).
-9. Unknown connections and `set_active` with value `0` behave as `set_state`.
+9. `set_active` is a full alias of `set_state` (value `0` undocks, anything else docks). Any
+   other connection keeps the wanted state equal to the current one, so it does nothing (§10).
+   The multiplayer-client campaign check and the cooldown are tested first, so they never change
+   this.
 10. The door search uses item positions in local space, not world; doors of another
     orientation in the same sub only.
 
@@ -754,3 +757,62 @@ None.
   docked borders. (spec: docs/specs/docking-port.md §4.2, §11)"
 - `Barotrauma/BarotraumaShared/SharedSource/Map/LinkedSubmarine.cs` — append: "Port choice
   and docked placement of linked subs. (spec: docs/specs/docking-port.md §2.4)"
+
+## 24. Implementation status (Abyssal)
+
+Implemented from this spec only (2026-12-21) in `crates/abyssal-sim/src/sim/docking/`
+(`rules.rs` pure rules, `placement.rs` load-time placement, `mod.rs` the ECS part), with
+small hooks in `physics.rs` (docking joints, sub fixtures, edge and static bodies, connected
+buoyancy), `submarine.rs` (placeholder `linkedto`/`originalmyport`, `docked_at_load`),
+`sim/items.rs` (`Part::Docking` slot: update and signals in component order),
+`sim/effects/props.rs` (`docked` for the lights' conditionals) and the nav terminal
+(`Simulation::docking_assist`, `press_docking_button`; HUD docking box in
+`abyssal-ui/src/hud/machines/steering.rs`, model in `view/machines.rs`).
+
+Done: §1.1 data (prefab then saved element); §2.2 door search and the discarding of linked
+hulls/gaps; §2.3 post-load hooks (wire locked, hidden, dropped with a free end; docking to
+linked ports); §2.4 linked-sub port choice and placement on the records (step 4 fallback
+below the parent uses hull bounds as the docked borders), dock + lock without effects in
+`Simulation::new`; §3 adjacent search; §4.1 direction rules 1–8; §4.2 offset; §5 dock (steps
+1–8, 10–11, 14); §5.1 both joints; §6 update (late `on_undock`, cooldown, state lerps,
+`state_out`, `proximity_sensor`, soft phase nudge §6.1 / lock at < 4 px or 1 s, door body
+sync); §7 lock (direction, `OnUse` effects with `ApplyEffectsOnDocking`, mass/outpost move,
+wire §7.1, weld, `on_dock` owner first); §8.1/§8.2 hull geometry (exact §18.1 numbers),
+hull/gap/edge/door bodies, §8.3 gap links and door-gap relinking with "disable hull
+rechecks" (a `NoRecheckGaps` set; other gaps re-link after every hull change, `hull-water.md`
+§4.4); §9 undock (effects, maps, links, `on_undock` from both, partner undock with effects,
+wire drop, joint/hulls/gap/edges/blocker removal); §10 signals (`toggle`, `set_state`,
+`set_active`; cooldown; single player only); §11 `DockedTo` and connected sets (buoyancy
+sums water and volume over the connected dynamic subs); §14 lights (`docked` property).
+Sounds and sparks come from the port's `OnUse` / `OnSecondaryUse` effects (`world-audio.md`
+§6.7 via the effect hooks).
+
+Deviations: docking hulls have no game id (the original frees theirs at once); the gap takes
+an id and frees it at once, keeps it as its `GameId` outside the id index, and draws its glow
+phase (`hull-water.md` §11; `water::runtime_gap_identity`, 2026-12-21);
+they are not drawn (the static scene holds only loaded hulls). The outside blocker (§8.5) is
+a fixture with mask Character instead of a veto in the sub-body handler (every other pair is
+vetoed there, so the result is the same). Connected sets are recomputed for all subs on every
+dock/undock (§19 quirk 6's one-tick staleness of third subs is not reproduced). The nav
+terminal's docking sources are found by walking `toggle_docking` forward through items'
+non-power outputs (inactive relays are not checked).
+
+§10 vs §19 quirk 9 (settled 2026-12-21 from the reference): §10 is right. Connections other
+than `toggle`, `set_state` and `set_active` do nothing; the old quirk 9 text was wrong and has
+been rewritten. The code already follows §10; no change.
+
+Not yet (hooks): waypoints (§6 step 6, §7 step 5, §9 steps 4, 7: AI), network events and the
+outpost prompt (§10, §12), `SetPosition` moving docked chains and `CalculateDockOffset`
+(§11), flipping (§13), the overlay sprite and client convex hulls (§8 step 9, §14), camera
+shake (§5 step 9), connection panels locked in outpost levels, campaign callers (§15),
+saving `WasDocked`. The viewer draws every sub at its own position (2026-12-21,
+`world-rendering.md` §15), so an undocked drone is drawn where it drifts; the docking hulls
+created at run time are still not drawn.
+
+Tests: unit tests in `docking/rules.rs` (§2.2, §3, §4.1, §6.1, §8.1/§8.2 incl. §18.1 and the
+failure paths, §8.3 orders); `crates/abyssal-sim/tests/docking.rs` (soft phase and lock, exact
+vertical geometry, power bridge, undock, signals incl. `on_dock` order, cooldown, late
+`on_undock`, hull creation failure with the subs welded, water flowing between docked subs);
+ignored install test `tests/docking_install.rs` (Kastrull + drone placed at (1428, −733),
+docked and locked at load with the §18.1 hulls and gap, weld holds, undock and redock;
+Remora + drone docked at load).

@@ -186,7 +186,7 @@ impl LoopObj {
     /// Collecting targets (§10.4).
     fn collect(&mut self, o: &mut Objective, cx: &mut Cx<'_>) {
         let r = cx.rand(0.75, 1.25);
-        self.target_timer = 1.0 / (o.modifier * r).clamp(0.1, 1.0) * self.tag().multiplier();
+        self.target_timer = target_interval(o.modifier, r, self.tag().multiplier());
         self.targets.clear();
         let reported = reported_of(cx.world, cx.me(), self.tag());
         for t in self.candidates(cx.world) {
@@ -233,6 +233,16 @@ impl LoopObj {
 
     /// Target validity of this loop for the bot.
     pub fn valid(&self, cx: &Cx<'_>, t: Entity) -> bool {
+        // Repair items (§4.1): an item that already has an objective, or the
+        // bot's selected item, needs only the base validity (no threshold,
+        // skill or "repaired by another" test), so a started repair goes on
+        // to full condition.
+        if let LoopKind::Repair { .. } = &self.kind
+            && let Some(sub) = cx.body.sub
+            && (self.map.iter().any(|(x, _)| *x == t) || cx.body.selected == Some(t))
+        {
+            return super::tasks::repair_target_valid(cx.world, cx.me(), sub, t, None, false);
+        }
         valid_target(
             cx.world,
             cx.me(),
@@ -437,6 +447,12 @@ impl LoopObj {
     }
 }
 
+/// The target update interval (`ai-human.md` §10.4 step 1) for a
+/// priority modifier, a U(0.75, 1.25) draw and the type's multiplier.
+pub fn target_interval(modifier: f32, draw: f32, multiplier: f32) -> f32 {
+    1.0 / (modifier * draw).clamp(0.1, 1.0) * multiplier
+}
+
 /// The reported targets of a bot for a loop type.
 pub fn reported_of(world: &World, bot: Entity, tag: LoopTag) -> Vec<Entity> {
     world
@@ -500,7 +516,7 @@ pub fn valid_target(
                     .is_some_and(|f| !f.real.is_empty())
         }
         LoopKind::Repair { skill, .. } => {
-            super::tasks::repair_target_valid(world, me, sub, t, skill.as_deref())
+            super::tasks::repair_target_valid(world, me, sub, t, skill.as_deref(), true)
         }
         LoopKind::PumpWater { option } => {
             if world.get::<SubIndex>(t).map(|s| s.0) != Some(sub) {

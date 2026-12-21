@@ -372,8 +372,10 @@ In this order:
 13. Movement: speed = the animation's current speed for run (only if the character can
     run) or walk (`animation.md`); update the steering with max(speed, 1); target movement
     = the movement limits applied to the steering vector with that speed — or with the
-    steering length when "use steering length" is set; inside a hull while in water the
-    result is clamped to length 5.
+    steering length when "use steering length" is set (`animation.md` §4.2: the vector
+    is normalised in water and then **multiplied** by that speed before the length
+    clamp, so it is not a clamp alone); inside a hull while in water the result is
+    clamped to length 5.
 
 Some states return early from the whole update (marked "abort" below): the rest of the
 steps (latching, swarm, level, movement) are skipped for that update, leaving the previous
@@ -740,10 +742,11 @@ finder handles walls).
    latched onto a sub) sensors and hole sections are hit. Only the closest hit counts, and it is a
    wall hit when it is a structure in the **target's** sub — when the creature is outside,
    an `inner` wall only if the creature can enter (True/Partial), and an outer wall only
-   with `targetouterwalls`. The section index of the hit point; −1 → ignored.
+   with `targetouterwalls` (the `inner` test uses the **ragdoll's** value, not the AI's
+   latched one). The section index of the hit point; −1 → ignored.
 4. Section choice around the hit index i (looking at i − 2 … i + 2, out-of-range indices
-   count as not holes): a hole section the creature can pass (creature can enter and the
-   hole is wide enough, §7.4) → take it and stop; other hole sections are skipped; a
+   count as not holes): a hole section the creature can pass (the ragdoll's can-enter
+   value is not False and the hole is wide enough, §7.4) → take it and stop; other hole sections are skipped; a
    section with more damage than section **i** has (compared with i's damage, not with
    the best so far) becomes the choice. Position = that section's centre (sub-local).
 5. Among the hits, those farther from P than the target are dropped (squared distances,
@@ -818,6 +821,13 @@ The AI reports **False** while latched onto a sub, otherwise the ragdoll's value
 physics entry check uses the ragdoll value; the deferred entry uses this one
 (`physics.md` §6.7.2, §6.7.4).
 
+Inside the enemy AI this latched value is used **only** for the two flags of the wall rays
+(§7.1 step 3: sensors and hole sections). Every other can-enter test of the enemy AI reads
+the **ragdoll's own** value, so a latched crawler still counts as "can enter (True)":
+the `inner` wall test and the section choice (§7.1 steps 3–4), the wall-target rule
+(§7.1 step 8), entering and the wall aim (§8.1 step 4), "try to get inside" in target
+selection (§6) and the open-door filter (§6.2).
+
 ### 7.7 Flipping
 
 The creature may flip only when not reversing, not eating a selected character, not latched
@@ -837,7 +847,8 @@ dimension (px) (`animation.md`).
 3. Wall target → its point (+ the wall's sub position); the sim position is in the
    creature's sub space when they share the sub. Otherwise the target's position relative
    to the creature's sub.
-4. Ragdoll can enter (True): try entering (§7.3) → done. Otherwise, a selected wall with no
+4. The **ragdoll's own** can-enter value is True (not the AI's latched value, §7.6): try
+   entering (§7.3) → done. Otherwise, a selected wall with no
    wall target: aim at the first section that is not a hole; all holes → ignore, Idle,
    drop.
 5. An item with a selective collider that is disabled or does not block this creature →
@@ -1207,8 +1218,11 @@ Every call:
    - Retaliate: every limb's cooldown timer ×= r (a quick counter-attack).
    - Else avoidance with damage ≥ `damagethreshold`: Escape, avoid timer = `avoidtime` ×
      U(0.75, 1.25), select the attacker.
-7. Health % below the flee threshold: Flee, avoid timer = `minfleetime` × U(0.75, 1.25),
-   select the attacker.
+7. max(health %, 0) below the flee threshold: Flee, avoid timer = `minfleetime` ×
+   U(0.75, 1.25), select the attacker. The clamp matters: health % is negative while a
+   creature with a negative min vitality (husks: −100) is alive and unconscious, and the
+   original clamps it to 0 in both flee checks (here and §3 step 9), so threshold 0 never
+   flees.
 8. A pet whose owner uses the human AI: the owner reacts as if attacked (`ai-human.md`).
 
 Retaliation and avoidance draw no extra random beyond step 1 and the avoid timer.
@@ -1325,7 +1339,11 @@ Health % = vitality / max vitality × 100. With threshold T > 0 and health below
 update (§3 step 9) keeps the creature in Flee only while the cause is a perceivable human or
 a chaser, otherwise Idle without target; no target updates run while a target is held.
 OnAttacked below T always enters Flee for `minfleetime` × U(0.75, 1.25) (the avoid timer
-also blocks target updates). T = 0 never triggers (health % is never below 0).
+also blocks target updates). Both flee checks compare **max(health %, 0)** with T, so
+T = 0 never triggers, even when health % itself is negative (vitality below 0 while alive,
+possible whenever min vitality is negative, e.g. husks with −100, `character-health.md`
+§4.2). Only these two checks clamp: the FleeTo threshold filter (§6.2) and the eating
+modifier (§6.4) use the unclamped health %.
 
 ### 12.5 Being chased
 
@@ -1526,6 +1544,42 @@ Latched on a sub: the AI cannot enter (§7.6) and cannot flip; being hit (damage
 detaches with a 1 s cooldown and starts a short escape (§10); steering through a gap
 detaches with a 2 s cooldown; any state change detaches. Bots treat a creature latched onto
 someone else differently (`ai-human.md`).
+
+### 15.8 Forces a creature puts on the submarine
+
+Checked against the reference (spec review 2026-12-21):
+
+- **Latch joints push nothing.** Both latch welds (limb and collider) use the "body B
+  infinite mass" option (`physics.md` D32), with the sub as body B, so inside those joints
+  the sub has no inverse mass and gets **no impulse**; the creature alone is corrected.
+  The two welded bodies do not collide with the sub either (connected bodies do not
+  collide). Only the motorised revolute collider joint (`weld` = false; no vanilla
+  creature found in the Humpback examples uses it, the crawler uses the default weld)
+  transmits forces to the sub.
+- **Drag grows while latched.** The sub's drag (`physics.md` §6.4) adds, for every joint on
+  the sub body whose other body is a **limb**, that limb's character mass / 5000 to both
+  coefficients. The collider is not a limb, so a welded crawler counts once: 23.1 kg →
+  +0.00462 (horizontal 0.01 → 0.01462, vertical 0.05 → 0.05462).
+- **Contacts push.** The creature's other limbs, and a creature that is not latched, touch
+  the hull as ordinary bodies (`physics.md` §6.7), and the contact impulses act on the sub
+  as in any Box2D contact. A swimming creature's collider is pulled halfway (t = 0.5 per
+  tick, less when not facing the movement) toward its target movement every tick
+  (`animation.md`); pressed against a wall, each tick's approach is cancelled by the
+  contact, so the push is up to about m_collider × 0.5 × |movement| × 60 per second —
+  ≈ 350 N per 1 m/s of movement for the crawler's 11.7 kg collider (derived upper bound;
+  the pull joints of the limbs add to it).
+- **Scale.** Humpback's body mass is at least 25 751 kg (hull fixtures alone: 257.51 m² ×
+  density 100; walls, doors and static items add more). Starting from rest, a constant push
+  F moves it ≈ F × t² / (2 M) while drag is negligible: **several hundred px per minute
+  (3–6 m) correspond to a net push of only ≈ 40–90 N.** A crawler pushing against the hull
+  can produce that easily in the original as well; a crawler hanging from its welds
+  should produce much less (only its free limbs touching the hull). Without any creature,
+  the neutralised ballast leaves b ≈ 0.000013 (`physics.md` §6.4.1): ≈ 0.23 m (23 px)
+  upward in the first minute.
+
+So drift from a **pushing** crawler is expected physics; drift of that size from a
+**latched** crawler whose free limbs do not press on the hull points to a force path that the
+original does not have (UNVERIFIED 4 gives the check).
 
 ---
 
@@ -1923,8 +1977,8 @@ after 120 → that shooter's memory +30/120 × 300 = +75 (≥ 85). Not in Attack
 running attack/cooldown → every limb cooldown × U(0.1, 0.3) (instant counter-attack).
 `attackwhenprovoked`: `human` → Attack, priority max(90, 100) = 100; `weapon` Attack 100;
 `tool` Aggressive → Attack, priority 100; `provocative` → Attack 100; no room/wall changes
-(it is inside). `avoidgunfire` is false. **Flee threshold 0**: health % is never below 0,
-so the mudraptor never flees from damage — it fights to death. The changes revert 7.5–12.5 s
+(it is inside). `avoidgunfire` is false. **Flee threshold 0**: both flee checks clamp health % to ≥ 0
+(§12.4), so the mudraptor never flees from damage — it fights to death. The changes revert 7.5–12.5 s
 after it next becomes Idle.
 
 ### 21.3 Hammerhead against the hull
@@ -2025,6 +2079,13 @@ wall again yields a wall target on the wall in between.
     with that entry (§6.1).
 26. When the selected target is lost, the follow-last-target step is skipped while a
     FallBack cooldown runs (§13.1).
+27. Latch welds never push the sub (infinite-mass body B), but every latched limb adds its
+    character's mass / 5000 to the sub's drag; contacts of a pushing creature do move the
+    sub (§15.8).
+28. Only the two flee checks clamp health % to ≥ 0 (§12.4); the FleeTo threshold and the
+    eating modifier use it unclamped.
+29. A latched creature still uses the ragdoll's own "can enter" value everywhere except the
+    wall rays (§7.6), so a latched crawler aims at the wall's centre (§21.1).
 
 ---
 
@@ -2083,6 +2144,13 @@ stream (`SetLocalRandom`).
    selected target, wall target and latch state per update.
 3. Human sight range numbers in §21 assume mass 10.76 kg and visibility 150 at rest; confirm
    with the AI debug overlay (target sight/sound ranges) in the original.
+4. **Sub drift caused by a crawler** (§15.8). In the original test mode (Humpback, no input,
+   ballast neutral), spawn one crawler outside next to the bilge's lower wall, let it latch,
+   and record the sub's position every second for 60 s; repeat with the latch disabled
+   (`attachtosub` off in a copy of the crawler) so it pushes, and with no crawler. Expect:
+   baseline ≈ 23 px up; latched ≈ baseline plus only what the free limbs push; pushing
+   clearly more. Compare Abyssal's three runs with these, and log in Abyssal the impulse
+   each joint and each contact applies to the sub body (the welds must apply 0).
 
 ## Decisions for the user
 
@@ -2146,3 +2214,76 @@ may expose them the same way — implementation detail, no behaviour decision.)
   docs/specs/ai-enemy.md §2.3, §8.2, §9.1, §9.3)"
 - `Barotrauma/BarotraumaShared/SharedSource/Characters/Limb.cs` (append): "Limb attack:
   hit detection, forces, execution and events. (spec: docs/specs/ai-enemy.md §9)"
+
+## Implementation status (2026-12-21)
+
+Code: `crates/abyssal-sim/src/sim/ai/enemy/` (controller, decision update, states,
+perception and targeting, walls and gap steering, attacks and the limb attack, latching,
+swarms, reactions), AI targets in `crates/abyssal-sim/src/sim/ai/targets.rs`, data in
+`crates/abyssal-content/src/characters/ai.rs` (`<ai>`, `<target>`, `<latchonto>`,
+`<swarmbehavior>`, limb attack AI fields) and `crates/abyssal-content/src/prefabs/ai_target.rs`.
+Tests: `sim/ai/enemy/tests.rs` (sizes, contexts, limb scores of §21.1/§21.2, root force,
+cooldown draws, swarm steering, capabilities), `characters/ai.rs` tests (defaults, first-`ai`
+rule, `chooserandom` per seed, later duplicate attribute), `tests/enemy_ai.rs` (hand-written
+fixtures: target choice and bite, Avoid → Escape, flee below the threshold, active vs passive
+sonar ping, lit vs unlit searchlight, debug switch and restrictions), `tests/enemy_ai_install.rs`
+(ignored, Humpback: crawler outside attacks the hull, crawler in the bilge bites a human,
+crawler flees / mudraptor fights on, an active ping draws a crawler from 4500 px).
+
+Done: §1 (controller for non-human species without `usehumanai`, created at spawn; `ai`
+element choice with the seeded generator; first-`ai` rule; play-dead roll), §2 (all
+attributes), §2.6–§2.7, §3 (decision order; steps 2, 4 and 6 are hooks, see below), §4.1–§4.2
+(state setter side effects, target setter), §4.3 (Freeze, Idle, Attack, Eat, Escape, Flee,
+Avoid/PassiveAggressive/Aggressive, Protect, Follow, GoTo, FleeTo/HideTo/Hiding without poses,
+Observe), §5, §6 (tags, filters, entries, value formula, memory, ignore list), §7.1–§7.6,
+§8.1–§8.6, §8.7 (Straight and Sweep, reach timeout, wall blocking), §8.8–§8.9, §8.11, §9.1–§9.4,
+§9.6 (the active attack's `submarineimpactmultiplier` feeds `physics.md` §6.3), §10 (steps 1–7),
+§11.1–§11.3, §11.6, §12, §13.1 (without crush depth and level edges), §13.4, §14 (characters
+through the drag/eat animation; items only lose condition), §15 (sub walls and characters),
+§16, sounds (`world-audio.md` §8.3: idle/attack on the character timer, attack on Attack
+and on each attack start, damage after attacks), debug switches (`disableenemyai`,
+`enableenemyai`, the four restriction commands; the crew switch too).
+
+Not yet: AI triggers (§11.5), monster missions (§11.4), pets (§17), patrol (§13.2), play
+dead and hiding poses (§13.3), ladders and platform dropping (§13.7 beyond "ignore platforms
+when moving down"), circle pattern (§8.7.1: Circle entries approach straight), ranged attacks
+and held weapons (§8.10: ranged limb attacks are never valid), obstacle-avoidance ray casts
+(`ai-pathfinding.md` §6.4), the blocked-approach ray and lead margin (§8.7), level walls and
+level rules (no levels: no idle latching, everything inside the allowed zone), affliction-tag
+entries and pet relations in §6.1, the walking facing of step 6 (the fish controller faces
+the movement), outposts/missions/unattackable subs filters, network events (§19), save.
+
+Deviations (Abyssal): `OnAttacked` runs at the start of the next AI stage from a queue the
+attack code fills (§10 says synchronously); the AI decisions of monsters run after the crew
+decisions, after every character update (as for the human AI); the controller's seed string
+is the species plus the character id; candidate targets are walked as hulls, walls, items,
+characters (the original's one creation-ordered list only matters for exact ties); a latch
+onto the same wall is kept when the wall target is recomputed (§15.3 resets it).
+
+Spec review 2026-12-21 (implementer's questions, settled from the reference):
+
+- **Health clamp — confirmed, no code change.** Both flee checks (§3 step 9, §10 step 7)
+  compare max(health %, 0); the FleeTo filter and the eating modifier do not clamp
+  (§12.4). The code matches (`reactions.rs`, `mod.rs` clamp; `perception.rs` does not).
+- **§8.1 step 4 — confirmed, no code change.** It is the ragdoll's own value; the AI's
+  latched value (§7.6) is used only for the two wall-ray flags of §7.1 step 3. Keep it that
+  way when touching §7.1.
+- **Targeting restriction commands — required code change**: see `debug-console.md`
+  §10.12.6 and its Implementation status (flag names `None` / `PlayerCharacters` /
+  `PlayerSubmarines`, toggle semantics, two Fluent keys).
+- **Sub drift — partly expected; required code change and a check.** The latch welds are
+  already created with the infinite-mass option (`latch.rs`), as in the original, so they
+  cannot push the sub. Required: add the attached-character term to the sub drag
+  (`physics.md` §6.4; `crates/abyssal-sim/src/physics.rs` says "no attached characters
+  yet"), +0.00462 per latched crawler on both axes. Then measure as in UNVERIFIED 4: drift
+  from a pushing crawler is expected (§15.8: 40–90 N of contact push already gives several
+  hundred px per minute), from a crawler hanging on its welds it should be near the
+  ballast baseline; if not, log the per-joint and per-contact impulses on the sub body.
+
+Done (2026-12-21): the restriction set follows `debug-console.md` §10.12.6
+(`sim/ai/enemy/restrictions.rs`, test 10c; "player characters" are player-controlled ones
+only). The drag term is in `PhysicsScene::submarine_drag` (limb masses handed to the scene
+every tick by the enemy AI stage); test `latch_weld_pushes_nothing_and_adds_drag` (a weld
+with the infinite-mass option leaves the sub's motion unchanged, drag + mass ÷ 5000) and the
+install check of a latched crawler (mass 23.1, drag 0.01462). The drift measurement of
+UNVERIFIED 4 was not repeated.

@@ -8,7 +8,8 @@
 //! §9 (exploding), §10 (client hooks, reported as [`ExplosionEvent`]).
 //! Not modelled (no system yet): quality and talent multipliers (§9.2:
 //! the factors are 1), level walls and level objects, ballast flora,
-//! decals, light flicker of EMP, tinnitus, severance (§9.3 step 6).
+//! light flicker of EMP, tinnitus, severance (§9.3 step 6). The hull
+//! decal follows `decals.md` §7.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -53,6 +54,9 @@ pub struct Explosion<'a> {
     pub attacker: Option<Entity>,
     /// A wall that gives no cover (breach explosions).
     pub ignored_cover: Option<EntityId>,
+    /// Submarines whose walls the explosion does not damage (`reactor.md`
+    /// §8.2: a meltdown with `ExplosionDamagesOtherSubs` false).
+    pub ignored_subs: &'a [usize],
 }
 
 /// The client side of an explosion (§10).
@@ -80,6 +84,48 @@ pub struct ExplosionDepth(pub u32);
 /// Explosion data compiled from status effects, by (effect address, index).
 #[derive(Resource, Debug, Default)]
 pub struct ExplosionCache(pub HashMap<(usize, usize), Arc<(ExplosionDef, CompiledAttack)>>);
+
+/// The ignored-submarines lists of effect explosions, by (executing item,
+/// effect address). The original keeps the list on each item's own effect
+/// object, so it persists for that item only (`reactor.md` §8.2 step 1).
+#[derive(Resource, Debug, Default)]
+pub struct ExplosionIgnoredSubs(pub HashMap<(Entity, usize), Vec<usize>>);
+
+/// `reactor.md` §8.2 step 1: every explosion inside every OnBroken effect
+/// of component `k` of `item` ignores every loaded submarine other than the
+/// item's own from now on.
+pub(crate) fn ignore_other_subs(world: &mut World, item: Entity, k: usize) {
+    let Some(fx) = world
+        .get::<crate::sim::effects::ItemFx>(item)
+        .map(|f| f.effects.clone())
+    else {
+        return;
+    };
+    let Some(comp) = fx.components.get(k) else {
+        return;
+    };
+    let own = world.get::<crate::sim::SubIndex>(item).map(|s| s.0);
+    let subs = world
+        .get_resource::<crate::sim::SubFrames>()
+        .map_or(0, |f| f.world.len());
+    let others: Vec<usize> = (0..subs).filter(|&s| Some(s) != own).collect();
+    let keys: Vec<usize> = comp
+        .effects
+        .iter()
+        .map(|&i| &fx.effects[i as usize])
+        .filter(|d| d.action == ActionType::OnBroken && !d.explosions.is_empty())
+        .map(|d| Arc::as_ptr(d) as usize)
+        .collect();
+    let mut map = world.get_resource_or_insert_with(ExplosionIgnoredSubs::default);
+    for key in keys {
+        let list = map.0.entry((item, key)).or_default();
+        for &s in &others {
+            if !list.contains(&s) {
+                list.push(s);
+            }
+        }
+    }
+}
 
 /// An effect's `<Explosion>` child `n` at the hook's position (§8): the
 /// effect's entity is the damage source, its user the attacker.
@@ -112,6 +158,16 @@ pub(crate) fn from_effect(world: &mut World, hook: &EffectHook, n: usize) {
         }
     };
     let attacker = hook.user.and_then(|u| super::entity_of(world, u));
+    let ignored = hook
+        .entity
+        .and_then(|e| {
+            world
+                .get_resource::<ExplosionIgnoredSubs>()?
+                .0
+                .get(&(e, Arc::as_ptr(&hook.effect) as usize))
+                .cloned()
+        })
+        .unwrap_or_default();
     explode(
         world,
         &Explosion {
@@ -121,6 +177,7 @@ pub(crate) fn from_effect(world: &mut World, hook: &EffectHook, n: usize) {
             source: hook.entity,
             attacker,
             ignored_cover: None,
+            ignored_subs: &ignored,
         },
     );
 }
@@ -167,6 +224,9 @@ pub fn explode(world: &mut World, x: &Explosion<'_>) {
 fn run(world: &mut World, x: &Explosion<'_>) {
     let def = x.def;
     let attack = &def.attack;
+    // 1. The hull decal (`decals.md` §7: authority, in the hull at the
+    // point).
+    crate::sim::decals::explosion_decal(world, x.position, &def.decal, def.decal_size);
     // 1–2. Client effects; the multiplier is reset to 1 and no quality or
     // attacker stat exists, so the effective range is the plain range.
     let range = attack.range;
@@ -218,7 +278,7 @@ fn run(world: &mut World, x: &Explosion<'_>) {
             range,
             damage: attack.structure_damage,
             attacker: attacker_id,
-            ignored_subs: Vec::new(),
+            ignored_subs: x.ignored_subs.to_vec(),
             distance_falloff: def.distance_falloff,
             create_projectiles: attack.create_wall_damage_projectiles,
         };

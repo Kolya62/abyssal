@@ -18,6 +18,21 @@ pub struct PersonalityTrait {
     pub commonness: f32,
     /// Numeric id (`xml-reading.md` §4.8).
     pub numeric_id: u32,
+    /// The legacy `name` attribute: shown literally as the display name
+    /// (§5.5).
+    pub legacy_name: Option<String>,
+}
+
+impl PersonalityTrait {
+    /// The display name (§5.5): the legacy `name` as written, else text
+    /// `personalitytrait.<identifier>`, else the identifier.
+    pub fn display_name(&self, text: &dyn Fn(&str) -> Option<String>) -> String {
+        if let Some(n) = &self.legacy_name {
+            return n.clone();
+        }
+        text(&format!("personalitytrait.{}", self.identifier))
+            .unwrap_or_else(|| self.identifier.clone())
+    }
 }
 
 /// The trait collection, sorted by numeric id (the order of the weighted
@@ -64,6 +79,7 @@ impl PersonalityTraits {
                 .collect(),
                 commonness,
                 numeric_id: 0,
+                legacy_name: el.attr("name").map(str::to_owned),
                 identifier,
             };
             match list
@@ -132,5 +148,34 @@ impl PersonalityTraits {
                     .iter()
                     .find(|t| t.identifier.eq_ignore_ascii_case(&compact))
             })
+    }
+}
+
+#[cfg(test)]
+mod display_name_tests {
+    use super::*;
+    use abyssal_xml::Document;
+
+    #[test]
+    fn display_names_with_legacy_name_and_fallback() {
+        let doc = Document::parse(
+            r#"<PersonalityTraits>
+                <PersonalityTrait identifier="calm"/>
+                <PersonalityTrait name="Old Timer"/>
+                <PersonalityTrait identifier="odd"/>
+              </PersonalityTraits>"#,
+        )
+        .unwrap();
+        let mut errors = Vec::new();
+        let traits = PersonalityTraits::build(&PersonalityTraits::elements(&doc.root), &mut errors);
+        assert!(errors.is_empty());
+        let text = |k: &str| (k == "personalitytrait.calm").then(|| "Calm".to_owned());
+        assert_eq!(traits.get("calm").unwrap().display_name(&text), "Calm");
+        // Legacy `name`: shown literally and used as the identifier.
+        assert_eq!(
+            traits.get("Old Timer").unwrap().display_name(&text),
+            "Old Timer"
+        );
+        assert_eq!(traits.get("odd").unwrap().display_name(&text), "odd");
     }
 }

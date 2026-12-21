@@ -926,6 +926,12 @@ the in-game debug console):
 
 ## 18. Implementation status (Abyssal)
 
+Glow phase (§11, 2026-12-21): `GapState::glow_phase`. Loaded gaps draw it right after the
+unsynced stream is created, one `Value()` each in gap-list order (they are the stream's first
+draws); runtime gaps (breaches, docking) draw it at construction after taking and freeing their
+id (`water::runtime_gap_identity`). `GapSnapshot` carries `glow_phase` and the unique
+`creation` index (runtime gaps can share a freed id). Test: `tests/runtime_gaps.rs`.
+
 Implemented in `crates/abyssal-sim/src/sim/water.rs` (ECS components `HullState`,
 `GapState`, resource `SubFrames`; systems in `TickSet::Hulls` and `TickSet::Gaps`,
 ADR 0013):
@@ -944,7 +950,9 @@ ADR 0013):
 - Debug water edit (`Simulation::edit_water`, keys F/G in `play --sub`).
 
 Cross-submarine values are compared in world space (`SubFrames`); identical to the
-original's hidden-space rule within one submarine. Docking gaps (§4.5) do not exist yet.
+original's hidden-space rule within one submarine. Docking gaps (§4.5) are created by
+`sim/docking` (`docking-port.md` §24): explicit links, "disable hull rechecks", and the
+global re-link of the other gaps after a docking hull is created or removed (§4.4).
 
 Not yet (fires are implemented since, `fire.md` §22): characters, pumps/vents, wall breach gaps (structure damage), re-linking
 after hull/gap changes at runtime (§4.4), door-driven open amounts each tick (`doors.md` §4.3;

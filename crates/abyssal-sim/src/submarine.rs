@@ -79,6 +79,13 @@ pub struct Submarine {
     /// `ismanuallyoutfitted` (default false): the round-start placer skips
     /// it as a player submarine (`initial-supplies.md` §3, §4).
     pub manually_outfitted: bool,
+    /// Saved `<decal>` children of each hull, in order (`decals.md`
+    /// §11.2); the simulation creates the decals from them.
+    pub hull_decals: Vec<(EntityId, Vec<Element>)>,
+    /// A linked sub placed at a docking port at load (§3.7 step 4,
+    /// `docking-port.md` §2.4): the parent's port and this sub's port, which
+    /// dock and lock when the simulation is built.
+    pub docked_at_load: Option<(EntityId, EntityId)>,
 }
 
 impl Submarine {
@@ -267,6 +274,10 @@ struct Loader<'a> {
     linked_elements: Vec<(usize, &'a Element)>,
     /// Raw `ladders` and `gap` ids of waypoints, by entity index.
     waypoint_refs: Vec<(usize, Option<i64>, Option<i64>)>,
+    /// Tier and class for upgrade admission (`upgrades.md` §3.2).
+    upgrade_sub: crate::upgrades::SubContext,
+    /// Saved decals per hull (`decals.md` §11.2).
+    hull_decals: Vec<(EntityId, Vec<Element>)>,
 }
 
 impl<'a> Loader<'a> {
@@ -366,6 +377,8 @@ impl<'a> Loader<'a> {
                 return Ok(None);
             }
         };
+        // Stored upgrades (`upgrades.md` §7.7): after the properties.
+        let upgraded = crate::upgrades::load_structure(self.prefabs, el, &mut self.issues);
         let structure = Structure {
             prefab: index,
             flipped,
@@ -380,9 +393,16 @@ impl<'a> Loader<'a> {
             use_drop_shadow: attr_bool(el, "usedropshadow", prefab.body),
             drop_shadow_offset: attr_vec2(el, "dropshadowoffset", [0.0; 2]),
             sections,
-            max_health: attr_f32(el, "maxhealth", 100.0),
+            max_health: upgraded
+                .max_health
+                .unwrap_or_else(|| attr_f32(el, "maxhealth", 100.0)),
             indestructible: attr_bool(el, "indestructible", prefab.indestructible),
             disable_collision: attr_bool(el, "disablecollision", false),
+            crush_depth: upgraded
+                .crush_depth
+                .unwrap_or_else(|| attr_f32(el, "crushdepth", 3500.0))
+                .max(3500.0),
+            upgrades: upgraded.entries,
         };
         self.push(
             MapEntity {
@@ -471,6 +491,11 @@ impl<'a> Loader<'a> {
         // name (§3.3.2).
         let mut components: Vec<Option<Element>> = vec![None; prefab.components.len()];
         let special = ["upgrade", "itemstats", "previousswapstate"];
+        // Unmatched elements (DLC or plugin components) are skipped silently
+        // like the original does, but kept for the save
+        // (`misc-item-components.md` §7).
+        let mut unknown_components = Vec::new();
+        let mut last_matched = None;
         for child in &el.children {
             if special.iter().any(|s| child.is(s)) {
                 continue;
@@ -487,8 +512,34 @@ impl<'a> Loader<'a> {
                 } else {
                     child.clone()
                 });
+                last_matched = Some(slot);
+            } else {
+                unknown_components.push(crate::entities::UnknownComponent {
+                    after: last_matched,
+                    element: child.clone(),
+                });
             }
         }
+        // Stored upgrades (`upgrades.md` §7.6): applied into the component
+        // elements before anything reads them.
+        let upgraded = crate::upgrades::load_item(
+            self.prefabs,
+            prefab,
+            el,
+            &mut components,
+            Some(self.upgrade_sub),
+            &mut self.issues,
+        );
+        let upgraded_root = |name: &str| {
+            upgraded
+                .root
+                .iter()
+                .find(|(n, _)| n == name)
+                .and_then(|(_, v)| values::parse_f32(v).ok())
+        };
+        let health_multiplier = upgraded_root("healthmultiplier")
+            .unwrap_or_else(|| attr_f32(el, "healthmultiplier", 1.0))
+            .max(0.0);
         let component = |i: usize| components.get(i).and_then(Option::as_ref);
         let lights = prefab
             .lights
@@ -616,9 +667,10 @@ impl<'a> Loader<'a> {
             condition,
             max_repair_condition_multiplier: attr_f32(el, "maxrepairconditionmultiplier", 1.0)
                 .max(0.0),
-            health_multiplier: attr_f32(el, "healthmultiplier", 1.0).max(0.0),
+            health_multiplier,
             invulnerable_to_damage: attr_bool(el, "invulnerabletodamage", false),
             components,
+            unknown_components,
             contained: Vec::new(),
             containers: Vec::new(),
             container: None,
@@ -634,6 +686,12 @@ impl<'a> Loader<'a> {
             non_interactable: attr_bool(el, "noninteractable", false),
             non_player_team_interactable: attr_bool(el, "nonplayerteaminteractable", false),
             display_side_by_side: attr_bool(el, "displaysidebysidewhenlinked", false),
+            upgrades: upgraded.entries,
+            upgraded_properties: upgraded
+                .root
+                .into_iter()
+                .filter(|(n, _)| n != "healthmultiplier")
+                .collect(),
         };
         self.push(
             MapEntity {
@@ -677,6 +735,15 @@ impl<'a> Loader<'a> {
             .and_then(|v| strict_ids(v).ok())
             .unwrap_or_default();
         let id = self.take_id(ids, el)?;
+        let decals: Vec<Element> = el
+            .children
+            .iter()
+            .filter(|c| c.is("decal"))
+            .cloned()
+            .collect();
+        if !decals.is_empty() {
+            self.hull_decals.push((id, decals));
+        }
         let volume = (rect.w as f32 * rect.h as f32).max(0.0);
         let water = attr_f32(el, "water", 0.0);
         let water = if water.is_finite() {
@@ -828,6 +895,19 @@ impl<'a> Loader<'a> {
         let id = ids.take(id)?;
         let pos = attr_vec2(el, "pos", [0.0; 2]);
         let pos = [pos[0].trunc(), pos[1].trunc()];
+        // `linkedto` is remapped by the parent (§3.7); bad lists are empty.
+        let linked_to = el
+            .attr("linkedto")
+            .map(strict_ids)
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|raw| self.remap.get(raw))
+            .filter(|id| !id.is_null())
+            .collect();
+        let original_my_port = el
+            .attr("originalmyport")
+            .and_then(|v| v.trim().parse::<i64>().ok());
         self.linked_elements.push((self.entities.len(), el));
         self.push(
             MapEntity {
@@ -844,7 +924,12 @@ impl<'a> Loader<'a> {
                 sprite_depth: None,
                 scale: 1.0,
                 links: Vec::new(),
-                kind: EntityKind::LinkedSub(LinkedSubPlaceholder { pos, child: None }),
+                kind: EntityKind::LinkedSub(LinkedSubPlaceholder {
+                    pos,
+                    child: None,
+                    linked_to,
+                    original_my_port,
+                }),
             },
             Vec::new(),
             Vec::new(),
@@ -953,7 +1038,7 @@ impl World {
         prefabs: &MapPrefabs,
         position: [f32; 2],
     ) -> Result<usize, LoadError> {
-        self.load(root, prefabs, position, None)
+        self.load(root, prefabs, position, None, None)
     }
 
     fn load(
@@ -962,6 +1047,7 @@ impl World {
         prefabs: &MapPrefabs,
         position: [f32; 2],
         parent: Option<usize>,
+        own_port: Option<i64>,
     ) -> Result<usize, LoadError> {
         let version = match root.attr("gameversion") {
             Some(v) => parse_version(v).ok_or_else(|| LoadError::Version(v.to_owned()))?,
@@ -991,6 +1077,8 @@ impl World {
             raw_hanging: Vec::new(),
             linked_elements: Vec::new(),
             waypoint_refs: Vec::new(),
+            upgrade_sub: crate::upgrades::SubContext::from_root(root),
+            hull_decals: Vec::new(),
         };
         let name = root.attr("name").unwrap_or("").to_owned();
         let sub_type = root.attr("type").unwrap_or("Player").to_owned();
@@ -1042,25 +1130,32 @@ impl World {
         };
         let initial_supplies_spawned = flag("initialsuppliesspawned");
         let manually_outfitted = flag("ismanuallyoutfitted");
+        // `originalmyport` goes through this sub's own remap (§3.7).
+        let own_port = own_port
+            .map(|raw| loader.remap.get(raw))
+            .filter(|id| !id.is_null());
         self.submarines.push(Submarine {
             id: sub_id,
             name,
             sub_type,
             initial_supplies_spawned,
             manually_outfitted,
+            hull_decals: std::mem::take(&mut loader.hull_decals),
             game_version: version,
             containers: std::mem::take(&mut loader.container_report),
             entities: loader.entities,
             position,
             issues: loader.issues,
             parent,
+            docked_at_load: own_port.map(|p| (EntityId::NULL, p)),
         });
         // Linked subs load after the parent's post-load steps (§4.5).
         for (entity_index, element) in linked {
-            let pos = match &self.submarines[index].entities[entity_index].kind {
-                EntityKind::LinkedSub(p) => p.pos,
-                _ => [0.0; 2],
-            };
+            let (pos, linked_to, my_port) =
+                match &self.submarines[index].entities[entity_index].kind {
+                    EntityKind::LinkedSub(p) => (p.pos, p.linked_to.clone(), p.original_my_port),
+                    _ => ([0.0; 2], Vec::new(), None),
+                };
             let has_hull = element.children.iter().any(|c| c.is("hull"));
             if element.children.is_empty() || !has_hull {
                 self.submarines[index]
@@ -1069,13 +1164,17 @@ impl World {
                 continue;
             }
             let world_pos = [position[0] + pos[0], position[1] + pos[1]];
-            match self.load(&element, prefabs, world_pos, Some(index)) {
+            match self.load(&element, prefabs, world_pos, Some(index), my_port) {
                 Ok(child) => {
                     if let EntityKind::LinkedSub(p) =
                         &mut self.submarines[index].entities[entity_index].kind
                     {
                         p.child = Some(child);
                     }
+                    // Docking placement (§3.7 step 4, docking-port.md §2.4).
+                    crate::sim::docking::placement::place_linked(
+                        self, index, child, &linked_to, prefabs,
+                    );
                 }
                 Err(e) => self.submarines[index]
                     .issues
@@ -1283,6 +1382,7 @@ pub(crate) fn default_item_record(prefab_index: usize, prefab: &ItemPrefab) -> I
         health_multiplier: 1.0,
         invulnerable_to_damage: false,
         components: vec![None; prefab.components.len()],
+        unknown_components: Vec::new(),
         contained: Vec::new(),
         containers: Vec::new(),
         container: None,
@@ -1298,6 +1398,8 @@ pub(crate) fn default_item_record(prefab_index: usize, prefab: &ItemPrefab) -> I
         non_interactable: false,
         non_player_team_interactable: false,
         display_side_by_side: false,
+        upgrades: Vec::new(),
+        upgraded_properties: Vec::new(),
     }
 }
 

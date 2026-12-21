@@ -515,8 +515,9 @@ the projectile's angle and tracer points (start, end) for emitters that use them
 - **Create** (refused if a joint exists): reset the projectile's dynamics; joint between
   the target body (body A) and the projectile (body B) at the projectile position, world
   coordinates:
-  - prismatic along the axis (projectile facing): motor on, max motor force 30, limits
-    on, break point `JointBreakPoint`. Max translation (pixels): if not yet set and the
+  - prismatic along the axis (projectile facing): motor on with speed 0 (never set), max
+    motor force 30; limits on with lower = upper = 0 (never set, library defaults), so the
+    slide is **locked** (equal-limits state); break point `JointBreakPoint`. Max translation (pixels): if not yet set and the
     item has a sprite and the attribute is < 0, half the sprite width × item scale; then
     capped at 1000; stored in sim units once per component.
   - weld: frequency 10 Hz, damping ratio 0.5.
@@ -528,6 +529,21 @@ the projectile's angle and tracer points (start, end) for emitters that use them
   into the right space). **[authority]** Unstick when the target was removed (limb →
   character removed; entity → removed), a prismatic joint has slid farther than the max
   translation, or the joint is disabled (broken); **[server]** stick event.
+- **Why a reeled target stays stuck** (settled 2026-12-21):
+  - A **break** happens when the joint's reaction force exceeds `JointBreakPoint`. The
+    reaction force is the accumulated linear, limit and motor impulse × 1/dt. It is checked
+    after each velocity solve (`physics.md` D31). Handheld spears use the default 1000 N; the
+    coilgun harpoon uses 20000.
+  - The joint carries only what keeps the projectile with its target. A rope's target pull
+    acts on the stuck limb (`ropes.md` §5.8), not on the spear. The only rope force through
+    the joint is the projectile pull (spear 5 N, `ropes.md` §5.5). Breaking at 1000 N needs an
+    impulse of more than 16.7 N·s in one tick, about 35 m/s of sudden velocity change for a
+    0.48 kg spear. Collisions or teleports can cause that; steady reeling cannot.
+  - The **slide** rule fires only on solver drift beyond the max translation (spear: sprite
+    width 168 × scale 0.5 / 2 = 42 px = 0.42 m), because the limits lock the slide.
+  - So a stuck spear normally stays stuck until the target is removed or a rope snap rule
+    (`ropes.md` §5.3, §7) cuts the rope. A rope snap does **not** unstick the projectile;
+    only unsticking snaps the rope.
 - **Unstick**: clear the target, remove the joint (if still in the world); if the bullet
   flag is clear, become inactive (and disable projectile collisions if the deactivation
   timer still runs); snap a rope; remove from the character's attached list.
@@ -680,7 +696,8 @@ Implemented (2026-12-20) from this spec only in `crates/abyssal-sim/src/sim/weap
   m/s), speed factors, sticking with the operator grouping, remove on hit after 0.5 s.
 - §9: hitscan rays in the item's space, world space and the other subs' spaces, start-
   inside AABB query, 50-hit cap, sorted hits, the lost-projectile removal, tracer event.
-- §10: prismatic (motor 30, limits ± max translation) and weld (10 Hz, 0.5) stick
+- §10: prismatic (motor 30, limits 0 and 0: the slide is locked; ± max translation until
+  2026-12-21) and weld (10 Hz, 0.5) stick
   joints with the break point; unstick on target removal, slide beyond the max or a broken
   joint.
 

@@ -160,9 +160,14 @@ pub(crate) fn use_item(world: &mut World, e: Entity, item: Entity) {
                 crate::sim::repair_tool::use_by_character(world, e, item, k)
             }
             // Weapon components decide themselves (ranged, melee,
-            // throwable); others by `characterusable`.
-            _ => crate::sim::weapons::item_use::use_component(world, e, item, k, c)
-                .unwrap_or(c.character_usable),
+            // throwable), so do the discharger and propulsion
+            // (`misc-item-components.md` §2.4, §5.2); others by
+            // `characterusable`.
+            _ => match crate::sim::misc_items::component_use(world, item, k, Some(e)) {
+                Some(ok) => ok,
+                None => crate::sim::weapons::item_use::use_component(world, e, item, k, c)
+                    .unwrap_or(c.character_usable),
+            },
         };
         if ok {
             emit(

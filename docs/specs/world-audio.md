@@ -224,7 +224,7 @@ Attributes that matter (all others default):
 | `ricochet` | `range` 500 |
 | `rewire`, `repair` | `range` 1000 (loops used by the repair/rewire UI; later) |
 | `icebreak` | `range` 10000 |
-| `endcollapse` | `volume` 2 (end mission cinematic; later) |
+| `endcollapse` | `volume` 2 in the data, but the end mission plays it through a path that always uses gain 1.0 (`missions.md` §10), so the volume never applies there |
 | `radiostatic` | `sourcepool="Voice"` (voice chat; later) |
 | `drown*`, `heartbeat*`, `tinnitus` | defaults (affliction and health effects; later) |
 

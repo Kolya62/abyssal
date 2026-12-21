@@ -27,8 +27,12 @@ pub enum BarKey {
 pub struct ProgressBar {
     /// Key.
     pub key: BarKey,
-    /// World position (drawn frame).
+    /// World position (drawn frame), relative to the parent sub's drawn
+    /// position when it has one.
     pub position: [f32; 2],
+    /// The parent submarine: C's sub when the bar was created (§10.4
+    /// "Position frame").
+    pub parent: Option<usize>,
     /// Progress 0–1.
     pub progress: f32,
     /// Empty colour.
@@ -50,8 +54,11 @@ pub struct ProgressBar {
 pub struct BarRequest {
     /// Key.
     pub key: BarKey,
-    /// World position.
+    /// World position (drawn frame).
     pub position: [f32; 2],
+    /// The controlled character's current submarine (the parent of a new
+    /// bar).
+    pub parent: Option<usize>,
     /// Progress.
     pub progress: f32,
     /// Empty colour.
@@ -74,7 +81,22 @@ pub struct ProgressBars {
 impl ProgressBars {
     /// Creates or updates a bar. `lookup` finds a text; a missing key shows
     /// the raw value only when the bar is created (§10.4, quirk 9).
-    pub fn request(&mut self, r: BarRequest, lookup: &dyn Fn(&str) -> Option<String>) {
+    ///
+    /// `subs` are the submarines' drawn positions by index: the position is
+    /// stored relative to the bar's parent sub, so the bar moves with it.
+    pub fn request(
+        &mut self,
+        r: BarRequest,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        subs: &[[f32; 2]],
+    ) {
+        let relative = |parent: Option<usize>| {
+            let o = parent
+                .and_then(|s| subs.get(s))
+                .copied()
+                .unwrap_or([0.0; 2]);
+            [r.position[0] - o[0], r.position[1] - o[1]]
+        };
         match self.bars.iter_mut().find(|b| b.key == r.key) {
             Some(b) => {
                 b.empty = r.empty;
@@ -83,7 +105,7 @@ impl ProgressBars {
                     b.text = r.text_key.as_deref().and_then(lookup);
                     b.text_key = r.text_key;
                 }
-                b.position = r.position;
+                b.position = relative(b.parent);
                 b.fade = b.fade.max(1.0);
                 b.progress = r.progress.clamp(0.0, 1.0);
                 b.size = r.size;
@@ -95,7 +117,8 @@ impl ProgressBars {
                     .map(|k| lookup(k).unwrap_or_else(|| k.to_owned()));
                 self.bars.push(ProgressBar {
                     key: r.key,
-                    position: r.position,
+                    position: relative(r.parent),
+                    parent: r.parent,
                     progress: r.progress.clamp(0.0, 1.0),
                     empty: r.empty,
                     full: r.full,
@@ -118,10 +141,11 @@ impl ProgressBars {
     }
 
     /// Draws every bar (§10.4 drawing).
-    pub fn draw(&self, ui: &mut Ui, list: &mut UiDrawList, camera: &HudCamera) {
+    /// `subs`: the submarines' drawn positions by index (parents).
+    pub fn draw(&self, ui: &mut Ui, list: &mut UiDrawList, camera: &HudCamera, subs: &[[f32; 2]]) {
         for b in &self.bars {
             let alpha = b.fade.clamp(0.0, 1.0);
-            let p = camera.to_screen([b.position[0] - 50.0, b.position[1] + 10.0]);
+            let p = bar_anchor(b, camera, subs);
             let [w, h] = b.size;
             paint::outline(
                 list,
@@ -130,10 +154,7 @@ impl ProgressBars {
                 1.0,
             );
             let fill = b.empty.lerp(b.full, b.progress).mul_alpha(alpha);
-            list.rect(
-                [p[0] + 2.0, p[1] + 2.0, (w - 4.0) * b.progress, h - 4.0],
-                fill.to_f32(),
-            );
+            list.rect(fill_rect(p, b.size, b.progress), fill.to_f32());
             if let Some(t) = &b.text {
                 let size = paint::measure(ui, "SmallFont", t);
                 let o = [p[0] + w / 2.0 - size[0] / 2.0, p[1] - 1.2 * size[1]];
@@ -158,6 +179,34 @@ impl ProgressBars {
             }
         }
     }
+}
+
+/// The screen top-left corner of a bar's outline (§10.4): the world point
+/// (x − w/2, y + h/2) with the size at draw time (100 × 20 → (x − 50,
+/// y + 10)) plus the parent sub's drawn position.
+pub fn bar_anchor(b: &ProgressBar, camera: &HudCamera, subs: &[[f32; 2]]) -> [f32; 2] {
+    let o = b
+        .parent
+        .and_then(|s| subs.get(s))
+        .copied()
+        .unwrap_or([0.0; 2]);
+    let [w, h] = b.size;
+    camera.to_screen([
+        b.position[0] + o[0] - w / 2.0,
+        b.position[1] + o[1] + h / 2.0,
+    ])
+}
+
+/// The filled part of a bar whose outline's top-left corner is `anchor`
+/// (screen px): at (int(ax) + 2, int(ay + 2)), int((w − 4) × progress)
+/// wide and int(h) − 4 high, truncated toward zero (§10.4).
+pub fn fill_rect(anchor: [f32; 2], size: [f32; 2], progress: f32) -> [f32; 4] {
+    [
+        anchor[0].trunc() + 2.0,
+        (anchor[1] + 2.0).trunc(),
+        ((size[0] - 4.0) * progress).trunc(),
+        size[1].trunc() - 4.0,
+    ]
 }
 
 /// One top-centre message (§10.5).
@@ -407,6 +456,7 @@ mod tests {
         let req = |p: f32, key: Option<&str>| BarRequest {
             key: BarKey::Entity(5),
             position: [0.0; 2],
+            parent: None,
             progress: p,
             empty: Color::BLACK,
             full: Color::WHITE,
@@ -414,9 +464,9 @@ mod tests {
             size: [100.0, 20.0],
         };
         let lookup = |k: &str| (k == "known").then(|| "Known".to_owned());
-        bars.request(req(0.5, Some("missing")), &lookup);
+        bars.request(req(0.5, Some("missing")), &lookup, &[]);
         assert_eq!(bars.bars[0].text.as_deref(), Some("missing"));
-        bars.request(req(1.5, Some("other")), &lookup);
+        bars.request(req(1.5, Some("other")), &lookup, &[]);
         // The update path has no raw fallback (quirk 9), progress clamps.
         assert_eq!(bars.bars[0].text, None);
         assert_eq!(bars.bars[0].progress, 1.0);
@@ -428,6 +478,61 @@ mod tests {
             bars.tick(1.0 / 60.0);
         }
         assert!(bars.bars.is_empty());
+    }
+
+    #[test]
+    fn progress_bar_draw_rectangle_and_parent_sub() {
+        // §10.4 / §24 test 13: a 60 × 20 bar at world (500, 300), camera
+        // centred there at zoom 1 on 1920 × 1080.
+        let mut bars = ProgressBars::default();
+        let r = BarRequest {
+            key: BarKey::Section(90, 3),
+            position: [500.0, 300.0],
+            parent: Some(0),
+            progress: 0.5,
+            empty: Color::BLACK,
+            full: Color::WHITE,
+            text_key: None,
+            size: [60.0, 20.0],
+        };
+        let lookup = |_: &str| None;
+        let subs = [[100.0, 0.0]];
+        bars.request(r.clone(), &lookup, &subs);
+        let mut camera = HudCamera {
+            position: [500.0, 300.0],
+            zoom: 1.0,
+            screen: [1920.0, 1080.0],
+        };
+        let b = &bars.bars[0];
+        let a = bar_anchor(b, &camera, &subs);
+        assert_eq!(a, [930.0, 530.0]);
+        assert_eq!(fill_rect(a, b.size, b.progress), [932.0, 532.0, 28.0, 16.0]);
+        camera.zoom = 2.0;
+        assert_eq!(bar_anchor(b, &camera, &subs), [900.0, 520.0]);
+        camera.zoom = 1.0;
+        // The parent sub moves (40, 0): the bar is drawn 40 px further
+        // right, also between requests.
+        let moved = [[140.0, 0.0]];
+        assert_eq!(bar_anchor(b, &camera, &moved), [970.0, 530.0]);
+        // A later request with C in another sub keeps the bar's parent.
+        bars.request(
+            BarRequest {
+                parent: None,
+                position: [540.0, 300.0],
+                ..r
+            },
+            &lookup,
+            &moved,
+        );
+        assert_eq!(bars.bars[0].parent, Some(0));
+        assert_eq!(bar_anchor(&bars.bars[0], &camera, &moved), [970.0, 530.0]);
+        // One request then none: alpha 1, then fading, removed.
+        let mut n = 0;
+        while !bars.bars.is_empty() {
+            bars.tick(1.0 / 60.0);
+            n += 1;
+        }
+        assert_eq!(n, 62);
     }
 
     #[test]

@@ -22,7 +22,7 @@ notes = "Fire light (range 5 × max size, colour (255,114,76) with alpha flicker
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Gap.cs"
 status = "studying"
 source = "reference"
-notes = "Particles and debug arrows only read flow force, smoothed force, flow target, higher/lower surface and open; particles use the unsynced stream. (spec: docs/specs/hull-water.md §11, §13)"
+notes = "Particles and debug arrows only read flow force, smoothed force, flow target, higher/lower surface and open; particles use the unsynced stream. (spec: docs/specs/hull-water.md §11, §13) Gap glow at open outside breaches implemented (view/glow.rs); Perlin inputs and scale UNVERIFIED. (world-rendering.md §8.3) Abyssal: glow phase drawn from the unsynced stream at construction (load in gap order, runtime gaps after the id take/free); runtime gaps keep their freed id as GameId (hull-water.md §11, §18)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Hull.cs"
@@ -104,13 +104,13 @@ notes = "Full-view water quad, indoor water, air pass, distortion constants, wat
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/ConvexHull.cs"
 status = "studying"
 source = "reference"
-notes = "Shadow-casting rectangles, LOS centre-line segments and their merging, LOS shadow quads and penumbra wedges. (spec: docs/specs/world-rendering.md §4.7, §5.2)"
+notes = "Shadow-casting rectangles, LOS centre-line segments and their merging, LOS shadow quads and penumbra wedges. (spec: docs/specs/world-rendering.md §4.7, §5.2) Abyssal: LOS merge limited to the same sub; casters and LOS re-placed per sub offset (0.5-unit tolerance)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/LightManager.cs"
 status = "studying"
 source = "reference"
-notes = "Light map composition (ambient clear, background lights, hull darkening, wall blackout, sprites, volumes, halo), light priority and limit, LOS texture, multiplicative 2x blend. (spec: docs/specs/world-rendering.md §4.5, §5.2) Abyssal: highlight map pass implemented (LightBlue (173,216,230) silhouettes, pulsing blurred black k = lerp(0.5,0.9,(sin 3T+1)/2), blur 0.02 with 0.1 decorative cap, HighlightRaster scanlines 127/255, added after light sprites, before character silhouettes; no outline). (spec: docs/specs/item-sprites.md §17, world-rendering.md §15)"
+notes = "Light map composition (ambient clear, background lights, hull darkening, wall blackout, sprites, volumes, halo), light priority and limit, LOS texture, multiplicative 2x blend. (spec: docs/specs/world-rendering.md §4.5, §5.2) Abyssal: highlight map pass implemented (LightBlue (173,216,230) silhouettes, pulsing blurred black k = lerp(0.5,0.9,(sin 3T+1)/2), blur 0.02 with 0.1 decorative cap, HighlightRaster scanlines 127/255, added after light sprites, before character silhouettes; no outline). (spec: docs/specs/item-sprites.md §17, world-rendering.md §15) Abyssal: halo (pointlight_bright, 512 units, colour (0.3 - mean ambient), additive, last) and gap glow slot implemented (view/glow.rs). (world-rendering.md §4.5, §15) Abyssal: Electrical discharges drawn into the light map after the character silhouettes; lights/volumes follow their sub."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Lights/LightSource.cs"
@@ -148,7 +148,7 @@ status = "implemented"
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Structure.cs"
 status = "studying"
 source = "reference"
-notes = "Back/front sprite split, damage shader parameters per section, background sprite and drop shadow, convex hull creation (1024-unit split). (spec: docs/specs/world-rendering.md §4.7, §8.1, §8.2) Legacy texture-offset upgrade for subs <= 1.2.7.0 (named only). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawing: background, drop shadow, tiled main sprite with texture offset, rotation sign, decorative sprites; old-sub texture offset upgrade. (spec: docs/specs/map-entity-prefabs.md §3.6-3.7) Wall damage client side: network read (count check throws, ratio × local max health → SetDamage), limb impact sound (mass ≥ 100, impact > 10), damage particles only as hooks. (spec: docs/specs/wall-damage.md §11, §12)"
+notes = "Back/front sprite split, damage shader parameters per section, background sprite and drop shadow, convex hull creation (1024-unit split). (spec: docs/specs/world-rendering.md §4.7, §8.1, §8.2) Legacy texture-offset upgrade for subs <= 1.2.7.0 (named only). (spec: docs/specs/submarine-format.md) Prefab/drawing side: Drawing: background, drop shadow, tiled main sprite with texture offset, rotation sign, decorative sprites; old-sub texture offset upgrade. (spec: docs/specs/map-entity-prefabs.md §3.6-3.7) Wall damage client side: network read (count check throws, ratio × local max health → SetDamage), limb impact sound (mass ≥ 100, impact > 10), damage particles only as hooks. (spec: docs/specs/wall-damage.md §11, §12) Abyssal: damage shader verified with CPU mirrors (abyssal-render/src/world/wall_damage.rs); 'Damage: N%' debug text under debugdraw."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/StructurePrefab.cs"
@@ -160,7 +160,7 @@ notes = "Background sprite colour, decorative sprite groups. (spec: docs/specs/m
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Submarine.cs"
 status = "studying"
 source = "reference"
-notes = "Back/front/damageable draw lists and depth sort; culling summarised only. (spec: docs/specs/world-rendering.md §3.2, §9) Prefab/drawing side: DrawBack, DrawFront, DrawDamageable predicates; editor draws without culling. (spec: docs/specs/map-entity-prefabs.md §5.3-5.4)"
+notes = "Back/front/damageable draw lists and depth sort; culling summarised only. (spec: docs/specs/world-rendering.md §3.2, §9) Prefab/drawing side: DrawBack, DrawFront, DrawDamageable predicates; editor draws without culling. (spec: docs/specs/map-entity-prefabs.md §5.3-5.4) Abyssal: Every sub drawn at its own position (WorldFrame::sub_offsets, sprite pad[1] tags, WorldScene::subs; abyssal-render/src/world/placement.rs, view/sub_frames.rs; world-rendering.md §1.1, §15)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/SubmarineBody.cs"
@@ -169,6 +169,8 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/SubmarineInfo.cs"
 status = "todo"
+source = "reference"
+notes = "Abyssal: tab-menu specs options implemented (tab-menu.md §5.2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/SubmarinePreview.cs"
@@ -266,7 +268,7 @@ notes = "Updated inside the hull update, merged after; spreading uses the unsync
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Gap.cs"
 status = "implemented"
 source = "reference"
-notes = "Gap loading: horizontal attribute (exact \"true\"), hull search points, open state from doors. (spec: docs/specs/submarine-format.md) Game loop: Update interval 1/4/8 ticks with dt scaled by skipped ticks; oxygen before water; immediate hull changes. (spec: docs/specs/game-loop.md §3.2, §7) Hull water: linking via inclusive first-match hull lookup and re-link triggers, open setter and opened timer, overlapping-gap reduction, oxygen equalisation, room-to-room horizontal/vertical flow, room-to-outside inflow 500*size*open^2, overpressure and lethal pressure, outside propagation, no level dependence except damage depth. (spec: docs/specs/hull-water.md §4-§8, §11, §14) Abyssal: water, oxygen, linking, overlaps, throttle and propagation implemented in abyssal-sim/src/sim/water.rs (hull-water.md §18); docking gaps, runtime re-link and breach gaps not yet. Breach gaps: created by walls with ids freed, not saved, connected wall; FindAdjacent ignores wall gaps whose section is not a hole. (spec: docs/specs/wall-damage.md §6.4, §7.3) Abyssal: breach gaps (id freed at once, not saved, connected wall, single-gap link and removal) implemented."
+notes = "Gap loading: horizontal attribute (exact \"true\"), hull search points, open state from doors. (spec: docs/specs/submarine-format.md) Game loop: Update interval 1/4/8 ticks with dt scaled by skipped ticks; oxygen before water; immediate hull changes. (spec: docs/specs/game-loop.md §3.2, §7) Hull water: linking via inclusive first-match hull lookup and re-link triggers, open setter and opened timer, overlapping-gap reduction, oxygen equalisation, room-to-room horizontal/vertical flow, room-to-outside inflow 500*size*open^2, overpressure and lethal pressure, outside propagation, no level dependence except damage depth. (spec: docs/specs/hull-water.md §4-§8, §11, §14) Abyssal: water, oxygen, linking, overlaps, throttle and propagation implemented in abyssal-sim/src/sim/water.rs (hull-water.md §18); docking gaps, runtime re-link and breach gaps not yet. Breach gaps: created by walls with ids freed, not saved, connected wall; FindAdjacent ignores wall gaps whose section is not a hole. (spec: docs/specs/wall-damage.md §6.4, §7.3) Abyssal: breach gaps (id freed at once, not saved, connected wall, single-gap link and removal) implemented. Abyssal: glow phase drawn from the unsynced stream at construction (load in gap order, runtime gaps after the id take/free); runtime gaps keep their freed id as GameId (hull-water.md §11, §18)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Hull.cs"
@@ -351,6 +353,8 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/LevelTrigger.cs"
 status = "todo"
+source = "reference"
+notes = "Abyssal: Triggerer acceptance, attack x step, effect/attack application, distance factor used by trigger components (sim/misc_items/trigger.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelWall.cs"
@@ -368,7 +372,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/LinkedSubmarine.cs"
 status = "studying"
 source = "reference"
-notes = "Inline linked subs: placeholder id from remap max, load conditions, child load and docking placement. (spec: docs/specs/submarine-format.md) Bought lost shuttle repair sets all wall damage to 0 without events. (spec: docs/specs/wall-damage.md §4.5)"
+notes = "Inline linked subs: placeholder id from remap max, load conditions, child load and docking placement. (spec: docs/specs/submarine-format.md) Bought lost shuttle repair sets all wall damage to 0 without events. (spec: docs/specs/wall-damage.md §4.5) Abyssal: docked placement implemented (sim/docking/placement.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Map/Location.cs"
@@ -471,7 +475,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Map/Submarine.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5. NeutralizeBallast: dynamic subs only, last steering's neutral level, ballast hulls from ballast pumps with connection panels, (n − dry-water fraction)·0.9. (spec: docs/specs/pumps-vents-oxygen.md §8) Outpost indestructibility rule (multiplayer, server setting, missions, generation params, IndestructibleInOutposts), god mode, ray casts skipping hole sections. (spec: docs/specs/wall-damage.md §2, §7.3) PickBody nearest-hit ray with start-inside query, used by launches. (spec: docs/specs/projectiles.md §4.1, §8.2; turrets.md §8) AbsRect and the outpost rule that leaves level resources detachable. (spec: docs/specs/level-resources.md §4, §11) Abyssal: NeutralizeBallast implemented (Simulation::neutralize_ballast). Abyssal: interaction parts implemented (interaction.md). Abyssal: PickBody/PickBodies implemented in sim/repair_tool/pick.rs. Abyssal: initial-supplies flags read; save writer must still write them."
+notes = "Load sequence (hidden position, offset, recentring on hull box snapped to 16, post-load order), submarine entity id 65532-n, save order by id. (spec: docs/specs/submarine-format.md) Game loop: Per-tick submarine update before the physics step; previous position for interpolation. (spec: docs/specs/game-loop.md §5.1) Physics side: Position = body - H, WorldPosition = body, SetPosition/docking offsets, static outposts/ruins. (spec: docs/specs/physics.md §3.3, §6.5) Abyssal: hidden position H and sub body placement implemented from submarine-format.md §5 step 3 and physics.md §3.11, §6.5. NeutralizeBallast: dynamic subs only, last steering's neutral level, ballast hulls from ballast pumps with connection panels, (n − dry-water fraction)·0.9. (spec: docs/specs/pumps-vents-oxygen.md §8) Outpost indestructibility rule (multiplayer, server setting, missions, generation params, IndestructibleInOutposts), god mode, ray casts skipping hole sections. (spec: docs/specs/wall-damage.md §2, §7.3) PickBody nearest-hit ray with start-inside query, used by launches. (spec: docs/specs/projectiles.md §4.1, §8.2; turrets.md §8) AbsRect and the outpost rule that leaves level resources detachable. (spec: docs/specs/level-resources.md §4, §11) Abyssal: NeutralizeBallast implemented (Simulation::neutralize_ballast). Abyssal: interaction parts implemented (interaction.md). Abyssal: PickBody/PickBodies implemented in sim/repair_tool/pick.rs. Abyssal: initial-supplies flags read; save writer must still write them. Abyssal: DockedTo / connected sets implemented (sim/docking); SetPosition / CalculateDockOffset not."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/SubmarineBody.cs"

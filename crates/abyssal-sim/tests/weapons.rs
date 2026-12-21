@@ -1283,10 +1283,23 @@ fn prosthesis_fit_and_removal() {
     // The hand holds items again.
     let gun = sim.spawn_item_in_inventory(ch, "gun").expect("gun");
     assert!(sim.equip_item(ch, gun), "the prosthetic hand holds");
-    // Removing it: limbs severed again, the gun drops.
+    // Removing it: limbs severed again (restored state: "disable sever
+    // effects", no blood, `ragdoll.md` §9.5), the gun drops.
+    let _ = sim.take_character_events();
     assert!(sim.drop_item(hook, Some(ch)));
     sim.tick();
     assert!(severed(&sim, ch, RIGHT_FOREARM) && severed(&sim, ch, RIGHT_HAND));
+    let flags: Vec<bool> = sim
+        .take_character_events()
+        .iter()
+        .filter_map(|e| match e {
+            abyssal_sim::sim::CharacterEvent::Severed {
+                disable_effects, ..
+            } => Some(*disable_effects),
+            _ => None,
+        })
+        .collect();
+    assert!(!flags.is_empty() && flags.iter().all(|&f| f), "{flags:?}");
     let store = sim.inventories().expect("inventories");
     assert!(store.parent(gun).is_none(), "the hand's item dropped");
     assert_eq!(sim.severed_joints(ch).as_deref(), Some("12,13"));

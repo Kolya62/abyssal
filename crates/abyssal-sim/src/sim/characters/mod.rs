@@ -31,6 +31,8 @@ pub mod armour;
 pub mod build;
 pub mod contact;
 pub mod control;
+pub mod cpr;
+pub mod drag;
 pub mod env;
 pub mod fish;
 pub mod health;
@@ -42,6 +44,7 @@ pub mod ragdoll;
 pub mod sever;
 pub mod sub_contact;
 pub mod update;
+pub mod use_item;
 
 use std::collections::{HashMap, HashSet};
 
@@ -210,6 +213,11 @@ pub enum CharacterEvent {
         limbs: Vec<usize>,
         /// Midpoint of the two limbs (world px).
         point: [f32; 2],
+        /// "Disable sever effects" (`ragdoll.md` §9.5, `decals.md` §7): set
+        /// only when existing state is restored (loading `severedjoints`,
+        /// husk conversion, prosthesis removal); no blood decal, gibs or
+        /// sounds then.
+        disable_effects: bool,
     },
     /// A foot step (`animation.md` §18); sounds and particles are client
     /// consumers.
@@ -419,6 +427,40 @@ fn for_characters(
     apply_out(world, out);
 }
 
+/// Removes a character entity (§2.10): holders let go and its own hold
+/// ends (`cpr-and-dragging.md` §2.4), bodies and joints destroyed, id
+/// freed, left out of the lists.
+pub(crate) fn remove_entity(world: &mut World, e: Entity) {
+    let Some(id) = world.get::<Character>(e).map(|c| c.id) else {
+        return;
+    };
+    drag::clear(world, e);
+    drag::release_holders_of(world, e);
+    if let Some(rd) = world.get::<Ragdoll>(e).cloned() {
+        let mut physics = world.resource_mut::<Physics>();
+        let solver = physics.0.solver_mut();
+        for j in rd.joints.iter().flatten() {
+            ragdoll::warn_err("joint", solver.destroy_joint(j.handle));
+        }
+        for l in &rd.limbs {
+            if let Some(j) = l.pull_joint {
+                ragdoll::warn_err("pull joint", solver.destroy_joint(j));
+            }
+            ragdoll::warn_err("limb", solver.destroy_body(l.body, &mut NoListener));
+        }
+        for c in &rd.colliders {
+            ragdoll::warn_err("collider", solver.destroy_body(c.body, &mut NoListener));
+        }
+    }
+    world
+        .resource_mut::<EntityOrder>()
+        .characters
+        .retain(|&c| c != e);
+    world.resource_mut::<EntityIndex>().0.remove(&id);
+    world.resource_mut::<Ids>().0.free(id);
+    world.despawn(e);
+}
+
 fn apply_out(world: &mut World, out: PassOut) {
     for (hull, column, dv) in out.waves {
         if let Some(mut h) = world.get_mut::<HullState>(hull)
@@ -457,9 +499,66 @@ fn capture_previous(world: &mut World) {
     for_characters(world, &entities, |cx, _, rd| rd.capture_previous(cx.solver));
 }
 
+/// The animation controllers (first pass of `TickSet::Animation`): each
+/// holder gets the character it holds for the drag step and CPR
+/// (`cpr-and-dragging.md` §3, §4, §7); breaks and CPR health work are
+/// applied right after the pass.
 fn controllers(world: &mut World) {
     let entities = control::order(world);
-    for_characters(world, &entities, control::controller);
+    if entities.is_empty() {
+        return;
+    }
+    let holds = drag::prepare(world, &entities);
+    let time = game_time(world);
+    let mut out = PassOut::default();
+    let mut result = drag::PassResult::default();
+    world.resource_scope(|world, mut physics: Mut<Physics>| {
+        let env = Env::capture(world, &physics);
+        world.resource_scope(|world, mut rng: Mut<Unsynced>| {
+            world.resource_scope(|world, statics: Mut<CharacterStatics>| {
+                let mut q = world.query::<(&mut Character, &mut Ragdoll)>();
+                for &e in &entities {
+                    let mut cx = Cx {
+                        solver: physics.0.solver_mut(),
+                        env: &env,
+                        statics: &statics,
+                        rng: &mut rng.0,
+                        time,
+                        dt: dt(),
+                        out: &mut out,
+                    };
+                    let hold = holds.get(&e).filter(|h| h.target != e);
+                    if let Some(hold) = hold
+                        && let Ok([(mut ch, mut rd), (mut tch, mut trd)]) =
+                            q.get_many_mut(world, [e, hold.target])
+                    {
+                        let mut held = drag::Held {
+                            hold,
+                            ch: &mut tch,
+                            rd: &mut trd,
+                        };
+                        control::controller(
+                            &mut cx,
+                            e,
+                            &mut ch,
+                            &mut rd,
+                            Some(&mut held),
+                            &mut result,
+                        );
+                        continue;
+                    }
+                    let Ok((mut ch, mut rd)) = q.get_mut(world, e) else {
+                        continue;
+                    };
+                    control::controller(&mut cx, e, &mut ch, &mut rd, None, &mut result);
+                }
+            });
+        });
+    });
+    apply_out(world, out);
+    drag::finish(world, &result);
+    cpr::finish(world, &result.cpr);
+    drag::finish_eating(world, &result.eating);
 }
 
 /// Switches the active collider (`ragdoll.md` §2.4) with the upward wall
@@ -725,6 +824,11 @@ pub fn spawn(
         ch.hull = rd.hull;
     });
     crate::sim::effects::on_character_spawned(world, prefabs, prefab, e);
+    // AI target and enemy AI (`ai-core.md` §2.1, §4.1).
+    crate::sim::ai::enemy::on_spawn_target(world, prefab, e);
+    // Blood decals of hits and severing (`decals.md` §7).
+    crate::sim::decals::on_character_spawned(world, e, &prefab.params.blood_decal);
+    crate::sim::ai::enemy::on_spawn(world, prefabs, prefab, e);
     Ok(id)
 }
 
@@ -977,6 +1081,7 @@ impl Simulation {
                 joint,
                 limbs: limbs.clone(),
                 point,
+                disable_effects: false,
             });
             Some(limbs)
         })
@@ -1049,29 +1154,7 @@ impl Simulation {
         let Some(e) = self.character_entity(id) else {
             return false;
         };
-        if let Some(rd) = self.world.get::<Ragdoll>(e).cloned() {
-            let mut physics = self.world.resource_mut::<Physics>();
-            let solver = physics.0.solver_mut();
-            for j in rd.joints.iter().flatten() {
-                ragdoll::warn_err("joint", solver.destroy_joint(j.handle));
-            }
-            for l in &rd.limbs {
-                if let Some(j) = l.pull_joint {
-                    ragdoll::warn_err("pull joint", solver.destroy_joint(j));
-                }
-                ragdoll::warn_err("limb", solver.destroy_body(l.body, &mut NoListener));
-            }
-            for c in &rd.colliders {
-                ragdoll::warn_err("collider", solver.destroy_body(c.body, &mut NoListener));
-            }
-        }
-        self.world
-            .resource_mut::<EntityOrder>()
-            .characters
-            .retain(|&c| c != e);
-        self.world.resource_mut::<EntityIndex>().0.remove(&id);
-        self.world.resource_mut::<Ids>().0.free(id);
-        self.world.despawn(e);
+        remove_entity(&mut self.world, e);
         true
     }
 
@@ -1085,6 +1168,8 @@ impl Simulation {
 
     /// Drains the character event outbox (impact damage, severing).
     pub fn take_character_events(&mut self) -> Vec<CharacterEvent> {
+        // Severing blood decals read the events first (`decals.md` §7).
+        crate::sim::decals::before_character_events_drained(&mut self.world);
         std::mem::take(&mut self.world.resource_mut::<CharacterEvents>().0)
     }
 }

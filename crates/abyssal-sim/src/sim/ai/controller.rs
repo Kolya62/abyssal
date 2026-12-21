@@ -14,7 +14,8 @@
 //! Not implemented (systems missing): attack responses (§3 step 2, §6.4–
 //! §6.6), the outside obstacle check (step 6), enemy spotting (step 7),
 //! crouching rays (step 9), dragging refusal (step 12), own-issue lines
-//! (§5.5), item unequipping (§7.4), mental state and ship command.
+//! (§5.5), stowing held items (§7.4 step 3), mental state and ship
+//! command. Diving gear is taken off in the react cycle (`unequip`).
 
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Entity, World};
@@ -52,7 +53,7 @@ pub struct Controller {
     pub started: bool,
 }
 
-fn reaction_time(world: &mut World) -> f32 {
+pub(crate) fn reaction_time(world: &mut World) -> f32 {
     0.3 * super::nav::rand(world, 0.75, 1.25)
 }
 
@@ -122,6 +123,18 @@ pub(crate) fn decisions(world: &mut World) {
     let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
         return;
     };
+    // Attack results (`ai-human.md` §6.4), players included.
+    let attacks = world
+        .get_resource_mut::<super::HumanAttacked>()
+        .map(|mut q| std::mem::take(&mut q.0))
+        .unwrap_or_default();
+    for (victim, attacker, damage) in attacks {
+        let Some(mut c) = world.resource_mut::<HumanAis>().0.remove(&victim) else {
+            continue;
+        };
+        super::reactions::on_attacked(world, victim, &mut c, attacker, damage);
+        world.resource_mut::<HumanAis>().0.insert(victim, c);
+    }
     let mut summaries: Vec<Summary> = chars
         .iter()
         .filter_map(|&e| {
@@ -134,7 +147,11 @@ pub(crate) fn decisions(world: &mut World) {
             continue;
         };
         if !disabled && !controlled(world, e) {
+            attack_steps(world, e, &mut c);
             decide(world, e, &mut c, &graph, &summaries);
+            for enemy in std::mem::take(&mut c.brain.spotted) {
+                super::reactions::react_to_intruder(world, e, &mut c, enemy);
+            }
         }
         if let Some(s) = summaries.iter_mut().find(|s| s.e == e) {
             *s = Summary::of(e, &c.manager, controlled(world, e));
@@ -219,8 +236,9 @@ fn decide(
         st.input.use_key.held = false;
     }
     with_cx(world, e, c, graph, others, |m, cx| {
-        // Pressure protection for the safety view.
-        cx.brain.protected = super::items::has_diving_suit(cx.world, cx.me());
+        // The bot's gear facts: pressure protection and ignore-oxygen for
+        // the safety view (§4.2 step 1, §4.3).
+        super::gear::refresh(m, cx);
         // Step 3: visible hulls, refreshed every 2nd decision.
         if cx.brain.visible_counter > 0.0 {
             cx.brain.visible_counter -= 1.0;
@@ -274,6 +292,8 @@ fn decide(
                 report(cx);
                 cx.brain.report_timer = REPORT_INTERVAL;
             }
+            // Step 14.5: unequip unnecessary diving gear (§7.4).
+            super::unequip::run(m, cx);
             cx.brain.react_timer = reaction_time(cx.world);
         }
         // Step 15–16.
@@ -318,6 +338,38 @@ fn decide(
     c.started = true;
 }
 
+/// §3 steps 1–2: the incapacitated pool and the freeze flag, then the
+/// once-per-second answer of the active pool.
+fn attack_steps(world: &mut World, e: Entity, c: &mut Controller) {
+    let Some(ch) = world.get::<Character>(e).cloned() else {
+        return;
+    };
+    if ch.removed {
+        return;
+    }
+    if ch.incapacitated {
+        return;
+    }
+    c.brain.attacks.frozen = false;
+    c.brain.attacks.incapacitated.clear();
+    c.brain.attacks.was_dead = false;
+    if ch.alive {
+        super::reactions::respond_timer(world, e, c, STEP as f32);
+    }
+}
+
+/// Recreates the autonomous objectives (§11.3) and sorts.
+pub(crate) fn recreate_autonomous(world: &mut World, e: Entity, c: &mut Controller) {
+    let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
+        return;
+    };
+    let others = summaries(world);
+    with_cx(world, e, c, &graph, &others, |m, cx| {
+        m.create_autonomous(cx);
+        m.sort(cx);
+    });
+}
+
 fn c_started(m: &Manager) -> bool {
     !m.objectives.is_empty() || !m.orders.is_empty() || !m.delayed.is_empty()
 }
@@ -334,7 +386,7 @@ fn flags(m: &Manager, cx: &mut Cx<'_>) {
     let fighting = m.has_tag(Tag::Loop(LoopTag::FightIntruders));
     cx.brain.flags = hulls::SafetyFlags {
         water: false,
-        oxygen: cx.brain.protected,
+        oxygen: cx.brain.gear.ignores_oxygen,
         fire: extinguishing,
         enemies: fighting,
     };
@@ -358,25 +410,10 @@ fn react(cx: &mut Cx<'_>) {
             .safety(cx.world, me, cx.body.hull, Some(&visible), pos);
         cx.brain.current_safety = s;
         if player_team {
-            // Propagation to the crew (§4.4): the other bots refresh the
-            // hulls this bot sees.
-            let unsafe_now: Vec<(Entity, bool)> = visible
-                .iter()
-                .map(|&h| (h, cx.brain.unsafe_hulls.contains(&h)))
-                .collect();
-            cx.world
-                .resource_scope(|world, mut ais: bevy_ecs::world::Mut<HumanAis>| {
-                    for (bot, c) in ais.0.iter_mut() {
-                        if crate::sim::info::team_of(world, *bot)
-                            != crate::sim::info::team_of(world, me)
-                        {
-                            continue;
-                        }
-                        for &(h, u) in &unsafe_now {
-                            c.brain.set_unsafe(h, u);
-                        }
-                    }
-                });
+            // Propagation to the crew (§4.4): every other crew bot
+            // refreshes the hulls this bot sees for itself.
+            let team = crate::sim::info::team_of(cx.world, me);
+            propagate(cx.world, Some(me), team, &visible);
         }
         let dirty = std::mem::take(&mut cx.brain.dirty);
         for h in dirty {
@@ -384,6 +421,40 @@ fn react(cx: &mut Cx<'_>) {
         }
     }
     cx.brain.dirty.clear();
+}
+
+/// Propagation (§4.4): every bot of the crew of `team` other than the
+/// seer (active, not incapacitated, AI-controlled; a seeing bot has
+/// already refreshed) refreshes each hull with its own flags, cache, dirty
+/// set and position. Nothing of the seer's verdict is copied.
+pub(crate) fn propagate(
+    world: &mut World,
+    seer: Option<Entity>,
+    team: abyssal_content::jobs::Team,
+    hulls: &[Entity],
+) {
+    world.resource_scope(|world, mut ais: bevy_ecs::world::Mut<HumanAis>| {
+        for (&bot, c) in ais.0.iter_mut() {
+            if Some(bot) == seer
+                || crate::sim::info::team_of(world, bot) != team
+                || controlled(world, bot)
+            {
+                continue;
+            }
+            let active = world
+                .get::<Character>(bot)
+                .is_some_and(|ch| ch.alive && !ch.incapacitated && !ch.removed && ch.enabled);
+            if !active {
+                continue;
+            }
+            let Some(body) = Body::read(world, bot) else {
+                continue;
+            };
+            for &h in hulls {
+                c.brain.refresh(world, bot, h, body.pos);
+            }
+        }
+    });
 }
 
 /// Problem reports (§5.1–§5.3): adds targets to the crew and speaks the
@@ -400,6 +471,11 @@ fn report(cx: &mut Cx<'_>) {
         for enemy in hulls::enemies_in(cx.world, me, h) {
             if add_targets(cx, LoopKind::FightIntruders, enemy) && first.is_none() {
                 first = Some(("reportintruders", h));
+            }
+            // §5.1 step 1: an immediate combat objective (applied after
+            // the decision, where the manager is reachable).
+            if !cx.brain.spotted.contains(&enemy) {
+                cx.brain.spotted.push(enemy);
             }
         }
         // Fire.
@@ -477,13 +553,7 @@ fn report(cx: &mut Cx<'_>) {
         crate::sim::crew::orders::add_active(&mut state.active, order, Some(fade), &|_, _| false);
     }
     if new {
-        let room = super::objectives::tasks::room_name(cx.world, hull);
-        cx.say(
-            &format!("OrderDialog.{id}"),
-            &[("roomname", room)],
-            0.0,
-            0.0,
-        );
+        cx.say_at(&format!("OrderDialog.{id}"), &[], Some(hull), 0.0, 0.0);
     }
 }
 
@@ -567,12 +637,13 @@ fn post_process(cx: &mut Cx<'_>, steering: Vec2, speed: f32) {
     if !cx.body.in_water {
         tm.y = tm.y.clamp(-1.0, 1.0);
     }
-    // Movement limits (`animation.md` §4.2): the steering already has the
-    // speed as its length; clamp to it (no health reduction yet).
-    let l = tm.length();
-    if l > speed && l > 0.0 {
-        tm = (speed / l) * tm;
-    }
+    // Movement limits (`animation.md` §4.2) after the accumulator clamp:
+    // normalised in water, × the current speed, clamped to the temporary
+    // limit (no health reduction yet), × the speed multiplier.
+    let (humanoid, mult) = cx.world.get::<Ragdoll>(me).map_or((true, 1.0), |rd| {
+        (cx.body.humanoid, rd.anim.speed_multiplier)
+    });
+    tm = ai_movement(tm, speed, cx.body.in_water, humanoid, mult);
     let dt = cx.dt;
     let flip = cx.brain.flip_timer <= 0.0;
     let aiming = cx
@@ -591,6 +662,25 @@ fn post_process(cx: &mut Cx<'_>, steering: Vec2, speed: f32) {
         }
     }
     cx.brain.flip_timer -= dt;
+}
+
+/// The AI's movement limits (`ai-human.md` §8.2 step 2, `animation.md`
+/// §4.1–§4.2): the clamped steering through the common limits with the
+/// current speed.
+pub fn ai_movement(steering: Vec2, speed: f32, in_water: bool, humanoid: bool, mult: f32) -> Vec2 {
+    let max_reduction = match (humanoid, in_water) {
+        (true, false) => 0.8,
+        (true, true) | (false, false) => 0.5,
+        (false, true) => 0.9,
+    };
+    crate::sim::characters::anim::movement_limits(
+        steering,
+        speed,
+        in_water,
+        0.0,
+        max_reduction,
+        mult,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -691,6 +781,8 @@ pub(crate) fn dismiss_abandoned(world: &mut World) {
 
 /// Player reports (§5.4): the report's hull feeds the crew's targets.
 pub(crate) fn player_report(world: &mut World, identifier: &str, hull: Entity) {
+    // Propagation of the hull's safety to the player's crew (§5.4, §4.4).
+    propagate(world, None, abyssal_content::jobs::Team::Team1, &[hull]);
     let kind = match identifier {
         "reportfire" => LoopKind::Extinguish,
         "reportbreach" => LoopKind::FixLeaks { prioritized: None },

@@ -746,6 +746,132 @@ them).
 Abyssal's renderer only needs local coordinates and the sub's world position; H matters
 only for internal state that must match the original (physics, network positions).
 
+### 7.2 Horizontal flip of a whole submarine (`FlipX`)
+
+Sources: `S/Map/Submarine.cs` (`FlipX`, `SetPosition`), `S/Map/SubmarineBody.cs` (constructor,
+`FlipX`), `S/Map/MapEntity.cs` (`FlipX`, `Move`), `S/Map/Structure.cs`, `S/Map/Hull.cs`,
+`S/Map/Gap.cs` (`Move`), `S/Items/Item.cs` (`FlipX`, `Move`, `Position`), item components
+`DockingPort`, `TriggerComponent`, `ItemContainer`, `Engine`, `Turret`, `Holdable`,
+`Controller`, `Signal/Wire`, client `LightComponent`, `RangedWeapon`; callers
+`S/Map/Levels/Ruins/RuinGenerator.cs`, `C/DebugConsole.cs` (`flipx`),
+`S/Events/Missions/CombatMission.cs`, `S/Events/Missions/SubmarineEncounterMission.cs`,
+`S/Networking/RespawnManager.cs`. Derived, not yet checked in the running game.
+
+**Callers.** Alien ruins in mirrored levels, right after positioning
+(`level-ruins-wrecks.md` §2.1 step 7); the `flipx` console cheat (single player only: online
+it prints an error; flips the main sub if it has a body); combat missions (the second sub,
+after it is placed, when the mission says so); submarine encounter missions (after the
+mission sub is moved into place, before its crew is created); the respawn manager (team 2's
+respawn shuttle right after loading, while still at its hidden position). Wrecks, outposts
+and beacon stations are never flipped.
+
+**Effects on ids and randomness.** The flip creates and removes no map entity of its own and
+draws from no stream. Docking ports re-dock (steps 7–8); dock/undock create and remove the
+docking hulls and gap, which take an id and free it again (§4.4), so ids end where they
+started. Undocking in step 8 applies the undock effects (sounds, status effects; any draw they
+make is theirs, `docking-port.md` §9).
+
+**Mirror rule for one entity** ("mirror"): toggle its flipped-X flag; then, if it belongs to a
+sub and is mirrored relative to it, rel = (entity world position − sub world position) with
+y := 0, computed in single precision as written (entity world position = (sub body position −
+H) + entity position, where entity position is the rect centre (x + width/2, y − height/2) in
+float, or the body position for items with a body); move the entity by −2 × rel, each axis
+**truncated toward zero** before it is added to the integer rect. (So the mirror is about the
+sub's local x = 0, to within one pixel; the float rounding at large coordinates must be
+reproduced.) Moving a hull also re-finds all item hulls and gap links and resets its water
+surface from its volume; moving a gap re-finds its hulls (unless it skips rechecks); moving an
+item moves its body (ignoring contacts) and its components, and re-finds its hull if it has a
+body; moving a structure moves its sections and bodies.
+
+Steps, for sub S (a list of subs already being flipped is passed down; it starts as [S]):
+
+1. Add S to the list; toggle S's flipped flag. Re-find the current hull of every item.
+2. Snapshot: items of S that have a body ("body items"); all map entities of S (list order).
+3. **Non-item entities** of the snapshot, in order:
+   - linked-sub placeholder without a loaded sub: new rect top-left := (mirror of its centre
+     about S's body position: (centre − body) with x negated, + body), truncated, size kept
+     (the centre value becomes the top-left corner — quirk; the placeholder's centre is in the
+     hidden frame while the body position is in the world frame, also a quirk; reproduce);
+   - placeholder whose loaded sub is not in the list: that sub := position (its body position −
+     S's body position with x negated + S's body position), moving its docked subs except
+     those in the list (§7.1, `docking-port.md` §11); then flip that sub recursively with the
+     list;
+   - everything else (structures, hulls, gaps, waypoints, other map entities): mirror.
+     Structures additionally: the sprite flip toggles if the prefab sprite can flip (client);
+     stairs swap direction and rebuild their stair bodies; walls with a body that are not
+     disabled re-split into sections and rebuild their section bodies with the flipped rules
+     of `wall-damage.md` §3.5 (damage kept by section index, §10.1). A structure's rotation is not
+     negated (its body rotation formula depends on the flag, `wall-damage.md`). Hulls, gaps and
+     waypoints have no further flip state.
+4. Move every snapshot entity by −H (into the local frame).
+5. Rebuild S's body: remember the body type and the body's world position; remove the old
+   body; build a new one (`physics.md` §3.3) — this recomputes the convex hull, the
+   fixtures and the borders (`outpost-generation.md` §16.5.1). Items are still at their
+   **unflipped** positions here: their door "outside" fixtures and static fixtures are placed
+   at the item position with x negated because S is now flagged flipped, but the borders'
+   extents use the unflipped item quads (quirk: borders after a flip mix mirrored walls/hulls
+   with unmirrored item static bodies). Restore the body type; set S's position to the
+   remembered one, passing the list minus S (docked subs follow; docked **static** subs are
+   undocked without effects — the default of `SetPosition`). Rebuild the entity grid;
+   recompute the convex hull again (no change).
+6. Move every snapshot entity by +H.
+7. **Items**, two passes over the global item list (all items; pass 1 skips items with a
+   docking port, pass 2 handles only them, because ports read the already flipped doors):
+   - a body item of the snapshot: re-assign it to S; if S's position is exactly (0, 0) (the
+     body still at H, e.g. the freshly loaded respawn shuttle) first move the item by −H;
+   - otherwise skip items not in S;
+   - flip the item (below); then, if its prefab cannot flip but allows editor rotation:
+     rotation (degrees) := −rotation.
+   **Item flip**: mirror (but an item in any inventory — container or character — is not
+   moved, only its flag toggles). If the prefab cannot flip: clear the flag again and stop
+   (nothing else). Else: if editor rotation is allowed, rotation := wrap to (−π, π] of
+   −rotation; client: toggle the sprite flip if the sprite can flip; flip every component (in
+   component order); reposition contained items (`item-containers.md`).
+   **Component flips**:
+   - docking port: if docked: horizontal ports recompute their direction from the target
+     (`docking-port.md` §4.1, own dir reset to 0 first) and give the target the opposite;
+     undock without effects, dock, lock as a network message without effects and **without
+     moving subs**;
+   - trigger: re-place its physics body (body offset × scale, x negated when flipped);
+   - item container (with a body): every contained item whose body is enabled and faces a
+     different direction than the container's body is flipped as well (contained items of S
+     are also visited by the item pass itself, so their flag can toggle twice — order
+     dependent; reproduce);
+   - engine: propeller position x negated;
+   - turret: unless the rotation range is the full circle (min ≈ 0 and max ≈ 2π, near
+     equality): min := π − min, max := π − max, swapped; barrel position x := width / scale −
+     x; both limits raised by 2π while min < 0; target and current barrel rotation := the
+     middle of the range. Always: fixed firing position x := width / scale − barrel position
+     x; transformed barrel position and turret lights refreshed (`turrets.md`);
+   - holdable: both hand positions x negated; its body's facing direction negated;
+   - controller: facing direction Left ↔ Right (None kept); user position x negated; each
+     limb position mirrored about the item's integer rect centre in scaled item space;
+   - wire: skipped while in an inventory; when flipped relative to the sub (always here) every
+     node's x is negated (nodes are in the sub's local frame); sections rebuilt;
+   - light (client): toggle the light sprite flip if the prefab sprite can flip; recompute
+     the light transform;
+   - ranged weapon (client): crosshair refresh timer;
+   - all others: nothing.
+8. For every docking port in the **world** (not only S's) that has a docking target: undock
+   (with effects) and dock again (soft phase only — they lock again through their normal
+   update, `docking-port.md` §6–§7).
+9. Re-find item hulls and every gap's hulls (`hull-water.md` §4.3; the linked-hull order of
+   mirrored gaps follows the new geometry). Client: recompute the light convex hulls of S.
+
+Not flipped: characters inside S (they keep their world positions), S's own flag is not
+saved (items and structures save their own `flippedx`, §2.3), and the level is not involved.
+
+Edge cases: an item that cannot flip still moves (step 7); a placeholder whose sub is already
+in the list is left alone; a flip of a sub with no hulls rebuilds the 1×1 fallback body.
+
+Test plan: hand-written sub with an asymmetric wall layout, a stair, a door with a gap, a
+hull pair, a ladder with waypoints, a turret with limited rotation, an engine, a controller,
+a wire with nodes and a container with an item: after one flip, every rect, node, rotation
+and flag matches hand-computed values (including the truncation of −2 × rel at an odd rect
+width); after two flips the sub equals the original except for the documented quirks (border
+mix, placeholder corner). Ruin parity: mirrored levels from the probe — ruin entity rects
+after flip and the `Ruins`/`Voronoi` equality values.
+
 ## 8. Errors and legacy
 
 ### 8.1 Prefab lookup
@@ -956,7 +1082,8 @@ before_their_parent`, `abyssal-sim/tests/turret_lights.rs` (order, exact-name ma
 "use prefab values"), `tests/turret_lights_install.rs` (Humpback 584, R-29 flak cannon).
 
 Not yet: hidden position H (§5 step 3, physics), cross-sub link resolution (§4.5 step
-3), docking placement of linked subs (placed at their `pos`), vent conversion (§3.3.1),
+3) other than the placeholder's `linkedto` (docking placement of linked subs is done:
+`docking-port.md` §2.4, §24), vent conversion (§3.3.1),
 room name generation (§6.6), waypoint links, backgroundsections, decals, upgrades and
 swaps, light halving for subs older than 0.8.9.0, dropped stacks, the
 parity id dump against the original (§10).

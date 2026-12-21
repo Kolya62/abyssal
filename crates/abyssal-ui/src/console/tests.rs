@@ -24,7 +24,10 @@ fn texts(c: &ConsoleCore) -> Vec<String> {
 fn echo_not_found_and_admin() {
     let mut c = core(true);
     assert!(c.execute("nosuch 1").is_empty());
-    assert_eq!(texts(&c), ["nosuch 1", "Command \"nosuch\" not found."]);
+    assert_eq!(
+        texts(&c),
+        ["nosuch 1", "console-unknown-command(name=nosuch)"]
+    );
     let m: Vec<&Message> = c.messages().collect();
     assert!(m[0].command && !m[0].error);
     assert!(m[1].error);
@@ -32,10 +35,10 @@ fn echo_not_found_and_admin() {
     assert!(c.is_open());
     let mut c = core(true);
     c.execute("admin x");
-    assert_eq!(texts(&c), ["Command \"admin\" not found."]);
+    assert_eq!(texts(&c), ["console-unknown-command(name=admin)"]);
     let mut c = core(true);
     c.execute(r#""""#);
-    assert_eq!(texts(&c), [r#"Failed to execute command """"!"#]);
+    assert_eq!(texts(&c), [r#"console-no-tokens(line="")"#]);
 }
 
 #[test]
@@ -43,8 +46,19 @@ fn cheat_gate_and_test_mode_context() {
     let mut c = core(false);
     assert!(c.execute("heal").is_empty());
     let t = texts(&c);
-    assert_eq!(t.len(), 3);
-    assert!(t[1].contains("\"heal\""));
+    assert_eq!(
+        t,
+        [
+            "heal",
+            "console-cheat-required(command=heal)",
+            "console-cheat-achievements"
+        ]
+    );
+    assert!(
+        c.messages()
+            .skip(1)
+            .all(|m| m.color == colors::RED && !m.error)
+    );
     assert!(!c.is_open());
     c.execute("enablecheats");
     assert!(c.cheats_enabled() && c.achievements_disabled());
@@ -118,7 +132,10 @@ fn help_rows_are_not_messages() {
             .any(|r| matches!(r, Row::Help { name, .. } if name == "help"))
     );
     c.execute("help nothing");
-    assert_eq!(texts(&c).last().unwrap(), "Command nothing not found.");
+    assert_eq!(
+        texts(&c).last().unwrap(),
+        "console-help-unknown(name=nothing)"
+    );
 }
 
 #[test]
@@ -139,7 +156,10 @@ fn message_list_keeps_300_and_kinds() {
     c.from_tracing(tracing::Level::DEBUG, "shown");
     assert_eq!(c.messages().last().unwrap().color, colors::GRAY);
     c.from_tracing(tracing::Level::WARN, "careful");
-    assert_eq!(c.messages().last().unwrap().text, "WARNING: careful");
+    assert_eq!(
+        c.messages().last().unwrap().text,
+        "console-warning(text=careful)"
+    );
     assert!(!c.is_open());
     c.error_once("a", "first");
     c.set_open(false);
@@ -181,10 +201,10 @@ fn bindings_fire_and_bindkey() {
     let mut c = core(true);
     c.action_keys = vec![("Use".into(), "E".into())];
     c.execute(r#"bindkey e "fixwalls""#);
+    let t = texts(&c);
+    assert!(t.contains(&"console-bind-done(key=E, command=fixwalls)".to_owned()));
     assert!(
-        texts(&c)
-            .iter()
-            .any(|t| t.starts_with("WARNING: E is also bound"))
+        t.contains(&"console-warning(text=console-bind-duplicate(key=E, existing=Use))".to_owned())
     );
     let hits = vec!["E".to_owned()];
     assert_eq!(c.fire_bindings(&hits)[0].command, "fixhulls");
@@ -192,7 +212,10 @@ fn bindings_fire_and_bindkey() {
     assert!(c.fire_bindings(&hits).is_empty());
     c.execute("pause");
     assert!(c.paused());
-    assert_eq!(texts(&c).last().unwrap(), "Game paused: True");
+    assert_eq!(
+        texts(&c).last().unwrap(),
+        "console-pause-state(paused=true)"
+    );
 }
 
 #[test]
@@ -222,5 +245,76 @@ fn log_file_follows_the_settings() {
     assert!(text.contains("] saved") && !text.contains("not saved"));
     let dump = std::fs::read_to_string(dir.join("out.txt")).unwrap();
     assert!(dump.starts_with("not saved\nverboselogging\n"));
+    // `dumptofile` prints nothing on success (§11.1).
+    assert!(dump.ends_with("dumptofile out.txt\n"), "{dump}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §16 item 10a: the core's output lines print their `console-*` keys with
+/// the listed arguments, kinds and colours.
+#[test]
+fn output_lines_use_console_keys() {
+    let mut c = core(true);
+    let last = |c: &ConsoleCore| c.messages().last().cloned().unwrap();
+    c.execute("enablecheats");
+    let t = texts(&c);
+    assert_eq!(
+        &t[1..],
+        ["console-cheats-enabled", "console-achievements-off"]
+    );
+    c.execute("verboselogging");
+    let m = last(&c);
+    assert_eq!(
+        m.text,
+        "console-toggle(feature=console-feature-verboselogging, on=true)"
+    );
+    assert_eq!(m.color, colors::WHITE);
+    c.execute("bindkey");
+    let m = last(&c);
+    assert!(m.error && m.text == "console-bind-missing");
+    c.execute("bindkey nokey heal");
+    assert_eq!(last(&c).text, "console-bind-bad-key(key=nokey)");
+    c.execute("unbindkey");
+    assert_eq!(last(&c).text, "console-unbind-missing");
+    // Removing an unbound key still reports success.
+    c.execute("unbindkey F4");
+    let m = last(&c);
+    assert_eq!(
+        (m.text.as_str(), m.color),
+        ("console-unbind-done", colors::GREEN)
+    );
+    c.execute("savebinds");
+    assert_eq!(c.question(), Some("console-savebinds-question(count=0)"));
+    c.cancel_question();
+    c.execute("pause");
+    c.execute("pause");
+    assert_eq!(last(&c).text, "console-pause-state(paused=false)");
+    // A translator replaces the keys.
+    c.set_translator(Box::new(|key, args| format!("{key}:{}", args.len())));
+    c.execute("nosuch");
+    assert_eq!(last(&c).text, "console-unknown-command:1");
+}
+
+/// Every `console-*` key the code uses exists in the English messages.
+#[test]
+fn console_keys_exist_in_english() {
+    let ftl = include_str!("../../../../i18n/en/console.ftl");
+    let ids: Vec<&str> = ftl
+        .lines()
+        .filter_map(|l| l.split_once(" = ").map(|(id, _)| id.trim()))
+        .collect();
+    let sources = [include_str!("mod.rs"), include_str!("message.rs")];
+    for source in sources {
+        for (i, _) in source.match_indices("\"console-") {
+            let rest = &source[i + 1..];
+            let key: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            assert!(
+                ids.contains(&key.as_str()),
+                "{key} missing in en/console.ftl"
+            );
+        }
+    }
 }

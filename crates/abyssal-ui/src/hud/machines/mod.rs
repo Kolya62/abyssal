@@ -25,6 +25,7 @@ pub mod frame;
 mod model;
 mod monitor;
 mod reactor;
+mod repair;
 mod sonar;
 mod steering;
 mod terminal;
@@ -43,6 +44,12 @@ pub use connection_panel::{
 };
 pub use frame::{GuiFrameDef, HudProps};
 pub use model::*;
+pub use repair::{
+    QuickTimeView, RepairModel, RepairRequest, RepairSkillLine, RepairUiAction,
+    bar_color as repair_bar_color, fill_color as repair_fill_color,
+    overlay_text as repair_overlay_text, skill_text as repair_skill_text,
+    slider_color as repair_slider_color, slider_rect,
+};
 
 use crate::color::Color;
 use crate::draw::UiDrawList;
@@ -143,6 +150,7 @@ enum Panel {
     Sonar(Box<sonar::SonarUi>),
     Connections(Box<connection_panel::ConnectionPanelUi>),
     CircuitBox(Box<circuit_box::CircuitBoxUi>),
+    Repair(Box<repair::RepairUi>),
 }
 
 /// Shared state a panel's update reads and writes.
@@ -362,6 +370,12 @@ impl MachineHud {
                     PanelKind::CircuitBox(m) => Panel::CircuitBox(Box::new(
                         circuit_box::CircuitBoxUi::build(&mut self.ui, frame, m, texts),
                     )),
+                    PanelKind::Repair(m) => Panel::Repair(Box::new(repair::RepairUi::build(
+                        &mut self.ui,
+                        frame,
+                        m,
+                        texts,
+                    ))),
                 };
             let offset = self
                 .offsets
@@ -546,6 +560,9 @@ impl MachineHud {
                 (Panel::CircuitBox(p), PanelKind::CircuitBox(m)) => {
                     p.update(&mut self.ui, m, &events, &mut ctx);
                 }
+                (Panel::Repair(p), PanelKind::Repair(m)) => {
+                    p.update(&mut self.ui, o.component, m, &events, &mut ctx);
+                }
                 _ => {}
             }
         }
@@ -692,6 +709,9 @@ impl MachineHud {
                         p.draw_custom(ui, id, list, m);
                     }
                     (Panel::CircuitBox(p), PanelKind::CircuitBox(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
+                    (Panel::Repair(p), PanelKind::Repair(m)) => {
                         p.draw_custom(ui, id, list, m);
                     }
                     _ => {}
@@ -875,6 +895,11 @@ impl MachineHud {
                     out.push((n.to_owned(), self.ui.rect(id)));
                 }
             }
+            if let Panel::Repair(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
         }
         out
     }
@@ -899,6 +924,7 @@ impl Open {
             Panel::Sonar(p) => p.controls(),
             Panel::Connections(p) => p.controls(),
             Panel::CircuitBox(p) => p.controls(),
+            Panel::Repair(p) => p.controls(),
         };
         let mut cur = Some(node);
         while let Some(c) = cur {

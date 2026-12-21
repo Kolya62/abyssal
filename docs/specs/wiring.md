@@ -670,9 +670,12 @@ Every update of a wire with nodes (inactive wires without nodes do nothing):
 ### 7.6 Node helpers
 
 - **Grid rounding**: node grid = half the submarine grid (16/2 = 8 px): each coordinate
-  of (p + 8) is rounded to the nearest multiple of 8 (round-half-to-even on the quotient,
-  .NET `MathF.Round`), then 8 is subtracted — i.e. the nearest multiple of 8, halves to
-  even multiples.
+  of (p + 8) is rounded to the nearest multiple of 8 (round-half-to-even on the quotient
+  (p + 8)/8, .NET `MathF.Round`), then 8 is subtracted. The result is the nearest multiple
+  of 8; an exact half goes to the neighbour that is an **odd** multiple of 8 (8·(2k+1)),
+  because the even quotient is taken before the 8 is subtracted. Examples: 4 → 8, 12 → 8,
+  20 → 24, −4 → −8, −12 → −8; 3.9 → 0, 4.1 → 8. Rounding is done in 32-bit floats on the
+  item position (before making it sub-local).
 - **Clean nodes** (repeat until nothing changes): for inner nodes from the second-last
   down to the second, remove node i when its x is within 1 px of both neighbours' x and
   the neighbours lie on opposite sides in y (signs of y differences differ), or the same
@@ -962,7 +965,7 @@ Unit tests (hand-written fixtures, no install data):
 - Shock roll: every exemption, degree formula, threshold edge (d = 0.5 never fails),
   failure applies `OnFailure` with user; RNG on the unsynced stream.
 - Wire: try connect / connect errors, same-item no node, node placement end choice (all
-  branches), outside-hull attach failure quirk, grid rounding (halves to even, negatives),
+  branches), outside-hull attach failure quirk, grid rounding (halves to odd multiples of 8, negatives),
   clean nodes (vertical/horizontal runs, zero differences), fix ends reversal, length limit
   force and 1.5× snap, use/secondary use limits (7 px, 255 nodes, delays), clear (hanging
   lists, ends, dirty marks), removal of panel items (editor vs game).
@@ -1085,18 +1088,22 @@ Deviations and gaps:
   placed there), wires crossing submarines (§7.4), outposts' temporary locks, lock all
   default wires (§3.4), panel item removal (§7.8), sub editor (§9), networking (§11),
   the "always allows rewiring" submarine types (§3.2).
-- Spec note: §7.6 says the grid rounding sends halves to even multiples of 8; the formula
-  ((p + 8)/8 rounded half to even, × 8 − 8) sends them to **odd** multiples (4 → 8,
-  12 → 8, −4 → −8). The formula is implemented.
+- §7.6 grid rounding (settled 2026-12-21 from the reference): halves go to odd multiples
+  of 8 (4 → 8, 12 → 8, −4 → −8), as the formula says; the earlier "even multiples"
+  wording was wrong and is fixed. The implementation already follows the formula; no code
+  change needed.
 
-Open issue (2026-12-21): in `play --sub Humpback` the captain's panel on junction box 368
-opens (`connection panel of 368 opened`) and closes on the next tick (`the user no longer
-qualifies`), while the same sequence passes headless (`humpback_junction_box_panel_opens`,
-also with the character controlled and the key held for two ticks). The debug line
-`panel user check: selected …, alive …, required items …` names the failing condition;
-check with `RUST_LOG=abyssal_sim=debug … play --sub Humpback --dev --step wait:60
---step key:k --step move:839,518 --step wait:25 --step key:e` (K now also equips a
-screwdriver).
+Fixed (2026-12-21): in `play --sub` the panel closed one tick after opening. Cause: the
+viewer's repair stand-in (`RepairConfig::start_on_select`, no repair interface yet) pressed
+"Repair" for the junction box's `Repairable`, which the same Use key selects; the repair of
+the intact item finished at once and deselected it. The stand-in now presses Repair only
+when the button would be enabled (item not full, `repair.md` §9). Regression tests:
+`screwdriver_opens_the_panel` (fixture with a `Repairable`) and the ignored
+`humpback_junction_box_panel_opens`, both through the interaction input with the stand-in
+on. The debug lines `connection panel of … opened` and `panel user check: …` stay at debug
+level.
+
+Ledger notes of §18: listed for the lead to apply (not applied here).
 
 Tests: `crates/abyssal-sim/tests/wiring.rs` (rewiring updates the signal graph with the
 §13.1 node rules and save links; equip clears; power grid follows rewiring; connector

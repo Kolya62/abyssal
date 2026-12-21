@@ -158,6 +158,30 @@ pub const COMMANDS: &[CommandDef] = &[
     ),
     c(&["killall"], "Kills every character.", true),
     c(&["killmonsters"], "Kills every monster.", true),
+    c(&["disablecrewai"], "Turns the crew AI off.", true),
+    c(&["enablecrewai"], "Turns the crew AI on.", true),
+    c(&["disableenemyai"], "Turns the monster AI off.", true),
+    c(&["enableenemyai"], "Turns the monster AI on.", true),
+    c(
+        &["monstersignoreplayer"],
+        "Monsters ignore (or stop ignoring) player characters.",
+        true,
+    ),
+    c(
+        &["monstersignoresub"],
+        "Monsters ignore (or stop ignoring) player submarines.",
+        true,
+    ),
+    c(
+        &["monstersrestoretargets"],
+        "Removes every monster targeting restriction.",
+        true,
+    ),
+    c(
+        &["monstertargetingrestrictions"],
+        "monstertargetingrestrictions [players,sub|none]: sets the monster targeting restrictions.",
+        true,
+    ),
     c(
         &["godmode"],
         "godmode [character/me/crew] [remove afflictions]: toggles invulnerability.",
@@ -400,6 +424,11 @@ pub const COMMANDS: &[CommandDef] = &[
         true,
     ),
     c(&["abyssal.fire"], "Starts a fire at the cursor.", true),
+    c(
+        &["abyssal.decal"],
+        "abyssal.decal [identifier] [scale] [timer]: adds a hull decal at the cursor (blood by default).",
+        true,
+    ),
     c(
         &["abyssal.explosion"],
         "The view's debug explosion (a frag grenade's blast) at the cursor.",

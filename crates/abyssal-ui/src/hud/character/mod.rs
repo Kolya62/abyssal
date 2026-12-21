@@ -15,6 +15,7 @@
 
 pub mod focus;
 pub mod health;
+pub mod indicators;
 pub mod layout;
 pub mod limbs;
 pub mod model;
@@ -193,6 +194,20 @@ impl CharacterHud {
         self.window_open.then_some(self.window.frame)
     }
 
+    /// The open window's limb health a treatment lands on: the hovered
+    /// one, else the selected one (`medical-treatment.md` §2.2: with the
+    /// mouse used, the hovered limb becomes the selected one).
+    pub fn window_limb(&self, use_mouse: bool) -> Option<usize> {
+        if !self.window_open {
+            return None;
+        }
+        if use_mouse {
+            self.window.hovered.or(self.window.selected)
+        } else {
+            self.window.selected
+        }
+    }
+
     fn open(&mut self, owner: u16, left: bool) {
         self.window.open(owner, left);
         self.window_open = true;
@@ -326,9 +341,20 @@ impl CharacterHud {
             .then_some(UiSound::UiMessage)
     }
 
-    /// A progress bar request of the controlled character (§10.4).
-    pub fn request_bar(&mut self, r: BarRequest, lookup: &dyn Fn(&str) -> Option<String>) {
-        self.progress.request(r, lookup);
+    /// A progress bar request of the controlled character (§10.4); `subs`
+    /// are the submarines' drawn positions by index.
+    pub fn request_bar(
+        &mut self,
+        r: BarRequest,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        subs: &[[f32; 2]],
+    ) {
+        self.progress.request(r, lookup, subs);
+    }
+
+    /// The progress bars (tests, debugging).
+    pub fn progress_bars(&self) -> &ProgressBars {
+        &self.progress
     }
 
     /// The item whose label is under the cursor (label-mode focus, §10.3).
@@ -603,7 +629,8 @@ impl CharacterHud {
                     }
                 }
             }
-            self.progress.draw(ui, list, &model.camera);
+            self.progress
+                .draw(ui, list, &model.camera, &model.sub_positions);
         }
         // Pass B: the held weapon's crosshair (§13.3).
         if let (Some(c), Some(place)) = (&model.crosshair, &self.crosshair)

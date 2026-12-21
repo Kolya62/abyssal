@@ -53,11 +53,14 @@ notes = "Locked HUD: see also turret-hud.md §2."
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/CharacterHUD.cs"
 status = "implemented"
-notes = "Inventory drawn unless a hidehud controller is used; inventory input (incl. number keys) off while the HUD is locked. (spec: docs/specs/turret-hud.md §2) Abyssal: inventory not drawn under H, no input under L (turret-hud.md §2) implemented."
+source = "reference"
+notes = "Inventory drawn unless a hidehud controller is used; inventory input (incl. number keys) off while the HUD is locked. (spec: docs/specs/turret-hud.md §2) Abyssal: inventory not drawn under H, no input under L (turret-hud.md §2) implemented. Abyssal: world indicator primitive and broken-item icons (character-hud.md §11.1, §11.4) in abyssal-ui/hud/character/indicators.rs; orders/missions/objectives not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/CharacterInfo.cs"
 status = "todo"
+source = "reference"
+notes = "Abyssal: info panel implemented (tab-menu.md §4.5)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/CharacterNetworking.cs"
@@ -81,7 +84,7 @@ notes = "Fake fires: max 10, interval lerp(240,30,strength/100), random hull of 
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/CharacterHealth.cs"
 status = "studying"
 source = "reference"
-notes = "Network read, blood particles, oxygen sounds, tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md §8.3, §9.3, §16.3; docs/specs/afflictions.md §6) Abyssal: health screen effects implemented (character-hud.md §8; view/screen_effects.rs, render screen_fx.rs); heartbeat and drowning sounds. Locked HUD: see also turret-hud.md §2."
+notes = "Network read, blood particles, oxygen sounds, tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md §8.3, §9.3, §16.3; docs/specs/afflictions.md §6) Abyssal: health screen effects implemented (character-hud.md §8; view/screen_effects.rs, render screen_fx.rs); heartbeat and drowning sounds. Locked HUD: see also turret-hud.md §2. Abyssal: CPR button and treatment entry points (health window drop, recommended treatments)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/DamageModifier.cs"
@@ -91,7 +94,7 @@ notes = "Client part (sounds/particles), not covered by docs/specs/character-hea
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/HealingCooldownClient.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
 notes = "Healing request cooldown 0.4 s / 0.5 s (hook). (spec: docs/specs/character-health.md §15.5)"
 
@@ -135,22 +138,27 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/AIController.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections)."
+source = "reference"
+notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections). Abyssal: gap steering and escape search for the enemy AI."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/AITarget.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: §4.1-§4.7 writers (sim/ai/targets.rs: characters, hulls, sonar, engines, reactor, weapons, lights); no debug draw."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/EnemyAIController.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: partial (ai-enemy.md): states, perception, targeting, walls/gaps, attacks, latch use, reactions; not done: triggers, pets, patrol, circle, ranged."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/HumanAIController.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
 source = "reference"
-notes = "Level resource theft exemption hook. (spec: docs/specs/level-resources.md §11) Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections)."
+notes = "Level resource theft exemption hook. (spec: docs/specs/level-resources.md §11) Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections). Abyssal: attack reactions (ai-human.md §6.4-§6.6, §6.5.1, §6.3) implemented in sim/ai/reactions.rs; CPR exemption, karma, instigators, escorts, arrest not yet. Abyssal: per-bot hull safety propagation (controller::propagate, §4.4, §5.4); gear need/possession (ai/gear.rs, §7.1-§7.2); unequipping diving gear (ai/unequip.rs, §7.4 steps 1-2, §7.5; step 3 and relocation not yet)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ISteerable.cs"
@@ -164,7 +172,9 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/LatchOntoAI.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: sub walls and characters; no level walls, events or freeze. Abyssal: drag term of attached characters (physics.md §6.4, ai-enemy.md §15.8)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/MentalStateManager.cs"
@@ -206,7 +216,7 @@ notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see t
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveContainItem.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections)."
+notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections). Abyssal: remove-empty/existing, condition level; move-item form in objectives/diving.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveDeconstructItem.cs"
@@ -244,13 +254,14 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindDivingGear.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: §12 incl. tank step, suit priority, depth-failure memory, lines; no stealing, spawning or BotPriority (ai-objectives.md status)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindSafety.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: §14.2 gear priorities and 89 floor, §14.3 gear step with retries and lethal gate, best-hull search stepping to none (objectives/safety.rs); friendly-NPC and outside branches, return not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindThieves.cs"
@@ -280,7 +291,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGetItem.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: wear (slot occupants re-equipped), condition level, item priority, dangerous pressure, remove-empty/existing; move-item form in objectives/diving.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGetItems.cs"
@@ -290,7 +301,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGoTo.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: §15.2 step 9 diving gear incl. mimic and retry (goto.rs); scooters and holes not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveIdle.cs"
@@ -433,7 +444,9 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/SwarmBehavior.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: implemented (sim/ai/enemy/swarm.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Wreck/WreckAI.cs"
@@ -472,20 +485,20 @@ notes = "Fish update order, sine swim, walking monsters, flip/mirror state machi
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/HumanoidAnimController.cs"
 status = "implemented"
 source = "reference"
-notes = "CPR oxygen, damage and revive chance. (spec: docs/specs/character-health.md §11.3) Humanoid update order, walk cycle, standing, swim, foot IK, falling prone, CPR, dragging, flip. (spec: docs/specs/animation.md §5–§11, §14–§15) Abyssal: implemented in sim/characters/humanoid.rs, ladder.rs; CPR, dragging, item holding not yet."
+notes = "CPR oxygen, damage and revive chance. (spec: docs/specs/character-health.md §11.3) Humanoid update order, walk cycle, standing, swim, foot IK, falling prone, CPR, dragging, flip. (spec: docs/specs/animation.md §5–§11, §14–§15) Abyssal: implemented in sim/characters/humanoid.rs, ladder.rs; CPR, dragging, item holding not yet. Abyssal: UpdateUseItem (§12.1) implemented in sim/characters/use_item.rs (repair fix animation). Abyssal: drag step and CPR implemented (cpr-and-dragging.md; sim/characters/drag.rs, cpr.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/Ragdoll.cs"
 status = "implemented"
 source = "reference"
-notes = "Physics summary only: frozen collider damping, limb collision handler, Teleport between hidden and world space. Animation later. (spec: docs/specs/physics.md §3.7, §6.2, §6.5) Building (colliders, limbs, joints, rest pose), categories, update order, hull detection and teleports, floor ray, levitation, water surface, flow forces, collisions and impacts, severing, simple physics, frozen, placement. (spec: docs/specs/ragdoll.md §2, §4–§12) Abyssal: implemented in crates/abyssal-sim/src/sim/characters/ (ragdoll.md status); network, latching, knockback, rebuilds not yet. Abyssal: severance attempt implemented (characters/sever.rs, ragdoll.md §9.5)."
+notes = "Physics summary only: frozen collider damping, limb collision handler, Teleport between hidden and world space. Animation later. (spec: docs/specs/physics.md §3.7, §6.2, §6.5) Building (colliders, limbs, joints, rest pose), categories, update order, hull detection and teleports, floor ray, levitation, water surface, flow forces, collisions and impacts, severing, simple physics, frozen, placement. (spec: docs/specs/ragdoll.md §2, §4–§12) Abyssal: implemented in crates/abyssal-sim/src/sim/characters/ (ragdoll.md status); network, latching, knockback, rebuilds not yet. Abyssal: severance attempt implemented (characters/sever.rs, ragdoll.md §9.5). Abyssal: pull joints kept while held (cpr-and-dragging §3, ragdoll §9.2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Attack.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/weapons/attack.rs"
 source = "reference"
-notes = "Structure damage = structuredamage × damage multiplier (× dt if duration ≠ 0), damage range × range multiplier, wall-damage projectile and particle flags. (spec: docs/specs/wall-damage.md §4.2) Attack result and affliction templates as received by health. (spec: docs/specs/character-health.md §5.5; docs/specs/afflictions.md §10) Attack data, damage multiplier semantics, per-dt damage, XML loading errors, DoDamage/DoDamageToLimb with penetration sum and status effect target table, impulse direction. (spec: docs/specs/attacks-and-explosions.md §2–§5) Abyssal: penetration and severance implemented."
+notes = "Structure damage = structuredamage × damage multiplier (× dt if duration ≠ 0), damage range × range multiplier, wall-damage projectile and particle flags. (spec: docs/specs/wall-damage.md §4.2) Attack result and affliction templates as received by health. (spec: docs/specs/character-health.md §5.5; docs/specs/afflictions.md §10) Attack data, damage multiplier semantics, per-dt damage, XML loading errors, DoDamage/DoDamageToLimb with penetration sum and status effect target table, impulse direction. (spec: docs/specs/attacks-and-explosions.md §2–§5) Abyssal: penetration and severance implemented. Abyssal: limb attack AI fields, timers, hit detection, forces, cooldown draws."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CauseOfDeath.cs"
@@ -497,7 +510,7 @@ notes = "Cause types. (spec: docs/specs/character-health.md §11.1) Abyssal: imp
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Character.cs"
 status = "studying"
 source = "reference"
-notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5) Health parts: pressure timer and implosion, oxygen available, stun, damage entry points, kill, revive, health multiplier. (spec: docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12) Body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13) Input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4) ApplyAttack entry: impulse from target impulse + target force × dt, world impulses, severance attempt. (spec: docs/specs/attacks-and-explosions.md §6.1) Abyssal: ragdoll.md §13 body steps, stun/can-move predicates, ragdolling decision, spawn and teleport implemented (sim/characters/control.rs, mod.rs). Signals: single-player bot radio lines transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: input to target movement, movement limits, can-run, cursor facing implemented (animation.md §4). Abyssal: status effect owner and affliction cascade implemented; limb owner not. Abyssal: interaction parts implemented (interaction.md). Selected-item setter auto-hides / restores the crew list (client). (spec: docs/specs/turret-hud.md §2.2) Abyssal: selected-item auto-hide implemented (Simulation::hud_conditions)."
+notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-character update order; animation before and after the physics step. (spec: docs/specs/game-loop.md §4, §5) Health parts: pressure timer and implosion, oxygen available, stun, damage entry points, kill, revive, health multiplier. (spec: docs/specs/character-health.md §5.5, §7.1, §9.1, §10–§12) Body-related update steps, stun/can-move predicates, ragdolling decision, enable/disable, death body effects, spawn and teleport (spec: docs/specs/ragdoll.md §9, §12.5, §13) Input → target movement, movement limits, speed multiplier, can-run, cursor facing (spec: docs/specs/animation.md §4) ApplyAttack entry: impulse from target impulse + target force × dt, world impulses, severance attempt. (spec: docs/specs/attacks-and-explosions.md §6.1) Abyssal: ragdoll.md §13 body steps, stun/can-move predicates, ragdolling decision, spawn and teleport implemented (sim/characters/control.rs, mod.rs). Signals: single-player bot radio lines transmitted into wifi. (spec: docs/specs/signals.md §11.5) Abyssal: input to target movement, movement limits, can-run, cursor facing implemented (animation.md §4). Abyssal: status effect owner and affliction cascade implemented; limb owner not. Abyssal: interaction parts implemented (interaction.md). Selected-item setter auto-hides / restores the crew list (client). (spec: docs/specs/turret-hud.md §2.2) Abyssal: selected-item auto-hide implemented (Simulation::hud_conditions). Abyssal: selected-character relation, drag/heal predicates, reach check (cpr-and-dragging.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterEventData.cs"
@@ -607,7 +620,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Limb.cs"
 status = "implemented"
 source = "reference"
-notes = "Physics summary only: limb joints (weld/revolute with motor and limits), pull mouse joints, latch welds. (spec: docs/specs/physics.md §3.7) Limb attacks on structures call Attack.DoDamage with deltaTime 1. (spec: docs/specs/wall-damage.md §4.5) Limb damage: probability draw, damage modifiers, multipliers. (spec: docs/specs/character-health.md §5.5) Limb bodies, joints (weld/revolute motor, limits, flipped anchors), pull joints, mirroring, per-tick update, severed state. (spec: docs/specs/ragdoll.md §2.2, §2.5, §3–§4) Abyssal: bodies, joints, pull joints, mirroring, water/fade update implemented (sim/characters/). Abyssal: AddDamage with SectorHit and damage modifiers implemented (character-health.md §5.5, damage_limb_hit)."
+notes = "Physics summary only: limb joints (weld/revolute with motor and limits), pull mouse joints, latch welds. (spec: docs/specs/physics.md §3.7) Limb attacks on structures call Attack.DoDamage with deltaTime 1. (spec: docs/specs/wall-damage.md §4.5) Limb damage: probability draw, damage modifiers, multipliers. (spec: docs/specs/character-health.md §5.5) Limb bodies, joints (weld/revolute motor, limits, flipped anchors), pull joints, mirroring, per-tick update, severed state. (spec: docs/specs/ragdoll.md §2.2, §2.5, §3–§4) Abyssal: bodies, joints, pull joints, mirroring, water/fade update implemented (sim/characters/). Abyssal: AddDamage with SectorHit and damage modifiers implemented (character-health.md §5.5, damage_limb_hit). Abyssal: limb attack AI fields and timers."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/NPCPersonalityTrait.cs"
@@ -635,7 +648,7 @@ notes = "Humanoid walk/run/crouch/swim fields; crouch extra angles unconverted. 
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Params/CharacterParams.cs"
 status = "implemented"
 source = "reference"
-notes = "Root attributes, sub-element names, variant ai merge by tag, unmerged variant document. (spec: docs/specs/character-params.md §2–§3) Abyssal: implemented in crates/abyssal-content/src/characters (character-params.md status)."
+notes = "Root attributes, sub-element names, variant ai merge by tag, unmerged variant document. (spec: docs/specs/character-params.md §2–§3) Abyssal: implemented in crates/abyssal-content/src/characters (character-params.md status). Abyssal: AIParams, TargetParams, entry reset (abyssal-content/src/characters/ai.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Params/EditableParams.cs"

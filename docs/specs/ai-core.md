@@ -760,7 +760,7 @@ Not unsynced:
   `<chooserandom>` choice (§2.2) — equal on all machines for the same character seed.
 - **Server-and-client (synced) stream**: wreck AI generation (configuration choice,
   brain prefab, brain hull, ammo, cell counts, spawn delay — part of level generation,
-  `ai-enemy.md`), crew spawn point choice (`WayPoint` crew spawn selection: random
+  `level-ruins-wrecks.md` §5.1), crew spawn point choice (`WayPoint` crew spawn selection: random
   non-job-specific human spawn point, fallback random human spawn point,
   `ai-pathfinding.md` §2.5), `WayPoint` random choice when the caller requests synced.
 - The crew spawn point list is **shuffled with the unsynced stream** before the synced
@@ -1033,8 +1033,20 @@ step), collider sizes and minimum gap (§2.2, tests), visible-hull cadence (§3.
 path queries (§3.5), human steering choice (§3.6, without the steering buffer),
 the take/equip helper (§3.9, simplified), the unsynced stream for every draw (§6).
 
-Not yet: enemy AI and `<ai>` parsing (§2.2 enemy part, `ai-enemy.md`), AI targets
-(§4: sight/sound ranges, fades, item writers, sectors), gap steering and escape
-(§3.7–§3.8), unequip/re-equip helpers, network and save hooks (§7–§8). The AI
+Enemy AI (2026-12-21, `sim/ai/enemy/`, status in `ai-enemy.md`): §2.1 enemy controllers
+at spawn, §2.2 enemy part (`ai` element choice, play-dead roll), §3.6 enemy steering
+choice, §3.7 gap steering and §3.8 escape search (used by the enemy AI). AI targets
+(`sim/ai/targets.rs`): §4.1 owners (characters at spawn with the species' `visibility`
+and `noise`, hulls at load, items with `<aitarget>` at load or first update, walls keep
+their own sight in `WallState`), §4.2 item data (`AiTargetDef` in the item prefab; the
+sonar `Range` rule of `sonar.md` §2.1), §4.3 setter, clamp and update flag, §4.4 fade in
+item update step 3, §4.5 indetectable (flag and ranges), §4.6 sector (sonar pings), §4.7
+writers: characters (§4.7.1, without chat and voice), hulls (§4.7.2), sonar pings, engines
+(their hull too), ranged weapon use, melee swings, projectile launches, turret launches,
+light components, the reactor (§4.7.3). Not yet: scanner and propulsion writers, status-effect writes of the
+`SoundRange`/`SightRange` properties, "an item stays active while its target needs
+updates" (items are always updated), the `aitargets` debug draw, the bots' noise check.
+
+Not yet: unequip/re-equip helpers, network and save hooks (§7–§8). The AI
 decision runs after all character updates instead of interleaved (documented in
 `sim/ai/mod.rs`).

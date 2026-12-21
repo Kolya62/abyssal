@@ -169,6 +169,16 @@ State: t₁, t₂; last sender per input. Active on creation.
 Note the gate treats "a non-`"0"` signal arrived recently" as true; there is no "false"
 input: a `"0"` simply does not refresh the input.
 
+An empty `Output` is kept as empty: the saved attribute is applied as is (no fallback to
+the default `"1"`; `Output`/`FalseOutput` always use the instance value, and the prefab
+has no upgrade rule for them). Vanilla uses this for **self-closing doors**: Humpback's
+OR gates 387–391 are saved with `Output=""`, `FalseOutput="0"`, `TimeFrame="4"`, fed by a
+motion sensor and wired to a door's or hatch's `set_state` (sensor 349 → OR 389 → door 265;
+348 → 388 → door 264; 283 → 387, 360 → 390, 373 → 391 → hatches 392, 393, 395). While
+the sensor fired in the last 4 s the gate sends nothing (the door keeps its state); after
+4 s without detection it sends `"0"` every update and the door closes. The chain never
+opens the door; characters open it by using it (`ai-human.md` §5.6).
+
 ## 3. NOT (`NotComponent`)
 
 Vanilla `notcomponent`: `signal_in`, `signal_out`.

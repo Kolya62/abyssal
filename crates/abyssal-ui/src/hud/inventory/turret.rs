@@ -99,6 +99,27 @@ pub struct TurretHud {
     pub flash_time: f32,
     /// The bar's local scale (kept after a low-power flash, §6.4).
     pub bar_scale: f32,
+    /// Draw "no signal" after the turret's parts (§1): the turret's user is
+    /// not C or the turret is not actively used.
+    pub no_signal: bool,
+}
+
+/// Matches original behaviour: the "no signal" text's centre at
+/// (W / 2, 0.3 H), its padding 10 × GUI scale and background alpha (§1).
+const NO_SIGNAL_CENTRE: [f32; 2] = [0.5, 0.3];
+const NO_SIGNAL_PADDING: f32 = 10.0;
+const NO_SIGNAL_BACKGROUND: f32 = 0.66;
+
+/// The "no signal" text's top-left for a text of `size` on a `w` × `h`
+/// screen, and its background padding at GUI scale `g` (§1).
+pub fn no_signal_layout(w: i32, h: i32, size: [f32; 2], g: f32) -> ([f32; 2], f32) {
+    (
+        [
+            w as f32 * NO_SIGNAL_CENTRE[0] - size[0] / 2.0,
+            h as f32 * NO_SIGNAL_CENTRE[1] - size[1] / 2.0,
+        ],
+        int(NO_SIGNAL_PADDING * g) as f32,
+    )
 }
 
 /// The bar rectangle (§6.1) for a screen `w` × `h`, UI width `ui_w` and the
@@ -174,8 +195,41 @@ pub fn flash_scale(t: f32) -> f32 {
 }
 
 impl InventoryHud {
-    /// Draws the turret HUD (§3 steps 2, 4, 5).
+    /// Draws the turret HUD (§3 steps 2, 4, 5), then the controller's "no
+    /// signal" text when the turret is not operated by C (§1).
     pub fn draw_turret(
+        &self,
+        ui: &mut Ui,
+        list: &mut UiDrawList,
+        hud: &TurretHud,
+        atlas: Option<&std::sync::Arc<std::path::Path>>,
+        texts: &dyn HudTexts,
+    ) {
+        self.draw_turret_parts(ui, list, hud, atlas, texts);
+        if !hud.no_signal {
+            return;
+        }
+        let Some(text) = texts.text("sonarnosignal") else {
+            return;
+        };
+        let size = crate::hud::character::paint::measure(ui, "LargeFont", &text);
+        let (origin, padding) = no_signal_layout(self.m.w, self.m.h, size, self.m.g);
+        let red = named_color(ui, "Red", Color::rgba(245, 105, 105, 255));
+        crate::hud::character::paint::text_with_background(
+            ui,
+            list,
+            "LargeFont",
+            &text,
+            origin,
+            red,
+            Color::rgba(0, 0, 0, 255).mul_alpha(NO_SIGNAL_BACKGROUND),
+            padding,
+        );
+    }
+
+    /// The turret's own HUD parts: tint, charge bar, ammunition slots and
+    /// flashes.
+    fn draw_turret_parts(
         &self,
         ui: &mut Ui,
         list: &mut UiDrawList,
@@ -368,6 +422,18 @@ fn draw_icon(list: &mut UiDrawList, icon: &Icon, r: Rect, color: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_signal_is_centred_at_three_tenths() {
+        // 1080p, GUI scale 1: a 200 × 40 text centred at (960, 324).
+        let (o, pad) = no_signal_layout(1920, 1080, [200.0, 40.0], 1.0);
+        assert_eq!(o, [860.0, 304.0]);
+        assert_eq!(pad, 10.0);
+        // 4K at GUI scale 2.05: padding int(20.5) = 20.
+        let (o, pad) = no_signal_layout(3840, 2160, [400.0, 80.0], 2.05);
+        assert_eq!(o, [1720.0, 608.0]);
+        assert_eq!(pad, 20.0);
+    }
 
     #[test]
     fn bar_geometry_matches_the_table() {

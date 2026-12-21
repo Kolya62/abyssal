@@ -33,6 +33,21 @@ struct Body {
     pad: f32,
 };
 @group(2) @binding(1) var<storage, read> bodies: array<Body>;
+// Submarine offsets (xy): where each sub is drawn this frame relative to
+// where the scene placed it (world-rendering.md §1.1, placement.rs).
+@group(2) @binding(2) var<storage, read> subs: array<vec4<f32>>;
+
+// The offset of a sprite's submarine (tag = load index + 1, 0 = none).
+fn sub_offset(tag: f32) -> vec2<f32> {
+    if (tag < 0.5) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let i = u32(tag) - 1u;
+    if (i >= arrayLength(&subs)) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    return subs[i].xy;
+}
 
 struct Instance {
     @location(0) pivot: vec2<f32>,
@@ -41,6 +56,7 @@ struct Instance {
     @location(3) rotation: f32,
     @location(6) light: f32,
     @location(7) body: f32,
+    @location(9) sub: f32,
     @location(4) src: vec4<f32>,
     @location(5) color: vec4<f32>,
 };
@@ -91,6 +107,8 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
         let rel = world - b.center;
         world = b.center + b.delta + vec2<f32>(rel.x * bc - rel.y * bs, rel.x * bs + rel.y * bc);
     }
+    // Then with its submarine.
+    world = world + sub_offset(instance.sub);
     let dims = vec2<f32>(textureDimensions(sprite_texture));
     var out: VertexOut;
     out.position = world_to_clip(world);
@@ -135,6 +153,7 @@ struct WallInstance {
     @location(6) light: f32,
     @location(7) body: f32,
     @location(8) wall: f32,
+    @location(9) sub: f32,
     @location(4) src: vec4<f32>,
     @location(5) color: vec4<f32>,
 };
@@ -157,7 +176,8 @@ fn vs_wall(@builtin(vertex_index) index: u32, instance: WallInstance) -> WallOut
     let world = instance.pivot + vec2<f32>(turned.x, -turned.y);
     let dims = vec2<f32>(textureDimensions(sprite_texture));
     var out: WallOut;
-    out.position = world_to_clip(world);
+    // Drawn with its submarine; sections are looked up where it was built.
+    out.position = world_to_clip(world + sub_offset(instance.sub));
     out.uv = (instance.src.xy + corner * instance.src.zw) / dims;
     out.color = instance.color;
     out.world = world;

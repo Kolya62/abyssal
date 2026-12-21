@@ -152,6 +152,14 @@ prefab's **sprite list** in document order, parsed with the common sprite rules
 `origin` and `depth` attributes are parsed but decals ignore them, §9). Other children are
 ignored.
 
+**Texture path:** the `texture` value goes through the content path rules only
+(`content-packages.md` §4: `%ModDir%`, working-directory relative, case correction). **No
+folder is prepended**, not even for a bare file name: decal and grime sprites are built
+with an empty folder, like the "everything else" group of `map-entity-prefabs.md` §2.5. A
+bare name therefore resolves against the game folder (usually a missing file). Vanilla
+always uses full `Content/...` paths. Decal sprites are not lazily loaded: the client
+reads the texture when the prefab is loaded, and a dedicated server reads no texture.
+
 A sprite's **size** `(sw, sh)` = source-rect size × the sprite's `size` attribute
 (default 1,1, so normally the source size); its **source rect** `(sx, sy, sW, sH)` is the
 rect itself. Clipping (§4.4) mixes the two: offsets are taken from `size`, the shrunken
@@ -368,7 +376,7 @@ The rules of when are owned by the caller's spec; this table fixes what they pas
 | Caller | Where | Prefab | Point | Scale `a` | Multiply | Network flag | Side |
 |---|---|---|---|---|---|---|---|
 | Limb hit with bleeding | `character-health.md` §5.5 step 4 (`Limb.AddDamage`) | character `BloodDecal` (skip if empty) | limb world position | `clamp(clamp(B / 5, 0.1, 1), 0.5, 1)` = `clamp(B / 5, 0.5, 1)` | yes | false | authority |
-| Limb severed | `ragdoll.md` §9.5 step 5 | `BloodDecal` (skip if empty or "disable sever effects") | midpoint of the two limbs' world positions | `clamp(min(mass A, mass B), 0.5, 2)` | yes | false | authority |
+| Limb severed | `ragdoll.md` §9.5 step 5 | `BloodDecal` (skip if empty or "disable sever effects", §7.5) | midpoint of the two limbs' world positions | `clamp(min(mass A, mass B), 0.5, 2)` | yes | false | authority |
 | Bleeding particle hits something | `character-health.md` §8.3 | `BloodDecal` (non-empty, in air, probability 0.05 per particle) | collision point (`particles.md` collision callback) | `Range(1, 2)` (unsynced, drawn when the particle hits) | yes | **true** | [draw] side only, §7.4 |
 | Explosion | `attacks-and-explosions.md` §9.1 step 1 | `decal` (skip if empty or `decalsize` ≤ 0) | explosion point | `decalsize` | yes | false | authority |
 | Fire wider than 256 px | `fire.md` §10 | `burnt` | §10 there | 1 | yes | false | authority |
@@ -415,6 +423,26 @@ admitted on a multiplayer client and in single player, then sets the timer to
 (never sent to the server), cannot be removed locally (§6.3) and stays as an invisible
 entry (alpha ≤ 0) taking one of the 10 slots until the next server decal event rebuilds
 the list (§10.2).
+
+### 7.5 When severing makes no blood
+
+"Disable sever effects" is an input of the joint break (`ragdoll.md` §9.5), false by
+default. It is **true** only when a break restores a state instead of happening now:
+
+| Route | Flag |
+|---|---|
+| Severance attempt from attacks, explosions, status effects (`prosthetics.md` §2.1–2.2), monster eating (`animation.md` §16.8), crush by the sub body, the console command | false → blood decal |
+| Restoring severed joints when a character's health is loaded from a save (`character-health.md` load) | true |
+| A husk copying the severed joints of the character it turns from (husk transformation) | true |
+| Removing a worn prosthesis re-severs the joints of its limb (`prosthetics.md` §5.5) | true |
+| **[client]** Applying a server character status with severing data: the flag is read from the message (`character-health.md` §16, the "disable sever effects" bool) | as received |
+
+The bool is written only in a status event that carries severing data. The event a
+break sends (`ragdoll.md` §9.5 step 7) carries that break's own flag: false for a live
+severance, so clients run the gibs, sound and hint, and attempt a local blood decal that
+their admission gate refuses (§4.2 step 1); the decal itself reaches them through the hull
+decal event. The revival event sends true. On the authority, therefore, every severance
+that happens during play makes a blood decal; only the three restore routes skip it.
 
 ## 8. Cleaning
 
@@ -800,3 +828,69 @@ Follow-ups for other specs (not edited here):
   created on the authority (network flag false) and reaches clients through §10.2.
 - A spec for hull background sections (painting, dirt, grime drawing, sector events)
   together with the `Sprayer` component (§12).
+
+## 21. Implementation status (Abyssal)
+
+Implemented from this spec only (no reference source read):
+
+- **Prefabs** (`abyssal-content/src/prefabs/decals.rs`, in `MapPrefabs::decals`): §3.1 file
+  layout (root and per-entry `<Override>`, first child only), §3.2 attributes and clamps,
+  §3.3 (a prefab without sprites is a warning and makes no decal), §3.4 grime sprites by index
+  with `G`, override/duplicate rules, uint identifiers with the collision increment. Texture
+  paths get no folder (like particles); whole-texture sprites can be sized with
+  `DecalPrefabs::resolve_whole_textures` (vanilla has none). Character `BloodDecal`
+  (`CharacterParams::blood_decal`, default `blood`).
+- **Simulation** (`abyssal-sim/src/sim/decals.rs`, component `HullDecals` per hull,
+  resource `DecalRegistry`): §4 placement, integer clipping, sections; §5 limit (no
+  eviction); §6 timers, alpha, refresh, stop fade-in (alpha baked), authority removal (the
+  client gate and client mode exist as `DecalRegistry::authority`); §8.1 cleaning
+  (`Simulation::clean_hull_section`), §8.2 `cleanhulls` (`Simulation::clean_all_hulls`, console
+  command; background sections themselves are not modelled, §12); §11 load/save
+  (`Simulation::save_hull_decals`, unknown ids and unknown attributes kept, §11.3).
+- **Callers** (§7): limb hits and cosmetic (eating) hits note their bleeding damage in the
+  health container (`CharacterHealth::note_blood`), the character pass turns them into
+  `BloodSplat` requests created at the next flush (in `TickSet::Structures`, right after the
+  hull stage, and in `TickSet::Deferred`); severing reads `CharacterEvent::Severed` (scale
+  from the two limbs' masses) and skips events with `disable_effects` (restored state:
+  loading `severedjoints`, prosthesis removal; husk conversion when it exists); explosions call `decals::explosion_decal` at step 1 of
+  `attacks-and-explosions.md` §9.1; fires go through `decals::BurnSink` (creation, refresh
+  every update, stop fade-in on removal, extinguishing and merging; a fire keeps
+  `FireDecal { id, x }` references, §5.2).
+- **Drawing** (`abyssal/src/view/decals.rs`, `ParticleLists::hull_decals`, renderer step 6):
+  one alpha-blended GPU sprite list drawn right after the background copy, before the back
+  batch (equivalent to depth 1.0 − 10⁻⁶ k behind every other sprite), hull by hull, older
+  first.
+- Tests: `sim/decals/tests.rs` (§16.1, §16.2, clipping, sections, alpha, limit, removal,
+  cleaning, save round trip, caller scales), `characters/health/tests.rs`
+  (`bleeding_hits_note_blood_decals`), `tests/decals.rs` (load, fade, explosions, limit,
+  `cleanhulls`, burn decals of a fire), install tests
+  `abyssal-content/tests/decals_upgrades_install.rs` (§3.5 table, every `BloodDecal`
+  exists) and `abyssal-sim/tests/decals_upgrades_install.rs` (blood from a revolver-like hit
+  on Humpback, explosion decal).
+
+Deviations and gaps:
+
+- Timers advance and removal runs in one pass over all hulls after the hull stage instead
+  of inside each hull's update (§13); nothing between them reads decals, so the result is
+  the same.
+- Blood requests are created when the requests are flushed (same tick, after the
+  character stage) rather than inside the damage call; the unsynced draws happen then.
+- The bleeding-particle splatter (§7.4) is not hooked: particles have no collision
+  callback that reports a hull yet. Hook: `Simulation::add_decal` with `network: true` and
+  the timer set to `lifetime − 2 × fade-out`.
+- Network events (§10) and the sprayer (§8.2) are hooks only (no networking, no sprayer
+  component). Painted/dirty background sections (§12) are not drawn.
+- Runtime hulls (docking) get a `HullDecals` on their first decal; fires in such hulls
+  make no burn decals until then.
+
+Spec answers to the implementer's questions (2026-12-21), with the code changes they need:
+
+- §3.2 texture paths: confirmed, no folder is prepended. The current code is right.
+- §7.5 "disable sever effects": **code change**. `CharacterEvent::Severed` (or the break
+  itself) needs the flag. Set it true on the three restore routes: health loaded from a
+  save, husk transformation, prosthesis removal. A client sets it from the status message.
+  Skip the blood decal when it is true. All play routes (attempt, eating, sub-body crush,
+  console) keep false. Until the change, restore routes wrongly add blood once any of them
+  exists.
+- §7 limb-hit blood: `character-health.md` §5.5 step 4 now marks it **[authority]**, which
+  matches the current code. No change.

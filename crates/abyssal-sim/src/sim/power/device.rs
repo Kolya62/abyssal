@@ -997,6 +997,10 @@ impl Device {
             // turrets.md §10.1: a turret never loads the grid (each shot
             // takes energy from directly wired batteries).
             Role::Consumer(ConsumerKind::Turret) => 0.0,
+            // misc-item-components.md §2.6: a discharger never loads the
+            // grid either (each discharge takes energy from directly wired
+            // batteries).
+            Role::Consumer(ConsumerKind::ElectricalDischarger) => 0.0,
             // sonar.md §3, §5.1: mode factor, no repair adjustment.
             Role::Consumer(ConsumerKind::Sonar | ConsumerKind::SonarTransducer) => {
                 if is_in && self.active {

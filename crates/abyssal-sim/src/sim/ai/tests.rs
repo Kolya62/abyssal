@@ -361,3 +361,195 @@ fn wander_keeps_weight_bound() {
     assert!((s.acc.length() - 1.0).abs() < 1e-5);
     assert!(s.acc.y > 0.9);
 }
+
+#[test]
+fn ai_movement_multiplies_then_clamps() {
+    use super::controller::ai_movement;
+    let walk = 1.7449;
+    // A full step: 1.7449 × 1.7449 = 3.045, clamped to the walking speed.
+    let v = ai_movement(Vec2::new(walk, 0.0), walk, false, true, 1.0);
+    assert!((v.x - walk).abs() < 1e-4, "{v:?}");
+    // A weak steering of 0.3 m/s moves at 0.3 × 1.7449 = 0.52 m/s.
+    let v = ai_movement(Vec2::new(0.3, 0.0), walk, false, true, 1.0);
+    assert!((v.x - 0.523_47).abs() < 1e-4, "{v:?}");
+    // In water the vector is normalised first: full speed.
+    let v = ai_movement(Vec2::new(0.0, 0.1), 2.0, true, true, 1.0);
+    assert!((v.y - 2.0).abs() < 1e-5, "{v:?}");
+    // The speed multiplier applies last.
+    let v = ai_movement(Vec2::new(0.3, 0.0), walk, false, true, 0.5);
+    assert!((v.x - 0.261_735).abs() < 1e-4, "{v:?}");
+}
+
+#[test]
+fn loop_target_intervals() {
+    use super::objectives::loops::target_interval;
+    // Modifier 1: 1.0–1.33 s; 0.5: 1.6–2.67 s (§10.4). Modifier 0.1: the
+    // clamp at 0.1 caps the interval at 10 s (8–10 s; the spec's example
+    // says 8–13.3 s, which the formula cannot give).
+    assert!((target_interval(1.0, 1.25, 1.0) - 1.0).abs() < 1e-6);
+    assert!((target_interval(1.0, 0.75, 1.0) - 1.333_333).abs() < 1e-5);
+    assert!((target_interval(0.5, 1.25, 1.0) - 1.6).abs() < 1e-5);
+    assert!((target_interval(0.1, 1.25, 1.0) - 8.0).abs() < 1e-4);
+    assert!((target_interval(0.1, 0.75, 1.0) - 10.0).abs() < 1e-4);
+    // Fight intruders refreshes 5 × as often.
+    assert!((target_interval(1.0, 1.0, 0.2) - 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn idle_low_rule_never_holds_a_due_timer() {
+    use super::objectives::idle::Idle;
+    use abyssal_content::jobs::IdleBehavior;
+    let mut i = Idle {
+        behavior: IdleBehavior::Active,
+        target: None,
+        timer: 0.0,
+        stand: 0.0,
+        walk: 0.0,
+        margin: 0.0,
+        searching: false,
+        candidates: Vec::new(),
+        stay_hull: None,
+    };
+    // A due timer (≤ the margin) is left alone: the search can start.
+    i.apply_low();
+    assert_eq!((i.timer, i.margin), (0.0, 0.0));
+    // A running timer builds the floor without being shortened.
+    i.timer = 5.0;
+    i.apply_low();
+    assert_eq!((i.timer, i.margin), (5.0, 0.5));
+}
+
+#[test]
+fn attack_thresholds() {
+    use super::reactions::thresholds;
+    assert_eq!(thresholds(false, false), (5.0, 20.0));
+    assert_eq!(thresholds(true, false), (10.0, 40.0));
+    assert_eq!(thresholds(true, true), (5.0, 20.0));
+}
+
+#[test]
+fn combat_mode_table() {
+    use super::objectives::combat::Mode;
+    use super::reactions::{ModeFacts, mode_for};
+    let base = ModeFacts {
+        has_ai: true,
+        connected: true,
+        minor: 10.0,
+        major: 40.0,
+        ..ModeFacts::default()
+    };
+    // Hostile attacker inside the sub: defensive, offensive for intruder
+    // fighters; outside: defensive against outside attackers, else retreat.
+    assert_eq!(mode_for(base), Some(Mode::Defensive));
+    let f = ModeFacts {
+        fights_intruders: true,
+        ..base
+    };
+    assert_eq!(mode_for(f), Some(Mode::Offensive));
+    let f = ModeFacts {
+        c_outside: true,
+        attacker_outside: true,
+        ..base
+    };
+    assert_eq!(mode_for(f), Some(Mode::Defensive));
+    let f = ModeFacts {
+        c_outside: true,
+        ..base
+    };
+    assert_eq!(mode_for(f), Some(Mode::Retreat));
+    let f = ModeFacts {
+        connected: false,
+        ..base
+    };
+    assert_eq!(mode_for(f), Some(Mode::Retreat));
+    // Friendly: the own player never gets a fight; the victim retreats
+    // above minor only.
+    let own = ModeFacts {
+        friendly: true,
+        attacker_own_player: true,
+        is_victim: true,
+        ..base
+    };
+    assert_eq!(
+        mode_for(ModeFacts {
+            damage: 12.0,
+            ..own
+        }),
+        Some(Mode::Retreat)
+    );
+    assert_eq!(mode_for(ModeFacts { damage: 9.0, ..own }), None);
+    assert_eq!(
+        mode_for(ModeFacts {
+            damage: 99.0,
+            is_victim: false,
+            ..own
+        }),
+        None
+    );
+    // Friendly fire during a fight: none.
+    let fr = ModeFacts {
+        friendly: true,
+        ..base
+    };
+    assert_eq!(
+        mode_for(ModeFacts {
+            enemy_around: true,
+            damage: 99.0,
+            ..fr
+        }),
+        None
+    );
+    // Rule 8: major → security offensive, victim defensive, witness retreat;
+    // minor → security arrest (offensive here), others retreat.
+    assert_eq!(
+        mode_for(ModeFacts {
+            damage: 41.0,
+            security: true,
+            ..fr
+        }),
+        Some(Mode::Offensive)
+    );
+    assert_eq!(
+        mode_for(ModeFacts {
+            damage: 41.0,
+            is_victim: true,
+            ..fr
+        }),
+        Some(Mode::Defensive)
+    );
+    assert_eq!(
+        mode_for(ModeFacts { damage: 41.0, ..fr }),
+        Some(Mode::Retreat)
+    );
+    assert_eq!(
+        mode_for(ModeFacts { damage: 11.0, ..fr }),
+        Some(Mode::Retreat)
+    );
+    assert_eq!(mode_for(ModeFacts { damage: 10.0, ..fr }), None);
+    assert_eq!(
+        mode_for(ModeFacts {
+            has_ai: false,
+            ..base
+        }),
+        None
+    );
+}
+
+#[test]
+fn heal_memory() {
+    use super::reactions::AttackMemory;
+    let mut w = World::new();
+    let medic = w.spawn_empty().id();
+    let mut m = AttackMemory::default();
+    m.healed(medic, 12.0);
+    assert_eq!(m.heal_of(Some(medic)), 12.0);
+    m.healed(medic, 200.0);
+    assert_eq!(m.heal_of(Some(medic)), 100.0);
+    m.decay_heal(Some(medic));
+    assert_eq!(m.heal_of(Some(medic)), 95.0);
+    let mut m = AttackMemory::default();
+    m.healed(medic, 4.0);
+    m.decay_heal(Some(medic));
+    assert_eq!(m.heal_of(Some(medic)), 0.0);
+    assert!(m.heal.is_empty());
+}

@@ -45,6 +45,10 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 - `C/ChatManager.cs` (input history used by the console text box)
 - `C/Settings/DebugConsoleMapping.cs` (key → command bindings and their config element)
 - `S/Utils/ToolBox.cs` (`SplitCommand`: argument splitting, quotes, backslash)
+- `S/Characters/AI/EnemyAIController.cs` (the targeting restriction flags and where the
+  enemy AI reads them); .NET 8.0.0 runtime source `System.Private.CoreLib/src/System/Enum.cs`
+  (MIT; flags-enum parsing and formatting rules used by `monstertargetingrestrictions`; the
+  install's runtimeconfig names .NET 8.0.0)
 - `S/Utils/SafeIO.cs` (characters removed from the log file name)
 - `S/Utils/AssemblyInfo.cs` (stack trace clean-up)
 - `L/Debugging/DebugConsoleCore.cs` (forwarders used by the core library)
@@ -729,7 +733,7 @@ arguments in `[]`.
 |---|---|---|---|---|---|
 | `disablecrewai` / `enablecrewai` | | ✓ | crew AI off/on (`Crew AI disabled` red / `enabled` green) | `ai-human.md` | P5 |
 | `disableenemyai` / `enableenemyai` | | ✓ | monster AI off/on | `ai-enemy.md` | P5 |
-| `monstersignoreplayer`, `monstersignoresub`, `monstersrestoretargets`, `monstertargetingrestrictions` | [restrictions, comma separated, `None`] | ✓ | toggle/set monster targeting restrictions; prints the new set (yellow) | `ai-enemy.md` | P5 |
+| `monstersignoreplayer`, `monstersignoresub`, `monstersrestoretargets`, `monstertargetingrestrictions` | none / none / none / [restriction names, comma separated, no spaces] | ✓ | toggle monster targeting restrictions; prints the new set (yellow) — exact rules in §10.12.6 | `ai-enemy.md` §6.2 | P5 |
 | `botcount`, `botspawnmode` | count / `fill`/`normal` | | multiplayer bot settings | server | P6 |
 
 ### 10.7 Levels, events and campaign
@@ -880,6 +884,51 @@ unless it is the character's name or an integer. Locations: `cursor`, `mainsub`,
 loaded sub's name, a cave `<name>_<n>` (`listlocations`); unknown → error. The character
 is teleported and its body woken up; no character → yellow "Invalid arguments".
 
+#### 10.12.6 Monster targeting restrictions
+
+One global restriction set for all monsters, a set of flags with three names (the data
+names the original's `getValidArgs` offers for completion): `None` (empty set),
+`PlayerCharacters` (bit 1: monsters skip player-controlled characters and items whose root
+inventory owner is one, `ai-enemy.md` §6.2) and `PlayerSubmarines` (bit 2: they skip
+anything in a player submarine). It starts empty, is not saved, is **not** reset between
+rounds or by turning cheats off; every enemy AI notices a change in its next decision update
+and re-targets at once (`ai-enemy.md` §3 step 9).
+
+All four commands go through one **toggle** with an argument set A:
+
+- A empty (`None`) → the set becomes empty;
+- otherwise, if the current set already contains **every** flag of A → those flags are
+  removed; else → they are added (so a partly set A is completed, not inverted).
+
+Then, always, one Yellow message with the new set (`console-monster-restrictions`, §11.1).
+The set is written the way the original formats it: `None`, `PlayerCharacters`,
+`PlayerSubmarines` or `PlayerCharacters, PlayerSubmarines` (comma and space, this order);
+a set with unknown bits is written as its plain number (see below).
+
+- `monstersignoreplayer` → toggle `PlayerCharacters`; `monstersignoresub` → toggle
+  `PlayerSubmarines`; `monstersrestoretargets` → toggle `None` (clears). Arguments are
+  ignored.
+- `monstertargetingrestrictions` without arguments → toggles the **current** set, which
+  clears it whenever it is not empty (despite the help text, it does not just print it).
+- `monstertargetingrestrictions <arg>`: only the first token is read (extra tokens are
+  ignored). It is parsed as a .NET flags-enum string (.NET 8 rules):
+  - a token starting with a digit, `+` or `-` is a number: its bits are used as they are
+    (`3` = both; unknown bits are accepted and kept in the set, which is then written as
+    a plain number, e.g. `4` → `4`, then `monstersignoreplayer` → `5`; unknown bits have no
+    effect on targeting);
+  - otherwise a comma-separated list of names, each trimmed and matched ignoring case
+    (`playercharacters,PLAYERSUBMARINES` is valid, `None` adds nothing); an unknown name,
+    an empty piece or a trailing comma fails;
+  - because tokens split at spaces (§4.4), `PlayerCharacters, PlayerSubmarines` reads only
+    `PlayerCharacters,` and fails (quote it to use spaces);
+  - failure → a Red message naming the token (`console-monster-restrictions-bad`, §11.1),
+    nothing changes and no set line follows.
+- Example: empty set; `monstersignoreplayer` → `PlayerCharacters`;
+  `monstertargetingrestrictions playersubmarines,playercharacters` (not every flag set)
+  → `PlayerCharacters, PlayerSubmarines`; the same again → `None`;
+  `monstersignoresub` → `PlayerSubmarines`; `monstertargetingrestrictions` (no argument)
+  → `None`.
+
 ## 11. Localization
 
 - From the install (text keys): `DebugConsoleHelpText` (title line), `editor.copytoclipboard`
@@ -967,6 +1016,8 @@ Rules for every line:
 | `console-unbind-done` | §9 `unbindkey` | removed (also when the key had no binding) | — | message, Green | literal | `Key binding removed.` |
 | `console-savebinds-question` | §9 `savebinds` | prompt (§4.7) | `$count` | question row, Cyan | literal | `Saving key bindings can make the game hard to control. Save { $count } binding(s)? Y/N` |
 | `console-savebinds-aborted` | §9 `savebinds` | answer is not `y` | — | message, Red | literal | `Key bindings not saved.` |
+| `console-monster-restrictions` | §10.12.6 | after every restriction command that did not fail | `$set` (formatted as in §10.12.6, not translated) | message, Yellow | literal | `Monster targeting restrictions: { $set }` |
+| `console-monster-restrictions-bad` | §10.12.6 | the argument does not parse | `$value` (the first token) | message, Red | literal | `"{ $value }" is not a targeting restriction (use None, PlayerCharacters, PlayerSubmarines, comma separated).` |
 | `console-prefab-entry` | §10.2 `items` | one line per prefab | `$name`, `$tags`, `$links` | message, Cyan / Purple | literal (`Links:` label) | `- { $name } ({ $tags }), links: { $links }` |
 
 Toggles (`console-toggle`; feature key → English name; colour):
@@ -1150,6 +1201,10 @@ Unit (hand-written fixtures, no install):
 10b. `explosion` (§10.4): a fixture character in range receives only `internaldamage`,
     strength = damage × distance factor on every limb in range (not divided by the limb
     count).
+10c. Monster targeting restrictions (§10.12.6): the worked example sequence; partial set
+    completed, full set removed; no argument clears; `3`, `4` (written as a number);
+    `PLAYERCHARACTERS` accepted; `PlayerCharacters,` and `players` rejected (red line,
+    set unchanged); the enemy AI re-targets on its next update after a change.
 
 Install-based (`#[ignore]`, `ABYSSAL_GAME_DIR`):
 
@@ -1323,9 +1378,30 @@ Implemented (2026-12-20, from this spec only):
   `power`, `oxygen`, `water`/`editwater` (mouse buttons), `fire`/`editfire` (click),
   `explosion`, `godmode_mainsub`, `listlocations`, `lighting`, `los`, `devmode`, `togglehud`,
   `objective add|complete|fail|remove <id> [parent]` (user decision; the
-  `ABYSSAL_OBJECTIVES` hook is kept too). Toggles without a drawing yet (`debugdraw`,
-  `debugdrawlos`, `debugwiring`, `interactdebugdraw`, `hudlayoutdebugdraw`,
-  `debugdrawlocalization`) flip and print their state. Other registered P4 commands print
+  `ABYSSAL_OBJECTIVES` hook is kept too). Toggles without a drawing yet (`debugdrawlos`,
+  `debugwiring`, `interactdebugdraw`, `hudlayoutdebugdraw`, `debugdrawlocalization`) flip
+  and print their state.
+- **`debugdraw` draws** (2026-12-21; `crates/abyssal/src/view/debug_draw.rs`,
+  `abyssal-sim/src/sim/debug_view.rs`, the renderer's debug line pass): physics body outlines
+  (every solver body; black disabled, blue asleep, grey static, white awake; bodies of the
+  submarine interiors moved from the hidden position to the world), hull outlines with the
+  water surface, gap outlines (red open, grey closed), the waypoint graph (links once, a
+  cross per node: green, yellow at doors, orange on ladders, cyan outdoors), the current
+  paths of human and enemy AI (magenta, a red cross when unreachable), AI target ranges with
+  the colours of `ai-core.md` §4.7.5 (sectors when narrower than a full circle; sight not for
+  contained items, hulls, walls and gaps) and the yellow "Damage: N%" texts of damaged wall
+  sections (`wall-damage.md` §12, zoom > 0.5). Deviation: the AI targets are part of
+  `debugdraw` because `aitargets` (P5) is not registered yet; the look is Abyssal's own
+  (debug only). The "Abyssal does not draw this debug view yet" line is no longer printed
+  for `debugdraw`.
+- **Free-camera debug keys** (2026-12-21): with `--dev` and no controlled character a key
+  that has a debug command is taken by it only and does not reach the game bindings
+  (`view::console::dev_key_consumed`), so X is the debug explosion instead of
+  `SelectPreviousCharacter` (which would take control of crew row 0, `crew-and-orders.md`
+  §5.2). While controlling, and without `--dev`, the bindings work as in the original.
+  Console explosions now go off where the cursor was when the command ran (all pending ones
+  in the next tick); before, only one ran per tick at the cursor of that tick, so scripted
+  runs that moved the cursor put the rest elsewhere. Other registered P4 commands print
   "not available in Abyssal yet"; in the menu, world commands say they need a round.
 - **Abyssal-only commands** (decision 2): `abyssal.aberration`, `abyssal.loseye`,
   `abyssal.door`, `abyssal.doors`, `abyssal.breakwalls`, `abyssal.fire`, `abyssal.explosion`,
@@ -1337,19 +1413,25 @@ Implemented (2026-12-20, from this spec only):
 
 Deviations and gaps:
 
-- **Code must change (2026-12-21, §11.1 and the update to decision 3):** the console's
-  status and error lines are English literals in Rust, several of them copies of the
-  original's literals (cheat gate and `enablecheats`, `heal`, `killall`, `godmode`, toggles,
-  `freecam`, `pause`, key bindings, not-found and character-matching lines, the `WARNING: `
-  prefix). Replace every one with the §11.1 Fluent messages (`i18n/<lang>/console.ftl`, all
-  supported languages, `# review` drafts where needed) and adjust the tests that compare the
-  old strings. Found in `crates/abyssal-ui/src/console/{mod,message,tests}.rs`,
-  `crates/abyssal/src/view/console.rs`, `crates/abyssal/src/play/console.rs`,
-  `crates/abyssal/src/view/viewer.rs` (search for the §11.1 meanings, not only these files).
-  Help texts in `commands.rs` stay English (decision 3).
-- **Code must change:** `explosion`'s `damage` must create `internaldamage`, not
-  `explosiondamage`, with divide-by-limb-count **off** and probability 1 (§10.4 row,
-  `attacks-and-explosions.md` §7). No longer UNVERIFIED.
+- **Done (2026-12-21):** every status and error line goes through the §11.1 Fluent messages
+  (`i18n/<lang>/console.ftl`, 13 languages; en and ru reviewed, the rest `# review` drafts);
+  the core's `ConsoleCore::set_translator` takes the client's Fluent lookup and tests use
+  `key_text` (`key(arg=value, …)`) to compare keys and arguments (§16 10a:
+  `abyssal-ui` `console::tests::output_lines_use_console_keys`,
+  `console_keys_exist_in_english`; `abyssal-l10n`
+  `every_source_parses_and_console_messages_format`). Abyssal-only lines (not in the
+  original) have their own `console-*` keys too: `console-savebinds-done`/`-failed`,
+  `console-dump-failed`, `console-log-folder-failed`/`-write-failed`, `console-not-available`,
+  `console-needs-round`, `console-no-tasks`, `console-no-debug-overlay`,
+  `console-objective-usage`, `console-no-main-menu`, `console-kit-missing`,
+  `console-spawn-failed`, `console-spawn-at-cursor`, `console-clipboard-failed`,
+  `console-overlay-fps`, `console-overlay-frame`. `freecam` now toggles back to the character
+  it left (`console-freecam-off` / `-lost-character`). `items` prints `links:` empty (Abyssal
+  does not keep item links in its prefab list yet).
+- **Done (2026-12-21):** `explosion` builds the code-built explosion of
+  `attacks-and-explosions.md` §7 (`abyssal_content::prefabs::weapons::code_built_explosion`):
+  one `internaldamage` affliction (none for damage ≤ 0), probability 1, not divided by the
+  limb count. Test 10b: `crates/abyssal-sim/tests/console_explosion.rs`.
 - `spawn`/`spawnitem` without `cursor` use the cursor (characters) or the main sub's centre
   (items) until spawn points exist; quality is ignored (no quality system yet); `spawn` ignores
   team, crew and name arguments.
@@ -1359,5 +1441,16 @@ Deviations and gaps:
   `mainsub` only (no caves without levels).
 - While paused by `pause`, the camera does not move (§3.5 allows it with the flag).
 - Package-coloured prefixes (§6.3) exist as helpers; Abyssal's log lines carry no package yet.
+- **Required code change (spec review 2026-12-21):** the monster targeting restriction
+  commands (§10.12.6) must take the flag names `None`, `PlayerCharacters`,
+  `PlayerSubmarines` (ignoring case, comma separated without spaces, or a number), not
+  `players`/`sub`/`none`; every command is a **toggle** (adding a flag set that is only
+  partly present completes it; `monstertargetingrestrictions` without an argument clears a
+  non-empty set); the output is the two keys `console-monster-restrictions` and
+  `console-monster-restrictions-bad` of §11.1, added to every `console.ftl`. Done
+  2026-12-21: `abyssal-sim/src/sim/ai/enemy/restrictions.rs` (parse, toggle, format; test
+  10c), wired in `abyssal/src/view/console.rs`; `disablecrewai`/`enablecrewai` and
+  `disableenemyai`/`enableenemyai` are wired too (keys `console-crewai-*`,
+  `console-enemyai-*`).
 - Not yet: screenshot parity tests (§16 items 13–18), install-based command tests (items
   11–12), the multiplayer routing of §5.3–§5.6 (phase 6), the plugin API (phase 7).

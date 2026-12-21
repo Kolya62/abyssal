@@ -244,10 +244,10 @@ fn humpback_junction_box_panel_opens() {
         .load_submarine(&doc.root, &prefabs, [0.0; 2])
         .expect("loads");
     let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
-    let o = sim
-        .physics()
-        .submarine_world_position(0)
-        .unwrap_or([0.0; 2]);
+    // As in `play --sub`: selecting a repairable starts a repair (stand-in).
+    let mut repair = sim.repair_config();
+    repair.start_on_select = true;
+    sim.set_repair_config(repair);
     let (r, _) = sim.item_interaction_rects(EntityId(368)).expect("jbox");
     let centre = [r[0] + r[2] / 2.0, r[1] - r[3] / 2.0];
     let ch = sim
@@ -265,7 +265,6 @@ fn humpback_junction_box_panel_opens() {
     for _ in 0..60 {
         sim.tick();
     }
-    let _ = o;
     for _ in 0..4 {
         sim.set_character_cursor(ch, Some(centre));
         sim.tick();
@@ -295,16 +294,8 @@ fn humpback_junction_box_panel_opens() {
     );
     sim.tick();
     sim.set_interaction_input(ch, InteractionInput::default());
-    eprintln!(
-        "after use: {:?}",
-        sim.interaction(ch).map(|v| (v.selected, v.secondary))
-    );
     for _ in 0..10 {
         sim.tick();
     }
-    eprintln!(
-        "later: {:?}",
-        sim.interaction(ch).map(|v| (v.selected, v.secondary))
-    );
     assert_eq!(sim.panel_in_use(ch), Some(EntityId(368)));
 }

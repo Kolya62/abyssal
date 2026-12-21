@@ -385,6 +385,9 @@ fn attack_limb_with(
         at,
         ActionType::OnUse,
     );
+    // `OnAttacked` of the victim's AI (`ai-enemy.md` §10) and the damage
+    // sound (`world-audio.md` §8.3).
+    crate::sim::ai::enemy::report_attack(world, character, hit.attacker, damage);
     Outcome {
         damage,
         deflected,

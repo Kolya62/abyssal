@@ -700,8 +700,8 @@ Not implemented (hooks or missing systems): character skills (an engine user rea
 `helm` 0; steering users and "selected" items do not exist, so u = 0 and signals have
 no sender), talents, tinkering, upgrades, AI noise, sub flipping (never flipped),
 turret barrel rotation (θ = 0 for engines with a turret), path following and avoidance
-(§9.2–9.6: no level, so the autopilot without a position does nothing), docking
-sources and assist, AI ramming/tactical navigation, skill gain, enable-maintain-
+(§9.2–9.6: no level, so the autopilot without a position does nothing), AI ramming/
+tactical navigation, skill gain, enable-maintain-
 position helper (§12), network (§6, §14), saving.
 
 Assumptions:
@@ -713,3 +713,11 @@ Assumptions:
    `IsActive="True"`). Engines are active from construction (§2).
 4. Engine forces are applied in the item stage and integrated by the same tick's
    physics step (the physics stage runs after the items).
+
+Docking (2026-12-21, with `docking-port.md` §24): the docking button sends `1` on
+`toggle_docking` with the pressing character as sender (`Simulation::press_docking_button`,
+§14); docking assist mode (§11) and the "docked → undock button" state come from
+`Simulation::docking_assist` (sources: ports reachable forward from `toggle_docking`; target
+ports of other subs, same orientation, opposite direction, within `DockingAssistThreshold`).
+Not yet: the AI docking sources list, maintain-position shifting by the target's velocity in
+docking mode, the docking box flashes and nudge buttons (`machine-interfaces.md` §6.4–§6.5).

@@ -6,6 +6,21 @@
 
 use crate::color::Color;
 
+/// Abyssal's own console texts: a Fluent message id and its arguments
+/// (`console-*` keys in `i18n/<lang>/console.ftl`, `debug-console.md`
+/// §11.1).
+pub type Translate = dyn Fn(&str, &[(&str, &str)]) -> String;
+
+/// The fallback translator: the key and its arguments, e.g.
+/// `console-killed(name=Bob)` (tests compare keys and arguments).
+pub fn key_text(key: &str, args: &[(&str, &str)]) -> String {
+    if args.is_empty() {
+        return key.to_owned();
+    }
+    let args: Vec<String> = args.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!("{key}({})", args.join(", "))
+}
+
 /// XNA named colours the console uses (`ui-style.md` §5.2).
 pub mod colors {
     use crate::color::Color;
@@ -33,6 +48,8 @@ pub mod colors {
     pub const DARK_RED: Color = Color::rgba(139, 0, 0, 255);
     /// Magenta (plugin assembly prefix).
     pub const MAGENTA: Color = Color::rgba(255, 0, 255, 255);
+    /// Purple (non-vanilla prefabs in lists).
+    pub const PURPLE: Color = Color::rgba(128, 0, 128, 255);
 }
 
 /// A local date and time (no time zone arithmetic here; the caller reads
@@ -97,7 +114,7 @@ pub enum Kind {
     Plain(Color),
     /// Verbose diagnostics (gray; dropped unless verbose logging is on).
     Verbose,
-    /// `WARNING: ` + text, yellow.
+    /// `console-warning` around the text, yellow.
     Warning,
     /// A logged error: red, error flag, does not open the console.
     LoggedError,
@@ -105,7 +122,7 @@ pub enum Kind {
     ThrownError,
     /// A "safe" error: red, no error flag (release builds).
     SafeError,
-    /// `Server command: <line>`, cyan.
+    /// `console-sent-to-server` with the line, cyan.
     Relay,
 }
 
@@ -116,16 +133,21 @@ impl Kind {
     }
 
     /// The text, colour and flags of a message of this kind.
-    pub fn build(&self, text: &str, time: String) -> Message {
+    pub fn build(&self, text: &str, time: String, tr: &Translate) -> Message {
         let (text, color, command, error) = match self {
             Self::Command => (text.to_owned(), colors::WHITE, true, false),
             Self::Plain(c) => (text.to_owned(), *c, false, false),
             Self::Verbose => (text.to_owned(), colors::GRAY, false, false),
-            Self::Warning => (format!("WARNING: {text}"), colors::YELLOW, false, false),
+            Self::Warning => (
+                tr("console-warning", &[("text", text)]),
+                colors::YELLOW,
+                false,
+                false,
+            ),
             Self::LoggedError | Self::ThrownError => (text.to_owned(), colors::RED, false, true),
             Self::SafeError => (text.to_owned(), colors::RED, false, false),
             Self::Relay => (
-                format!("Server command: {text}"),
+                tr("console-sent-to-server", &[("line", text)]),
                 colors::CYAN,
                 false,
                 false,
@@ -163,17 +185,19 @@ pub fn assembly_prefix(name: &str) -> String {
 }
 
 /// The text of a thrown error with an exception (§6.2 step 2): ` {message}`,
-/// a newline and the trace; with an inner exception a blank line,
-/// `Inner exception: `, its message and trace.
+/// a newline and the trace; with an inner cause a blank line,
+/// `console-inner-exception` with its message, and its trace.
 pub fn with_exception(
     text: &str,
     message: &str,
     trace: &str,
     inner: Option<(&str, &str)>,
+    tr: &Translate,
 ) -> String {
     let mut out = format!("{text} {{{message}}}\n{trace}");
     if let Some((m, t)) = inner {
-        out.push_str(&format!("\n\nInner exception: {m}\n{t}"));
+        let cause = tr("console-inner-exception", &[("text", m)]);
+        out.push_str(&format!("\n\n{cause}\n{t}"));
     }
     out
 }
@@ -185,22 +209,27 @@ mod tests {
     #[test]
     fn kinds_colours_and_flags() {
         let t = || String::from("t");
-        let w = Kind::Warning.build("low", t());
+        let w = Kind::Warning.build("low", t(), &key_text);
         assert_eq!(
             (w.text.as_str(), w.color, w.error),
-            ("WARNING: low", colors::YELLOW, false)
+            ("console-warning(text=low)", colors::YELLOW, false)
         );
-        let e = Kind::ThrownError.build("bad", t());
+        let e = Kind::ThrownError.build("bad", t(), &key_text);
         assert!(e.error && Kind::ThrownError.opens());
-        assert!(!Kind::LoggedError.opens() && Kind::LoggedError.build("x", t()).error);
-        assert!(!Kind::SafeError.build("x", t()).error);
-        let c = Kind::Command.build("heal", t());
+        assert!(!Kind::LoggedError.opens() && Kind::LoggedError.build("x", t(), &key_text).error);
+        assert!(!Kind::SafeError.build("x", t(), &key_text).error);
+        let c = Kind::Command.build("heal", t(), &key_text);
         assert!(c.command && c.color == colors::WHITE);
+        let r = Kind::Relay.build("kick a", t(), &key_text);
         assert_eq!(
-            Kind::Relay.build("kick a", t()).text,
-            "Server command: kick a"
+            (r.text.as_str(), r.color),
+            ("console-sent-to-server(line=kick a)", colors::CYAN)
         );
-        assert_eq!(Kind::Verbose.build("v", t()).color, colors::GRAY);
+        assert_eq!(Kind::Verbose.build("v", t(), &key_text).color, colors::GRAY);
+        assert_eq!(
+            key_text("console-cheats-enabled", &[]),
+            "console-cheats-enabled"
+        );
     }
 
     #[test]
@@ -212,8 +241,8 @@ mod tests {
         );
         assert!(assembly_prefix("Plugin").contains("255,0,255,255"));
         assert_eq!(
-            with_exception("Failed", "boom", "at A", Some(("inner", "at B"))),
-            "Failed {boom}\nat A\n\nInner exception: inner\nat B"
+            with_exception("Failed", "boom", "at A", Some(("inner", "at B")), &key_text),
+            "Failed {boom}\nat A\n\nconsole-inner-exception(text=inner)\nat B"
         );
     }
 

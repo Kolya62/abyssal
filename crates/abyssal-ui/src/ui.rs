@@ -263,6 +263,12 @@ struct ListBox {
     unclamped: f32,
     /// The scroll bar is never shown.
     bar_hidden: bool,
+    /// The scroll bar is shown even when nothing scrolls (auto-hide off;
+    /// disabled then).
+    bar_always: bool,
+    /// Padding set by code instead of the style's (left, top, right,
+    /// bottom).
+    padding: Option<[i32; 4]>,
 }
 
 /// A dropdown (`gui-layout.md` §10.8).
@@ -969,6 +975,32 @@ impl Ui {
         {
             l.bar_hidden = true;
         }
+    }
+
+    /// Overrides a list box's padding (left, top, right, bottom).
+    pub fn set_list_padding(&mut self, id: NodeId, padding: [i32; 4]) {
+        if let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node_mut(id)
+        {
+            l.padding = Some(padding);
+        }
+        self.layout_list(id);
+    }
+
+    /// Keeps a list box's scroll bar visible when nothing scrolls
+    /// (`gui-layout.md` §10.7 auto-hide off): the content area always
+    /// leaves room for it.
+    pub fn set_list_scroll_always(&mut self, id: NodeId, always: bool) {
+        if let Some(Node {
+            kind: Kind::List(l),
+            ..
+        }) = self.node_mut(id)
+        {
+            l.bar_always = always;
+        }
+        self.layout_list(id);
     }
 
     /// Replaces the sprite of an image made by [`Ui::image_sprite`]
@@ -3190,6 +3222,8 @@ impl Ui {
                 content_len: 0,
                 unclamped: 1.0,
                 bar_hidden: false,
+                bar_always: false,
+                padding: None,
             })),
         );
         let style = self.style_for(style, "GUIListBox");
@@ -3255,19 +3289,23 @@ impl Ui {
         else {
             return;
         };
-        let (background, content, scrollbar, spacing, bar_hidden) = (
+        let (background, content, scrollbar, spacing, bar_hidden, bar_always) = (
             l.background,
             l.content,
             l.scrollbar,
             l.spacing,
             l.bar_hidden,
+            l.bar_always,
         );
+        let padding = l.padding;
         let drag = l.drag.clone();
         let [w, h] = t.non_scaled;
-        let [pl, pt, pr, pb] = style
-            .as_ref()
-            .map_or([0.0; 4], |s| s.padding)
-            .map(|p| p as i32);
+        let [pl, pt, pr, pb] = padding.unwrap_or_else(|| {
+            style
+                .as_ref()
+                .map_or([0.0; 4], |s| s.padding)
+                .map(|p| p as i32)
+        });
         let thickness = ((25.0 + 25.0 * self.scale.scale) / 2.0).min((h / 3) as f32) as i32;
         let full = [w - pl - pr, h - pt - pb];
         let items: Vec<NodeId> = self
@@ -3290,7 +3328,8 @@ impl Ui {
             .iter()
             .map(|i| item_size(self, *i, full)[1] + spacing)
             .sum();
-        let bar_visible = total > full[1] && !bar_hidden;
+        let scrolls = total > full[1];
+        let bar_visible = (scrolls || bar_always) && !bar_hidden;
         let area = [
             if bar_visible {
                 full[0] - thickness
@@ -3311,7 +3350,7 @@ impl Ui {
         let scroll = self.scroll_value(scrollbar);
         if let Some(n) = self.node_mut(scrollbar) {
             n.visible = bar_visible;
-            n.enabled = bar_visible;
+            n.enabled = bar_visible && scrolls;
             if let Kind::Scroll(s) = &mut n.kind {
                 s.bar_size = bar_size;
             }

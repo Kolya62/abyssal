@@ -1044,3 +1044,32 @@ fn explosion_sectors_face_the_explosion() {
     let mid = [65_536.0, 0.0];
     assert!(near(strength(mid, [mid[0] + 100.0, 0.0]), 2.0, 1e-5));
 }
+
+#[test]
+fn bleeding_hits_note_blood_decals() {
+    // `decals.md` §16.1: bleeding 16 → B = lerp(0, 2, 16 / 20) = 1.6.
+    let mut f = Fixture::new();
+    let mut h = f.human();
+    let templates = [f.t("gunshotwound", 24.0), f.t("bleeding", 16.0)];
+    h.damage_limb(
+        &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &templates, 0.0, 1.0, None, true,
+    );
+    let blood = h.take_blood();
+    assert_eq!(blood.len(), 1);
+    assert_eq!(blood[0].0, 1);
+    assert!(near(blood[0].1, 1.6, 1e-5), "{}", blood[0].1);
+    assert_eq!(crate::sim::decals::blood_scale(blood[0].1), 0.5);
+    assert!(h.take_blood().is_empty(), "taken");
+    // No bleeding affliction, no blood; a character that does not bleed
+    // never notes any.
+    let gunshot = [f.t("gunshotwound", 5.0)];
+    h.damage_limb(
+        &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &gunshot, 0.0, 1.0, None, true,
+    );
+    assert!(h.take_blood().is_empty());
+    h.params.does_bleed = false;
+    h.damage_limb(
+        &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &templates, 0.0, 1.0, None, true,
+    );
+    assert!(h.take_blood().is_empty());
+}

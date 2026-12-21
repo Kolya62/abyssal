@@ -99,6 +99,10 @@ pub struct Structure {
     pub indestructible: bool,
     /// `DisableCollision`: no body, no damage (`wall-damage.md` §2).
     pub disable_collision: bool,
+    /// `CrushDepth` (default 3500, never below it; `upgrades.md` §8).
+    pub crush_depth: f32,
+    /// Stored upgrades in document order (`upgrades.md` §7, §9).
+    pub upgrades: Vec<crate::upgrades::UpgradeEntry>,
 }
 
 /// State of a light component (§3.3.3).
@@ -168,6 +172,10 @@ pub struct Item {
     /// Component elements from the file, aligned with the prefab's
     /// components (`None` = prefab values).
     pub components: Vec<Option<Element>>,
+    /// Component elements that match none of the prefab's components (DLC
+    /// or plugin components), kept to be written back unchanged
+    /// (`misc-item-components.md` §7).
+    pub unknown_components: Vec<UnknownComponent>,
     /// Container slots (each a stack of items).
     pub contained: Vec<Vec<EntityId>>,
     /// Every container's slots after loading (`item-containers.md` §10.2);
@@ -201,6 +209,52 @@ pub struct Item {
     pub non_player_team_interactable: bool,
     /// `DisplaySideBySideWhenLinked` (`interaction.md` §3.4 step 7).
     pub display_side_by_side: bool,
+    /// Stored upgrades in document order (`upgrades.md` §7, §9); their
+    /// results are already in `components` and `health_multiplier`.
+    pub upgrades: Vec<crate::upgrades::UpgradeEntry>,
+    /// Item-level properties set by upgrades that the record has no field
+    /// for (lower-case name, text), e.g. `offsetonselectedmultiplier`.
+    pub upgraded_properties: Vec<(String, String)>,
+}
+
+/// A component element of a saved item that matched no component of the
+/// prefab (`misc-item-components.md` §7): kept as read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnknownComponent {
+    /// The prefab component whose element came last before it in the file
+    /// (`None`: before every matched component element).
+    pub after: Option<usize>,
+    /// The element as read.
+    pub element: Element,
+}
+
+impl Item {
+    /// The component elements to write, in order: `known` (prefab
+    /// component index, element) in component order, with every unknown
+    /// element put back after the element it followed in the file
+    /// (`misc-item-components.md` §7). An unknown element whose
+    /// predecessor is not written goes after the last written one before
+    /// that index.
+    pub fn component_elements_for_save(&self, known: Vec<(usize, Element)>) -> Vec<Element> {
+        let mut out = Vec::with_capacity(known.len() + self.unknown_components.len());
+        let mut rest: Vec<&UnknownComponent> = self.unknown_components.iter().collect();
+        let flush = |out: &mut Vec<Element>, rest: &mut Vec<&UnknownComponent>, below: usize| {
+            rest.retain(|u| {
+                if u.after.is_none_or(|a| a < below) {
+                    out.push(u.element.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        };
+        for (k, el) in known {
+            flush(&mut out, &mut rest, k);
+            out.push(el);
+        }
+        flush(&mut out, &mut rest, usize::MAX);
+        out
+    }
 }
 
 /// A hull (§3.4).
@@ -284,6 +338,10 @@ pub struct LinkedSubPlaceholder {
     pub pos: [f32; 2],
     /// Index of the loaded child submarine, once loaded.
     pub child: Option<usize>,
+    /// `linkedto`, remapped by the parent (docking ports, ammo sources).
+    pub linked_to: Vec<EntityId>,
+    /// `originalmyport` as written (remapped by the child's own remap).
+    pub original_my_port: Option<i64>,
 }
 
 /// What an entity is.

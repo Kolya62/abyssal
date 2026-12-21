@@ -254,7 +254,14 @@ fn fit_limbs(
 
 /// §5.5 step 1.1: the limbs a removed prosthesis served are severed again
 /// and vanish at once; the joints touching them break without effects.
-fn unfit_limbs(rd: &mut Ragdoll, solver: &mut abyssal_physics::World, f: &Fitted, keep: &[usize]) {
+/// Returns the severed joints and their newly severed limbs.
+fn unfit_limbs(
+    rd: &mut Ragdoll,
+    solver: &mut abyssal_physics::World,
+    f: &Fitted,
+    keep: &[usize],
+) -> Vec<(usize, Vec<usize>)> {
+    let mut out = Vec::new();
     let mut rng = abyssal_core::random::MtRandom::from_u32(0);
     for &l in &f.limbs {
         if keep.contains(&l) {
@@ -282,9 +289,12 @@ fn unfit_limbs(rd: &mut Ragdoll, solver: &mut abyssal_physics::World, f: &Fitted
             // The separation impulses apply; the direction needs no draw
             // unless the limbs overlap (then a fixed stream is used: no
             // effects, no synced state).
-            let _ = rd.sever(solver, j, &mut rng);
+            if let Some(limbs) = rd.sever(solver, j, &mut rng) {
+                out.push((j, limbs));
+            }
         }
     }
+    out
 }
 
 /// `TickSet::Level`: fits prostheses that entered a prosthetic slot and
@@ -398,8 +408,14 @@ fn remove(world: &mut World, e: Entity, f: &Fitted) {
     if dead_character {
         return;
     }
-    for_characters(world, &[e], |cx, _, rd| {
-        unfit_limbs(rd, cx.solver, f, &keep)
+    // Severed again while restoring state: the events carry "disable
+    // sever effects" (no blood, gibs or sounds; `ragdoll.md` §9.5).
+    for_characters(world, &[e], |cx, ch, rd| {
+        for (joint, limbs) in unfit_limbs(rd, cx.solver, f, &keep) {
+            if let Some(ev) = super::sever::restored_event(cx, ch.id, rd, joint, limbs) {
+                cx.out.events.push(ev);
+            }
+        }
     });
     // A hand that is now disconnected drops its item.
     let severed: Vec<usize> = world
@@ -500,14 +516,18 @@ pub fn load_severed_joints(world: &mut World, character: Entity, value: &str) {
         .split(',')
         .filter_map(|s| s.trim().parse::<usize>().ok())
         .collect();
-    for_characters(world, &[character], |cx, _, rd| {
+    for_characters(world, &[character], |cx, ch, rd| {
         let mut rng = abyssal_core::random::MtRandom::from_u32(0);
         for &j in &joints {
             if let Some(newly) = rd.sever(cx.solver, j, &mut rng) {
-                for l in newly {
+                for &l in &newly {
                     if let Some(limb) = rd.limbs.get_mut(l) {
                         limb.fade_time = 0.0;
                     }
+                }
+                // Restored state: "disable sever effects" (§9.5).
+                if let Some(ev) = super::sever::restored_event(cx, ch.id, rd, j, newly) {
+                    cx.out.events.push(ev);
                 }
             }
         }

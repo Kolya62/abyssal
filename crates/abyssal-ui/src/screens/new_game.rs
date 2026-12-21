@@ -160,6 +160,183 @@ pub fn group_thousands(n: i64) -> String {
     if n < 0 { format!("-{out}") } else { out }
 }
 
+/// The sub's display name (`Submarine.Name.<name>`, else the name).
+pub fn sub_display_name(t: &dyn MenuTexts, sub: &SubInfo) -> String {
+    t.game_opt(&format!("Submarine.Name.{}", sub.name))
+        .unwrap_or_else(|| sub.name.clone())
+}
+
+/// The sub's description (`Submarine.Description.<name>`, else its own).
+pub fn sub_description(t: &dyn MenuTexts, sub: &SubInfo) -> String {
+    t.game_opt(&format!("Submarine.Description.{}", sub.name))
+        .unwrap_or_else(|| sub.description.clone())
+}
+
+/// The class line (§4.6 item 2): `submarine.classandtier`, or `shuttle`.
+pub fn class_text(t: &dyn MenuTexts, sub: &SubInfo) -> String {
+    if sub.shuttle {
+        t.game("shuttle")
+    } else {
+        t.game("submarine.classandtier")
+            .replace(
+                "[class]",
+                &t.game(&format!("submarineclass.{}", sub.class.key())),
+            )
+            .replace("[tier]", &t.game(&format!("submarinetier.{}", sub.tier)))
+    }
+}
+
+/// The preview image of a sub preview button (§4.6): a black frame, the
+/// image fitted at 0.98 and an `InnerGlow` tinted black; without an image
+/// the `not_found` text.
+pub fn preview_image(ui: &mut Ui, button: NodeId, preview: Option<&Path>, not_found: &str) {
+    match preview {
+        Some(path) => {
+            let black = ui.frame(Some(button), Layout::rel(1.0, 1.0), StyleRef::None);
+            ui.set_color(black, Color::BLACK);
+            ui.set_focusable(black, false);
+            let image = ui.image_sprite(
+                Some(black),
+                Layout::rel(0.98, 0.98).anchor(Anchor::Center),
+                SpriteDef {
+                    texture: Some(Arc::from(path)),
+                    source: None,
+                    size: [1.0, 1.0],
+                    overrides: Vec::new(),
+                },
+                ScaleMode::SmallestExtent,
+            );
+            ui.set_focusable(image, false);
+            let glow = ui.frame(
+                Some(black),
+                Layout::rel(1.0, 1.0),
+                StyleRef::Named("InnerGlow"),
+            );
+            ui.set_color(glow, Color::BLACK);
+            ui.set_focusable(glow, false);
+        }
+        None => {
+            let note = ui.text(
+                Some(button),
+                Layout::rel(1.0, 1.0),
+                not_found,
+                Alignment::CENTER,
+                StyleRef::Default,
+            );
+            ui.set_focusable(note, false);
+        }
+    }
+}
+
+/// A specs-window text block: relative width, height from the text.
+fn spec_text(ui: &mut Ui, parent: NodeId, w: f32, s: &str, f: &'static str, wrap: bool) -> NodeId {
+    let id = ui.text(
+        Some(parent),
+        Layout::rel(w, 0.0),
+        s,
+        Alignment::TOP_LEFT,
+        StyleRef::Default,
+    );
+    ui.set_text_options(id, Some(f), wrap, None);
+    ui.fit_text_height(id);
+    ui.set_focusable(id, false);
+    id
+}
+
+/// The rows, spacer and description of the specs window (§4.6 items 3–5)
+/// into a list content, in font `font`.
+pub fn fill_specs(
+    ui: &mut Ui,
+    content: NodeId,
+    t: &dyn MenuTexts,
+    sub: &SubInfo,
+    vanilla: bool,
+    font: &'static str,
+) {
+    let mut rows: Vec<(String, String, bool)> = Vec::new();
+    if sub.price > 0 {
+        rows.push((
+            t.game("subeditor.price"),
+            t.game("currencyformat")
+                .replace("[credits]", &group_thousands(i64::from(sub.price))),
+            false,
+        ));
+    }
+    if sub.dimensions != [0.0, 0.0] {
+        rows.push((
+            t.game("Dimensions"),
+            t.game("DimensionsFormat")
+                .replace("[width]", &((sub.dimensions[0] / 100.0) as i32).to_string())
+                .replace(
+                    "[height]",
+                    &((sub.dimensions[1] / 100.0) as i32).to_string(),
+                ),
+            true,
+        ));
+    }
+    rows.push((
+        t.game("cargocapacity"),
+        if sub.cargo_capacity < 0 {
+            t.game("unknown")
+        } else {
+            t.game("cargocapacityformat")
+                .replace("[cratecount]", &sub.cargo_capacity.to_string())
+        },
+        true,
+    ));
+    if sub.crew_size[1] > 0 {
+        rows.push((
+            t.game("RecommendedCrewSize"),
+            format!("{} - {}", sub.crew_size[0], sub.crew_size[1]),
+            true,
+        ));
+    }
+    if let Some(e) = sub.experience {
+        rows.push((t.game("RecommendedCrewExperience"), t.game(e.key()), true));
+    }
+    if !sub.required_packages.is_empty() {
+        rows.push((
+            t.game("RequiredContentPackages"),
+            sub.required_packages.join(", "),
+            true,
+        ));
+    }
+    if !vanilla {
+        rows.push((t.game("serverlistversion"), sub.game_version.clone(), true));
+    }
+    for (label, value, grow) in rows {
+        let l = spec_text(ui, content, 0.6, &label, font, true);
+        let v = ui.text(
+            Some(l),
+            Layout::rel(0.4 / 0.6, 0.0)
+                .anchor(Anchor::TopRight)
+                .pivot(Anchor::TopLeft),
+            &value,
+            Alignment::TOP_LEFT,
+            StyleRef::Default,
+        );
+        ui.set_text_options(v, Some(font), true, None);
+        let vh = ui.fit_text_height(v);
+        ui.set_focusable(v, false);
+        if grow {
+            let r = ui.rect(l);
+            ui.set_abs_size(l, [r.w, r.h.max(vh)]);
+        }
+    }
+    let spacer = ui.frame(Some(content), Layout::rel(1.0, 0.05), StyleRef::None);
+    ui.set_focusable(spacer, false);
+    let description = sub_description(t, sub);
+    if !description.is_empty() {
+        let header = t
+            .game_opt("SaveSubDialogDescription")
+            .unwrap_or_else(|| t.game("WorkshopItemDescription"));
+        let h = spec_text(ui, content, 1.0, &header, "Font", true);
+        ui.set_text_options(h, Some("Font"), true, Some(true));
+        ui.fit_text_height(h);
+        spec_text(ui, content, 1.0, &description, font, true);
+    }
+}
+
 /// Internal-name tie order (§10.2): case-insensitive, then lower case
 /// first, then ordinal.
 fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
@@ -540,16 +717,6 @@ impl NewGamePanel {
         }
     }
 
-    fn display_name(t: &dyn MenuTexts, sub: &SubInfo) -> String {
-        t.game_opt(&format!("Submarine.Name.{}", sub.name))
-            .unwrap_or_else(|| sub.name.clone())
-    }
-
-    fn description(t: &dyn MenuTexts, sub: &SubInfo) -> String {
-        t.game_opt(&format!("Submarine.Description.{}", sub.name))
-            .unwrap_or_else(|| sub.description.clone())
-    }
-
     fn required_installed(&self, sub: &SubInfo) -> bool {
         sub.required_packages.iter().all(|name| {
             self.data.packages.iter().any(|p| {
@@ -583,7 +750,7 @@ impl NewGamePanel {
                 crate::color::xna_color("MediumPurple").unwrap_or(Color::WHITE)
             }
         };
-        let mut tip = vec![Self::description(t, sub)];
+        let mut tip = vec![sub_description(t, sub)];
         match &entry.origin {
             SubOrigin::Vanilla => {}
             SubOrigin::Dlc(name, _) | SubOrigin::Local(name) | SubOrigin::Workshop(name) => {
@@ -616,7 +783,7 @@ impl NewGamePanel {
         // Truncated once, to the width minus the info column allowance.
         let rect = ui.rect(item);
         ui.set_abs_size(item, [rect.w - 65, rect.h]);
-        ui.set_text_truncated(item, &Self::display_name(t, sub));
+        ui.set_text_truncated(item, &sub_display_name(t, sub));
         ui.set_abs_size(item, [rect.w, rect.h]);
         ui.set_text_color(item, color);
         let unaffordable = sub.price > money;
@@ -674,7 +841,7 @@ impl NewGamePanel {
     fn apply_search(&self, ui: &mut Ui, t: &dyn MenuTexts) {
         let filter = ui.text_box_text(self.search).to_lowercase();
         for (item, i) in &self.entries {
-            let name = Self::display_name(t, &self.data.subs[*i].info).to_lowercase();
+            let name = sub_display_name(t, &self.data.subs[*i].info).to_lowercase();
             ui.set_visible(*item, filter.is_empty() || name.contains(&filter));
         }
     }
@@ -725,42 +892,12 @@ impl NewGamePanel {
                 .find(|s| s.info.name.eq_ignore_ascii_case(&sub.name) && s.preview.is_some())
                 .and_then(|s| s.preview.clone())
         });
-        match preview {
-            Some(path) => {
-                let black = ui.frame(Some(image_button), Layout::rel(1.0, 1.0), StyleRef::None);
-                ui.set_color(black, Color::BLACK);
-                ui.set_focusable(black, false);
-                let image = ui.image_sprite(
-                    Some(black),
-                    Layout::rel(0.98, 0.98).anchor(Anchor::Center),
-                    SpriteDef {
-                        texture: Some(Arc::from(path.as_path())),
-                        source: None,
-                        size: [1.0, 1.0],
-                        overrides: Vec::new(),
-                    },
-                    ScaleMode::SmallestExtent,
-                );
-                ui.set_focusable(image, false);
-                let glow = ui.frame(
-                    Some(black),
-                    Layout::rel(1.0, 1.0),
-                    StyleRef::Named("InnerGlow"),
-                );
-                ui.set_color(glow, Color::BLACK);
-                ui.set_focusable(glow, false);
-            }
-            None => {
-                let note = ui.text(
-                    Some(image_button),
-                    Layout::rel(1.0, 1.0),
-                    &t.game("SubPreviewImageNotFound"),
-                    Alignment::CENTER,
-                    StyleRef::Default,
-                );
-                ui.set_focusable(note, false);
-            }
-        }
+        preview_image(
+            ui,
+            image_button,
+            preview.as_deref(),
+            &t.game("SubPreviewImageNotFound"),
+        );
 
         let specs = ui.list_box(
             Some(window),
@@ -777,23 +914,10 @@ impl NewGamePanel {
         } else {
             "Font"
         };
-        let text = |ui: &mut Ui, parent: NodeId, w: f32, s: &str, f: &'static str, wrap: bool| {
-            let id = ui.text(
-                Some(parent),
-                Layout::rel(w, 0.0),
-                s,
-                Alignment::TOP_LEFT,
-                StyleRef::Default,
-            );
-            ui.set_text_options(id, Some(f), wrap, None);
-            ui.fit_text_height(id);
-            ui.set_focusable(id, false);
-            id
-        };
         let name = ui.text(
             Some(content),
             Layout::abs(width, 0),
-            &Self::display_name(t, sub),
+            &sub_display_name(t, sub),
             Alignment::CENTER_LEFT,
             StyleRef::Default,
         );
@@ -803,17 +927,14 @@ impl NewGamePanel {
         let scale = ui.scale().scale;
         ui.set_abs_size(name, [width, h + (11.0 * scale) as i32 / 2]);
         ui.set_focusable(name, false);
-        let class_text = if sub.shuttle {
-            t.game("shuttle")
-        } else {
-            t.game("submarine.classandtier")
-                .replace(
-                    "[class]",
-                    &t.game(&format!("submarineclass.{}", sub.class.key())),
-                )
-                .replace("[tier]", &t.game(&format!("submarinetier.{}", sub.tier)))
-        };
-        let class = text(ui, content, 0.6, &class_text, "SubHeadingFont", false);
+        let class = spec_text(
+            ui,
+            content,
+            0.6,
+            &class_text(t, sub),
+            "SubHeadingFont",
+            false,
+        );
         ui.set_tooltip(
             class,
             Some(format!(
@@ -822,88 +943,7 @@ impl NewGamePanel {
                 t.game(&format!("submarineclass.{}.description", sub.class.key()))
             )),
         );
-        let mut rows: Vec<(String, String, bool)> = Vec::new();
-        if sub.price > 0 {
-            rows.push((
-                t.game("subeditor.price"),
-                t.game("currencyformat")
-                    .replace("[credits]", &group_thousands(i64::from(sub.price))),
-                false,
-            ));
-        }
-        if sub.dimensions != [0.0, 0.0] {
-            rows.push((
-                t.game("Dimensions"),
-                t.game("DimensionsFormat")
-                    .replace("[width]", &((sub.dimensions[0] / 100.0) as i32).to_string())
-                    .replace(
-                        "[height]",
-                        &((sub.dimensions[1] / 100.0) as i32).to_string(),
-                    ),
-                true,
-            ));
-        }
-        rows.push((
-            t.game("cargocapacity"),
-            if sub.cargo_capacity < 0 {
-                t.game("unknown")
-            } else {
-                t.game("cargocapacityformat")
-                    .replace("[cratecount]", &sub.cargo_capacity.to_string())
-            },
-            true,
-        ));
-        if sub.crew_size[1] > 0 {
-            rows.push((
-                t.game("RecommendedCrewSize"),
-                format!("{} - {}", sub.crew_size[0], sub.crew_size[1]),
-                true,
-            ));
-        }
-        if let Some(e) = sub.experience {
-            rows.push((t.game("RecommendedCrewExperience"), t.game(e.key()), true));
-        }
-        if !sub.required_packages.is_empty() {
-            rows.push((
-                t.game("RequiredContentPackages"),
-                sub.required_packages.join(", "),
-                true,
-            ));
-        }
-        if !entry.vanilla {
-            rows.push((t.game("serverlistversion"), sub.game_version.clone(), true));
-        }
-        for (label, value, grow) in rows {
-            let l = text(ui, content, 0.6, &label, font, true);
-            let v = ui.text(
-                Some(l),
-                Layout::rel(0.4 / 0.6, 0.0)
-                    .anchor(Anchor::TopRight)
-                    .pivot(Anchor::TopLeft),
-                &value,
-                Alignment::TOP_LEFT,
-                StyleRef::Default,
-            );
-            ui.set_text_options(v, Some(font), true, None);
-            let vh = ui.fit_text_height(v);
-            ui.set_focusable(v, false);
-            if grow {
-                let r = ui.rect(l);
-                ui.set_abs_size(l, [r.w, r.h.max(vh)]);
-            }
-        }
-        let spacer = ui.frame(Some(content), Layout::rel(1.0, 0.05), StyleRef::None);
-        ui.set_focusable(spacer, false);
-        let description = Self::description(t, sub);
-        if !description.is_empty() {
-            let header = t
-                .game_opt("SaveSubDialogDescription")
-                .unwrap_or_else(|| t.game("WorkshopItemDescription"));
-            let h = text(ui, content, 1.0, &header, "Font", true);
-            ui.set_text_options(h, Some("Font"), true, Some(true));
-            ui.fit_text_height(h);
-            text(ui, content, 1.0, &description, font, true);
-        }
+        fill_specs(ui, content, t, sub, entry.vanilla, font);
     }
 
     // ---- page 1: crew (§6) -------------------------------------------------

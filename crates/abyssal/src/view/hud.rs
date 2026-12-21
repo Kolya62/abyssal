@@ -282,7 +282,14 @@ pub struct HudView {
     /// went to the interaction update.
     pending: Option<(Option<EntityId>, bool)>,
     out: CharHudOutput,
+    /// The client treatment cooldown runs until then
+    /// (`medical-treatment.md` §2.1 step 3: 0.5 s wall clock).
+    treatment_cooldown: Option<std::time::Instant>,
 }
+
+/// The client treatment cooldown (`medical-treatment.md` §8).
+// Matches original behaviour: 0.5 s of wall-clock time.
+const TREATMENT_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl HudView {
     /// Builds the HUD with the install's styles, fonts, texts and the
@@ -398,6 +405,7 @@ impl HudView {
             inventory_scale: g.inventory_scale,
             pending: None,
             out: CharHudOutput::default(),
+            treatment_cooldown: None,
         })
     }
 
@@ -540,6 +548,7 @@ impl HudView {
         interaction_events: &[InteractionEvent],
         attacked: bool,
         sounds: &mut Vec<UiSound>,
+        drift: [f32; 2],
     ) {
         let dt = abyssal_sim::sim::STEP as f32;
         let selected = controlled
@@ -609,12 +618,22 @@ impl HudView {
         let health_low = self.named("HealthBarColorLow", Color::rgba(255, 0, 0, 255));
         let health_high = self.named("HealthBarColorHigh", Color::rgba(78, 114, 88, 255));
         let green = self.named("gui.Green", Color::rgba(0, 255, 0, 255));
+        // §10.4 "Position frame": requests come in simulation world
+        // coordinates; the HUD draws in the viewer's drawn frame (minus the
+        // drift); a new bar's parent is C's current sub.
+        let draw = |p: [f32; 2]| [p[0] - drift[0], p[1] - drift[1]];
+        let subs = sub_draw_positions(sim, drift);
+        let parent = controlled
+            .and_then(|c| sim.character(c))
+            .and_then(|(_, rd)| rd.sub);
         let mut requests = Vec::new();
         for r in sim.take_progress_requests() {
             if Some(r.character) != controlled {
                 continue;
             }
-            requests.push(self.bar_of(&r, red, green, health_low, health_high));
+            let mut b = self.bar_of(&r, red, green, health_low, health_high);
+            b.position = draw(b.position);
+            requests.push(b);
         }
         if let Some(c) = controlled {
             // The timed pick (`interaction.md` §11.2).
@@ -625,7 +644,8 @@ impl HudView {
                 let key = prefab.map(|p| picking_text(p, sim, item));
                 requests.push(BarRequest {
                     key: BarKey::Entity(item.0),
-                    position: rect_center(rect),
+                    position: draw(rect_center(rect)),
+                    parent: None,
                     progress,
                     empty: red,
                     full: green,
@@ -650,7 +670,8 @@ impl HudView {
                         .then(|| crate::view::inventory::item_name(p, &self.texts));
                     requests.push(BarRequest {
                         key: BarKey::Entity(item.0),
-                        position: rect_center(rect),
+                        position: draw(rect_center(rect)),
+                        parent: None,
                         progress: cond,
                         empty: health_low,
                         full: health_high,
@@ -660,8 +681,9 @@ impl HudView {
                 }
             }
         }
-        for r in requests {
-            self.hud.request_bar(r, &lookup);
+        for mut r in requests {
+            r.parent = parent;
+            self.hud.request_bar(r, &lookup, &subs);
         }
         self.hud
             .tick(&self.ui, &self.model, &self.texts, attacked, dt);
@@ -705,6 +727,7 @@ impl HudView {
             full,
             text_key: r.text.clone(),
             size: r.size,
+            parent: None,
         }
     }
 
@@ -762,13 +785,55 @@ impl HudView {
         for a in std::mem::take(&mut self.out.actions) {
             match a {
                 WindowAction::Treat { item, limb } => {
-                    // Applying treatments runs the item's use effects on the
-                    // character (INV §12.3): a simulation hook.
-                    tracing::info!("treatment {item} on limb {limb:?} (not simulated yet)");
+                    // A recommended-treatment button (`medical-treatment.md`
+                    // §2.2): the first carried item of that prefab, on the
+                    // selected limb health of the open window.
+                    let Some(patient) = self.hud.window_owner().map(EntityId) else {
+                        continue;
+                    };
+                    if !self.treatment_ready() {
+                        continue;
+                    }
+                    let Some(found) = sim.carried_item(c, &item) else {
+                        continue;
+                    };
+                    match sim.treat_limb_health(c, patient, found, limb) {
+                        Ok(()) => self.start_treatment_cooldown(),
+                        Err(e) => tracing::info!("treatment {item} refused: {e:?}"),
+                    }
                 }
-                WindowAction::Cpr => tracing::info!("CPR toggle (animation hook)"),
+                // `cpr-and-dragging.md` §4.1.
+                WindowAction::Cpr => {
+                    sim.toggle_cpr(c);
+                }
             }
         }
+    }
+
+    /// The client treatment cooldown has run out.
+    pub fn treatment_ready(&self) -> bool {
+        self.treatment_cooldown
+            .is_none_or(|t| std::time::Instant::now() >= t)
+    }
+
+    /// Starts the client treatment cooldown (§2.1 step 3, and the Health
+    /// key selecting a patient, §2.2).
+    pub fn start_treatment_cooldown(&mut self) {
+        self.treatment_cooldown = Some(std::time::Instant::now() + TREATMENT_COOLDOWN);
+    }
+
+    /// The open health window as an inventory drop target
+    /// (`medical-treatment.md` §2.2).
+    pub fn treat_target(&self) -> Option<super::inventory::TreatTarget> {
+        let patient = self.hud.window_owner().map(EntityId)?;
+        let f = self.hud.window_frame()?;
+        Some(super::inventory::TreatTarget {
+            patient,
+            hovered: self.hud.window_limb(true),
+            selected: self.hud.window_limb(false),
+            frame: [f.x as f32, f.y as f32, f.w as f32, f.h as f32],
+            ready: self.treatment_ready(),
+        })
     }
 
     /// Draw step 0 (world pass, §12): name tags and health bars.
@@ -833,6 +898,25 @@ impl HudView {
         }
     }
 
+    /// World indicators of §4.4 step 2: the broken-item icons (§11.4) at
+    /// draw-frame positions.
+    pub fn draw_broken_items(
+        &mut self,
+        list: &mut UiDrawList,
+        character: [f32; 2],
+        items: &[abyssal_ui::hud::character::indicators::BrokenItem],
+    ) {
+        let mut used = abyssal_ui::hud::character::indicators::Indicators::default();
+        abyssal_ui::hud::character::indicators::draw_broken_items(
+            &mut self.ui,
+            list,
+            &mut used,
+            &self.model.camera,
+            character,
+            items,
+        );
+    }
+
     /// The HUD's layout (inventory top changes).
     pub fn set_inventory_top(&mut self, top: i32) {
         self.hud.set_inventory_top(top);
@@ -863,6 +947,7 @@ impl HudView {
             },
             treatment_items: self.treatment_items.clone(),
             lines: self.lines.clone(),
+            sub_positions: sub_draw_positions(sim, drift),
             ..CharHudModel::default()
         };
         let Some(c) = controlled else {
@@ -873,6 +958,7 @@ impl HudView {
             return model;
         };
         let view = sim.interaction(c).unwrap_or_default();
+        model.doing_cpr = sim.doing_cpr(c);
         model.own_position = draw(me.collider.position);
         model.stun = me.stun;
         let own_health = self.health_of(sim, me, characters, heads);
@@ -1209,7 +1295,8 @@ impl HudView {
             max_vitality: m,
             min_vitality: h.min_vitality(),
             alive: snap.alive,
-            knocked_down: h.incapacitated(&self.reg),
+            // `cpr-and-dragging.md` §1: stun above 1 s or incapacitated.
+            knocked_down: h.incapacitated(&self.reg) || s.stun > 1.0,
             afflictions,
             limbs,
             main_limb_health: main,
@@ -1236,6 +1323,18 @@ impl HudView {
         let c = prefab.ui_color;
         Some((icon, Color::rgba(c[0], c[1], c[2], c[3])))
     }
+}
+
+/// Every submarine's position in the drawn frame (simulation world minus
+/// the drift), by index.
+fn sub_draw_positions(sim: &Simulation, drift: [f32; 2]) -> Vec<[f32; 2]> {
+    let physics = sim.physics();
+    (0..physics.submarine_count())
+        .map(|i| {
+            let p = physics.submarine_world_position(i).unwrap_or([0.0; 2]);
+            [p[0] - drift[0], p[1] - drift[1]]
+        })
+        .collect()
 }
 
 fn rect_center(r: [f32; 4]) -> [f32; 2] {

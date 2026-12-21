@@ -9,13 +9,12 @@
 
 use bevy_ecs::prelude::{Entity, World};
 
+use crate::EntityId;
+use crate::sim::GameId;
 use crate::sim::inventory::{InvId, PutOptions, with_world_inventories};
 use crate::sim::power::PowerNet;
-use crate::sim::signals::SignalBus;
 use crate::sim::weapons::spawn::{create_item, remove_item};
 use crate::sim::wiring::{WiringLibrary, panel_state, rules, wire_state};
-use crate::sim::{GameId, LocalRect, SubIndex};
-use crate::{EntityId, MapEntity};
 
 /// Creates an item of a wiring prefab (wire or component) in submarine
 /// `sub` at `position` (world), with everything a loaded one has, and puts
@@ -43,11 +42,10 @@ pub(crate) fn spawn_wired(
     Some((e, id))
 }
 
-/// Gives an item created after loading what a loaded one has for wiring
-/// and signals (`create_item` hook): its connections join the power net,
-/// its item parts and signal components are built, and it gets its wire
-/// and panel state. Items of prefabs without a wire or panel are left
-/// alone.
+/// Gives an item created after loading its wire and panel state
+/// (`create_item` hook, after `items::register_runtime` put it into the
+/// power net and built its parts). Items of prefabs without a wire or
+/// panel are left alone.
 pub(crate) fn register_created(world: &mut World, e: Entity, prefab_index: usize) {
     let Some(prefab) = world
         .get_resource::<WiringLibrary>()
@@ -59,45 +57,6 @@ pub(crate) fn register_created(world: &mut World, e: Entity, prefab_index: usize
         return;
     };
     let record = crate::submarine::default_item_record(prefab_index, &prefab);
-    let rect = world.get::<LocalRect>(e).map(|r| r.0).unwrap_or_default();
-    let map_entity = MapEntity {
-        id,
-        rect,
-        layer: String::new(),
-        hidden_in_game: false,
-        disabled: false,
-        sprite_depth: None,
-        scale: prefab.scale,
-        links: Vec::new(),
-        kind: crate::EntityKind::Item(Box::new(record.clone())),
-    };
-    let sub_index = world.get::<SubIndex>(e).map_or(0, |s| s.0);
-    let mut links = Vec::new();
-    let added = world.resource_mut::<PowerNet>().push_item(
-        sub_index,
-        &map_entity,
-        &record,
-        &prefab,
-        e,
-        &mut links,
-    );
-    if added.is_some() {
-        let hull_rects = crate::sim::signals::logic::hull_rects(world);
-        let mut wifi = Vec::new();
-        crate::sim::items::build_item(
-            world,
-            &hull_rects,
-            sub_index,
-            &map_entity,
-            &record,
-            &prefab,
-            e,
-            &mut wifi,
-        );
-        if let Some(mut bus) = world.get_resource_mut::<SignalBus>() {
-            bus.wifi.extend(wifi);
-        }
-    }
     if let Some(w) = wire_state(prefab_index, &prefab, &[], Vec::new(), prefab.sprite_color) {
         world.resource_mut::<PowerNet>().register_wire(id);
         world.entity_mut(e).insert(w);

@@ -391,8 +391,8 @@ pub fn give_kit(sim: &mut Simulation, id: EntityId, key: &str) {
 }
 
 /// The view's debug explosion (key X): a frag-grenade-like blast at a
-/// world point.
-pub const DEBUG_EXPLOSION: &str = r#"<Explosion range="400" force="5" structuredamage="20" itemdamage="100" camerashake="20">
+/// world point, with the frag grenade's hull decal (`decals.md` §7).
+pub const DEBUG_EXPLOSION: &str = r#"<Explosion range="400" force="5" structuredamage="20" itemdamage="100" camerashake="20" decal="explosion" decalsize="0.5">
   <Affliction identifier="explosiondamage" strength="100"/>
   <Affliction identifier="bleeding" strength="40"/>
   <Affliction identifier="stun" strength="5"/>

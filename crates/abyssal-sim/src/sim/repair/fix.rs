@@ -17,8 +17,8 @@ use super::{
     RepairUnit, math, push_event, set_condition,
 };
 use crate::EntityId;
-use crate::sim::characters::Character;
 use crate::sim::characters::health::{AfflictionRegistry, Healths};
+use crate::sim::characters::{Character, use_item};
 use crate::sim::effects::{ApplyArgs, apply_component_effects, apply_item_effects};
 use crate::sim::interaction::data::ItemInteract;
 use crate::sim::interaction::reach::{self, Spaces};
@@ -31,6 +31,10 @@ use crate::sim::{EntityIndex, GameId, ItemCondition, ItemRef, Unsynced};
 // Matches original behaviour: unpowered electrical safety threshold
 // (repair.md §7.2 step 3.3, §14).
 const UNPOWERED_VOLTAGE: f32 = 0.1;
+// Matches original behaviour: fix animation hand motion (repair.md §3 step
+// 7.1): 100 px × the condition ratio modulo 0.1.
+const FIX_HAND_MOVE: f32 = 100.0;
+const FIX_HAND_PERIOD: f32 = 0.1;
 /// The tinkering exhaustion affliction blocks tinkering (§2.4).
 const TINKER_EXHAUSTION: &str = "tinkerexhaustion";
 
@@ -361,7 +365,8 @@ pub(crate) fn stop(world: &mut World, e: Entity, k: usize, character: Entity) ->
         };
         apply_item_effects(world, tool, ActionType::OnSuccess, &args);
     }
-    // "Stopped tinkering" talents and the item-use animation: hooks.
+    // "Stopped tinkering" talents: hook. The item-use animation stops.
+    use_item::stop_use_item(world, character);
     with_unit(world, e, k, |u| {
         u.fixer = None;
         u.repair_item = None;
@@ -429,9 +434,32 @@ fn can_interact(world: &World, character: Entity, e: Entity) -> bool {
         .is_some_and(|who| reach::can_interact_with(world, &who, e, &spaces, true).is_some())
 }
 
+/// §3 step 7.1: the fixer's hands work at the item's world position, moving
+/// up by 100 × ((c ÷ M) mod 0.1) px as the condition rises (`animation.md`
+/// §12.1). Movement is never allowed while fixing (any action, climbing or
+/// not): the fixer stops, faces the item and walks to it only when it is
+/// out of reach.
+fn fix_animation(world: &mut World, e: Entity, character: Entity) {
+    let spaces = Spaces::capture(world);
+    let Some(position) = reach::item_geo(world, e, &spaces).map(|g| g.position) else {
+        return;
+    };
+    let ratio = world
+        .get::<ItemCondition>(e)
+        .map_or(0.0, |c| if c.max > 0.0 { c.value / c.max } else { 0.0 });
+    use_item::update_use_item(
+        world,
+        character,
+        false,
+        position,
+        [0.0, FIX_HAND_MOVE * (ratio % FIX_HAND_PERIOD)],
+    );
+}
+
 /// §3 step 7: the update while a fixer is present.
 pub(crate) fn fixer_update(world: &mut World, e: Entity, k: usize, character: Entity, dt: f32) {
-    // 7.1: fix animation (hook).
+    // 7.1: the fix animation.
+    fix_animation(world, e, character);
     let selected = world
         .get::<Interactor>(character)
         .is_some_and(|st| st.selected == Some(e));
@@ -611,28 +639,10 @@ fn complete(world: &mut World, e: Entity, k: usize, character: Entity) {
 }
 
 /// Can `character` tinker with the item now (§2.4)?
-fn can_tinker(world: &World, e: Entity, character: Entity) -> bool {
-    let s = stats(world, character);
-    let kinds = world
-        .get::<ItemRef>(e)
-        .and_then(|r| {
-            world
-                .get_resource::<RepairLibrary>()?
-                .kinds
-                .get(r.prefab)
-                .copied()
-        })
-        .unwrap_or_default();
-    let ammo_source = game_id(world, e)
-        .and_then(|id| world.get_resource::<Placements>()?.0.get(&id).cloned())
-        .is_some_and(|p| {
-            p.tags
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case("turretammosource"))
-        });
-    let tinkerable = (s.can_tinker && (kinds.engine || kinds.pump || ammo_source))
-        || (s.can_tinker && s.can_tinker_fabricators && (kinds.fabricator || kinds.deconstructor));
-    if !tinkerable {
+/// Can `character` tinker with the item right now (§2.4 "can tinker"):
+/// tinkerable and not exhausted.
+pub(crate) fn can_tinker(world: &World, e: Entity, character: Entity) -> bool {
+    if !tinkerable(world, e, character) {
         return false;
     }
     let Some(id) = game_id(world, character) else {
@@ -651,6 +661,30 @@ fn can_tinker(world: &World, e: Entity, character: Entity) -> bool {
         _ => false,
     };
     !exhausted
+}
+
+/// Is the item tinkerable for `character` (§2.4 "tinkerable")?
+pub(crate) fn tinkerable(world: &World, e: Entity, character: Entity) -> bool {
+    let s = stats(world, character);
+    let kinds = world
+        .get::<ItemRef>(e)
+        .and_then(|r| {
+            world
+                .get_resource::<RepairLibrary>()?
+                .kinds
+                .get(r.prefab)
+                .copied()
+        })
+        .unwrap_or_default();
+    let ammo_source = game_id(world, e)
+        .and_then(|id| world.get_resource::<Placements>()?.0.get(&id).cloned())
+        .is_some_and(|p| {
+            p.tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("turretammosource"))
+        });
+    (s.can_tinker && (kinds.engine || kinds.pump || ammo_source))
+        || (s.can_tinker && s.can_tinker_fabricators && (kinds.fabricator || kinds.deconstructor))
 }
 
 /// One tinkering update (§7.11).

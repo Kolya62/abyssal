@@ -340,6 +340,9 @@ pub struct GapState {
     /// emits flow particles (`gap-particles.md` §1): the run's dt and the
     /// run's position among this tick's emitting runs (shuffled order).
     pub emission: Option<(f32, u32)>,
+    /// Glow phase 0…1: one unsynced draw when the gap is constructed
+    /// (§11); the client's gap glow (`world-rendering.md` §8.3) reads it.
+    pub glow_phase: f32,
 }
 
 impl GapState {
@@ -364,6 +367,7 @@ impl GapState {
             higher_surface: 0.0,
             lower_surface: 0.0,
             emission: None,
+            glow_phase: 0.0,
         }
     }
 
@@ -1216,6 +1220,11 @@ pub struct GapSnapshot {
     /// This tick's emission point: run dt and position among this tick's
     /// emitting runs.
     pub emission: Option<(f32, u32)>,
+    /// Global creation index: unique per gap, unlike the id (runtime gaps
+    /// free their ids at once, so two of them can share one).
+    pub creation: u32,
+    /// Glow phase (§11).
+    pub glow_phase: f32,
 }
 
 impl GapSnapshot {
@@ -1237,6 +1246,46 @@ pub struct FlowView {
     pub sub_world: Vec<[f32; 2]>,
     /// Hidden position of each submarine (`hull-water.md` §1).
     pub sub_hidden: Vec<[f32; 2]>,
+}
+
+/// One unsynced draw: a gap's glow phase at construction (§11).
+pub(crate) fn draw_glow_phase(world: &mut bevy_ecs::world::World) -> f32 {
+    world
+        .get_resource_mut::<Unsynced>()
+        .map_or(0.0, |mut rng| random::value(&mut rng.0))
+}
+
+/// The glow phases of the loaded gaps, in gap-list (construction) order,
+/// right after the unsynced stream exists (§11).
+pub(crate) fn draw_loaded_glow_phases(world: &mut bevy_ecs::world::World) {
+    let gaps = world.resource::<EntityOrder>().gaps.clone();
+    for e in gaps {
+        let phase = draw_glow_phase(world);
+        if let Some(mut g) = world.get_mut::<GapState>(e) {
+            g.glow_phase = phase;
+        }
+    }
+}
+
+/// Identity of a gap constructed at run time (wall breaches, docking): its
+/// entity id is taken and freed at once (`submarine-format.md` §4.4; it
+/// keeps the number as its id but stays out of the id index), then it
+/// draws its glow phase (§11). `None` when the id space is full.
+pub(crate) fn runtime_gap_identity(world: &mut bevy_ecs::world::World) -> (Option<EntityId>, f32) {
+    let id = {
+        let mut ids = world.resource_mut::<super::walls::Ids>();
+        match ids.0.take_first_free(1) {
+            Ok(id) => {
+                ids.0.free(id);
+                Some(id)
+            }
+            Err(e) => {
+                tracing::warn!("runtime gap: {e}");
+                None
+            }
+        }
+    };
+    (id, draw_glow_phase(world))
 }
 
 /// Extracts the [`FlowView`] of the world.
@@ -1305,6 +1354,8 @@ pub fn flow_view(world: &bevy_ecs::world::World) -> FlowView {
                 higher_surface: g.higher_surface,
                 lower_surface: g.lower_surface,
                 emission: g.emission,
+                creation: g.creation,
+                glow_phase: g.glow_phase,
             })
         })
         .collect();

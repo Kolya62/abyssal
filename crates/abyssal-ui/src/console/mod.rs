@@ -26,7 +26,7 @@ use crate::color::Color;
 
 pub use bindings::Bindings;
 pub use commands::CommandDef;
-pub use message::{Kind, Message, Stamp, colors};
+pub use message::{Kind, Message, Stamp, Translate, colors, key_text};
 
 /// Messages kept in the message list (§6.5).
 pub const MAX_MESSAGES: usize = 300;
@@ -111,6 +111,7 @@ pub struct ConsoleCore {
     catchers: Vec<Catcher>,
     errors_once: HashSet<String>,
     clock: Box<dyn Fn() -> Stamp + Send>,
+    tr: Box<Translate>,
     /// Key → command bindings (§9).
     pub bindings: Bindings,
     /// Game actions by key name, for the `bindkey` warning.
@@ -149,11 +150,47 @@ impl ConsoleCore {
             catchers: Vec::new(),
             errors_once: HashSet::new(),
             clock,
+            tr: Box::new(key_text),
             bindings: Bindings::from_config(&config.bindings),
             action_keys: Vec::new(),
             version_text: config.version_text,
             paused: false,
         }
+    }
+
+    /// Sets the translator of Abyssal's own console texts (the client's
+    /// Fluent messages; tests keep [`key_text`]).
+    pub fn set_translator(&mut self, tr: Box<Translate>) {
+        self.tr = tr;
+    }
+
+    /// The text of an Abyssal console message (§11.1).
+    pub fn tr(&self, key: &str, args: &[(&str, &str)]) -> String {
+        (self.tr)(key, args)
+    }
+
+    /// A plain message from a `console-*` key.
+    pub fn say(&mut self, key: &str, args: &[(&str, &str)], color: Color) {
+        let text = self.tr(key, args);
+        self.print(&text, color);
+    }
+
+    /// A thrown error from a `console-*` key.
+    pub fn fail(&mut self, key: &str, args: &[(&str, &str)]) {
+        let text = self.tr(key, args);
+        self.error(&text);
+    }
+
+    /// A toggle line (`console-toggle`, §11.1): the feature's name and its
+    /// new state.
+    pub fn toggled(&mut self, feature: &str, on: bool, color: Color) {
+        let name = self.tr(feature, &[]);
+        let state = if on { "true" } else { "false" };
+        self.say(
+            "console-toggle",
+            &[("feature", &name), ("on", state)],
+            color,
+        );
     }
 
     /// The command list in `help` order.
@@ -229,7 +266,7 @@ impl ConsoleCore {
         if text.is_empty() || (kind == Kind::Verbose && !self.verbose) {
             return;
         }
-        let m = kind.build(text, (self.clock)().message_time());
+        let m = kind.build(text, (self.clock)().message_time(), &*self.tr);
         if m.error {
             for c in &mut self.catchers {
                 c.caught.push(m.clone());
@@ -272,7 +309,7 @@ impl ConsoleCore {
         }
     }
 
-    /// A warning (`WARNING: `, yellow).
+    /// A warning (`console-warning`, yellow).
     pub fn warn(&mut self, text: &str) {
         self.add(Kind::Warning, text);
     }
@@ -314,8 +351,19 @@ impl ConsoleCore {
     pub fn write_log(&mut self) {
         let now = (self.clock)();
         if let Err(e) = self.log.write(&now) {
-            self.error(&e);
+            let text = self.log_error_text(&e);
+            self.error(&text);
         }
+    }
+
+    fn log_error_text(&self, e: &logfile::LogError) -> String {
+        let key = if e.folder {
+            "console-log-folder-failed"
+        } else {
+            "console-log-write-failed"
+        };
+        let path = e.path.display().to_string();
+        self.tr(key, &[("path", &path), ("error", &e.error)])
     }
 
     /// Enter: stores the line in the history and runs it (§4.1).
@@ -356,24 +404,23 @@ impl ConsoleCore {
             }
             let tokens = tokens::split_command(line);
             let Some(name) = tokens.first() else {
-                self.error(&format!("Failed to execute command \"{line}\"!"));
+                self.fail("console-no-tokens", &[("line", line)]);
                 continue;
             };
             if !name.eq_ignore_ascii_case("admin") {
                 self.add(Kind::Command, line);
             }
             let Some(def) = commands::find(&self.commands, name).copied() else {
-                self.error(&format!("Command \"{name}\" not found."));
+                self.fail("console-unknown-command", &[("name", name)]);
                 continue;
             };
             if def.cheat && !self.cheats && !self.cheat_context {
-                self.print_red(&format!(
-                    "You need to enable cheats using the command \"enablecheats\" before you can use the command \"{}\".",
-                    def.primary()
-                ));
-                self.print_red(
-                    "Enabling cheats will disable achievements during this play session.",
+                self.say(
+                    "console-cheat-required",
+                    &[("command", def.primary())],
+                    colors::RED,
                 );
+                self.say("console-cheat-achievements", &[], colors::RED);
                 continue;
             }
             let args = tokens[1..].to_vec();
@@ -408,30 +455,33 @@ impl ConsoleCore {
             "enablecheats" => {
                 self.cheats = true;
                 self.achievements_off = true;
-                self.print_red("Enabled cheat commands.");
-                self.print_red("Achievements are disabled for the rest of this session.");
+                self.say("console-cheats-enabled", &[], colors::RED);
+                self.say("console-achievements-off", &[], colors::RED);
             }
             "verboselogging" => {
                 self.verbose = !self.verbose;
-                let state = if self.verbose { "Enabled" } else { "Disabled" };
-                self.print(&format!("{state} verbose logging."), colors::WHITE);
+                let on = self.verbose;
+                self.toggled("console-feature-verboselogging", on, colors::WHITE);
             }
             "dumptofile" => self.dump(args),
             "bindkey" => self.bindkey(args),
             "unbindkey" => match args.first() {
-                Some(key) if self.bindings.unbind(key) => {
-                    self.print(&format!("Unbound {key}."), colors::GREEN);
+                Some(key) if bindings::parse_key(key).is_none() => {
+                    self.fail("console-bind-bad-key", &[("key", key)]);
                 }
-                Some(key) => self.print_red(&format!("No command is bound to {key}.")),
-                None => self.error("Please specify a key."),
+                // Also when the key had no binding (§11.1).
+                Some(key) => {
+                    self.bindings.unbind(key);
+                    self.say("console-unbind-done", &[], colors::GREEN);
+                }
+                None => self.fail("console-unbind-missing", &[]),
             },
             "savebinds" => {
                 // An answer given as an argument skips the question.
                 if args.is_empty() {
-                    self.ask(
-                        "Save the command key bindings to the settings file? (y/n)",
-                        "savebinds",
-                    );
+                    let count = self.bindings.entries().len().to_string();
+                    let prompt = self.tr("console-savebinds-question", &[("count", &count)]);
+                    self.ask(&prompt, "savebinds");
                     return true;
                 }
                 return false;
@@ -442,8 +492,8 @@ impl ConsoleCore {
             }
             "pause" => {
                 self.paused = !self.paused;
-                let state = if self.paused { "True" } else { "False" };
-                self.print(&format!("Game paused: {state}"), colors::WHITE);
+                let paused = if self.paused { "true" } else { "false" };
+                self.say("console-pause-state", &[("paused", paused)], colors::WHITE);
             }
             _ => return false,
         }
@@ -474,7 +524,7 @@ impl ConsoleCore {
                     });
                     self.history.reset();
                 }
-                None => self.print_red(&format!("Command {n} not found.")),
+                None => self.say("console-help-unknown", &[("name", n)], colors::RED),
             },
         }
     }
@@ -487,31 +537,36 @@ impl ConsoleCore {
             logfile::sanitize_file_name(&args.join(" "))
         };
         let Some(dir) = self.data_dir.clone() else {
-            self.error("No data folder to write the file into.");
+            self.fail("console-dump-failed", &[("path", &name), ("error", "-")]);
             return;
         };
         let path = dir.join(name);
         let text: Vec<&str> = self.messages.iter().map(|m| m.text.as_str()).collect();
         let result = std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(&path, text.join("\n") + "\n"));
-        match result {
-            Ok(()) => self.print(
-                &format!("Wrote {} messages to {}.", text.len(), path.display()),
-                colors::WHITE,
-            ),
-            Err(e) => self.error(&format!("Failed to write {}: {e}", path.display())),
+        // Nothing is printed on success (§11.1).
+        if let Err(e) = result {
+            let path = path.display().to_string();
+            self.fail(
+                "console-dump-failed",
+                &[("path", &path), ("error", &e.to_string())],
+            );
         }
     }
 
     /// `bindkey` (§9).
     fn bindkey(&mut self, args: &[String]) {
         let (Some(key), Some(command)) = (args.first(), args.get(1)) else {
-            self.error("Please specify a key and a command (quote commands with spaces).");
+            self.fail("console-bind-missing", &[]);
             return;
         };
         match self.bindings.bind(key, command) {
             Some(name) => {
-                self.print(&format!("\"{command}\" bound to {name}."), colors::GREEN);
+                self.say(
+                    "console-bind-done",
+                    &[("key", &name), ("command", command)],
+                    colors::GREEN,
+                );
                 let used: Vec<String> = self
                     .action_keys
                     .iter()
@@ -519,12 +574,14 @@ impl ConsoleCore {
                     .map(|(a, _)| a.clone())
                     .collect();
                 for action in used {
-                    self.warn(&format!(
-                        "{name} is also bound to \"{action}\"; both will run when the key is pressed."
-                    ));
+                    let text = self.tr(
+                        "console-bind-duplicate",
+                        &[("key", &name), ("existing", &action)],
+                    );
+                    self.warn(&text);
                 }
             }
-            None => self.error(&format!("Invalid key \"{key}\".")),
+            None => self.fail("console-bind-bad-key", &[("key", key)]),
         }
     }
 }
@@ -534,7 +591,7 @@ impl Drop for ConsoleCore {
     fn drop(&mut self) {
         let now = (self.clock)();
         if let Err(e) = self.log.write(&now) {
-            tracing::warn!("{e}");
+            tracing::warn!("console log: {}: {}", e.path.display(), e.error);
         }
     }
 }

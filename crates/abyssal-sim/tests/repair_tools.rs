@@ -208,6 +208,9 @@ const ITEMS: &str = r#"<Items>
         <Conditional HasTag="neq weldable"/>
       </StatusEffect>
       <StatusEffect type="OnSuccess" targettype="Limb"><Affliction identifier="burn" amount="2.5"/></StatusEffect>
+      <StatusEffect type="OnUse" targettype="Contained" targets="oxygentank" delay="1.0" stackable="false" Condition="0" setvalue="true">
+        <Explosion range="150.0" force="3" applyfireeffects="false"><Affliction identifier="burn" strength="25"/></Explosion>
+      </StatusEffect>
       <Fixable identifier="structure"/>
       <NonFixable identifier="frozen"/>
       <LightComponent LightColor="255,229,178,100" Range="150" Flicker="0.5"/>
@@ -246,6 +249,9 @@ const ITEMS: &str = r#"<Items>
       <StatusEffect type="OnUse" targettype="Character"><Affliction identifier="burn" amount="30"/></StatusEffect>
       <Fixable identifier="structure"/>
     </RepairTool></Item>
+  <Item identifier="oxygentank" tags="fuel" health="100"><Sprite texture="f.png" sourcerect="0,0,20,40"/>
+    <Body width="20" height="40" density="10"/>
+    <Pickable slots="Any"/></Item>
   <Item identifier="fueltank" tags="fuel" health="200"><Sprite texture="f.png" sourcerect="0,0,20,40"/>
     <Body width="20" height="40" density="10"/>
     <Pickable slots="Any"/></Item>
@@ -936,4 +942,120 @@ fn character_effects_hit_the_wielder_twice_on_use() {
     step(&mut sim, ch, target, true);
     let twice = affliction(&sim, ch, "burn") - before;
     assert!((twice - 2.0 * once).abs() < 1e-3, "{twice} vs {once}");
+}
+
+#[test]
+fn a_sweep_across_three_sections_requests_three_bars_and_explosions_none() {
+    // `character-hud.md` §10.4 walls: one bar per section hit by C's tool;
+    // nothing for wall damage from other sources.
+    let chars = characters();
+    let mut sim = build("", "wall");
+    let ch = walker(&mut sim, &chars, 470.0, 100.0);
+    equip(&mut sim, ch, "welder", true);
+    for i in 0..4 {
+        assert!(sim.damage_wall_section(TARGET_WALL, i, 50.0, None));
+    }
+    let mut keys = Vec::new();
+    for y in [-150.0, -60.0, 40.0] {
+        let target = [616.0, y];
+        aim(&mut sim, ch, target);
+        for _ in 0..5 {
+            step(&mut sim, ch, target, true);
+        }
+        for r in sim.take_progress_requests() {
+            assert_eq!(r.character, ch);
+            if let ProgressKey::WallSection { wall, section } = r.key
+                && !keys.contains(&(wall, section))
+            {
+                keys.push((wall, section));
+            }
+        }
+    }
+    assert!(keys.len() >= 3, "{keys:?}");
+    // An explosion that damages the wall: no bar.
+    step(&mut sim, ch, [616.0, 40.0], false);
+    sim.take_progress_requests();
+    let before = section_damage(&sim, TARGET_WALL);
+    sim.explode_at(
+        r#"<Explosion range="300" structuredamage="30"/>"#,
+        [580.0, 0.0],
+        Some(ch),
+    );
+    step(&mut sim, ch, [616.0, 40.0], false);
+    assert_ne!(
+        section_damage(&sim, TARGET_WALL),
+        before,
+        "the blast hit the wall"
+    );
+    assert!(
+        sim.take_progress_requests()
+            .iter()
+            .all(|r| !matches!(r.key, ProgressKey::WallSection { .. }))
+    );
+}
+
+#[test]
+fn an_unskilled_user_burns_their_own_feet() {
+    // §7.6 item 1: mechanical 0 → dos 0.25; aimed at the floor at the own
+    // feet, limbs left out of the ignore list are on the ray.
+    let chars = characters();
+    let mut sim = build("", "wall");
+    let ch = walker(&mut sim, &chars, 0.0, 0.0);
+    equip(&mut sim, ch, "cutter", true);
+    // Straight down next to the feet (the barrel is then above them).
+    let target = [3.0, FLOOR + 2.0];
+    aim(&mut sim, ch, target);
+    let mut self_hits = 0;
+    for _ in 0..120 {
+        step(&mut sim, ch, target, true);
+        self_hits += sim
+            .take_repair_tool_events()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    RepairToolEvent::Hit {
+                        target: HitTarget::Character,
+                        ..
+                    }
+                )
+            })
+            .count();
+    }
+    assert!(self_hits > 0);
+    let burn = affliction(&sim, ch, "burn");
+    assert!(burn > 0.0, "no self-hit: {burn}");
+    // A skilled user (dos ≥ 0.5) never hits themself.
+    let mut sim = build("", "wall");
+    let ch = walker(&mut sim, &chars, 0.0, 60.0);
+    equip(&mut sim, ch, "cutter", true);
+    aim(&mut sim, ch, target);
+    for _ in 0..120 {
+        step(&mut sim, ch, target, true);
+    }
+    assert_eq!(affliction(&sim, ch, "burn"), 0.0);
+}
+
+#[test]
+fn a_wrong_tank_explodes_in_the_holders_hand() {
+    // §7.6 item 3: a welder with an oxygen tank; one second after a use the
+    // tank explodes and burns the holder, whatever the skill.
+    let chars = characters();
+    let mut sim = build("", "wall");
+    let ch = walker(&mut sim, &chars, 0.0, 100.0);
+    let (welder, _) = equip(&mut sim, ch, "welder", false);
+    let tank = sim
+        .spawn_item_in_container(welder, 0, "oxygentank")
+        .expect("tank");
+    let air = [100.0, 150.0];
+    aim(&mut sim, ch, air);
+    step(&mut sim, ch, air, true);
+    for _ in 0..70 {
+        step(&mut sim, ch, air, false);
+    }
+    assert_eq!(condition(&sim, tank), 0.0, "the tank is spent");
+    assert!(
+        affliction(&sim, ch, "burn") > 0.0,
+        "the holder was not hurt"
+    );
 }

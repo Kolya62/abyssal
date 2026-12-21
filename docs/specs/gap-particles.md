@@ -432,6 +432,11 @@ copies with our own values for the four names (or the real ones in ignored tests
 
 ## Implementation status (Abyssal)
 
+Breaches (2026-12-21): breach gaps now keep their freed id, so `flow_view` lists them and
+they emit; the per-gap timers are keyed by the gap's creation index instead of its id (two
+breaches made in a row share a freed id). Test: `abyssal-sim/tests/runtime_gaps.rs`
+(`breach_gaps_keep_their_freed_id_and_reach_the_particles`).
+
 Implemented:
 
 - §1–§2 simulation side (`crates/abyssal-sim/src/sim/water.rs`): `GapState` keeps

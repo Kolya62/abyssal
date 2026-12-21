@@ -216,6 +216,11 @@ pub(crate) fn deferred_entries(world: &mut World) {
         _ => return,
     };
     for (e, hull) in pending {
+        // The AI's can-enter value: False while latched onto a sub
+        // (`ai-enemy.md` §7.6).
+        if crate::sim::ai::enemy::refuses_entry(world, e) {
+            continue;
+        }
         for_characters(world, &[e], |cx, ch, rd| {
             let Some(h) = cx.env.hull(hull) else {
                 return;
@@ -253,8 +258,9 @@ pub(crate) fn submarine_impacts(world: &mut World) {
                 else {
                     continue;
                 };
-                // No enemy AI yet: impact mass = limb mass, multiplier 1.
-                let multiplier = 1.0;
+                // The active attack's `submarineimpactmultiplier`
+                // (`ai-enemy.md` §9.6).
+                let multiplier = crate::sim::ai::enemy::impact_multiplier(world, hit.character);
                 if mass * multiplier <= LIMB_IMPACT_MASS {
                     continue;
                 }

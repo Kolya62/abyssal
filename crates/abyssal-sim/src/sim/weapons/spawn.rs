@@ -182,6 +182,8 @@ pub fn create_item(
     }
     // Connections, signal components and wire state (`wiring.md` §7,
     // `circuit-box.md` §5.1).
+    // Power net, item-loop parts, repair state: what a loaded item has.
+    crate::sim::items::register_runtime(world, e, prefab);
     crate::sim::wiring::register_created(world, e, prefab);
     if world
         .get::<ItemFx>(e)
@@ -264,6 +266,14 @@ pub fn remove_item(world: &mut World, e: Entity) {
         s.remove_from_world(f, id);
     });
     crate::sim::item_bodies::remove_body(world, id);
+    // A removed item leaves the power net (its devices stop, its wires
+    // come loose).
+    if let Some(mut net) = world.get_resource_mut::<crate::sim::power::PowerNet>()
+        && net.item_index(id).is_some()
+    {
+        net.detach_item(id);
+        net.forget_item(id);
+    }
     if let Some(w) = world.get::<Weapon>(e).cloned() {
         if let Some(b) = w.body {
             destroy_body(world, b.handle);

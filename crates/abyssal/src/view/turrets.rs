@@ -59,8 +59,10 @@ struct TurretItem {
     recoil: Recoil,
     max_charge: f32,
     max_projectiles: i32,
-    /// Item centre in the drawn frame (submarine positions at load).
+    /// Item centre where its submarine was loaded.
     centre: [f32; 2],
+    /// The item's submarine (load index).
+    sub: usize,
     scale: f32,
     /// Item rotation (rad, clockwise).
     rotation: f32,
@@ -154,6 +156,8 @@ pub struct TurretHudData {
     pub flashes: Flashes,
     /// The bar's local scale.
     pub bar_scale: f32,
+    /// Draw "no signal" (§1): T's user is not C or T is not actively used.
+    pub no_signal: bool,
 }
 
 /// The ammunition list (§4.1): per container, its items in slot order
@@ -205,7 +209,7 @@ impl TurretViews {
         default_light: Option<u32>,
     ) -> Self {
         let mut items = Vec::new();
-        for sub in &world.submarines {
+        for (k, sub) in world.submarines.iter().enumerate() {
             for e in &sub.entities {
                 let EntityKind::Item(item) = &e.kind else {
                     continue;
@@ -272,6 +276,7 @@ impl TurretViews {
                     max_charge: instance_f32(el, "maxchargetime", def.max_charge_time),
                     max_projectiles: instance_f32(turret_el, "maxactiveprojectiles", -1.0) as i32,
                     centre: [sub.position[0] + c[0], sub.position[1] + c[1]],
+                    sub: k,
                     scale: e.scale,
                     rotation: item.rotation.to_radians(),
                     flipped: item.flipped,
@@ -372,20 +377,26 @@ impl TurretViews {
         sound
     }
 
-    /// The HUD data of the turret `controlled` operates and its crosshair
-    /// readiness (`turret-hud.md` §4, §9).
+    /// The HUD data of the turret whose periscope `controlled` uses and its
+    /// crosshair readiness (`turret-hud.md` §1, §4, §9): the HUD belongs to
+    /// the controller's focus target T (or a turret C selected directly)
+    /// and is gone while C uses the periscope's connection panel; "no
+    /// signal" when T's user is not C or T is not actively used.
     fn operated_hud(
         &mut self,
         sim: &mut Simulation,
         controlled: Option<EntityId>,
     ) -> Option<(EntityId, TurretHudData, bool)> {
         let c = controlled?;
-        let t = self.items.iter().find(|t| {
-            self.views
-                .get(&t.id)
-                .is_some_and(|v| v.user == Some(c) && v.actively_used)
-        })?;
+        let conditions = sim.hud_conditions(c);
+        // The panel's HUD priority makes it the only active HUD (§1 item 2).
+        if conditions.hide_hud && !conditions.locked {
+            return None;
+        }
+        let target = conditions.focus_target.or(conditions.selected)?;
+        let t = self.items.iter().find(|t| t.id == target)?;
         let v = self.views.get(&t.id)?;
+        let no_signal = no_signal(v.user, v.actively_used, c);
         let p = sim.turret_hud_power(t.id)?;
         let battery = TurretBattery {
             charge: p.charge,
@@ -433,6 +444,7 @@ impl TurretViews {
                 entries,
                 flashes,
                 bar_scale: *scale,
+                no_signal,
             },
             ready,
         ))
@@ -450,8 +462,9 @@ impl TurretViews {
 
     /// The searchlights of every turret this frame (`turrets.md` §13: the
     /// light turns with the barrel; drawn without shadows at its texture
-    /// origin).
-    pub fn lights(&self, prefabs: &MapPrefabs) -> Vec<WorldLight> {
+    /// origin). `sub_offsets[k]` is how far sub `k` is drawn from where it
+    /// was loaded this frame (`WorldFrame::sub_offsets`).
+    pub fn lights(&self, prefabs: &MapPrefabs, sub_offsets: &[[f32; 2]]) -> Vec<WorldLight> {
         let mut out = Vec::new();
         for t in &self.items {
             let (Some(v), Some(def)) = (
@@ -473,7 +486,11 @@ impl TurretViews {
                         color: s.saved.color,
                         brightness: 1.0,
                     });
-                out.extend(searchlight(t, l, s, now, v.rotation));
+                let o = sub_offsets.get(t.sub).copied().unwrap_or([0.0; 2]);
+                out.extend(searchlight(t, l, s, now, v.rotation).map(|mut w| {
+                    w.position = [w.position[0] + o[0], w.position[1] + o[1]];
+                    w
+                }));
             }
         }
         out
@@ -496,6 +513,12 @@ impl TurretViews {
             })
         })
     }
+}
+
+/// "No signal" (`turret-hud.md` §1): the turret's user is not `c` or the
+/// turret is not actively used.
+pub fn no_signal(user: Option<EntityId>, actively_used: bool, c: EntityId) -> bool {
+    !(user == Some(c) && actively_used)
 }
 
 /// Crosshair readiness (`turret-hud.md` §9): reloaded, the batteries
@@ -553,6 +576,15 @@ fn searchlight(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_signal_unless_operated_by_c() {
+        let (c, other) = (EntityId(7), EntityId(8));
+        assert!(!no_signal(Some(c), true, c), "C actively uses it");
+        assert!(no_signal(Some(c), false, c), "active use expired");
+        assert!(no_signal(Some(other), true, c), "another user");
+        assert!(no_signal(None, false, c), "no user (no power, no signal)");
+    }
 
     fn view() -> TurretView {
         TurretView {
@@ -696,6 +728,7 @@ mod tests {
             max_charge: 0.0,
             max_projectiles: -1,
             centre: [100.0, 50.0],
+            sub: 0,
             scale: 0.5,
             rotation: 0.0,
             flipped: [false; 2],

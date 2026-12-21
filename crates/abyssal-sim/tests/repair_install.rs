@@ -582,8 +582,10 @@ fn humpback_failed_electrical_repair_shocks() {
 fn humpback_timeline_start() {
     use abyssal_sim::sim::power::Role;
     let mut h = humpback();
-    // In use from tick 1 needs a live grid: the reactor on automatic.
-    h.turn_reactors_on();
+    // In use from tick 1 needs a live grid from tick 1 (`repair.md` §4.1: the
+    // delay does not count down while unpowered), so the reactor starts already
+    // running (`reactor.md` §13) instead of warming up for a few seconds.
+    assert!(h.sim.power_up_reactors() > 0);
     let boxes = h.items("junctionbox");
     assert_eq!(boxes.len(), 12);
     let mut grids = Vec::new();
@@ -625,28 +627,120 @@ fn humpback_timeline_start() {
         }
     }
     let mut first_wear: Vec<Option<u64>> = vec![None; watched.len()];
+    // First tick on which each delay counted down: an item is "in use" only
+    // with power or flow (§4.1), and after the power-up the grid is dark for
+    // about 45 ticks (`reactor.md` §13), the oxygen generator's flow later.
+    let mut first_count: Vec<Option<u64>> = vec![None; watched.len()];
+    // Steps that found the item not in use after its countdown began.
+    let mut idle_steps = vec![0u32; watched.len()];
+    let mut last_timer: Vec<f32> = watched.iter().map(|w| w.1).collect();
     for _ in 0..60 * 752 {
         h.sim.tick();
         let t = h.sim.ticks();
         for (k, (id, _, _)) in watched.iter().enumerate() {
+            let timer = h.sim.item_repair(*id).expect("repairable").units[0].deterioration_timer;
+            if timer < last_timer[k] && first_count[k].is_none() {
+                first_count[k] = Some(t);
+            } else if t % 10 == first_count[k].map_or(u64::MAX, |s| s % 10)
+                && timer > 0.0
+                && timer == last_timer[k]
+            {
+                idle_steps[k] += 1;
+            }
+            last_timer[k] = timer;
             if first_wear[k].is_none() && h.condition(*id) < 100.0 {
                 first_wear[k] = Some(t);
             }
         }
     }
     for (k, (id, delay, _)) in watched.iter().enumerate() {
-        let due = f64::from(*delay) * 60.0;
+        let start = first_count[k].unwrap_or_else(|| panic!("{}: delay never counted", id.0));
+        if h.identifier(*id) == "junctionbox" {
+            // The grid is dark for ~45 ticks after the power-up (`reactor.md`
+            // §13), so the first counting step comes at tick 50.
+            assert!((40..=60).contains(&start), "{}: counted from {start}", id.0);
+        }
+        // One step per 10 ticks of dt × 10 (§4.2): the delay runs out on step
+        // ceil(delay × 6) counted from the first one, the next step wears.
+        let steps = (f64::from(*delay) * 6.0).ceil() as u64 + u64::from(idle_steps[k]);
+        let due = start + 10 * (steps - 1);
         match first_wear[k] {
             Some(t) => {
                 eprintln!(
-                    "{} {}: delay {delay:.2} s, first wear at tick {t}",
+                    "{} {}: delay {delay:.2} s, counted from tick {start}, {} idle steps, first wear at tick {t}",
                     h.identifier(*id),
-                    id.0
+                    id.0,
+                    idle_steps[k]
                 );
-                assert!(t as f64 >= due, "{}: wore at {t} before {due}", id.0);
-                assert!(t as f64 <= due + 40.0, "{}: wore at {t}, due {due}", id.0);
+                assert!(t > due, "{}: wore at {t}, not after {due}", id.0);
+                assert!(t <= due + 20, "{}: wore at {t}, due {due}", id.0);
             }
-            None => panic!("{}: never wore, due {due}", id.0),
+            None => panic!("{}: never wore", id.0),
         }
+    }
+}
+
+/// The repair interface replaces the old select-to-repair stand-in: a
+/// human selects a damaged Humpback pump (wrench) and junction box
+/// (screwdriver) with the Use key, the interface shows, and its Repair
+/// button (a request, retried after failed rolls) repairs each to full.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn humpback_interface_repairs_pump_and_junction_box() {
+    use abyssal_sim::sim::interaction::{InteractionInput, KeyState};
+    for (identifier, tool) in [("pump", "wrench"), ("junctionbox", "screwdriver")] {
+        let mut h = humpback();
+        assert!(!h.sim.repair_config().start_on_select, "no stand-in");
+        let item = *h.items(identifier).first().expect("item");
+        let r = h.rect(item);
+        let ch = h.human([r[0] + r[2] / 2.0, r[1] - r[3] + 80.0]);
+        h.give(ch, tool);
+        assert!(h.sim.set_character_skill(ch, "mechanical", 100.0));
+        assert!(h.sim.set_character_skill(ch, "electrical", 100.0));
+        assert!(h.sim.set_item_condition(item, 30.0));
+        let o = h.origin();
+        let centre = [r[0] + r[2] / 2.0 + o[0], r[1] - r[3] / 2.0 + o[1]];
+        for _ in 0..4 {
+            h.sim.set_character_cursor(ch, Some(centre));
+            h.sim.tick();
+        }
+        for hit in [true, false] {
+            h.sim.set_character_cursor(ch, Some(centre));
+            h.sim.set_interaction_input(
+                ch,
+                InteractionInput {
+                    use_key: KeyState { held: true, hit },
+                    ..InteractionInput::default()
+                },
+            );
+            h.sim.tick();
+        }
+        h.sim.set_interaction_input(ch, InteractionInput::default());
+        h.sim.tick();
+        let view = h
+            .sim
+            .repair_interfaces(ch, item)
+            .into_iter()
+            .find(|v| v.shown)
+            .unwrap_or_else(|| panic!("{identifier}: the repair interface shows"));
+        assert!(h.condition(item) < 31.0, "selecting alone repairs nothing");
+        let mut n = 0;
+        loop {
+            let fixing = h.sim.repair_interfaces(ch, item)[0].viewer_is_fixer;
+            if !fixing && h.condition(item) < 99.99 {
+                // The Repair button (released): a request for the next
+                // update; a failed roll needs another press.
+                h.sim
+                    .request_component_repair(ch, item, view.component, RepairAction::Repair)
+                    .expect("request");
+            }
+            h.sim.tick();
+            n += 1;
+            if h.condition(item) > 99.99 {
+                break;
+            }
+            assert!(n < 3000, "{identifier}: condition {}", h.condition(item));
+        }
+        eprintln!("{identifier} repaired through the interface in {n} ticks");
     }
 }

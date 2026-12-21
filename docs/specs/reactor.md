@@ -387,7 +387,14 @@ only). Otherwise:
 1. If `ExplosionDamagesOtherSubs` is false: for every explosion inside every OnBroken
    status effect of this component, add every loaded submarine other than the reactor's
    own to that explosion's ignored-submarines list (persistent on the effect).
-2. Item condition := 0 (this fires OnBroken effects, `game-loop.md` §3.4).
+2. Item condition := 0. The condition setter runs the OnBroken effects **synchronously,
+   inside this write** (`game-loop.md` §3.4), so their conditionals are evaluated now:
+   before step 4 breaks the fuel rods and before the end-of-update reset of available
+   fuel (§4 step 10). The `AvailableFuel > 1` conditional of the vanilla explosion
+   therefore sees the fuel the contained rods added since the last reset (Humpback: 80).
+   An implementation that defers OnBroken to a later point of the tick (after the rods
+   are broken or the fuel is reset) reads 0 and **never explodes on meltdown**, while
+   breaks by damage still explode — keep the order.
 3. Fire timer := 0, meltdown timer := 0, melted down this round := true.
 4. Every item in the reactor's inventory: condition := 0.
 5. **[server]** a server log entry (item interaction category) and the karma hook with
@@ -402,6 +409,27 @@ Vanilla `reactor1` OnBroken effects (hooks into the status-effect and explosion 
 - debris sounds; contained items' condition := 0 (setvalue).
 The OnBroken effects fire on **any** break (damage to 0 too), not only meltdown; the
 conditional on available fuel means an empty reactor breaking does not explode.
+
+**Fire and the reactor.** A fire never damages, heats or breaks the reactor directly:
+`reactor1` has no `OnFire` effects (fires only run items' own `OnFire` effects,
+`fire.md` §9.2), and its fuel rods have none either. The chain players see as "the
+reactor exploded from a fire" is the reverse one: temperature above the optimal range →
+a fire at the reactor every `FireDelay` (§8.1) → temperature above the allowed range for
+`MeltdownDelay` → meltdown → OnBroken explosion. Other paths to the explosion: any
+explosion with item damage (× `explosiondamagemultiplier` 0.2 for `reactor1`, so ≥ 500
+item damage at the centre breaks a full reactor in one blast); gas-tank explosions set
+off by fires have **no** item damage (`itemdamage` defaults to 0) and cannot break it.
+
+Worked example (Humpback, instance values `MeltdownDelay` 30, `FireDelay` 10, fuel 80,
+condition 100): powered up, then manual control with target fission 100 and target
+turbine 0. The temperature passes the optimal and allowed ranges within the first
+seconds; the fire timer grows by dt per tick (condition 100) and starts a fire at the
+reactor every 10 s; the meltdown timer reaches 30 s about 30 s after the temperature
+left the allowed range (≈ 32–38 s after the switch). Then: condition 0, OnBroken with
+available fuel 80 > 1 → F := 0, both explosions (750 px blast: items within it lose up to
+500 × their explosion multiplier, walls 300; 2000 px EMP/radiation), rods broken,
+temperature falls by 1000/s in the broken update. With an empty reactor the same
+meltdown breaks it silently (debris sounds only).
 
 ### 8.3 Condition: what it changes, wear and repair (hooks into `repair.md`)
 
@@ -515,6 +543,19 @@ vanilla).
   1/6 s, then one automatic control step with speed 100 and dt = 1/6 s, then restore
   available fuel to A (so the zeroing in §4.2 does not starve the next iteration). No
   power phase runs in between, so `Load` and current consumption keep their values.
+  **Consequence at round start** (before the first power phase `Load` = 0 and current
+  consumption = 0): C stays 0, so the optimal turbine range is about 0 and auto control
+  drives t* and t to ≈ 0; F settles where T ≈ 50 (§14 "Load 0"). The reactor ends the
+  power-up hot but with its turbine closed, and its grid is dark for the first ticks of
+  the round: the grid range is P × (t ± tolerance)/100 (`power.md` §10.2), while C rises
+  by at most 20/s × dt, the round-start rapid adjustment (§4.1 step 3) pulls t* to C,
+  and t follows t* with time constant 1 s. Worked example (Humpback, load share
+  C → 48 %, T ≈ 50, tolerance 1 because t lags C by more than 2.5): voltage = (t + 1)/48
+  passes 0.1 once t > 3.8, which takes ≈ 45 ticks (≈ 0.75 s); Abyssal measures 44.
+  Junction boxes are therefore not "in use" (voltage ≤ 0.1, `repair.md` §4.1) for those
+  ticks, and their deterioration delays start ≈ 4–5 steps late. This is the original's
+  behaviour, not a bug. Used mid-round (the debug command), `Load` already holds the real
+  load and the reactor comes up matched to it.
 - **Power up outpost** (outpost generation): every reactor in the outpost: `PowerOn`,
   `AutoTemp` := true; then 600 iterations of (power phase with dt 1/60, then update of
   every item of that outpost that has a powered component). See also
@@ -726,15 +767,22 @@ the reactor sees; §3.2 rod condition loss through the condition setter and
 §8.2 meltdown (item and contents to condition 0, hook event); §9 broken update; §12
 signals; §14 edge cases.
 
-Hooks (outbox `MachineEvents`, cleared before each solve): `ReactorMeltdown` (the
-OnBroken effects: explosions, the conditional `FissionRate := 0`, the ignored-subs list
-when `ExplosionDamagesOtherSubs` is false). Not implemented: §2.3 the campaign
+Hooks (outbox `MachineEvents`, cleared before each solve): `ReactorMeltdown` (a record for
+the client and tests; the OnBroken effects themselves run inside the condition write, see
+below). §8.2 step 1 is applied (2026-12-21): with `ExplosionDamagesOtherSubs` false every
+explosion of the reactor component's OnBroken effects gets every other loaded submarine
+added to its ignored list, kept per item and effect (`ExplosionIgnoredSubs` in
+`sim/weapons/explosion.rs`), before the condition write runs them; the ignored subs skip
+the explosion's wall damage (`attacks-and-explosions.md` §9.5, `wall-damage.md` §4.4).
+Tests: `tests/misc_items.rs` `meltdown_ignores_other_subs_when_asked`, install
+`tests/misc_items_install.rs` `reactor_meltdown_spares_other_subs`. Not implemented: §2.3 the campaign
 round-end rule, §2.4 talents and upgrades (multipliers 1), §4.1 step 2 (AI user) and
 step 8 (AI sound range), §4.2 step 1 hint, §10 network, §11 AI, §13 power-up helpers,
 the outpost `ParameterOverride`, the friendly-outpost exemption (no levels: never
 connected), `InvulnerableToDamage` (not loaded: never invulnerable), the karma hook,
 saving. Rod condition loss and the meltdown's direct condition changes are executed
-(they are reactor code in §3.2/§8.2, not status effects); the OnBroken effects are not.
+(they are reactor code in §3.2/§8.2, not status effects); the OnBroken effects run
+through the item's condition setter (`repair::set_condition`) at the meltdown's write.
 
 Assumptions:
 1. The ranges are computed once at map load from the loaded state (§17.1's first tick

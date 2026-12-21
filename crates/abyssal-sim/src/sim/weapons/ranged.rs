@@ -224,6 +224,8 @@ pub(crate) fn use_weapon(world: &mut World, user: Entity, item: Entity) -> bool 
         st.reload_timer = reload;
         st.charge = 0.0;
     }
+    // AI target sight and sound to their maxima (`ai-core.md` §4.7.3).
+    crate::sim::ai::targets::raise_to_max(world, item, true);
     // 3. Failure roll.
     let degree = super::degree_of_success(world, item, def.component, Some(user));
     let roll = {
@@ -277,7 +279,18 @@ pub(crate) fn use_weapon(world: &mut World, user: Entity, item: Entity) -> bool 
             damage_multiplier: multiplier,
             extra_impulse: def.launch_impulse,
         };
+        // A different round snaps the last one's rope (`ropes.md` §4.3).
+        let last = world
+            .get::<Weapon>(item)
+            .and_then(|w| w.ranged)
+            .and_then(|r| r.last_projectile);
+        if let Some(last) = last.filter(|&l| l != round) {
+            crate::sim::ropes::snap(world, last);
+        }
         super::projectile::shoot(world, round, pose.aim_source, launch);
+        if crate::sim::ropes::has_rope(world, round) {
+            crate::sim::ropes::attach(world, round, crate::sim::ropes::RopeSource::Item(item));
+        }
         // Recoil: the torque on the round (the weapon body is a hook).
         if first && let Some(b) = world.get::<Weapon>(round).and_then(|w| w.body) {
             let advanced = world

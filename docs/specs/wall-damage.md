@@ -736,6 +736,13 @@ editor screen, so damage during a test run creates breach gaps like a normal rou
   −normal) × mass × 0.1`; if > 10 play `StructureBlunt` scaled by impact at the section's
   world position. The handler always keeps the contact; it never damages.
 - **Damage sounds** of §4.2 step 4, breach effects of §6.7 step 4.
+- **No durability bar.** Damage through any entry point of §4 (attacks, explosions,
+  projectiles, impacts, depth, `SetDamage`, network updates) shows no HUD bar; the only
+  wall bar is the repair tool's per-section bar (`repair-tool.md` §9.1,
+  `character-hud.md` §10.4 "Walls"), requested by the tool, not by this system. Damage is
+  visible only through the damage look (§7.5), particles and sounds above. Debug draw only:
+  a yellow `Damage: N%` (N = int(section damage / max health × 100)) at each damaged
+  section's position while `debugdraw` is on and the zoom > 0.5.
 
 ## 13. Edge cases
 
@@ -1107,8 +1114,10 @@ Done:
 - §5: every step in order. Single player / server authority is assumed (clients never call
   it yet). God mode per submarine and the editor flag live in the `WallConfig` resource.
 - §6: breach gap rect (f32 truncations, rotated placement, padding, f32 turned test,
-  diagonal sector), id taken and freed at once (`take_first_free(1)` + `free`; no `GameId`,
-  not in the id index), linked alone without a global re-link, open from the damage curve,
+  diagonal sector), id taken and freed at once (`take_first_free(1)` + `free`; the gap keeps
+  it as its `GameId` but is not in the id index, so snapshots, `flow_view` and the gap
+  particles list breaches; 2026-12-21), glow phase drawn from the unsynced stream
+  (`hull-water.md` §11), linked alone without a global re-link, open from the damage curve,
   removal (open 0, out of the gap list and every hull's list, despawned). Breach effect:
   strength reduction by nearby open gaps of the first hull, then a `WallEvent::Breach`
   request (range, stun, strength, attacker, projectile angle) in the `WallEvents` outbox.
@@ -1150,6 +1159,13 @@ read/write (§11), saving (§10.2; `OrderedToBeIgnored` is not parsed yet), upgr
 the outpost indestructibility rule (multiplayer only), structure removal (§6.5 last
 sentence), runtime flips/resizes (§13 item 9), readers of §7.3 (cover, ray casts,
 character entry; the queries exist), `NoAITarget` (assumed false).
+
+Durability bar (§12, 2026-12-21): this system needs **no** change — it must not request a
+bar on damage. The welder/cutter bar is the repair tool's (`repair-tool.md` §9.1); the
+client fixes that make it visible in game are listed in `character-hud.md` §24 (§10.4
+item). Debug: the `Damage: N%` text of §12 is drawn under the console's `debugdraw` (yellow,
+`SmallFont`, zoom > 0.5, at each damaged section's centre on the wall's centre line; Fluent
+key `console-debug-wall-damage`; `crates/abyssal/src/view/debug_draw.rs`, 2026-12-21).
 
 Assumptions (flag if wrong):
 - "≈ 0" is `|x| < 10⁻⁴`.

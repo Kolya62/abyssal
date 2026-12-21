@@ -1056,3 +1056,71 @@ fn a_stunned_fall_uses_half_the_tolerance_and_limb_contacts() {
     assert!(expected > 0.0 && expected < 10.0, "{expected}");
     assert!((amount - expected).abs() < 1e-3, "{amount} vs {expected}");
 }
+
+/// The rooms of [`rooms`] with a `blood` decal prefab (`decals.md` §7).
+fn rooms_with_blood() -> Simulation {
+    let none = |_: &str| -> Option<PathBuf> { None };
+    let decals = Document::parse(
+        r#"<prefabs><blood lifetime="6000"><sprite texture="a.png" sourcerect="0,0,128,128"/></blood></prefabs>"#,
+    )
+    .expect("decals");
+    let mut prefabs = map_prefabs();
+    prefabs.decals = abyssal_content::prefabs::decals::DecalPrefabs::build(&[
+        abyssal_content::prefabs::decals::DecalFile {
+            root: &decals.root,
+            priority: 0,
+            resolve: &none,
+        },
+    ]);
+    let doc = Document::parse(
+        r#"<Submarine name="Bodies" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-400,150,400,300"/>
+  <Hull ID="2" rect="0,150,400,300"/>
+  <Gap ID="3" rect="-8,0,16,150" horizontal="true"/>
+  <Structure ID="4" name="" identifier="wall" rect="-416,-150,832,32"/></Submarine>"#,
+    )
+    .expect("sub");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    Simulation::new(&world, &prefabs, SimOptions::default())
+}
+
+#[test]
+fn severing_bleeds_unless_state_is_restored() {
+    // `ragdoll.md` §9.5 step 5, `decals.md` §7: a new sever leaves blood;
+    // restoring saved `severedjoints` (and prosthesis removal) passes
+    // "disable sever effects" and leaves none.
+    let prefabs = characters();
+    let mut sim = rooms_with_blood();
+    let id = sim
+        .spawn_character(&prefabs, "Dummy", [-200.0, 0.0])
+        .expect("spawn");
+    run(&mut sim, 10);
+    let hull = snap(&sim, id).hull.expect("in a hull");
+    let decals = |sim: &Simulation| sim.hull_decals(hull).map_or(0, |d| d.list.len());
+    assert_eq!(decals(&sim), 0);
+    sim.sever_joint(id, 0).expect("severed");
+    run(&mut sim, 1);
+    assert_eq!(decals(&sim), 1, "a new sever bleeds");
+    let e = sim
+        .world()
+        .resource::<abyssal_sim::sim::EntityIndex>()
+        .get(id)
+        .expect("entity");
+    abyssal_sim::sim::characters::prosthetics::load_severed_joints(sim.world_mut(), e, "1");
+    run(&mut sim, 1);
+    assert_eq!(decals(&sim), 1, "restored state does not bleed");
+    let flags: Vec<bool> = sim
+        .take_character_events()
+        .iter()
+        .filter_map(|ev| match ev {
+            CharacterEvent::Severed {
+                disable_effects, ..
+            } => Some(*disable_effects),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(flags, vec![false, true]);
+}

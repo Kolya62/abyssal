@@ -54,6 +54,9 @@ pub struct ViewSetup {
     pub supplies: Option<crate::play::SuppliesRules>,
     /// Seed of the synced stream before the supplies are placed.
     pub supplies_seed: Option<i32>,
+    /// Seed of the unsynced stream (wear delays, AI draws); `None` = the
+    /// clock, as the original seeds it (`random.md` §3.1).
+    pub seed: Option<u32>,
     /// The settings file: remembered UI states (`chatopen`,
     /// `crewmenuopen`) are written there when the view closes.
     pub settings_path: Option<PathBuf>,
@@ -101,6 +104,8 @@ struct Loaded {
         abyssal_content::prefabs::particles::ParticlePrefabs,
         SpriteTable,
     ),
+    /// Scene textures of the hull decal sprites (`decals.md` §9).
+    decals: super::decals::DecalViews,
     /// Texture of per-frame point lights (fires).
     light_texture: Option<u32>,
     /// The test-mode crew in crew order (`character-info.md` §10).
@@ -115,6 +120,11 @@ struct Loaded {
     turrets: super::turrets::TurretViews,
     /// `ItemLabel` texts (`misc-item-components.md` §6).
     labels: super::labels::LabelViews,
+    /// Light-map glows: halo and gap glow (`world-rendering.md` §4.5, §8.3).
+    glows: super::glow::GlowViews,
+    /// Scene texture of the discharge arc sheet
+    /// (`misc-item-components.md` §2.13).
+    electricity: Option<u32>,
 }
 
 fn load_scene(
@@ -144,7 +154,16 @@ fn load_scene(
     // submarine bodies get buoyancy and drag without a level, and every
     // loaded sub's ballast is neutralised once. The view follows sub 0
     // (`sub_drift`).
-    let mut options = SimOptions::default();
+    let mut options = SimOptions {
+        unsynced_seed: setup.seed.unwrap_or_else(clock_seed),
+        ..SimOptions::default()
+    };
+    // Logged at WARN (the default level) so bug reports can name the seed
+    // (`play --seed <n>` reproduces the run).
+    tracing::warn!(
+        "unsynced seed {} (reproduce with --seed)",
+        options.unsynced_seed
+    );
     options.physics.submarine_forces = true;
     let mut sim = Simulation::new(&world, &content.prefabs, options);
     if setup.reactor_on {
@@ -154,11 +173,6 @@ fn load_scene(
     for sub in 0..world.submarines.len() {
         sim.neutralize_ballast(sub);
     }
-    // No repair interface yet (`repair.md` §9 hooks): selecting a damaged
-    // item starts repairing it with the held tools.
-    let mut repair = sim.repair_config();
-    repair.start_on_select = true;
-    sim.set_repair_config(repair);
     // The sub editor's test mode (`character-info.md` §10): the crew of the
     // jobs' initial counts at their spawn points, with their job items.
     sim.set_crew_content(content.crew.clone(), false, false);
@@ -205,6 +219,9 @@ fn load_scene(
         });
     }
     let table = sprite_table(&particles, &mut |s| builder.sprite_texture(s));
+    // Hull decal textures join the scene too (`decals.md` §9).
+    let decals =
+        super::decals::DecalViews::new(&content.prefabs.decals, &mut |s| builder.sprite_texture(s));
     let hull_ids = builder.hull_ids().to_vec();
     let door_ids = builder.door_ids().to_vec();
     let wall_ids = builder.wall_ids().to_vec();
@@ -219,6 +236,13 @@ fn load_scene(
     // the scene; ambient and clear colour replace the defaults.
     let backdrop =
         biome.map(|b| super::biome::Backdrop::new(b, &mut |s| builder.sprite_texture(s)));
+    let glows = super::glow::GlowViews::new(
+        builder.whole_texture(super::glow::HALO_TEXTURE),
+        builder.whole_texture(super::glow::GAP_GLOW_TEXTURE),
+    );
+    let electricity = builder
+        .whole_texture(super::misc_items::ELECTRICITY_TEXTURE)
+        .map(|(i, _)| i);
     let mut scene = builder.finish(1);
     items.set_static_parts(item_parts, scene.textures.clone());
     if let Some(b) = biome {
@@ -251,6 +275,7 @@ fn load_scene(
         dynamic,
         sub_positions: world.submarines.iter().map(|s| s.position).collect(),
         particles: (particles, table),
+        decals,
         light_texture,
         crew,
         backdrop,
@@ -258,7 +283,17 @@ fn load_scene(
         items,
         turrets,
         labels: label_views(content, &world, setup),
+        glows,
+        electricity,
     })
+}
+
+/// A seed from the clock (the original seeds its unsynced stream from the
+/// time).
+fn clock_seed() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u32)
 }
 
 /// The initial supplies of the sub editor's test mode
@@ -297,7 +332,7 @@ fn label_views(content: &Content, world: &World, setup: &ViewSetup) -> super::la
             &content.install_root,
         )
     });
-    super::labels::LabelViews::new(world, &content.prefabs, &texts, font)
+    super::labels::LabelViews::new(world, &content.prefabs, &texts, font).with_texts(texts)
 }
 
 /// The camera's world view rect: left, top, width, height (Y up).
@@ -343,6 +378,7 @@ pub fn run(
             dynamic,
             sub_positions,
             particles: (particle_prefabs, particle_table),
+            decals: decal_views,
             light_texture,
             crew,
             mut backdrop,
@@ -350,6 +386,8 @@ pub fn run(
             items: mut item_views,
             turrets: mut turret_views,
             labels: mut label_views,
+            glows,
+            electricity,
         } = {
             // The biome of the level-less view (ADR 0017).
             let mut rng = fastrand::Rng::new();
@@ -469,6 +507,10 @@ pub fn run(
             &mut sim,
             setup.settings_path.clone(),
         )?;
+        // The info tab menu (`tab-menu.md`): test mode, `sub` is the main sub.
+        let mut tab_menu =
+            super::tab_menu::TabMenuView::new(&content, &setup.settings, size, &setup.sub)?;
+        let mut top_buttons = [abyssal_ui::Rect::default(); 3];
         let health_binding = controls.binding("Health");
         let mut give_materials = false;
         let mut give_kit = false;
@@ -533,17 +575,30 @@ pub fn run(
             )
         };
         let mut fx_keys: Vec<String> = Vec::new();
+        // Ropes (`ropes.md` §11): drawn each frame from the simulation.
+        let mut rope_views = {
+            let root = content.install_root.clone();
+            let resolver = CaseInsensitiveResolver::new();
+            super::items::ropes::RopeViews::new(Box::new(move |raw: &str| {
+                resolver.resolve(&root.join(raw)).map(|r| r.path)
+            }))
+        };
         // Weapons (`handheld-weapons.md`, `projectiles.md`): Y gives the
         // controlled human a revolver with 6 rounds, U a harpoon gun with
         // spears (aim with the Aim binding, fire with Shoot); X detonates
         // a debug explosion at the cursor.
         let mut weapon_fx = super::weapons::WeaponVisuals::default();
+        let mut misc_fx = super::misc_items::MiscVisuals::default();
         // Repair tools (`repair-tool.md` §10): barrel and hit emitters,
         // the light of an active tool.
         let mut repair_fx = super::repair_tools::RepairToolVisuals::default();
+        // Item repairs (`repair.md` §9): damage particles, the repair loop
+        // and the broken-item icons.
+        let mut repair_visuals = super::repair_visuals::RepairVisuals::default();
         let mut kits: Vec<String> = Vec::new();
-        // Pending explosions at the cursor (`explosion`, XML).
-        let mut explosions: Vec<String> = Vec::new();
+        // Pending explosions (`explosion`, XML) at the cursor of the moment
+        // the command ran (simulation world space).
+        let mut explosions: Vec<(String, [f32; 2])> = Vec::new();
         // The debug console (`debug-console.md`): the view is the sub
         // editor's test mode, so cheats need no `enablecheats` (§13). The
         // `--dev` debug keys run console lines (§18 decision 1).
@@ -570,8 +625,24 @@ pub fn run(
             let texts = abyssal_l10n::TextStore::build(&content.text_files, &language);
             super::console::ViewConsole::new(window, overlay, &content, &texts)
         };
+        // Texts of the console's debug drawing (`debugdraw`).
+        let debug_texts = {
+            let language = abyssal_l10n::fluent::Localizer::new(setup.settings.language.as_deref())
+                .language()
+                .original
+                .to_owned();
+            super::debug_draw::DebugTexts::new(
+                &content.fonts,
+                &language,
+                size,
+                &setup.settings,
+                &content.install_root,
+            )
+        };
         let mut console_lines: Vec<&'static str> = Vec::new();
         let mut console_settings = setup.settings.clone();
+        // The character `freecam` left, to return to (§10.5).
+        let mut freecam_from: Option<EntityId> = None;
         let hull_index: std::collections::HashMap<EntityId, usize> = hull_ids
             .iter()
             .enumerate()
@@ -589,10 +660,29 @@ pub fn run(
                     continue;
                 }
                 if let Ok(ev) = &received {
-                    inventory.event(ev);
-                    machines.event(ev);
-                    char_hud.event(ev);
-                    crew_view.event(ev);
+                    // The open tab menu takes the mouse (`tab-menu.md` §2.5):
+                    // only the top-left buttons above its blocker still get
+                    // clicks.
+                    let mouse = matches!(
+                        ev,
+                        InputEvent::PointerMoved(_)
+                            | InputEvent::Button { .. }
+                            | InputEvent::Wheel(_)
+                    );
+                    let blocked = tab_menu.is_open() && mouse;
+                    let on_buttons = top_buttons.iter().any(|b| b.contains(cursor));
+                    if !blocked {
+                        inventory.event(ev);
+                        machines.event(ev);
+                        char_hud.event(ev);
+                    }
+                    if !blocked
+                        || matches!(ev, InputEvent::PointerMoved(_))
+                        || (on_buttons && !matches!(ev, InputEvent::Wheel(_)))
+                    {
+                        crew_view.event(ev);
+                    }
+                    tab_menu.event(ev);
                 }
                 match received {
                     Ok(InputEvent::Resized(w, h)) if w > 0 && h > 0 => size = (w, h),
@@ -635,6 +725,11 @@ pub fn run(
                         if key == abyssal_ui::Key::Escape && pressed && crew_view.take_escape() {
                             continue;
                         }
+                        // Escape closes the open tab menu (its own update,
+                        // `tab-menu.md` §2.3), never the view.
+                        if key == abyssal_ui::Key::Escape && pressed && tab_menu.is_open() {
+                            continue;
+                        }
                         if key == abyssal_ui::Key::Escape && pressed {
                             // Escape closes a health window first
                             // (`character-hud.md` §7.1).
@@ -654,15 +749,24 @@ pub fn run(
                         // Debug keys only with `--dev`, as console lines
                         // (`debug-console.md` §13, §18 decision 1). C, B,
                         // R, X, E and H are game keys while controlling.
-                        if pressed
-                            && !repeat
-                            && setup.dev
-                            && let Some(line) =
-                                super::console::dev_key_command(&code, controlled.is_some())
-                        {
+                        let dev_line = (pressed && !repeat && setup.dev)
+                            .then(|| super::console::dev_key_command(&code, controlled.is_some()))
+                            .flatten();
+                        if let Some(line) = dev_line {
                             console_lines.push(line);
                         }
-                        if pressed && !repeat {
+                        // In the free camera a `--dev` key belongs to its
+                        // debug command only: the crew keys (Z/X select
+                        // row 0 without a controlled character,
+                        // `crew-and-orders.md` §5.2) must not take it.
+                        if pressed
+                            && !repeat
+                            && !super::console::dev_key_consumed(
+                                setup.dev,
+                                &code,
+                                controlled.is_some(),
+                            )
+                        {
                             hits.push(code.clone());
                         }
                         held.retain(|k| *k != code);
@@ -719,14 +823,15 @@ pub fn run(
                         settings: &mut console_settings,
                         settings_path: setup.settings_path.as_deref(),
                     };
+                    let command_cursor = cx.cursor;
                     for action in console.run(&inv, &mut cx) {
                         use super::console::ViewAction as A;
                         match action {
                             A::Lighting(on) => {
                                 lighting = on.unwrap_or(!lighting);
-                                let state = if lighting { "enabled" } else { "disabled" };
-                                console.window.core.print(
-                                    &format!("Lighting {state}"),
+                                console.window.core.toggled(
+                                    "console-feature-lighting",
+                                    lighting,
                                     abyssal_ui::console::colors::YELLOW,
                                 );
                             }
@@ -740,7 +845,7 @@ pub fn run(
                             A::BreakWalls => break_walls += 1,
                             A::FixWalls => fix_walls = true,
                             A::Fire => start_fire += 1,
-                            A::Explosion(xml) => explosions.push(xml),
+                            A::Explosion(xml) => explosions.push((xml, command_cursor)),
                             A::Kit(k) if k == "K" => give_kit = controlled.is_some(),
                             A::Kit(k) if k == "M" => give_materials = controlled.is_some(),
                             A::Kit(k) => kits.push(k),
@@ -759,6 +864,41 @@ pub fn run(
                                 }
                             }
                             A::Objective(ops) => crew_view.debug_objectives(&ops),
+                            A::FreeCam => {
+                                use abyssal_ui::console::colors;
+                                let core = &mut console.window.core;
+                                let next = match controlled {
+                                    Some(id) => {
+                                        freecam_from = Some(id);
+                                        core.say("console-freecam-on", &[], colors::YELLOW);
+                                        None
+                                    }
+                                    None => {
+                                        let back = freecam_from.take().filter(|id| {
+                                            sim.character_health(*id).is_some_and(|h| !h.dead)
+                                        });
+                                        if back.is_some() {
+                                            core.say("console-freecam-off", &[], colors::YELLOW);
+                                        } else {
+                                            core.say(
+                                                "console-freecam-lost-character",
+                                                &[],
+                                                colors::RED,
+                                            );
+                                        }
+                                        back
+                                    }
+                                };
+                                if let Some(old) = controlled {
+                                    sim.set_character_input(old, None);
+                                    sim.set_character_cursor(old, None);
+                                }
+                                controlled = next;
+                                sim.set_controlled(controlled);
+                                if let Some(id) = controlled {
+                                    sim.set_character_input(id, Some(Default::default()));
+                                }
+                            }
                         }
                     }
                 }
@@ -814,7 +954,11 @@ pub fn run(
                 hud_conditions.hide_hud || stun > 0.1 || !alive,
                 hud_conditions.locked || stun > 0.0 || !alive,
             );
+            inventory.set_treat_target(char_hud.treat_target());
             let hud = inventory.update(&mut sim, controlled, &content.prefabs, frame_dt);
+            if inventory.take_treated() {
+                char_hud.start_treatment_cooldown();
+            }
             if machine_out.close
                 && !hud.mouse_on_inventory
                 && let Some(id) = controlled
@@ -842,7 +986,9 @@ pub fn run(
                 size,
                 drift,
                 (
-                    hud.mouse_on_inventory,
+                    // The open tab menu is UI under the mouse: the cursor
+                    // shows instead of a held weapon's crosshair.
+                    hud.mouse_on_inventory || tab_menu.is_open(),
                     inventory.dragging(),
                     inventory.slot_selected(),
                 ),
@@ -894,13 +1040,33 @@ pub fn run(
                 sim.set_character_input(id, Some(Default::default()));
                 tracing::info!("controlling character {}", id.0);
             }
+            // The info tab menu (`tab-menu.md` §2.2, §2.5): after the crew
+            // HUD; while open, C gets no gameplay input and the camera
+            // stays.
+            let tab = tab_menu.update(
+                &sim,
+                &|id| character_views.head_sprite(id),
+                machines.has_text_focus() || crew_view.has_text_focus(),
+                console.window.is_open() || console.window.core.paused(),
+                console.hud_hidden,
+                crew_out.toggle_tab_menu,
+                frame_dt,
+            );
+            for s in &tab.sounds {
+                sound.play_ui(*s);
+            }
+            if tab.open {
+                hits.clear();
+                held.clear();
+            }
             let ui_mouse = hud.mouse_on_inventory
                 || hud.mouse_on_window
                 || hud.clear_inputs
                 || machine_out.mouse_on_ui
                 || hud_out.mouse_on_hud
                 || crew_out.mouse_on_ui
-                || crew_out.command_open;
+                || crew_out.command_open
+                || tab.open;
             if ui_mouse {
                 hits.retain(|h| {
                     !h.eq_ignore_ascii_case("PrimaryMouse")
@@ -1082,9 +1248,10 @@ pub fn run(
                         super::weapons::give_kit(&mut sim, id, &key);
                     }
                 }
-                if !explosions.is_empty() {
-                    let xml = explosions.remove(0);
-                    let at = sim_point(camera.camera.screen_to_world(cursor, size), drift);
+                // Every pending explosion, where the cursor was when its
+                // command ran (the console pauses the view, so the cursor
+                // may have moved on before this tick).
+                for (xml, at) in std::mem::take(&mut explosions) {
                     sim.explode_at(&xml, at, controlled);
                     tracing::info!("debug explosion at {at:?}");
                 }
@@ -1136,6 +1303,7 @@ pub fn run(
                     &interaction_events,
                     health_fx.attacked(),
                     &mut hud_sounds,
+                    drift,
                 );
                 for s in hud_sounds {
                     sound.play_ui(s);
@@ -1161,8 +1329,21 @@ pub fn run(
                     &env,
                     step,
                 );
+                // Discharge and propulsion particles
+                // (`misc-item-components.md` §2.13, §5.2).
+                let misc_events = sim.take_misc_events();
+                misc_fx.tick(&misc_events, &content.prefabs, &mut particles, &env);
                 let repair_events = sim.take_repair_tool_events();
                 repair_fx.tick(&repair_events, &content.prefabs, &mut particles, &env, step);
+                repair_visuals.tick(
+                    &sim,
+                    &content.prefabs,
+                    controlled,
+                    &mut particles,
+                    &env,
+                    step,
+                );
+                world_audio.repair_loops(repair_visuals.repair_loops(), sound.engine());
                 gap_particles.emit(&mut particles, &env);
                 let fires = sim.fires();
                 if !fires.is_empty() || !fire_visuals.is_empty() {
@@ -1195,6 +1376,10 @@ pub fn run(
                 sound.update(now.duration_since(last_sound).as_secs_f32());
                 last_sound = now;
             }
+            // Each submarine drawn at its own position (`sub_frames.rs`).
+            let sub_offsets = super::sub_frames::sub_offsets(&sim, &sub_positions, drift);
+            item_views.set_sub_offsets(&sub_offsets);
+            label_views.set_sub_offsets(&sub_offsets);
             let mut held_prefabs: Vec<usize> = Vec::new();
             let mut characters = {
                 let snapshot = sim.snapshot();
@@ -1231,6 +1416,15 @@ pub fn run(
             let mut particle_lists =
                 super::particles::draw::lists(&particles, &particle_table, &env);
             shift_particles(&mut particle_lists, drift);
+            // Hull decals at their submarine's position in the drawn frame.
+            particle_lists.hull_decals = decal_views.sprites(&sim.decal_snapshot(), &|sub| {
+                let at = sim
+                    .physics()
+                    .submarine_world_position(sub)
+                    .or_else(|| sub_positions.get(sub).copied())
+                    .unwrap_or([0.0; 2]);
+                draw_point(at, drift)
+            });
             if let Some(b) = &backdrop {
                 particle_lists.backdrop = b.sprites(&camera.camera, size, drift);
             }
@@ -1273,6 +1467,9 @@ pub fn run(
                     },
                     &mut |p| character_views.register_texture(p),
                 );
+                rope_views.add_to(&sim, &content.prefabs, drift, &mut frame, &mut |p| {
+                    character_views.register_texture(p)
+                });
                 // Label texts with their items (`misc-item-components.md`
                 // §6.4).
                 characters.generated = label_views.draw(&sim, &mut frame, &mut |p| {
@@ -1284,7 +1481,9 @@ pub fn run(
             let hull_water = hull_water(&sim, &hull_ids, &sub_positions);
             // Section damage for the damage shader (§8.1).
             let mut wall_damage = vec![0.0f32; scene.wall_sections.len()];
+            let mut damaged_walls: Vec<EntityId> = Vec::new();
             for w in sim.snapshot().walls {
+                damaged_walls.push(w.id);
                 if let Some(&(base, count)) = walls.get(&w.id) {
                     for (section, ratio) in w.sections {
                         if section < count {
@@ -1339,7 +1538,7 @@ pub fn run(
                     })
                     // Turret searchlights (`turrets.md` §13), already in
                     // the drawn frame.
-                    .chain(turret_views.lights(&content.prefabs))
+                    .chain(turret_views.lights(&content.prefabs, &sub_offsets))
                     // Lights of active repair tools (`repair-tool.md`
                     // §10.3).
                     .chain(
@@ -1383,16 +1582,99 @@ pub fn run(
             };
             let mut ui = UiDrawList::new(size);
             ui.clear = [0.0, 0.0, 0.0, 0.0];
+            // A submarine's origin in the drawn frame.
+            let sub_origin = |sub: usize| {
+                let at = sim
+                    .physics()
+                    .submarine_world_position(sub)
+                    .or_else(|| sub_positions.get(sub).copied())
+                    .unwrap_or([0.0; 2]);
+                draw_point(at, drift)
+            };
+            // Discharge arcs while visible (`misc-item-components.md`
+            // §2.13), in the drawn frame.
+            let electrical_arcs = misc_fx.arc_sprites(
+                &sim.discharge_arcs(),
+                &content.prefabs,
+                electricity,
+                sim.ticks(),
+                &|p| draw_point(p, drift),
+            );
+            // Light-map glows (`world-rendering.md` §4.5 step 4, §8.3).
+            let (gap_glows, halos) = if lighting {
+                let t = started.elapsed().as_secs_f32();
+                let alpha = clock.alpha();
+                let position = |c: &abyssal_sim::sim::characters::CharacterSnapshot| {
+                    let b = &c.collider;
+                    let lerp = |a: f32, b: f32| a + (b - a) * alpha;
+                    draw_point(
+                        [
+                            lerp(b.prev_position[0], b.position[0]),
+                            lerp(b.prev_position[1], b.position[1]),
+                        ],
+                        drift,
+                    )
+                };
+                (
+                    glows.gap_glows(&sim, &damaged_walls, scene.ambient, t, &sub_origin),
+                    glows.halos(&sim, controlled, scene.ambient, &position),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            // The console's debug drawing (`debugdraw`): world lines for the
+            // renderer, section damage texts under the HUD.
+            let debug_lines = if console.debug_draw() {
+                let surfaces: Vec<f32> = hull_water.iter().map(|w| w.surface).collect();
+                let labels =
+                    super::debug_draw::wall_labels(&scene, &wall_damage, camera.camera.zoom);
+                debug_texts.draw_wall_labels(&mut ui, &labels, &camera.camera, size);
+                super::debug_draw::lines(&super::debug_draw::DebugInputs {
+                    sim: &sim,
+                    scene: &scene,
+                    surfaces: &surfaces,
+                    drift,
+                    origin: &sub_origin,
+                })
+            } else {
+                Vec::new()
+            };
             // Name tags and health bars of other characters (§12); flying
             // projectiles are drawn as items. Those the LOS pass hides get
             // no tag (they are world draws under the LOS in the original).
             if let Some(view) = &los {
-                let segments = abyssal_render::world::los_segments_now(&scene, &door_open);
+                let segments =
+                    abyssal_render::world::placed_los_segments(&scene, &door_open, &sub_offsets);
                 char_hud.hide_occluded_tags(view.eye, &segments);
             }
             // `togglehud` hides the HUD and its cursor.
             if !console.hud_hidden {
                 char_hud.draw_world(&mut ui);
+                // Broken-item icons (`character-hud.md` §11.4): the list of
+                // the last 1 s rebuild, each frame only the items the
+                // controlled character may interact with; the distance alpha
+                // is measured from the character.
+                if let Some(c) = controlled
+                    && !repair_visuals.broken_items().is_empty()
+                {
+                    let me = abyssal_sim::sim::characters::snapshot(sim.world())
+                        .into_iter()
+                        .find(|s| s.id == c)
+                        .map(|s| draw_point(s.collider.position, drift));
+                    let broken: Vec<_> = repair_visuals
+                        .broken_items()
+                        .iter()
+                        .filter(|b| sim.item_interactable_by(c, b.id))
+                        .map(|b| abyssal_ui::hud::character::indicators::BrokenItem {
+                            position: draw_point(b.position, drift),
+                            condition: b.condition,
+                            max_condition: b.max_condition,
+                        })
+                        .collect();
+                    if let Some(me) = me {
+                        char_hud.draw_broken_items(&mut ui, me, &broken);
+                    }
+                }
                 crew_view.draw_bubbles(&mut ui, &camera.camera, size, drift, clock.alpha());
                 // Draw order (`inventory-hud.md` §7, `character-hud.md` §4.3,
                 // §4.4): prompts, labels, progress bars and the crosshair; the
@@ -1402,7 +1684,13 @@ pub fn run(
                 inventory.draw_turret(&mut ui);
                 char_hud.draw_prompts(&mut ui);
                 char_hud.draw_portrait(&mut ui);
+                let (rects, selected, command_off) = crew_view.top_buttons(tab_menu.is_open());
+                top_buttons = rects;
                 crew_view.draw(&mut ui);
+                // The tab menu covers the crew list and chat; the top-left
+                // buttons and C's own HUD stay above it (§2.5).
+                tab_menu.draw(&mut ui);
+                tab_menu.draw_top_buttons(&mut ui, rects, selected, command_off);
                 inventory.draw_characters(&mut ui);
                 machines.draw(&mut ui);
                 inventory.draw_windows(&mut ui);
@@ -1437,6 +1725,11 @@ pub fn run(
                     characters,
                     dynamic_lights,
                     screen: health_fx.frame(setup.settings.graphics.radial_distortion),
+                    gap_glows,
+                    halos,
+                    debug_lines,
+                    sub_offsets,
+                    electrical_arcs,
                 }),
                 loading: false,
             });
@@ -1541,10 +1834,7 @@ fn body_transform(
 
 /// How far submarine 0 has moved since it was loaded (world px).
 fn sub_drift(sim: &Simulation, loaded: &[[f32; 2]]) -> [f32; 2] {
-    match (sim.physics().submarine_world_position(0), loaded.first()) {
-        (Some(now), Some(at)) => [now[0] - at[0], now[1] - at[1]],
-        _ => [0.0; 2],
-    }
+    super::sub_frames::drift(sim.physics().submarine_world_position(0), loaded)
 }
 
 /// A point picked in the drawn scene, in the simulation's world space.
@@ -1628,6 +1918,7 @@ mod install_tests {
             reactor_on,
             supplies: supplies.then_some(crate::play::SuppliesRules::Test),
             supplies_seed: Some(1),
+            seed: Some(0),
             settings_path: None,
             console_log: None,
         }
@@ -1640,6 +1931,288 @@ mod install_tests {
             .find(|c| c.id == id)
             .map(|c| c.collider.position)
             .expect("controlled character")
+    }
+
+    /// Without the old select-to-repair stand-in, a damaged Humpback pump
+    /// shows only its repair interface (`hudpriority` 10 hides the pump's
+    /// own) and a click on its Repair button repairs it (`repair.md` §8).
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    #[allow(clippy::print_stderr)]
+    fn the_repair_interface_repairs_a_pump() {
+        use abyssal_ui::{InputEvent, MouseButton};
+        let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let content = crate::play::load_content(&install, &Settings::default()).expect("content");
+        let setup = setup(true, false);
+        let mut loaded = load_scene(&content, &setup.sub, None, &setup).expect("scene");
+        let sim = &mut loaded.sim;
+        assert!(!sim.repair_config().start_on_select);
+        let pump = sim
+            .repair_snapshots()
+            .into_iter()
+            .find(|r| content.prefabs.items[r.prefab].identifier == "pump")
+            .expect("a pump")
+            .id;
+        let (r, _) = sim.item_interaction_rects(pump).expect("rect");
+        let ch = sim
+            .spawn_crew_human(&content.characters, [r[0] + r[2] / 2.0, r[1] - r[3] + 80.0])
+            .expect("human");
+        sim.set_controlled(Some(ch));
+        sim.set_character_input(ch, Some(MovementInput::default()));
+        for _ in 0..60 {
+            sim.tick();
+        }
+        let wrench = sim.spawn_item_in_inventory(ch, "wrench").expect("wrench");
+        assert!(sim.equip_item(ch, wrench));
+        assert!(sim.set_character_skill(ch, "mechanical", 100.0));
+        assert!(sim.set_item_condition(pump, 30.0));
+        assert!(sim.select_item(ch, Some(pump)));
+        let mut machines =
+            super::super::machines::MachineView::new(&content, &setup.settings, setup.size)
+                .expect("machines");
+        let area = abyssal_ui::Rect::new(0, 61, 1920, 989);
+        machines.update(sim, Some(ch), &content.prefabs, area, 1.0 / 60.0);
+        let frames = machines.frames();
+        assert_eq!(frames.len(), 1, "only the repair interface: {frames:?}");
+        let f = frames[0];
+        assert_eq!((f.w, f.h), (400, 180), "the pump's repair frame");
+        // The Repair button fills the right 40 % of the bar row (group 80 %
+        // of the frame, centred); find its row by clicking down the frame.
+        let x = f.x as f32 + f.w as f32 * (0.1 + 0.8 * 0.8);
+        let mut y = f.y as f32 + 2.0;
+        let mut started = false;
+        while y < f.bottom() as f32 && !started {
+            for (pressed, ev) in [
+                (None, InputEvent::PointerMoved([x, y])),
+                (
+                    Some(true),
+                    InputEvent::Button {
+                        button: MouseButton::Left,
+                        pressed: true,
+                    },
+                ),
+                (
+                    Some(false),
+                    InputEvent::Button {
+                        button: MouseButton::Left,
+                        pressed: false,
+                    },
+                ),
+            ] {
+                let _ = pressed;
+                machines.event(&ev);
+                machines.update(sim, Some(ch), &content.prefabs, area, 1.0 / 60.0);
+            }
+            sim.tick();
+            started = sim
+                .repair_interfaces(ch, pump)
+                .iter()
+                .any(|v| v.viewer_is_fixer);
+            y += 3.0;
+        }
+        assert!(started, "a click on the Repair button starts the repair");
+        eprintln!("Repair button row at y {y}");
+        let mut n = 0;
+        while sim.repair_progress(pump).is_some_and(|p| !p.full) {
+            sim.tick();
+            machines.update(sim, Some(ch), &content.prefabs, area, 1.0 / 60.0);
+            n += 1;
+            assert!(n < 1000, "repair stalled");
+        }
+        eprintln!("repaired in {n} ticks");
+    }
+
+    /// Kastrull's drone undocks and drifts: the view draws its part of the
+    /// scene at its own position (`sub_frames.rs`, `WorldFrame::sub_offsets`)
+    /// while Kastrull stays in its frame. Checked against the simulation's
+    /// world rects of the drone's doors.
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    #[allow(clippy::print_stderr)]
+    fn an_undocked_drone_is_drawn_where_it_drifts() {
+        let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let content = crate::play::load_content(&install, &Settings::default()).expect("content");
+        let mut setup = setup(false, false);
+        setup.sub = PathBuf::from("Kastrull");
+        let mut loaded = load_scene(&content, &setup.sub, None, &setup).expect("scene");
+        assert_eq!(loaded.sub_positions.len(), 2, "Kastrull + drone");
+        let scene = Arc::clone(&loaded.scene);
+        let tagged = |tag: u32| {
+            let l = &scene.lists;
+            l.back_structures
+                .iter()
+                .chain(&l.back)
+                .chain(&l.walls)
+                .chain(&l.front)
+                .filter(|s| s.sprite.pad[1] as u32 == tag)
+                .count()
+        };
+        eprintln!("sprites: Kastrull {}, drone {}", tagged(1), tagged(2));
+        assert!(
+            tagged(1) > 0 && tagged(2) > 0,
+            "every sprite carries its sub"
+        );
+        assert_eq!(tagged(0), 0);
+        // The drone's doors: their scene rects at the drone's offset must
+        // match the simulation's world rects in the drawn frame.
+        let drone_doors: Vec<(usize, EntityId)> = loaded
+            .door_ids
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| scene.subs.door(*i) == 2)
+            .map(|(i, id)| (i, *id))
+            .collect();
+        assert!(!drone_doors.is_empty(), "the drone has doors");
+        let check = |sim: &Simulation, offsets: &[[f32; 2]], drift: [f32; 2]| {
+            for &(i, id) in &drone_doors {
+                let (r, _) = sim.item_interaction_rects(id).expect("door rect");
+                let d = scene.door_shadows[i].rect;
+                let o = abyssal_render::world::sub_offset(offsets, 2);
+                let drawn = [d[0] + o[0], d[1] + o[1]];
+                let want = draw_point([r[0], r[1]], drift);
+                assert!(
+                    (drawn[0] - want[0]).abs() < 1.0 && (drawn[1] - want[1]).abs() < 1.0,
+                    "door {}: drawn {drawn:?}, simulation {want:?}",
+                    id.0
+                );
+            }
+        };
+        let sim = &mut loaded.sim;
+        for _ in 0..30 {
+            sim.tick();
+        }
+        let drift = sub_drift(sim, &loaded.sub_positions);
+        let offsets = super::super::sub_frames::sub_offsets(sim, &loaded.sub_positions, drift);
+        eprintln!("docked: drift {drift:?}, offsets {offsets:?}");
+        assert!(
+            offsets[1][0].abs() < 1.0 && offsets[1][1].abs() < 1.0,
+            "docked"
+        );
+        check(sim, &offsets, drift);
+        // Undock with the drone port's toggle, then let it drift; a push
+        // makes the drift large whatever the buoyancy does.
+        let port = sim
+            .docking_ports()
+            .into_iter()
+            .find(|p| p.sub == Some(1) && p.docked)
+            .expect("the drone's docked port");
+        assert!(sim.deliver_signal(port.id, "toggle", "1"));
+        assert!(sim.docked_to(1).is_empty(), "undocked");
+        for _ in 0..120 {
+            sim.tick();
+        }
+        sim.world_mut()
+            .resource_mut::<abyssal_sim::sim::Physics>()
+            .0
+            .move_submarine(1, [-150.0, -250.0]);
+        for _ in 0..60 {
+            sim.tick();
+        }
+        let drift = sub_drift(sim, &loaded.sub_positions);
+        let offsets = super::super::sub_frames::sub_offsets(sim, &loaded.sub_positions, drift);
+        eprintln!("undocked: drift {drift:?}, offsets {offsets:?}");
+        assert_eq!(offsets[0], [0.0, 0.0], "Kastrull stays in its own frame");
+        assert!(
+            offsets[1][0] < -100.0 && offsets[1][1] < -200.0,
+            "the drone drifted away: {offsets:?}"
+        );
+        check(sim, &offsets, drift);
+        // Lights and LOS segments of the drone move with it.
+        let lights = abyssal_render::world::placed_lights(&scene, &offsets);
+        let moved = (0..scene.lights.len())
+            .filter(|&i| scene.subs.light(i) == 2)
+            .inspect(|&i| {
+                let (a, b) = (scene.lights[i].position, lights[i].position);
+                assert_eq!([b[0] - a[0], b[1] - a[1]], offsets[1]);
+            })
+            .count();
+        eprintln!("drone lights moved: {moved}");
+        let open = vec![0.0; scene.door_shadows.len()];
+        assert_ne!(
+            abyssal_render::world::placed_los_segments(&scene, &open, &offsets),
+            abyssal_render::world::los_segments_now(&scene, &open)
+        );
+    }
+
+    /// A vanilla discharge coil (Orca's, `misc-item-components.md` §2.2,
+    /// §12) fires on `trigger_in`: the simulation reports its arcs while
+    /// they are visible and the view turns them into sprites of the
+    /// install's `Electricity.png` (§2.13).
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    #[allow(clippy::print_stderr)]
+    fn a_vanilla_coil_draws_its_arcs() {
+        let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let content = crate::play::load_content(&install, &Settings::default()).expect("content");
+        // Orca's supercapacitor is saved charged (§2.2); other coils may
+        // start without power.
+        {
+            let sub = "Orca";
+            let mut setup = setup(false, false);
+            setup.sub = PathBuf::from(sub);
+            let mut loaded = load_scene(&content, &setup.sub, None, &setup).expect("scene");
+            let texture = loaded.electricity.expect("Electricity.png in the scene");
+            let path = &loaded.scene.textures[texture as usize];
+            assert!(
+                path.to_string_lossy()
+                    .to_lowercase()
+                    .ends_with("content/lights/electricity.png"),
+                "{}",
+                path.display()
+            );
+            let sim = &mut loaded.sim;
+            let coils: Vec<EntityId> = {
+                let world = sim.world();
+                world
+                    .resource::<abyssal_sim::sim::EntityOrder>()
+                    .items
+                    .iter()
+                    .filter(|&&e| {
+                        world
+                            .get::<abyssal_sim::sim::ItemRef>(e)
+                            .and_then(|r| content.prefabs.items.get(r.prefab))
+                            .is_some_and(|p| p.identifier == "dischargecoil")
+                    })
+                    .filter_map(|&e| world.get::<abyssal_sim::sim::GameId>(e).map(|g| g.0))
+                    .collect()
+            };
+            assert!(!coils.is_empty(), "{sub} has a coil");
+            for _ in 0..10 {
+                sim.tick();
+            }
+            assert!(sim.discharge_arcs().is_empty(), "nothing before a use");
+            assert!(sim.deliver_signal(coils[0], "trigger_in", "1"));
+            let mut visible = 0;
+            let mut quads = 0;
+            let mut visuals = super::super::misc_items::MiscVisuals::default();
+            for _ in 0..40 {
+                sim.tick();
+                let arcs = sim.discharge_arcs();
+                if arcs.is_empty() {
+                    continue;
+                }
+                visible += 1;
+                let sprites = visuals.arc_sprites(
+                    &arcs,
+                    &content.prefabs,
+                    Some(texture),
+                    sim.ticks(),
+                    &|p| p,
+                );
+                if quads == 0 {
+                    eprintln!(
+                        "{sub}: {} nodes, {} sprites",
+                        arcs[0].nodes.len(),
+                        sprites.len()
+                    );
+                }
+                assert!(sprites.iter().all(|q| q.texture == texture));
+                quads = quads.max(sprites.len());
+            }
+            eprintln!("{sub}: arcs visible for {visible} ticks, up to {quads} sprites");
+            assert_eq!(visible, 16, "{sub}: the discharge tick and 15 more (§2.5)");
+            assert!(quads > 0, "{sub}: the arcs are drawn");
+        }
     }
 
     /// `play --sub Humpback --reactor-on`: the controlled captain walks

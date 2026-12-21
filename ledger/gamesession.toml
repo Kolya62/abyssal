@@ -55,6 +55,8 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameSession.cs"
 status = "todo"
+source = "reference"
+notes = "Abyssal: tab menu toggle, keys and talent dot implemented (tab-menu.md §2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/HintManager.cs"
@@ -81,7 +83,8 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/RoundSummary.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: tab-menu parts implemented (tab-menu.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/UpgradeManager.cs"
@@ -152,11 +155,14 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/Factions.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: tab-menu parts implemented (tab-menu.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/Reputation.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: prefab attributes, normalised value, tiers and colours (abyssal-content/src/factions.rs); gain/loss rules are campaign."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/Wallet.cs"

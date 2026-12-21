@@ -21,8 +21,17 @@ use super::body::Body;
 use super::brain::Brain;
 use super::nav::{Nav, SeekOptions};
 use super::objectives::{
-    combat::Combat, get_item::GetItem, goto::GoTo, idle::Idle, loops::LoopObj, operate::Operate,
-    safety::FindSafety, tasks::ExtinguishFire, tasks::FixLeak, tasks::RepairItem,
+    combat::Combat,
+    diving::{FindDivingGear, MoveItem},
+    get_item::GetItem,
+    goto::GoTo,
+    idle::Idle,
+    loops::LoopObj,
+    operate::Operate,
+    safety::FindSafety,
+    tasks::ExtinguishFire,
+    tasks::FixLeak,
+    tasks::RepairItem,
 };
 use super::pathfinder::Graph;
 use super::summary::Summary;
@@ -106,6 +115,26 @@ impl Cx<'_> {
         super::say(self.world, self.body.id, identifier, args, delay, interval);
     }
 
+    /// Queues a speech line about a hull (fills `[roomname]`).
+    pub fn say_at(
+        &mut self,
+        identifier: &str,
+        args: &[(&str, String)],
+        hull: Option<Entity>,
+        delay: f32,
+        interval: f32,
+    ) {
+        super::say_at(
+            self.world,
+            self.body.id,
+            identifier,
+            args,
+            hull,
+            delay,
+            interval,
+        );
+    }
+
     /// Path seek toward a host-frame point (m) with weight 1.
     pub fn seek_path(&mut self, target: abyssal_physics::Vec2, opts: &SeekOptions<'_>) {
         self.nav().seek(target, 1.0, opts);
@@ -147,6 +176,10 @@ pub enum Kind {
     GetItem(Box<GetItem>),
     /// Combat.
     Combat(Box<Combat>),
+    /// Find diving gear (`ai-objectives.md` §12).
+    FindDivingGear(Box<FindDivingGear>),
+    /// Move an item into a container (`ai-objectives.md` §13).
+    MoveItem(Box<MoveItem>),
     /// An order whose systems do not exist yet: it says "cannot do".
     Unsupported,
 }
@@ -174,6 +207,10 @@ pub enum Tag {
     GetItem,
     /// Combat.
     Combat,
+    /// Find diving gear.
+    FindDivingGear,
+    /// Move item.
+    MoveItem,
     /// Unsupported.
     Unsupported,
 }
@@ -252,6 +289,8 @@ impl Objective {
             Kind::Operate(_) => Tag::Operate,
             Kind::GetItem(_) => Tag::GetItem,
             Kind::Combat(_) => Tag::Combat,
+            Kind::FindDivingGear(_) => Tag::FindDivingGear,
+            Kind::MoveItem(_) => Tag::MoveItem,
         }
     }
 
@@ -281,14 +320,35 @@ impl Objective {
                 | Kind::GoTo(_)
                 | Kind::Combat(_)
                 | Kind::FindSafety(_)
+                | Kind::FindDivingGear(_)
         )
     }
 
     /// Forces running (§3 step 17).
     pub fn force_run(&self) -> bool {
         match &self.kind {
-            Kind::FindSafety(_) | Kind::FixLeak(_) | Kind::ExtinguishFire(_) => true,
+            Kind::FindSafety(_)
+            | Kind::FixLeak(_)
+            | Kind::ExtinguishFire(_)
+            | Kind::FindDivingGear(_) => true,
             Kind::Loop(l) => l.force_run(),
+            _ => false,
+        }
+    }
+
+    /// Keeps diving gear on (§9.1, `ai-human.md` §7.4; per type in
+    /// `ai-objectives.md`).
+    pub fn keeps_gear(&self, cx: &Cx<'_>) -> bool {
+        use super::objectives::loops::LoopTag;
+        match &self.kind {
+            Kind::FindSafety(_)
+            | Kind::FindDivingGear(_)
+            | Kind::FixLeak(_)
+            | Kind::ExtinguishFire(_)
+            | Kind::Combat(_) => true,
+            Kind::Loop(l) => matches!(l.tag(), LoopTag::FixLeaks | LoopTag::PumpWater),
+            Kind::RepairItem(r) => super::objectives::item_hull(cx.world, r.item).is_none(),
+            Kind::GoTo(g) => g.keeps_gear(cx),
             _ => false,
         }
     }
@@ -428,6 +488,8 @@ impl Kind {
             Kind::Operate(s) => s.reset(),
             Kind::GetItem(s) => s.reset(),
             Kind::Combat(s) => s.reset(),
+            Kind::FindDivingGear(s) => s.reset(),
+            Kind::MoveItem(s) => s.reset(),
             Kind::Taken | Kind::Unsupported => {}
         }
     }
@@ -466,7 +528,7 @@ pub fn raw_priority(o: &mut Objective, cx: &mut Cx<'_>) -> f32 {
         Kind::ExtinguishFire(s) => s.priority(o, cx),
         Kind::RepairItem(s) => s.priority(o, cx),
         Kind::Operate(s) => s.priority(o, cx),
-        Kind::GetItem(_) => default_priority(o),
+        Kind::GetItem(_) | Kind::FindDivingGear(_) | Kind::MoveItem(_) => default_priority(o),
         Kind::Combat(s) => s.priority(o, cx),
         Kind::Taken | Kind::Unsupported => 0.0,
     })
@@ -579,6 +641,8 @@ fn act(k: &mut Kind, o: &mut Objective, cx: &mut Cx<'_>) {
         Kind::Operate(s) => s.act(o, cx),
         Kind::GetItem(s) => s.act(o, cx),
         Kind::Combat(s) => s.act(o, cx),
+        Kind::FindDivingGear(s) => s.act(o, cx),
+        Kind::MoveItem(s) => s.act(o, cx),
         Kind::Taken => {}
         Kind::Unsupported => o.abandon = true,
     }
@@ -593,6 +657,8 @@ fn completed(k: &mut Kind, o: &mut Objective, cx: &mut Cx<'_>) -> bool {
         Kind::Operate(s) => s.done,
         Kind::GetItem(s) => s.completed(cx),
         Kind::Combat(s) => s.completed(cx),
+        Kind::FindDivingGear(s) => s.completed(cx),
+        Kind::MoveItem(s) => s.completed(cx),
         _ => false,
     }
 }
@@ -610,8 +676,20 @@ fn on_child_done(
     child: &Objective,
     done: bool,
 ) -> bool {
+    // A stowing move added by unequipping (`ai-human.md` §7.4) under any
+    // objective: completion re-equips; abandonment re-equips and ignores
+    // the container.
+    if let Kind::MoveItem(m) = &child.kind
+        && super::unequip::is_stow(cx, child.uid)
+    {
+        super::unequip::stow_done(cx, child.uid, m, done);
+        return true;
+    }
     match k {
         Kind::Loop(s) => s.on_child_done(o, cx, child, done),
+        Kind::GoTo(s) => s.on_child_done(o, cx, child, done),
+        Kind::FindDivingGear(s) => s.on_child_done(o, cx, child, done),
+        Kind::MoveItem(s) => s.on_child_done(o, cx, child, done),
         Kind::FixLeak(s) => s.on_child_done(o, cx, child, done),
         Kind::ExtinguishFire(s) => s.on_child_done(o, cx, child, done),
         Kind::RepairItem(s) => s.on_child_done(o, cx, child, done),

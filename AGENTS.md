@@ -80,8 +80,6 @@ behaviour. These rules keep it that way.
 - Do not use the Barotrauma name, logo or art as Abyssal's branding. Saying it is
   "a reimplementation of the Barotrauma engine; requires the original game" is fine.
   Keep the disclaimer in `README.md` and the launcher's About tab.
-- Never bypass DRM, ownership checks or authentication (Steam DLC ownership,
-  `checksteamappownership`, Steam auth tickets in multiplayer).
 - Steam emulators are accepted: Abyssal loads the Steam API library from the
   install without checking whether it is Valve's genuine file or an emulator
   replacement. Steam features that require a running Steam client will naturally

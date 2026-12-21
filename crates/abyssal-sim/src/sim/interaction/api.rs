@@ -13,7 +13,7 @@ use super::geometry::WRect;
 use super::reach::{self, Spaces};
 use super::{InteractionEvent, InteractionEvents, InteractionInput, Interactor, ladders};
 use crate::EntityId;
-use crate::sim::characters::{Character, LadderGrip};
+use crate::sim::characters::{Character, LadderGrip, drag};
 use crate::sim::{EntityIndex, GameId, Simulation};
 use abyssal_content::prefabs::interaction::ComponentRole;
 
@@ -237,35 +237,41 @@ impl Simulation {
             },
             None => None,
         };
-        let Some(mut st) = self.world_mut().get_mut::<Interactor>(c) else {
+        if self.world().get::<Interactor>(c).is_none() {
             return false;
-        };
-        st.selected_character = o;
+        }
+        match o {
+            Some(o) => drag::select(self.world_mut(), c, o),
+            None => drag::release(self.world_mut(), c),
+        }
         true
     }
 
-    /// Can `character` drag `other` (§12, `GrabHint`)?
+    /// The character that holds `character` (`cpr-and-dragging.md` §2.3).
+    pub fn selected_by(&self, character: EntityId) -> Option<EntityId> {
+        let c = self.char_entity(character)?;
+        let h = self.world().get::<Interactor>(c)?.selected_by?;
+        self.game_id(h)
+    }
+
+    /// Can `character` drag `other` (`cpr-and-dragging.md` §1
+    /// `CanBeDraggedBy` and §2.1 step 2; `GrabHint`)?
     pub fn can_drag_character(&self, character: EntityId, other: EntityId) -> bool {
         let (Some(c), Some(o)) = (self.char_entity(character), self.char_entity(other)) else {
             return false;
         };
         let spaces = Spaces::capture(self.world());
         reach::who(self.world(), c, &spaces).is_some_and(|w| w.can_interact)
-            && act::can_drag(self.world(), o)
+            && drag::can_be_dragged_by(self.world(), o, c)
     }
 
-    /// Can `character` treat `other` (§12 "Treat": within 160 px and able
-    /// to interact; `HealHint`, the Health key)?
+    /// Can `character` treat `other` (`cpr-and-dragging.md` §1
+    /// `CanBeHealedBy`; `HealHint`, the Health key)?
     pub fn can_heal_character(&self, character: EntityId, other: EntityId) -> bool {
         let (Some(c), Some(o)) = (self.char_entity(character), self.char_entity(other)) else {
             return false;
         };
-        if c == o {
-            return false;
-        }
-        let spaces = Spaces::capture(self.world());
-        reach::who(self.world(), c, &spaces)
-            .is_some_and(|w| w.can_interact && act::within(self.world(), &w, o, &spaces, 160.0))
+        drag::can_be_healed_by(self.world(), o, c)
     }
 
     /// The interaction events not yet taken.

@@ -7,8 +7,9 @@
 //! docs/specs/ai-pathfinding.md §9.
 //!
 //! Not implemented (systems missing): the powered-suit check (§15.2 step
-//! 2), diving gear fetching (step 9), hole seeking and scooters while
-//! swimming (step 11), mimicking a followed character's gear.
+//! 2), hole seeking and scooters while swimming (step 11).
+//! Diving gear (step 9) follows §15.2 and `ai-human.md` §7.1–§7.2; the
+//! go-tos of a gear search skip it.
 
 use bevy_ecs::prelude::Entity;
 
@@ -49,6 +50,18 @@ pub enum EndFilter {
     LeakHull(Entity),
 }
 
+/// How a go-to treats diving gear (§15.2 step 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GearRule {
+    /// Fetch the gear the path or target needs.
+    #[default]
+    Fetch,
+    /// Not allowed to fetch: abandon when gear is needed.
+    Forbid,
+    /// A gear search's own go-to: no gear step.
+    Skip,
+}
+
 /// Go-to state (§15).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GoTo {
@@ -56,6 +69,9 @@ pub struct GoTo {
     pub target: GoToTarget,
     /// Close-enough distance (px).
     pub close_enough: f32,
+    /// Distances are measured from the bot's aim source instead of its
+    /// collider centre (§15.3).
+    pub from_aim: bool,
     /// Never completes (follow, wait).
     pub repeat: bool,
     /// A follow order.
@@ -78,6 +94,16 @@ pub struct GoTo {
     pub path_wait: f32,
     /// Done following this tick.
     pub done_following: bool,
+    /// Diving gear handling.
+    pub gear: GearRule,
+    gear_search: Option<u64>,
+    gear_suit: bool,
+    gear_retried: bool,
+    cant_find_gear: bool,
+    /// This go-to has planned (path-seeked) since its creation or last
+    /// reset: only then does a finished path count as "arrived" in the
+    /// target hull (deviation, see [`GoTo::arrived`]).
+    planned: bool,
 }
 
 impl GoTo {
@@ -86,6 +112,7 @@ impl GoTo {
         Self {
             target,
             close_enough: close_enough.max(MIN_CLOSE_ENOUGH),
+            from_aim: false,
             repeat: false,
             follow: false,
             wait: false,
@@ -97,13 +124,43 @@ impl GoTo {
             priority: None,
             path_wait: PATH_WAIT,
             done_following: false,
+            gear: GearRule::Fetch,
+            gear_search: None,
+            gear_suit: false,
+            gear_retried: false,
+            cant_find_gear: false,
+            planned: false,
         }
+    }
+
+    /// Close enough for an item target on creation (§15.1): the item's
+    /// interact distance + half its larger side, at least `minimum` (and
+    /// never below the base 50).
+    pub fn item_close_enough(world: &bevy_ecs::world::World, item: Entity, minimum: f32) -> f32 {
+        let interact = world
+            .get::<crate::sim::interaction::ItemInteract>(item)
+            .map_or(0.0, |i| i.def.interact_distance);
+        let half = crate::sim::interaction::reach::local_rect(world, item)
+            .map_or(0.0, |r| r.w.max(r.h) as f32 / 2.0);
+        (interact + half).max(minimum).max(MIN_CLOSE_ENOUGH)
+    }
+
+    /// In the target hull with a finished path (§15.2 step 12, §15.3).
+    /// Deviation: the path must be this go-to's own. The steering path
+    /// outlives objectives, so a new go-to would otherwise "arrive" on the
+    /// previous objective's finished path without ever planning, and an
+    /// item go-to whose item is out of reach from there would stand still
+    /// forever (neither completing nor abandoning).
+    fn arrived(&self, cx: &Cx<'_>, hull: Option<Entity>) -> bool {
+        self.planned && hull.is_some() && hull == cx.body.hull && cx.brain.steering.path_finished()
     }
 
     /// Reset (§9.5).
     pub fn reset(&mut self) {
+        self.planned = false;
         self.path_wait = PATH_WAIT;
         self.done_following = false;
+        self.gear_search = None;
     }
 
     /// The target's world position, `None` when gone.
@@ -168,7 +225,7 @@ impl GoTo {
             return false;
         };
         let hull = self.target_hull(cx);
-        if hull.is_some() && hull == cx.body.hull && cx.brain.steering.path_finished() {
+        if self.arrived(cx, hull) {
             return true;
         }
         if cx.body.climbing
@@ -179,7 +236,12 @@ impl GoTo {
         {
             return false;
         }
-        let d = (p[0] - cx.body.world[0]).hypot(p[1] - cx.body.world[1]);
+        let from = if self.from_aim {
+            cx.body.aim
+        } else {
+            cx.body.world
+        };
+        let d = (p[0] - from[0]).hypot(p[1] - from[1]);
         d < self.close_enough
     }
 
@@ -282,6 +344,13 @@ impl GoTo {
                 self.path_wait = PATH_WAIT;
             }
         }
+        if o.abandon {
+            return;
+        }
+        // Step 9: diving gear.
+        if self.diving_gear(o, cx, hull) {
+            return;
+        }
         // Step 10: done following.
         if self.repeat {
             if self.close_enough(cx) && !(cx.body.climbing && !self.follow) {
@@ -294,29 +363,8 @@ impl GoTo {
         }
         // Step 12: steering.
         if cx.brain.steering.indoor {
-            if hull.is_some() && hull == cx.body.hull && cx.brain.steering.path_finished() {
-                // Arrived (§15.2 step 12). An item still out of reach is
-                // approached directly (Abyssal: the original's end node
-                // filter normally ends the path within reach; with the
-                // simplified filters the bot could stop short).
-                if let GoToTarget::Entity(e) = self.target
-                    && cx.world.get::<crate::sim::ItemRef>(e).is_some()
-                    && !can_reach(
-                        cx.world,
-                        cx.me(),
-                        crate::sim::ai::items::root_of(cx.world, e),
-                    )
-                {
-                    let t = to_host_m(cx.world, target, cx.body.sub);
-                    let host = cx.nav().host();
-                    let mut d = t - host;
-                    d.y = 0.0;
-                    if d.length() > 0.05 {
-                        d.normalize();
-                        cx.brain.steering.manual(d);
-                        return;
-                    }
-                }
+            if self.arrived(cx, hull) {
+                // Arrived (§15.2 step 12): stop.
                 cx.brain.steering.reset();
                 return;
             }
@@ -399,6 +447,7 @@ impl GoTo {
                 priority: 1.0,
             };
             nav.seek(t, 1.0, &opts);
+            self.planned = true;
         } else {
             let t = to_host_m(cx.world, target, cx.body.sub);
             let host = cx.nav().host();
@@ -407,6 +456,166 @@ impl GoTo {
         if self.force_walk {
             o.force_walk = true;
         }
+    }
+
+    /// The current path has outdoor nodes.
+    fn path_outdoor(cx: &Cx<'_>) -> bool {
+        cx.brain.steering.path.as_ref().is_some_and(|p| {
+            p.nodes
+                .iter()
+                .skip(p.index)
+                .any(|&n| cx.graph.nodes.get(n).is_some_and(|n| n.hull.is_none()))
+        })
+    }
+
+    /// The followed character (mimic, §15.4).
+    fn followed(&self, cx: &Cx<'_>) -> Option<Entity> {
+        match self.target {
+            GoToTarget::Entity(e) if self.follow && cx.world.get::<Character>(e).is_some() => {
+                Some(e)
+            }
+            _ => None,
+        }
+    }
+
+    /// Step 9: returns true when the go-to stops this tick for gear.
+    fn diving_gear(&mut self, o: &mut Objective, cx: &mut Cx<'_>, hull: Option<Entity>) -> bool {
+        use crate::sim::ai::gear::{self, GearKind, Need};
+        if self.gear == GearRule::Skip || (cx.body.hull.is_none() && hull.is_some()) {
+            return false;
+        }
+        if self.gear_search.is_some_and(|u| o.has_sub(u)) {
+            cx.brain.steering.reset();
+            return true;
+        }
+        let immune = cx.brain.gear.immune;
+        let mut needs_suit = (cx.body.hull.is_none() || Self::path_outdoor(cx)) && !immune;
+        let mut try_gear = needs_suit;
+        let target_need = gear::bot_need(cx, hull);
+        if target_need.gear {
+            try_gear = true;
+            needs_suit |= target_need.suit;
+        }
+        if let Some(f) = self.followed(cx)
+            && !immune
+        {
+            let w = &*cx.world;
+            if gear::worn_of(w, f, GearKind::Suit).is_some() {
+                try_gear = true;
+                needs_suit = true;
+            } else if gear::worn_of(w, f, GearKind::Mask).is_some() && cx.brain.gear.needs_air {
+                try_gear = true;
+            }
+        }
+        if !try_gear {
+            return false;
+        }
+        let needs_equipment = gear::lacks(
+            cx,
+            Need {
+                gear: true,
+                suit: needs_suit,
+            },
+        );
+        if !needs_equipment {
+            return false;
+        }
+        if self.gear == GearRule::Forbid {
+            self.abandon(o, cx);
+            return true;
+        }
+        if cx.body.hands_disabled {
+            self.cant_find_gear = true;
+        }
+        if self.cant_find_gear {
+            if needs_suit {
+                self.abandon(o, cx);
+                return true;
+            }
+            return false;
+        }
+        cx.brain.steering.reset();
+        self.gear_suit = needs_suit;
+        self.gear_retried = false;
+        let kind = if needs_suit {
+            GearKind::Suit
+        } else {
+            GearKind::Mask
+        };
+        let uid = cx.uid();
+        self.gear_search =
+            Some(o.add_sub(super::diving::FindDivingGear::objective(uid, kind), false));
+        true
+    }
+
+    /// Children: the gear search (§15.2 step 9).
+    pub fn on_child_done(
+        &mut self,
+        o: &mut Objective,
+        cx: &mut Cx<'_>,
+        child: &Objective,
+        done: bool,
+    ) -> bool {
+        use crate::sim::ai::gear::GearKind;
+        if Some(child.uid) != self.gear_search {
+            return false;
+        }
+        self.gear_search = None;
+        if done {
+            return true;
+        }
+        if !self.gear_retried {
+            self.cant_find_gear = true;
+            if self.gear_suit {
+                self.abandon(o, cx);
+                return true;
+            }
+            // Retry once with the other kind.
+            self.gear_retried = true;
+            let uid = cx.uid();
+            self.gear_search = Some(o.add_sub(
+                super::diving::FindDivingGear::objective(uid, GearKind::Suit),
+                false,
+            ));
+            return true;
+        }
+        let target_outside = self.target_hull(cx).is_none();
+        if cx.body.hull.is_some() && (!o.is_order || target_outside) {
+            self.abandon(o, cx);
+        }
+        true
+    }
+
+    /// Gear is needed on this go-to's way (`ai-human.md` §7.4): a target
+    /// outside, a target hull needing gear, or the current valid path
+    /// going outside or through a hull that needs gear.
+    pub fn needs_gear_on_path(&self, cx: &Cx<'_>) -> bool {
+        use crate::sim::ai::gear;
+        let immune = cx.brain.gear.immune;
+        let hull = self.target_hull(cx);
+        if hull.is_none() && !immune {
+            return true;
+        }
+        if gear::bot_need(cx, hull).gear {
+            return true;
+        }
+        if !cx.brain.steering.has_valid_path(true, true) {
+            return false;
+        }
+        let Some(p) = cx.brain.steering.path.as_ref() else {
+            return false;
+        };
+        p.nodes.iter().any(|&n| {
+            cx.graph.nodes.get(n).is_some_and(|node| match node.hull {
+                None => !immune,
+                Some(h) => gear::bot_need(cx, Some(h)).gear,
+            })
+        })
+    }
+
+    /// Keeps diving gear on: the target has no hull (§15.1).
+    pub fn keeps_gear(&self, cx: &Cx<'_>) -> bool {
+        self.target_hull(cx).is_none()
     }
 
     /// Completion test (§15.3).
@@ -446,8 +655,21 @@ impl GoTo {
         if !self.speak || cx.orders.current_order.is_none() {
             return;
         }
+        // `[name]`: the target's name (an item's display name, else the
+        // room of the target's hull); a line without a name falls back to
+        // `dialogcannotreachplace` (§15.3).
         let line = self.cannot_reach.unwrap_or("dialogcannotreachplace");
-        cx.say(line, &[], 0.0, 20.0);
+        let hull = self.target_hull(cx);
+        let name = match self.target {
+            GoToTarget::Entity(e) if cx.world.get::<crate::sim::ItemRef>(e).is_some() => {
+                crate::sim::ai::items::identifier(cx.world, e).map(|i| format!("@entityname.{i}"))
+            }
+            _ => hull.map(|_| "#room".to_owned()),
+        };
+        match name {
+            Some(n) => cx.say_at(line, &[("name", n)], hull, 0.0, 20.0),
+            None => cx.say("dialogcannotreachplace", &[], 0.0, 20.0),
+        }
     }
 }
 

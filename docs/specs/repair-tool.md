@@ -365,7 +365,11 @@ Let `P` = the item's sim position, `S` = the aim source: the user's aim source p
   world start + ray vector.
 - **Ignored bodies**: with a user: for each of the user's limbs in limb order, draw
   `U(0, 0.5)`; if it is **≤ dos** the limb is ignored, otherwise the ray may hit it (a clumsy
-  user can burn or cut themself). The user's collider is always ignored.
+  user can burn or cut themself). The user's collider is always ignored. The draw is in
+  `[0, 0.5)`, so with **dos ≥ 0.5** (skill at or above the requirement) every limb is
+  ignored and the user can never hit themself; with dos < 0.5 each limb stays in the ray
+  with probability `1 − 2·dos` (all of them when dos ≤ 0). The user's own limbs that stay
+  are ordinary targets for the passes (§6, §7.3); what this does to the wielder: §7.6.
 
 ### 4.5 Coordinate spaces
 
@@ -633,6 +637,8 @@ successful tick (dt = f32(1/60)) on the hit limb, before the limb's own and worn
 modifiers (`character-health.md` §5.5): welder burn `2.5 × dt` = **0.041666668**, plasma
 cutter burn `4 × dt` = **0.06666667** (severing: `status-effects.md`). dos does not
 scale these; it only gates the call (§4.3 step 3) and the self-hit limbs (§4.4).
+The hit limb or character may be the **user's own** (§7.6): nothing in this section or in
+§8.1 compares the target with the user.
 
 ### 7.4 Items (doors, damageable items, level resources)
 
@@ -674,6 +680,66 @@ state (deterioration delay, stress, fixer).
 
 A flora branch body: the flora takes `firedamage × dt` of fire-type damage to that branch
 from the user (ballast flora spec, later). Returns false.
+
+### 7.6 Damage to the wielder
+
+Nothing in the tool protects its user beyond the ignore list of §4.4. A wielder is hurt by
+their own tool in exactly these ways:
+
+1. **Own limbs in the ray (skill below the requirement).** Needs, in the same call: a
+   successful roll (§4.3 step 3, probability `min(1, 2·dos)`), the limb left out of the
+   ignore list (separate draw per limb, probability `1 − 2·dos`), and the limb's fixture on
+   the ray: the segment from the barrel start (§4.4) crosses it within `range`, or the
+   start lies inside it (the allow-inside query of §5.1/§5.2 reports it at fraction 0). Both
+   draws are unsynced `U(0, 0.5)` and independent. So self-hits happen only for
+   `0 < dos < 0.5`; with dos ≥ 0.5 never (all limbs ignored), with dos ≤ 0 practically never
+   (every roll fails). Vanilla welder and plasma cutter require `mechanical` 50, so
+   `dos = (mechanical + 50) / 200`: a user with mechanical 20 (dos 0.35) succeeds 70 % of
+   ticks and leaves each limb in the ray 30 % of ticks; mechanical 0 → 50 % / 50 %;
+   mechanical 49 → 99 % / 1 %; mechanical ≥ 50 → no self-hits.
+   - Geometry: the ray starts at the barrel tip and points away from the holder, so with a
+     level aim no own limb lies on it. Own limbs reach the ray when the tool is aimed steeply
+     at the holder's own body, typically down at the floor or a hatch near the feet (legs
+     and feet ahead of the barrel), or when the barrel start ends inside one of the
+     holder's limbs. Which limbs depends on the hold pose (`handheld-weapons.md`); exact
+     poses are UNVERIFIED (§20 item 6).
+   - Order in the multi-hit walk (§6.3): an own limb is an ordinary limb body. One hit per
+     character per pass, so at most one own limb per pass (the nearest one left in the
+     ray). A wall or item hit before the limb stops the walk at the limb (type change), so
+     a wall between the barrel and the legs shields them; an own limb before a wall does
+     not stop the wall repair (the limb kind is neither item nor structure).
+   - Effect per self-hit (§7.3 limb case with the user's own character): `OnUse` then
+     `OnSuccess` per hit with the own limb as the `Limb` target. Welder: burn `2.5 × dt` =
+     0.041666668 on that limb; plasma cutter: burn `4 × dt` = 0.06666667 and the sever chance
+     0.005 of that effect (`status-effects.md` §11.5); both before the limb's damage
+     modifiers. The own limb is pushed away from the tool with `targetforce` (10, capped at
+     10 m/s), the last damage source becomes the tool, and **[client]** the hit-character
+     emitters (`fleshsmoke`) play on the own body. The attacker of these afflictions is the
+     user themself.
+   - Outside a submarine the character pre-pick of §4.5 uses the same ignore list; it only
+     runs in single-hit mode, so it does not matter for the welder and the cutter.
+2. **`Character`-target effects.** In the generic path (§8.1: `OnFailure`, generic
+   `OnUse`) and in the per-hit path a `Character` target is always the **user**, whatever
+   was hit. Vanilla welder and plasma cutter have none. The flamers do: OnFailure, limbs
+   LeftHand/RightHand, burn 7.5 at probability 0.5 (+5 with incendium) (§3.2), so an
+   unskilled flamer user burns their hands on failed ticks (with dos ≤ 0 on every tick).
+3. **Wrong tank explosions** (§3.2, §13), independent of skill and of the roll (the
+   generic `OnUse` runs on failed ticks too): welder with an oxygen or oxygenite tank;
+   plasma cutter with a welding fuel or incendium tank; flamer with an oxygen tank. One
+   second after the use the explosion goes off at the tank, i.e. in the holder's hand.
+   It has no `ignoreuser`, so the holder is inside its range (150 px) at about distance 0
+   and takes its burn and stun as any character there (`attacks-and-explosions.md`:
+   distance falloff, cover, limb distribution), attacker = the user. The cutter's
+   incendium explosion also applies fire effects to items within half its range
+   (`OnFire` status effects, e.g. other tanks); it does not create a fire source.
+4. **Fires.** The welder and the plasma cutter have `fireprobability` 0 and never start
+   fires (their `firedamage` only extinguishes, §6.5). Only the flamers start fires
+   (§6.7, 0.9 × the hit fraction ahead of the barrel), which burn whoever stands in them,
+   the user included (`fire.md`).
+
+Nothing else hurts the wielder: for a skilled user the per-hit `UseTarget` and `Limb`
+effects, the target force and the hit-character emitters reach only what the ray hit, which
+is never the user's own body.
 
 ---
 
@@ -736,6 +802,20 @@ Requested by the user on every wall fix (§7.1 step 6), **before** this call's d
 - colours `gui.Red` → `gui.Green`; no text; size 60 × 20.
 Shown also for damaging tools (plasma cutter: the bar falls) and for a fully repaired
 section (stays at 1 while the user keeps welding it).
+
+Scope (settled from the reference, 2026-12-21):
+- This is the **only** wall durability bar in the game. Walls damaged by explosions,
+  attacks, projectiles, impacts, depth or commands get no bar, nor does hovering a damaged
+  wall (`character-hud.md` §10.4 "Walls").
+- One bar per **section**, not per wall. The neighbour sections repaired by the small-section
+  rule (§7.1) change but get **no** bar of their own; only the hit section is requested.
+- Requested only after the fixable checks pass (§7.1 steps 1–4): platforms, sections not
+  found, walls outside `fixable` or in `<NonFixable>` get no bar. A tick whose success roll
+  or environment check fails (§4.3 steps 3–6) casts no ray and requests no bar, so an
+  unskilled user's bar is refreshed less often but stays visible (1 s fade). Otherwise it
+  does not depend on the degree of success or on whether the damage actually changes.
+- The position is in the drawn frame (section position + the sub's **draw** position);
+  `character-hud.md` §10.4 stores it relative to the controlled character's sub.
 
 ### 9.2 Item
 
@@ -923,8 +1003,9 @@ Server input: a remote player's Shoot/Aim states arrive with the character input
    or damaged (non-hole) section: two fixes per call, twice the speed, two skill gains, two
    bar updates. A hole section is covered only by the RepairableWall body → one fix.
    Tools with `repairthroughholes` (cutter, alien, flamers) ignore the RepairableWall body.
-4. **Clumsy self-hits**: limbs of a low-skill user are in the ray (§4.4) — a welder burns
-   its own unskilled user's limbs if they cross the ray.
+4. **Clumsy self-hits**: limbs of a low-skill user (0 < dos < 0.5) may stay in the ray
+   (§4.4) — a welder or cutter burns its own unskilled user's limbs that cross the ray, a
+   skilled user (dos ≥ 0.5) never (§7.6).
 5. **Stale last pick** (§5.2): in multi-hit mode the starting `lastFraction` is the fraction
    of the last reported fixture, or of whatever the previous pick in the game left when
    nothing is hit; it drives the barrel tracer end and the flamer's fire position. Abyssal
@@ -1095,6 +1176,13 @@ no install data), deterministic RNG injected for the unsynced draws:
     target force; item bar appears from the second hit and only on change; door bar text by
     sign; weld delta passed to the AI hook.
 11. Status-effect target sets (§8.1) incl. Character → wielder and the double OnUse.
+11a. Damage to the wielder (§7.6), fixed seeds: the ray aimed down through the user's own
+    legs; user with dos 0.35 → over many ticks some ticks burn an own leg/foot (at most one
+    own limb per pass), the burn values of §7.3, the own limb pushed; user with dos ≥ 0.5 →
+    never; dos ≤ 0 → never (all rolls fail); a wall between the barrel and the legs shields
+    them; welder with an oxygen tank and cutter with a welding fuel tank → explosion after
+    1 s burns and stuns the holder (also with failed rolls); flamer OnFailure hand burns on
+    the user.
 12. Extinguish sampling: f32 steps (10 samples at fraction 1), fake fires, once per fire,
     no hull → nothing.
 13. Fire chance draw every pass, authority only, position at 0.9 × fraction.
@@ -1126,6 +1214,10 @@ UNVERIFIED — need the running game (1.15.40.0):
 4. Extinguisher through a closed door (§17.7): fire behind a closed Humpback door, spray at
    the door from the other side; expected: the fire shrinks.
 5. Sound stutter of an unskilled welder (§11): record the loop with a 0-mechanical character.
+6. Self-hit poses (§7.6 item 1): with a character of mechanical 0–40 (e.g. an assistant),
+   aim the welder and the plasma cutter at the floor at the character's own feet, straight
+   down and at 45°, and at a hatch below; note which limbs get burns (health interface)
+   and that none appear with a level aim or with mechanical ≥ 50.
 
 Corrections to other specs found while writing this one (to apply there):
 - `doors.md` §6.1: the plasma cutter row (and the alien tools row: −80 − 24 = −104/s while
@@ -1226,6 +1318,37 @@ start is in no hull (spec clarified; the code already does this); wall max healt
 instance's saved `MaxHealth` (default 100), never the prefab `health` (§9.1, §18.1, §19
 say so). No code change needed.
 
+Settled 2026-12-21 (report "you can take damage from your own plasma cutter or welding
+tool"): the original hurts the wielder in four ways, now in §7.6: own limbs left in the ray
+when skill is below the requirement (0 < dos < 0.5, never at dos ≥ 0.5), `Character`
+effects (flamer hand burns on failure), wrong-tank explosions at the holder's hand (any
+skill), and flamer fires. `ray.rs` builds the ignore list as §4.4 says and the passes do not
+skip the user, so no code change is known to be needed. To check in code (tests §19
+item 11a): (1) a self-hit test with an unskilled user aiming at their own legs: the legs
+must be on the ray in the hold pose and the own limb must reach `fix.rs` (a test with a
+mechanic-level user, dos ≥ 0.5, correctly shows no self-damage); (2) the delayed
+wrong-tank explosion of a held tool damages its holder (`weapons/explosion.rs` skips the
+attacker only with `ignoreuser`).
+
+HUD bars (§9, checked 2026-12-21 after a report that wall bars never show in game): the
+simulation side is correct — `fix_wall` requests a `ProgressKey::WallSection` bar on every
+wall hit before the damage change, with the §9.1 progress, 60 × 20 (covered by
+`tests/repair_tools.rs` §18.1 "first bar 0.55"). The bars are lost or misplaced on the
+client; the required changes are listed in `character-hud.md` §24 (§10.4 item): shift the
+request positions by the viewer's `drift` into the drawn frame, anchor at `(x − w/2,
+y + h/2)` with the current size, and keep the parent submarine. The
+request's position is the section position plus `sub_origin` (simulation world space);
+keep it so and let the client convert it, as for every other bar. No sim change needed.
+
 Abyssal-specific: a submarine's interior bodies live in its hidden frame, which plays the
 role of the sub-local frame; the outside border rect of §4.5 is the union of the sub's hull
 and wall section rects; a held tool's body rotation and facing are the last placed hold pose.
+
+Follow-up 2026-12-21 (user report: no welding/cutting in game, no wall bars, no self-damage):
+on the real Humpback with the viewer's setup and input path the simulation welds door 265
+and hatch 395, cuts shell wall 90 and hatch 395 and requests the bars
+(`tests/repair_tools_install.rs`, ignored); the missing in-game feedback was the client's
+bar placement (fixed per `character-hud.md` §10.4: drawn frame, anchor, parent sub). Self-hits
+(§7.6) and the wrong-tank explosion are covered by `tests/repair_tools.rs`
+(`an_unskilled_user_burns_their_own_feet`, `a_wrong_tank_explodes_in_the_holders_hand`) and
+the ignored `humpback_unskilled_cutter_hits_its_holder`; no simulation change was needed.

@@ -93,6 +93,9 @@ pub struct StructurePrefab {
     pub indestructible: bool,
     /// `indestructibleinoutposts` (default true, `wall-damage.md` §2).
     pub indestructible_in_outposts: bool,
+    /// `noaitarget`: walls of this prefab get no AI target (`ai-core.md`
+    /// §4.1).
+    pub no_ai_target: bool,
     /// `<Upgrade gameversion=…>` children, for legacy subs.
     pub upgrades: Vec<Element>,
 }
@@ -200,6 +203,7 @@ pub fn parse_structure(
         min_health,
         indestructible: bool_or(el, "indestructible", false),
         indestructible_in_outposts: bool_or(el, "indestructibleinoutposts", true),
+        no_ai_target: bool_or(el, "noaitarget", false),
         upgrades,
     }
 }

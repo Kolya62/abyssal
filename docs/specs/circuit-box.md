@@ -913,6 +913,8 @@ Deviations and gaps:
 - Wifi components placed by a user do not get the user's team (no teams yet).
 - Cloning (§9.3) and deconstruction/selling hooks (§10) are not implemented.
 
+Ledger notes of §18: listed for the lead to apply (not applied here).
+
 Tests: `crates/abyssal-sim/tests/wiring.rs` (§13.2-style worked example on a small box:
 resource order, pin → AND → pin, the box's send at step 2, save element, delete with refund;
 internal wires and the full wire container; a saved box with a pass-through wire, unknown

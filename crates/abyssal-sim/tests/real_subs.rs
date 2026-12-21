@@ -1326,6 +1326,14 @@ fn every_install_sub_runs_reactors_engines_and_sonar() {
         for _ in 0..TICKS {
             sim.tick();
         }
+        // A sub with a docked linked sub carries both loads through the
+        // docking port (`docking-port.md` §7.1; Remora: 3.7 MW instead of
+        // 1.9 MW), so its reactor needs longer to warm up.
+        if world.submarines.iter().any(|s| s.docked_at_load.is_some()) {
+            for _ in 0..TICKS {
+                sim.tick();
+            }
+        }
         let snap = sim.snapshot();
         for r in &snap.reactors {
             assert!(
@@ -1512,6 +1520,10 @@ fn a_hammerhead_against_humpback_does_not_run_it_away() {
     let mut options = SimOptions::default();
     options.physics.submarine_forces = true;
     let mut sim = Simulation::new(&world, &prefabs, options);
+    // This test is about contact physics: a hammerhead with the enemy AI
+    // attacks and breaches the hull (`ai-enemy.md`), which floods and sinks
+    // the sub. Keep it passive here.
+    sim.set_enemy_ai_enabled(false);
     let neutralised = sim.neutralize_ballast(0);
     let water = |sim: &Simulation| -> f32 {
         sim.world()
@@ -1871,4 +1883,46 @@ fn humpback_reactor_powers_up_immediately() {
         );
         assert!(!r.temperature_critical(), "no overheating");
     }
+}
+
+/// `reactor.md` §8.2: an overheating Humpback reactor on manual 100 / 0
+/// melts down and its OnBroken effect explodes (it still has fuel at the
+/// moment of the condition write): the 750 px blast and the 2000 px EMP /
+/// radiation blast.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn humpback_reactor_meltdown_explodes() {
+    use abyssal_sim::sim::weapons::WeaponEvent;
+    use abyssal_sim::{SimOptions, Simulation};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let path = install.root.join("Content/Submarines/Humpback.sub");
+    let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let id = sim.snapshot().reactors[0].id;
+    sim.power_up_reactors();
+    {
+        let mut r = sim.reactor_mut(id).expect("reactor");
+        r.auto_temp = false;
+        r.target_fission_rate = 100.0;
+        r.target_turbine_output = 0.0;
+    }
+    let mut explosions = 0;
+    for _ in 0..(60 * 60) {
+        if let Some(mut r) = sim.reactor_mut(id) {
+            r.target_fission_rate = 100.0;
+            r.target_turbine_output = 0.0;
+        }
+        sim.tick();
+        explosions += sim
+            .take_weapon_events()
+            .iter()
+            .filter(|e| matches!(e, WeaponEvent::Exploded(_)))
+            .count();
+    }
+    assert!(explosions >= 2, "meltdown exploded {explosions} times");
 }

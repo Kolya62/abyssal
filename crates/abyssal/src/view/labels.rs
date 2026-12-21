@@ -7,8 +7,9 @@
 //! hidden like any item sprite). Glyphs are rasterised on the client thread
 //! into atlas pages that the renderer uploads as generated textures.
 //!
-//! Rules: `docs/specs/misc-item-components.md` §6.1 (data), §6.3
-//! (displayed text), §6.4 (layout and drawing), §6.5 (scrolling).
+//! Rules: `docs/specs/misc-item-components.md` §6.1 (data), §6.2 (the
+//! text and colour follow the simulation's label, changed by signals),
+//! §6.3 (displayed text), §6.4 (layout and drawing), §6.5 (scrolling).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -312,6 +313,8 @@ struct Label {
     text: String,
     scroll: Scroll,
     prepared: bool,
+    /// The simulation label's version this text was made from.
+    version: u64,
 }
 
 /// A glyph atlas page as a generated texture.
@@ -328,7 +331,14 @@ pub struct LabelViews {
     font: Option<ResolvedFont>,
     text: Option<TextRenderer>,
     pages: HashMap<(FaceSpec, usize), Page>,
+    /// Submarine positions at load.
     sub_positions: Vec<[f32; 2]>,
+    /// This frame's submarine offsets (`WorldFrame::sub_offsets`).
+    sub_offsets: Vec<[f32; 2]>,
+    /// Submarine names (`[CurrentSubName]`).
+    sub_names: Vec<String>,
+    /// The game texts, for texts set at runtime (§6.3).
+    texts: Option<TextStore>,
 }
 
 impl std::fmt::Debug for LabelViews {
@@ -398,6 +408,7 @@ impl LabelViews {
                     text,
                     scroll: Scroll::default(),
                     prepared: false,
+                    version: 0,
                 });
             }
         }
@@ -414,6 +425,55 @@ impl LabelViews {
             text,
             pages: HashMap::new(),
             sub_positions: world.submarines.iter().map(|s| s.position).collect(),
+            sub_offsets: Vec::new(),
+            sub_names: world.submarines.iter().map(|s| s.name.clone()).collect(),
+            texts: None,
+        }
+    }
+
+    /// Keeps the game texts for texts that signals set later (§6.2–§6.3).
+    pub fn with_texts(mut self, texts: TextStore) -> Self {
+        self.texts = Some(texts);
+        self
+    }
+
+    /// Takes the simulation's text and colour of every label whose version
+    /// changed (`set_text` / `set_text_color`, §6.2) and rebuilds its
+    /// displayed text.
+    pub fn sync(&mut self, sim: &Simulation) {
+        for i in 0..self.labels.len() {
+            let Some(state) = sim.item_label(self.labels[i].id) else {
+                continue;
+            };
+            if state.version == self.labels[i].version {
+                continue;
+            }
+            let sub_name = self
+                .sub_names
+                .get(self.labels[i].sub)
+                .cloned()
+                .unwrap_or_default();
+            let texts = self.texts.as_ref();
+            let l = &mut self.labels[i];
+            l.version = state.version;
+            l.def.color = state.color;
+            if l.def.text != state.text {
+                l.def.text = state.text;
+                l.text = if l.rect.w < MIN_WRITE_WIDTH {
+                    String::new()
+                } else {
+                    displayed(
+                        &l.def,
+                        &|tag| texts.and_then(|t| t.get(tag)).map(abyssal_l10n::unescape),
+                        &|tag| match tag {
+                            "[CurrentSubName]" => sub_name.clone(),
+                            _ => String::new(),
+                        },
+                    )
+                };
+                l.scroll = Scroll::default();
+                l.prepared = false;
+            }
         }
     }
 
@@ -421,6 +481,12 @@ impl LabelViews {
         let spec = self.font.as_ref()?.face_for(text)?.clone();
         let px = spec.px as f32;
         Some((spec, px))
+    }
+
+    /// Draws each submarine's labels where that sub is drawn this frame
+    /// (`offsets[k]`: how far sub `k` is drawn from where it was loaded).
+    pub fn set_sub_offsets(&mut self, offsets: &[[f32; 2]]) {
+        self.sub_offsets = offsets.to_vec();
     }
 
     /// One update of the scrolling labels (§6.5, Items stage).
@@ -466,6 +532,7 @@ impl LabelViews {
         frame: &mut ItemFrame,
         register: &mut dyn FnMut(&Path) -> u32,
     ) -> Vec<GeneratedTexture> {
+        self.sync(sim);
         let Some(font) = self.font.clone() else {
             return Vec::new();
         };
@@ -484,7 +551,11 @@ impl LabelViews {
             if self.labels[i].def.scrollable && !self.labels[i].prepared {
                 self.prepare(i);
             }
-            let origin = self.sub_positions.get(st.sub).copied().unwrap_or([0.0; 2]);
+            let origin = {
+                let p = self.sub_positions.get(st.sub).copied().unwrap_or([0.0; 2]);
+                let o = self.sub_offsets.get(st.sub).copied().unwrap_or([0.0; 2]);
+                [p[0] + o[0], p[1] + o[1]]
+            };
             let l = &self.labels[i];
             let centre = match &st.body {
                 Some(b) => [origin[0] + b.position[0], origin[1] + b.position[1]],

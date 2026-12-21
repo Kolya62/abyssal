@@ -84,6 +84,8 @@ pub struct Content {
     pub crew: Arc<abyssal_content::jobs::CrewContent>,
     /// Level generation entries (the level-less view's biome, ADR 0017).
     pub levels: Arc<abyssal_content::levels::LevelParamsSet>,
+    /// Talents and talent trees (`tab-menu.md` §8.3).
+    pub talents: Arc<abyssal_content::talents::TalentContent>,
 }
 
 /// Every installed package, the applied enabled set and what is known about
@@ -270,6 +272,8 @@ pub struct TestInput {
     pub supplies: Option<SuppliesRules>,
     /// Submarine view: seed of the synced stream before the supplies.
     pub supplies_seed: Option<i32>,
+    /// Submarine view: seed of the unsynced stream (`None` = the clock).
+    pub seed: Option<u32>,
 }
 
 /// Which rules `play --sub` places the initial supplies with
@@ -398,9 +402,12 @@ fn scripted_step(tx: &Sender<InputEvent>, step: &str) {
         let function_key = name.len() > 1
             && name.starts_with(['f', 'F'])
             && name[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n));
+        // Tab carries its key-table name too (the `InfoTab` binding).
+        let named = (name == "tab").then_some("Tab");
         let code = ((name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()))
             || function_key)
-            .then(|| name.to_ascii_uppercase());
+            .then(|| name.to_ascii_uppercase())
+            .or_else(|| named.map(str::to_owned));
         let _ = tx.send(InputEvent::Key {
             key: key.clone(),
             pressed: true,
@@ -858,6 +865,23 @@ pub(crate) fn load_content_with(
     tracing::info!("{} level generation entries", levels.entries.len());
     milestone(90.0);
 
+    // Factions are read (and their errors reported) now; the campaign
+    // keeps them once it exists (`tab-menu.md` §12).
+    let factions = abyssal_content::factions::build_from_reports(&loaded);
+    for (package, error) in &factions.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    let talents = abyssal_content::talents::build_from_reports(&loaded);
+    for (package, error) in &talents.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!(
+        "{} factions, {} talents, {} talent trees",
+        factions.factions.len(),
+        talents.talents.len(),
+        talents.trees.len()
+    );
+
     milestone(95.0);
     Ok(Content {
         install_root: install.root.clone(),
@@ -880,6 +904,7 @@ pub(crate) fn load_content_with(
         characters,
         crew: Arc::new(crew),
         levels: Arc::new(levels),
+        talents: Arc::new(talents),
     })
 }
 
@@ -1040,6 +1065,7 @@ impl App {
                 reactor_on: self.script.reactor_on,
                 supplies: self.script.supplies,
                 supplies_seed: self.script.supplies_seed,
+                seed: self.script.seed,
                 settings_path: Some(self.settings_path.clone()),
                 console_log: None,
             });

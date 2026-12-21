@@ -441,6 +441,8 @@ pub struct HudConditions {
     pub locked: bool,
     /// F: the selected item's controller used by C found a focus target.
     pub focus: bool,
+    /// The focus target itself (`turret-hud.md` §1: T), when F.
+    pub focus_target: Option<EntityId>,
 }
 
 fn speaker_of(world: &World, id: EntityId) -> Option<chat::Speaker> {
@@ -760,6 +762,12 @@ impl Simulation {
                     .is_some_and(|d| d.hide_hud);
                 out.hide_hud |= hide;
                 out.focus |= c.focus_target.is_some();
+                if out.focus_target.is_none() {
+                    out.focus_target = c
+                        .focus_target
+                        .and_then(|t| world.get::<GameId>(t))
+                        .map(|g| g.0);
+                }
             }
         }
         // L: H and C is not using the item's connection panel

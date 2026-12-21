@@ -17,6 +17,7 @@
 pub mod anim;
 pub mod draw;
 pub mod highlight;
+pub mod ropes;
 pub mod turret;
 pub mod wires;
 
@@ -144,8 +145,13 @@ pub struct ItemViews {
     dims: RefCell<HashMap<Arc<Path>, Option<[f32; 2]>>>,
     indicators: HashMap<usize, Option<Indicator>>,
     raster: Option<PathBuf>,
-    /// Submarine positions at load (the drawn frame, `sub_drift`).
+    /// Submarine origins in the drawn frame this frame: the positions at
+    /// load moved by [`Self::set_sub_offsets`].
     sub_positions: Vec<[f32; 2]>,
+    /// Submarine positions at load.
+    loaded_subs: Vec<[f32; 2]>,
+    /// This frame's submarine offsets (`abyssal_render::world::placement`).
+    sub_offsets: Vec<[f32; 2]>,
     /// The last frame's item states and contents.
     draws: Vec<ItemDrawState>,
     by_id: HashMap<EntityId, usize>,
@@ -211,6 +217,8 @@ impl ItemViews {
             indicators: HashMap::new(),
             raster,
             sub_positions: world.submarines.iter().map(|s| s.position).collect(),
+            loaded_subs: world.submarines.iter().map(|s| s.position).collect(),
+            sub_offsets: Vec::new(),
             draws: Vec::new(),
             by_id: HashMap::new(),
             contents: Arc::default(),
@@ -259,6 +267,22 @@ impl ItemViews {
 
     fn drawn_here(&self, id: EntityId) -> bool {
         self.dynamic.contains(&id) || !self.loaded.contains_key(&id)
+    }
+
+    /// Draws each submarine's items where that sub is drawn this frame:
+    /// `offsets[k]` is how far sub `k` is drawn from where it was loaded
+    /// (`WorldFrame::sub_offsets`; missing = 0).
+    pub fn set_sub_offsets(&mut self, offsets: &[[f32; 2]]) {
+        self.sub_offsets = offsets.to_vec();
+        self.sub_positions = self
+            .loaded_subs
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let o = offsets.get(k).copied().unwrap_or([0.0; 2]);
+                [p[0] + o[0], p[1] + o[1]]
+            })
+            .collect();
     }
 
     fn sub_position(&self, sub: usize) -> [f32; 2] {
@@ -545,7 +569,10 @@ impl ItemViews {
                     };
                     parts.push(Part {
                         tex: Tex::File(Arc::clone(path)),
-                        sprite: apply_body(s.sprite, inputs.bodies),
+                        sprite: abyssal_render::world::place_sprite(
+                            apply_body(s.sprite, inputs.bodies),
+                            &self.sub_offsets,
+                        ),
                         depth: 0.0,
                         decorative: false,
                     });
@@ -1208,7 +1235,7 @@ mod install_tests {
             crate::view::turrets::TurretViews::new(&world, &prefabs, &mut |_| Some(1), Some(0));
         turrets.tick(&mut sim, &[], 1.0 / 60.0, None);
         assert!(turrets.poses().len() >= 3, "{}", turrets.poses().len());
-        let lights = turrets.lights(&prefabs);
+        let lights = turrets.lights(&prefabs, &[]);
         assert!(lights.len() >= 2, "coilgun searchlights: {}", lights.len());
         assert!(lights.iter().all(|l| l.behind_subs && !l.cast_shadows));
         // The coilguns' cones start at the item (texture origin 0, 0.5).

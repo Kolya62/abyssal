@@ -514,6 +514,12 @@ Personality trait prefabs (`NPCPersonalityTraits` files, `<PersonalityTrait>` wi
    `commonness`.
 
 So the trait changes with the name and the head; a rename later does not re-roll it.
+
+Display name: text `personalitytrait.<identifier>`, falling back to the identifier.
+Legacy: a trait with a `name` attribute uses that value literally (no text lookup) as its
+display name, and as its identifier when `identifier` is missing. Vanilla traits have
+`identifier` only (e.g. `personalitytrait.laid-back`).
+
 Vanilla: 8 traits; ordered by numeric id they are joker 0.5, laid-back 1, professional 1,
 rude 1, brokenenglish 0.5, crazy 0.5, fearful 0.5, tough 1 (total 6).
 

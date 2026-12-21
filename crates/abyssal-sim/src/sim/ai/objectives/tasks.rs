@@ -204,7 +204,8 @@ impl FixLeak {
             return;
         };
         let r = reach(range, barrel, cx.body.arm);
-        let d = (p[0] - cx.body.world[0]).hypot(p[1] - cx.body.world[1]);
+        // §2.2 step 5: `toLeak` is measured from the aim source.
+        let d = (p[0] - cx.body.aim[0]).hypot(p[1] - cx.body.aim[1]);
         if d < r {
             // 6. Operate the tool.
             let gap = self.gap;
@@ -227,6 +228,7 @@ impl FixLeak {
             let uid = cx.uid();
             o.try_add(&mut self.goto, || {
                 let mut g = GoTo::new(GoToTarget::Entity(gap), r);
+                g.from_aim = true;
                 g.end_filter = EndFilter::LeakHull(gap);
                 g.cannot_reach = Some("DialogCannotReachLeak");
                 g.speak = speak;
@@ -268,7 +270,7 @@ impl FixLeak {
                 if Self::fixed(cx.world, self.gap) {
                     o.completed = true;
                 } else if let Some(p) = gap_world(cx.world, self.gap) {
-                    let d = (p[0] - cx.body.world[0]).hypot(p[1] - cx.body.world[1]);
+                    let d = (p[0] - cx.body.aim[0]).hypot(p[1] - cx.body.aim[1]);
                     if d > 2.0 * 186.0 {
                         o.abandon = true;
                     }
@@ -423,12 +425,7 @@ impl ExtinguishFire {
             face(cx.world, me, cx.body.world[0], target[0]);
             crate::sim::repair_tool::use_by_character(cx.world, me, ext, k);
             if self.completed(cx) {
-                cx.say(
-                    "DialogPutOutFire",
-                    &[("roomname", room_name(cx.world, self.hull))],
-                    0.0,
-                    10.0,
-                );
+                cx.say_at("DialogPutOutFire", &[], Some(self.hull), 0.0, 10.0);
             }
             o.force_walk = true;
         }
@@ -477,15 +474,6 @@ impl ExtinguishFire {
     }
 }
 
-/// The room name text key of a hull (`@` marks a text key for the client).
-pub fn room_name(world: &World, hull: Entity) -> String {
-    world
-        .get_resource::<crate::sim::ai::HullNames>()
-        .and_then(|n| n.0.get(&hull).cloned())
-        .map(|n| format!("@{n}"))
-        .unwrap_or_default()
-}
-
 // ---------------------------------------------------------------------------
 // Repair items.
 
@@ -524,13 +512,15 @@ pub fn item_target_priority(cx: &Cx<'_>, item: Entity, req: f32) -> f32 {
     100.0 * (damage * succ).clamp(0.0, 1.0)
 }
 
-/// Validity of a repair target (§4.1, without "repaired by another").
+/// Validity of a repair target (§4.1, without "repaired by another");
+/// `threshold` = also the repair threshold and relevant skill tests.
 pub fn repair_target_valid(
     world: &World,
     me: Entity,
     sub: usize,
     item: Entity,
     skill: Option<&str>,
+    threshold: bool,
 ) -> bool {
     if ignored_by_ai(world, item) || !interactable(world, me, item) {
         return false;
@@ -554,6 +544,9 @@ pub fn repair_target_valid(
             || !hulls::enemies_in(world, me, h).is_empty())
     {
         return false;
+    }
+    if !threshold {
+        return true;
     }
     let pct = percent_of_default_max(world, item).unwrap_or(100.0);
     if !r.units.iter().any(|u| pct < u.def.repair_threshold) {

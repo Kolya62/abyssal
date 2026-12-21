@@ -105,6 +105,20 @@ pub enum HealthEvent {
         /// The husk affliction.
         affliction: String,
     },
+    /// A cosmetic hit (`animation.md` §16.8, eating a dead body): the
+    /// health is unchanged; the client shows damage or blood particles and,
+    /// for bleeding on a target that bleeds, a blood decal of size
+    /// clamp(bleeding / 5, 0.5, 1) in its hull (client hooks).
+    CosmeticHit {
+        /// The character hit.
+        character: EntityId,
+        /// The limb (main limb).
+        limb: usize,
+        /// The hit point (the character's world position, px).
+        point: [f32; 2],
+        /// The result's afflictions (identifier, strength).
+        afflictions: Vec<(String, f32)>,
+    },
     /// Affliction status effects are due; consumed by the status-effect
     /// system in the same tick (`afflictions.md` §5.4).
     AfflictionEffects {
@@ -420,6 +434,49 @@ pub(crate) struct Pass {
     used: Vec<Entity>,
     events: Vec<HealthEvent>,
     time: f64,
+    /// Blood decals of this pass's bleeding hits (`decals.md` §7).
+    blood: Vec<crate::sim::decals::BloodSplat>,
+}
+
+/// The blood decals of a container's noted bleeding hits (§5.5 step 4):
+/// only for a character in a hull, at the limb's world position unless
+/// the hit gave a point, scale clamp(B / 5, 0.5, 1).
+fn blood_splats(
+    h: &mut CharacterHealth,
+    solver: &Solver,
+    env: &Env,
+    ch: &Character,
+    rd: &Ragdoll,
+    out: &mut Vec<crate::sim::decals::BloodSplat>,
+) {
+    let hits = h.take_blood();
+    let Some(hull) = ch.hull else {
+        return;
+    };
+    for (limb, bleeding, point) in hits {
+        let point = point.or_else(|| {
+            let l = rd.limbs.get(limb)?;
+            let p = pose(solver, l.body).position;
+            let o = env.sub_position(rd.sub);
+            Some([p.x * SIM_TO_DISPLAY + o[0], p.y * SIM_TO_DISPLAY + o[1]])
+        });
+        if let Some(point) = point {
+            out.push(crate::sim::decals::BloodSplat {
+                character: ch.id,
+                hull,
+                point,
+                scale: crate::sim::decals::blood_scale(bleeding),
+            });
+        }
+    }
+}
+
+fn push_blood(world: &mut World, blood: Vec<crate::sim::decals::BloodSplat>) {
+    if !blood.is_empty()
+        && let Some(mut r) = world.get_resource_mut::<crate::sim::decals::DecalRequests>()
+    {
+        r.blood.extend(blood);
+    }
 }
 
 impl Pass {
@@ -463,6 +520,7 @@ impl Pass {
             used: Vec::new(),
             events: Vec::new(),
             time: game_time(world),
+            blood: Vec::new(),
         }
     }
 
@@ -514,6 +572,7 @@ impl Pass {
             h.apply_stacked_health_multiplier();
             h.update(&reg, rng, &body, dt, &mut out);
         }
+        blood_splats(h, solver, env, ch, rd, &mut self.blood);
         apply_out(solver, dt, &reg, h, ch, rd, out, &mut self.events);
         true
     }
@@ -533,6 +592,7 @@ impl Pass {
         {
             ev.0.extend(self.events);
         }
+        push_blood(world, self.blood);
     }
 }
 
@@ -570,6 +630,7 @@ pub(crate) fn with_healths(
         return;
     };
     let mut events = Vec::new();
+    let mut blood = Vec::new();
     let time = game_time(world);
     super::for_characters(world, entities, |cx, ch, rd| {
         let Some(h) = healths.get_mut(&ch.id) else {
@@ -589,8 +650,10 @@ pub(crate) fn with_healths(
             };
             f(&mut hc, ch, rd, cx.env, cx.solver);
         }
+        blood_splats(h, cx.solver, cx.env, ch, rd, &mut blood);
         apply_out(cx.solver, cx.dt, &reg, h, ch, rd, out, &mut events);
     });
+    push_blood(world, blood);
     if let Some(mut h) = world.get_resource_mut::<Healths>() {
         h.0.extend(healths);
     }

@@ -102,7 +102,8 @@ impl Manager {
             .find(|o| o.uid == uid)
     }
 
-    fn current_mut(&mut self) -> Option<&mut Objective> {
+    /// The current objective, mutable.
+    pub(crate) fn current_mut(&mut self) -> Option<&mut Objective> {
         let uid = self.current?;
         self.objectives
             .iter_mut()

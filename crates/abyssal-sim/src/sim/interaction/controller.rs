@@ -172,9 +172,7 @@ pub(crate) fn select(world: &mut World, e: Entity, item: Entity, k: usize) -> bo
     // 3. Putting a dragged character in needs dragging (hook).
     // 4. Use it yourself.
     if d.can_be_selected_by_characters {
-        if let Some(mut st) = world.get_mut::<Interactor>(e) {
-            st.selected_character = None;
-        }
+        crate::sim::characters::drag::release(world, e);
         set_user(world, item, k, Some(e));
         set_active(world, item, k, true);
     }

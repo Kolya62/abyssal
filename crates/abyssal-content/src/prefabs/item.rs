@@ -442,6 +442,9 @@ pub struct ItemPrefab {
     pub quality_condition: f32,
     /// `<UpgradePreviewSprite>` (status monitor electrical view).
     pub upgrade_preview: Option<SpriteDef>,
+    /// `<UpgradeOverride identifier>` decorative sprites per upgrade
+    /// module (`upgrades.md` §10): replace the module's own sprites.
+    pub upgrade_overrides: Vec<(String, Vec<DecorativeSprite>)>,
     /// Errors of the recipe data (the original refuses the package).
     pub recipe_errors: Vec<String>,
     /// Warnings of the recipe data.
@@ -457,6 +460,8 @@ pub struct ItemPrefab {
     pub uint_id: u32,
     /// What the automatic item placer reads (`initial-supplies.md` §6).
     pub supplies: super::preferred::SupplyData,
+    /// `<aitarget>` (`ai-core.md` §4.2).
+    pub ai_target: Option<super::ai_target::AiTargetDef>,
 }
 
 /// Item component class names (lowercase): child elements of a component
@@ -725,6 +730,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         abyssal_xml::variant::parent_identifier(el).is_some(),
     );
     let mut prefab = ItemPrefab {
+        ai_target: super::ai_target::AiTargetDef::parse(el),
         fireproof: bool_or(el, "fireproof", false),
         sonar_size: el
             .attr("sonarsize")
@@ -798,6 +804,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
             .filter_map(|v| abyssal_xml::values::parse_f32(v.trim()).ok())
             .sum(),
         upgrade_preview: None,
+        upgrade_overrides: Vec::new(),
         recipe_errors: Vec::new(),
         recipe_warnings: Vec::new(),
         wearables: Vec::new(),
@@ -854,6 +861,15 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
                 }
             }
             "upgrade" => prefab.upgrades.push(child.clone()),
+            "upgradeoverride" => prefab.upgrade_overrides.push((
+                str_or(child, "identifier").trim().to_owned(),
+                child
+                    .children
+                    .iter()
+                    .filter(|c| c.is("decorativesprite"))
+                    .map(|c| parse_decorative(c, ctx))
+                    .collect(),
+            )),
             "upgradepreviewsprite" => {
                 prefab.upgrade_preview = parse_sprite(child, ctx, true).ok();
             }

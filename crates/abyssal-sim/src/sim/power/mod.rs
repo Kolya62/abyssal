@@ -496,6 +496,12 @@ impl PowerNet {
         out
     }
 
+    /// Drops the id → item mapping of a removed item, so an item that
+    /// reuses the id later is not mistaken for it.
+    pub fn forget_item(&mut self, id: EntityId) {
+        self.item_by_id.remove(&id);
+    }
+
     /// Game id of the item owning `conn`.
     pub fn connection_item(&self, conn: ConnId) -> Option<EntityId> {
         let c = self.conns.get(conn.0 as usize)?;

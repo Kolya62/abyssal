@@ -636,7 +636,8 @@ gradient choice from the low 4 hash bits) at `(i/256·f, j/256·f, 0.5·f)` with
 min and max. Lookup: `x = |x| mod 1`, folded: `X = x < 0.5 ? 2x·256 : 256 − 2(x−0.5)·256`,
 capped at 255 (same for y); bilinear between floor and ceil cells with weights
 `X mod 1`, `Y mod 1`. The same `P` is the "perlin" of `animation.md` (resolves its
-UNVERIFIED algorithm note) and `handheld-weapons.md`.
+UNVERIFIED algorithm note) and `handheld-weapons.md`. Exact arithmetic (octave sum of the
+0–1 noise, single-precision table and normalization): `perlin-noise.md` §3.
 
 ### 6.10 Update order and gating
 

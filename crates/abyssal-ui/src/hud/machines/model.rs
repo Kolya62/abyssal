@@ -89,6 +89,8 @@ pub enum PanelKind {
     ConnectionPanel(Box<super::connection_panel::ConnectionPanelModel>),
     /// `CircuitBox` (`circuit-box.md` §8).
     CircuitBox(Box<super::circuit_box::CircuitBoxModel>),
+    /// `Repairable` (`repair.md` §8).
+    Repair(Box<super::repair::RepairModel>),
 }
 
 impl PanelKind {
@@ -110,6 +112,7 @@ impl PanelKind {
             Self::Sonar(_) => "Sonar",
             Self::ConnectionPanel(_) => "ConnectionPanel",
             Self::CircuitBox(_) => "CircuitBox",
+            Self::Repair(_) => "Repairable",
         }
     }
 
@@ -130,6 +133,7 @@ impl PanelKind {
             Self::Sonar(_) => 12,
             Self::ConnectionPanel(_) => 13,
             Self::CircuitBox(_) => 14,
+            Self::Repair(_) => 15,
         }
     }
 }
@@ -682,6 +686,9 @@ pub struct SteeringModel {
     pub status: [f32; 3],
     /// Docking mode (§6.4; never without docking targets).
     pub docking_mode: bool,
+    /// A port reachable from `toggle_docking` is docked: the docking box
+    /// shows the undock button (§6.4).
+    pub docking_undock: bool,
 }
 
 /// Steering graphics drawn inside the sonar view (§6.6).
@@ -841,6 +848,15 @@ pub enum MachineAction {
     },
     /// A circuit box edit (`circuit-box.md` §5–§7).
     CircuitBox(ItemId, super::circuit_box::BoxAction),
+    /// A repair interface button (`repair.md` §7.2, §7.6).
+    Repair {
+        /// The item.
+        item: ItemId,
+        /// The `Repairable` component (the panel's component index).
+        component: usize,
+        /// What was pressed.
+        request: super::repair::RepairRequest,
+    },
 }
 
 /// Sonar controls (§7.2).
@@ -872,4 +888,7 @@ pub enum SteeringAction {
     /// Keyboard steering (§6.6): S += delta; `user` sets the steering
     /// user (the nudge does, the run key does not).
     Keys([f32; 2], bool),
+    /// The docking button (§6.5, `engine-steering.md` §14): `1` on
+    /// `toggle_docking`.
+    ToggleDocking,
 }

@@ -1,0 +1,50 @@
+name: Differs from the original
+description: Abyssal behaves or looks different from the original game.
+labels: [parity]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Abyssal aims to behave and look exactly like the original. Screenshots or videos of **both** games in the same situation are the most useful thing you can add.
+  - type: textarea
+    id: difference
+    attributes:
+      label: The difference
+      description: What is different, in one or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How to get into the same situation in both games (submarine, mode, actions, keys).
+    validations:
+      required: true
+  - type: textarea
+    id: original
+    attributes:
+      label: In the original
+      description: What the original does. Screenshots or video are very welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: abyssal
+    attributes:
+      label: In Abyssal
+      description: What Abyssal does. Screenshots or video are very welcome.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Abyssal version or commit, and Barotrauma version
+      placeholder: "abc1234, Barotrauma 1.15.40.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: OS, GPU, screen resolution and UI language.
+    validations:
+      required: true

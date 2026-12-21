@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest something new for Abyssal (beyond matching the original).
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Abyssal first reproduces the original game. Features that change gameplay or the UI away from the original are discussed carefully.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What do you want to do, and why is it hard or impossible now?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: original
+    attributes:
+      label: Relation to the original
+      description: Does the original have this? Would it change behaviour, saves, mods or multiplayer compatibility?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

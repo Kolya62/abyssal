@@ -11,6 +11,9 @@ pub mod characters;
 pub mod clock;
 pub mod components;
 pub mod crew;
+pub mod debug_view;
+pub mod decals;
+pub mod docking;
 pub mod doors;
 pub mod effects;
 pub mod fabricators;
@@ -23,14 +26,18 @@ pub mod item_bodies;
 pub mod item_view;
 pub mod items;
 pub mod machines;
+pub mod medical;
 pub mod minimap;
+pub mod misc_items;
 pub mod power;
 pub mod repair;
 pub mod repair_tool;
+pub mod ropes;
 pub mod schedule;
 pub mod signals;
 pub mod sonar_view;
 pub mod supplies;
+pub mod upgrades;
 pub mod walls;
 pub mod water;
 pub mod weapons;
@@ -247,6 +254,9 @@ impl Simulation {
         world.insert_resource(walls::WallConfig::default());
         world.insert_resource(walls::WallEvents::default());
         world.insert_resource(Unsynced(MtRandom::from_u32(options.unsynced_seed)));
+        // Every loaded gap drew its glow phase when it was constructed
+        // (`hull-water.md` §11): the stream's first draws, in gap order.
+        water::draw_loaded_glow_phases(&mut world);
         let physics = PhysicsScene::with_options(records, prefabs, options.physics);
         let frames = SubFrames {
             world: records.submarines.iter().map(|s| s.position).collect(),
@@ -272,14 +282,20 @@ impl Simulation {
         repair::build(&mut world, records, prefabs);
         effects::build(&mut world, prefabs);
         weapons::build(&mut world, records, prefabs);
+        ropes::build(&mut world, prefabs);
+        medical::build(&mut world, prefabs);
         repair_tool::build(&mut world, prefabs);
         fabricators::build(&mut world, records, prefabs);
         minimap::build(&mut world, records, prefabs);
         sonar_view::build(&mut world, records, prefabs);
         info::build(&mut world, records, prefabs);
         supplies::build(&mut world, records, prefabs);
-        ai::build(&mut world, records);
+        ai::build(&mut world, records, prefabs);
         wiring::build(&mut world, records, prefabs);
+        decals::build(&mut world, records, prefabs);
+        upgrades::build(&mut world, records);
+        docking::build(&mut world, records, prefabs);
+        misc_items::build(&mut world, records, prefabs);
 
         let mut schedule = tick_schedule();
         water::add_systems(&mut schedule);
@@ -299,7 +315,11 @@ impl Simulation {
         ai::add_systems(&mut schedule);
         crew::add_systems(&mut schedule);
         wiring::add_systems(&mut schedule);
+        decals::add_systems(&mut schedule);
+        misc_items::add_systems(&mut schedule);
         schedule.add_systems(water::follow_submarine_bodies.in_set(TickSet::PostPhysics));
+        // Rope flags reset after the animation stage (`ropes.md` §8).
+        schedule.add_systems(ropes::reset_flags.in_set(TickSet::Physics));
         schedule.add_systems(count_tick.in_set(TickSet::Deferred));
         Self {
             world,

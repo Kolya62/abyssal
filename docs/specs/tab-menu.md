@@ -79,6 +79,13 @@ Reference source (paths relative to the reference repo root; `C/` =
 - `C/Map/SubmarineInfo.cs` — specs window.
 - `C/GameSession/HintManager.cs` — tab-menu hint hooks.
 - `S/Text/LocalizedString/AddedPunctuationLString.cs` — "label: value" joining.
+- `S/Characters/Talents/TalentPrefab.cs`, `S/Characters/Talents/TalentTree.cs`,
+  `S/ContentManagement/ContentFile/TalentsFile.cs`, `.../TalentTreesFile.cs` — talent
+  and talent-tree data format, stage states (§8.3, §8.3.1).
+- `S/Text/TextManager.cs` — talent description construction (§8.3.1).
+- `S/Characters/NPCPersonalityTrait.cs` — trait display name (§8.3.1).
+- `Libraries/BarotraumaLibs/BarotraumaCore/Utils/Identifier.cs` — identifier sort order
+  (talent slot order).
 
 Install data (read only, at runtime): `Content/UI/style.xml` (styles listed in §11),
 `Content/Map/factions.xml` (`Factions` content), `Content/Texts/<Language>/*.xml`
@@ -277,9 +284,20 @@ The inner column stretches (GL §3), so the holder's final height differs from H
   684.78 > 678 → factor 0.990 → holder **(612, 154, 760, 628)**, balance frame
   **(612, 789, 760, 44)** (derived; the last pixel row may overhang by 1).
 
-Tab content that is built at creation uses the holder size before the first layout (656
-or 634) for its absolute sizes and the stretched size afterwards for its relative sizes
-(GL §2.2); the rectangles in this spec are the final ones.
+**Which holder size tab content sees.** Selecting a tab (§3.3) always rebuilds the info
+frame and builds the tab content in the same step, before any update, so every tab built
+by a tab selection (and at creation) reads the **pre-layout** holder: 656 × 760, or 634 ×
+760 in a campaign. A size the code computes from it in pixels (for example "holder − 15")
+becomes a relative size of the holder at creation (GL §2.2: an absolute size is not
+fixed), and the first update stretches the holder and every descendant with it. So
+pixel sizes are derived from the pre-layout height and then scaled by final / pre-layout
+(678/656, or 628/634), with truncation at each step. Relative sizes simply use the final
+holder. Both the Crew header (§4.2) and the Character tab frame (§8.1) follow this rule.
+
+The one exception is **Manage talents** (§4.4 step 5): it builds the talent menu into the
+holder of an existing frame, which was laid out already, so the talent menu then sees
+the final holder (678, or 628). The two paths give rectangles that differ by one pixel
+(§8.1). The rectangles in this spec are the ones on screen after the first layout.
 
 ### 3.5 Talent dot on the Talents button
 
@@ -384,7 +402,8 @@ Click a row (GL §10.7: `Select` sound) → the list's selection handler:
    the wallet frame §9.2).
 5. If the panel's "Manage talents" button is enabled: its click replaces the holder's
    content with the talent menu (§8) **for that character** (the crew list disappears; the
-   Crew tab button stays selected).
+   Crew tab button stays selected). The holder was laid out already, so the talent menu
+   is built from the final holder size (§3.4; §8.1 gives the rectangles of this path).
 
 Selecting a row does **not** switch control (unlike the HUD crew list, CO §5.1). Whether
 clicking the already selected row runs the handler again (rebuilding the panel) follows GL
@@ -780,15 +799,24 @@ tree (§8.3) is a layout boundary.
 | Component | Size / placement | Rect (derived, non-campaign) |
 |---|---|---|
 | Background | 1 × 1 of the holder, `TopCenter`, style `GUIFrameListBox` | (612, 154, 760, 678) |
-| Frame | absolute (holder − trunc(15 g) on both axes), centred, child of the holder, no style | (620, 162, 745, 663) |
-| Content | 0.98 × 0.98, centred, no style | (627, 169, 730, 649) |
-| Column | vertical layout group filling the content, child anchor `TopCenter`, absolute spacing trunc(10 g), stretch | (627, 169, 730, 649) |
+| Frame | absolute size = the background's size **at build** − trunc(15 g) on both axes, centred, child of the holder, no style; scales with the holder afterwards (§3.4) | (620, 162, 745, 662) |
+| Content | 0.98 × 0.98, centred, no style | (627, 169, 730, 648) |
+| Column | vertical layout group filling the content, child anchor `TopCenter`, absolute spacing trunc(10 g), stretch | (627, 169, 730, 648) |
 
 No info → nothing more. Otherwise the column holds, in order: the stat panel (1 × 0.3), a
 `HorizontalLine` (1 × 1, fixed to 2 px by the style), the talent area (1 × 0.9, only if
-the job has a talent tree — all vanilla jobs do), the footer (1 × 0.07). The stretch
-(factor ≈ 0.759) gives (derived): stat panel (627, 169, 730, 147), line y 324, talent
-area (627, 334, 730, 443), footer (627, 785, 730, 34).
+the job has a talent tree — all vanilla jobs do), the footer (1 × 0.07).
+
+Rectangles per build path (derived in single precision; F = the column's stretch factor):
+
+| Path | Frame built as | Frame (final) | Content / column | Stat panel | Line y | Talent area | Footer |
+|---|---|---|---|---|---|---|---|
+| Tab button, non-campaign (holder 656 → 678) | 745 × 641 | (620, 162, 745, 662) | (627, 169, 730, 648) | (627, 169, 730, 147) | 324 | (627, 334, 730, 442) | (627, 784, 730, 34) |
+| Manage talents, non-campaign (holder 678) | 745 × 663 | (620, 162, 745, 663) | (627, 169, 730, 649) | (627, 169, 730, 148) | 324 | (627, 334, 730, 443) | (627, 785, 730, 34) |
+| Either path, campaign (holder 634 → 628, or 628) | 745 × 619 / 745 × 613 | (620, 162, 745, 613) | (627, 168, 730, 600) | (627, 168, 730, 136) | 311 | (627, 321, 730, 408) | (627, 736, 730, 32) |
+
+Frame height on the tab-button path = trunc(678 × (641 / 656)) = 662 (the relative size is
+stored as a single-precision quotient). F ≈ 0.758 (non-campaign).
 
 Multiplayer, own character: a hidden character-settings page and a "Create new" /
 "Settings" / "Rename" button (boundary).
@@ -837,34 +865,122 @@ each option has talent identifiers, a maximum number of chosen talents and optio
 colour override and an optional tracked stat (identifier, maximum). Character state:
 unlocked talents, available points, refund points, reset count.
 
-Layout:
+Layout (each rectangle below is for the tab-button path, non-campaign: talent area
+(627, 334, 730, 442); "at build" = before the first layout, §3.4):
 
-- Talent area: style-less frame; inside, a list box filling it (default style) and a
-  hidden full-size custom component for the popup fly-to animation.
+- **Talent area**: a style-less frame; inside, the **main list** (a list box filling it,
+  default `GUIListBox` style, padding 5) and a hidden full-size custom component for the
+  popup fly-to animation. Main list content at build: 720 × 555; after layout 720 × 432,
+  at (632, 339).
 - If the info has refund points and its "show reset popup" flag: the reset popup (below).
-- Primary sub-tree: a vertical group 1 × 0.5 of the list content (child anchor
-  `TopCenter`, stretch). Specialisations: one horizontal list 1 × 0.5 (no style) as the
-  list's last item; each specialisation a vertical group of width max(0.333, 1 / count);
-  with fewer than 3 they are scaled to fill the width; with more than 3 the list grows by
-  the scroll bar height.
-- Specialisation header (not for primary): a frame (1 × 0.05, min height trunc(30 g),
-  fixed) with a `SubtreeHeader` frame (width − trunc(8 g)) holding the sub-tree name
-  (`SubHeadingFont`, centred); names normalised to one scale.
-- **Option row**: frame 1 × 0.01 with min height trunc(65 g) outside a campaign
-  (trunc(60 g) in one), × 0.97 when there are more than 3 specialisations; a
-  `TalentBackground` frame (size − trunc(8 g)), colour by stage; a hidden
-  `TalentBackgroundGlow`; a corner icon (0.2 of the height, square, max 16 px, bottom-right,
-  offset half its size outward) with the stage style; a centre group 0.6 × 0.9 with one
-  icon button per talent (square by height; tool tip = white talent name, blank line,
-  description with "%" colour extension, and "Progress: a/max" or "Completed" for a
-  tracked stat; missing icon → red "???" in `LargeFont`). Buttons are enabled only when the
-  info has a character.
-- Stage colours: background locked/invalid (48, 48, 48), unlocked (24, 37, 31),
-  available/highlighted (50, 47, 33); corner styles `TalentTreeLocked`,
-  `TalentTreePurchased`, `TalentTreeUnlocked`, `TalentTreeAvailable` (glow visible only
-  for highlighted). Icon colours: locked (100, 100, 100, 225), unlocked `gui.Green`,
-  selected-not-applied `gui.Orange`, available (240, 255, 255, 225) (override colour
-  replaces the last three); hover = lerp(colour, white, 0.7); pressed (60, 60, 60, 225).
+- Sub-trees are built in file order. A **primary** sub-tree goes into the main list's
+  content; every **specialisation** goes into one shared horizontal list box (no style,
+  so no padding), created on first need as the main list's **last** item, relative
+  size 1 × 0.5 of the main list content, anchor `TopCenter`. Several primary sub-trees
+  each get their own group; a primary sub-tree after a specialisation is placed after
+  the specialisation list, and a later specialisation then creates a second list (the
+  "last item" check fails); vanilla has one primary first.
+- **Sub-tree group**: a vertical layout group, child anchor `TopCenter`, stretch,
+  absolute spacing 0. Created at relative size 1 × 0.5 (primary, of the main list
+  content) or max(0.333, 1 / specialisation count) × 1 (specialisation, of the
+  specialisation list content). After its rows are added it is **resized to the sum of
+  its children's heights** (header + rows, spacing 0), and that size becomes its minimum
+  size. So it is not "at least half": captain primary = 2 × 65 = **130**; specialisation
+  = 30 + 4 × 65 = **290**. The minimum keeps that height when the area shrinks in the
+  first layout.
+- **Specialisation list height**: after each specialisation group, the list is resized
+  to max(group height, current list height), and that becomes its minimum height. Its
+  starting height is 0.5 × the main list content **at build** (trunc(0.5 × 555) = 277;
+  Manage-talents path 287; campaign 267 / 265). Vanilla: max(290, 277) = **290**
+  (campaign rows of 60: 30 + 240 = 270 vs 267/265 → 270). Then the list's content is
+  resized to (Σ group widths, list height); with fewer than 3 specialisations the groups
+  are scaled up with it to fill the width. With more than 3, the list's minimum height
+  becomes content height + trunc(0.9 × its scroll bar height), which leaves room for the
+  horizontal scroll bar.
+- Vanilla result (non-campaign, tab-button path): primary group (632, 339, 720, 130),
+  rows at y 339 and 404; specialisation list (632, 469, 720, 290); groups 239 wide
+  (trunc(0.333 × 720)) at x 632, 871, 1110; headers y 469–499; rows at y 499, 564, 629,
+  694. Total 420 ≤ 432, so the main list does not scroll and shows no scroll bar.
+- **Specialisation header** (not for primary): a frame of relative size 1 × 0.05, min
+  height trunc(30 g), anchor `TopCenter`, **fixed size** (30 × group width). Inside, a
+  `SubtreeHeader` frame of (header width − trunc(8 g)) × header height, centred, holding
+  the sub-tree name (1 × 1, `SubHeadingFont`, centred). All the names are scaled to one
+  common fitting scale (auto-scale and normalise).
+- **Option row** (one per stage, in file order):
+  - Row frame: relative size 1 × 0.01 of the group, anchor `TopCenter`, min height h =
+    trunc(65 g) outside a campaign, trunc(60 g) in one; with more than 3 specialisations,
+    h = trunc(65 × 0.97 × g) (or 60 × 0.97). No style. Its width is the group's width
+    (primary 720; specialisation 239).
+  - `TalentBackground` frame: absolute size (row − trunc(8 g)) on both axes, centred, so
+    inset 4 px on each side. Initial colour: the locked colour (48, 48, 48).
+  - `TalentBackgroundGlow` frame: 1 × 1 of the background, centred, hidden.
+  - **Corner icon**: an image with **no style and no sprite at creation**, not focusable,
+    initial colour (48, 48, 48). Relative size 0.2 × 0.2 with scale basis `BothHeight`
+    (so a square of 0.2 × row height: trunc(13.0) = 13 px for h = 65, 12 for 60), max size
+    16 × 16, anchor and pivot `BottomRight`, absolute offset (size / 2, size / 2) =
+    (6, 6). The offset is mirrored for a bottom-right anchor (GL §2.3), so it moves the
+    icon **inward**, up and to the left: its bottom-right corner is 6 px left of and
+    above the row's bottom-right corner, inside the background (which is inset 4 px).
+    Primary row at y 339: icon (1333, 385, 13, 13).
+  - **Centre group**: a vertical layout group of relative size 0.6 × 0.9 of the row,
+    anchor `Center`, child anchor `CenterLeft`. Its **only child** is a horizontal
+    layout group of relative size 1 × 1, child anchor `CenterLeft`, **stretch**, spacing
+    0. The talent slots go into that horizontal group, not into the centre group. So the
+    centre group (horizontal 432 × 58 for a primary row; 143 × 58 for a specialisation
+    row, centred in the row) is filled by the inner group, and the inner group's stretch
+    splits its width equally between the n slots: every slot has relative size 1 × 1, so
+    F = 1/n and each slot is round(width / n) wide, placed left to right from the
+    group's left edge with no gaps. Because the slots fill the whole width, the row of
+    icons is centred in the row frame.
+  - **Slot**: a frame filling its slot (not focusable, no style); inside, a square frame
+    of relative size 1 × 1 with scale basis `BothHeight` (side = slot height, 58),
+    centred in the slot; inside that, the talent button (1 × 1, all its colours
+    transparent, pressed colour (60, 60, 60, 225), enabled only when the info has a
+    character; tool tip below); inside the button, the icon (1 × 1, centred): the
+    talent's icon sprite scaled to fit, colour = the override colour or white; pressed
+    colour (100, 100, 100, 225), disabled colour (100, 100, 100, 225) × 0.5 (all four
+    channels). A talent without an icon gets the text "???" instead (`LargeFont`, centred,
+    red text and outline). The icon's enabled state is the button's. Captain primary
+    stage (6 talents): slots 72 wide, icons 58 × 58 at x offset 7 in each slot.
+  - **Slot order**: the stage's talent identifiers (distinct) **sorted** by identifier
+    (culture-invariant, case-insensitive comparison, as in CI §5.5; not ordinal: `_`
+    sorts before digits and letters), then the stage's showcase identifiers in file
+    order. An identifier with no loaded talent prefab gets **no slot** (it is skipped,
+    and n counts only the slots that exist). A talent listed inside a showcase gets no
+    slot in the row: its button goes into that showcase's popup (a hidden `GUITooltip`
+    frame with no parent, (background width / 3 × (k − 1)) × background height for k
+    talents, holding a centred 0.9 × 0.7 group with a horizontal stretching group;
+    phase 5). The showcase identifier's own slot shows the showcase talent's icon.
+- **Tool tip** of a talent button: the talent name in white, a blank line, the
+  description with the "%" colour extension, and for a tracked stat "Progress: a/max"
+  (`talentprogress`) or "Completed" (`talentprogresscompleted`).
+- **Stage state, applied in every talent-info update** (at the end of building, and
+  after each change; it does nothing while the info has no character). For every row,
+  the stage state is computed (talent spec): with no applicable character, job or tree,
+  *invalid*; else *unlocked* if the stage's unlocked talents reach its requirement; else
+  *locked* if the sub-tree's required or blocking trees forbid it; else *highlighted* if
+  one of its talents is selected; else *locked* if the previous stage is not complete
+  in the selection; else, with points left, *highlighted* (previous stage applied) or
+  *available*; else *locked*. Then:
+  - corner icon ← the stage style (its sprite and colour), background colour ← the stage
+    colour, glow visible only for *highlighted*:
+
+    | State | Corner style | Style colour | Background |
+    |---|---|---|---|
+    | invalid, locked | `TalentTreeLocked` | (81, 81, 81) | (48, 48, 48) |
+    | unlocked | `TalentTreePurchased` | (140, 225, 140) | (24, 37, 31) |
+    | available | `TalentTreeUnlocked` | (81, 81, 81) | (50, 47, 33) |
+    | highlighted | `TalentTreeAvailable` | (174, 164, 124) | (50, 47, 33) |
+
+    (vanilla style values; the sprites are 16 × 16 cells of `UIAtlasGeneral.png`, read
+    from the style). **Every row gets a corner icon, primary rows included.** A fresh
+    character (0 points) has every row *locked*, so every row, primary and
+    specialisation, shows the `TalentTreeLocked` padlock in (81, 81, 81). Primary rows
+    are *locked* by the "no points" step and later stages by the "previous stage" step;
+    specialisations are *locked* because they require the primary tree.
+  - each talent icon ← colour by talent state: locked (100, 100, 100, 225), unlocked
+    `gui.Green`, selected but not applied `gui.Orange`, available (240, 255, 255, 225).
+    The override colour replaces the last three. Hover = lerp(colour, white, 0.7).
 - Click rules (select/deselect, one-per-stage options, showcase popups closed by any click
   outside, wheel, Escape or `InfoTab`) and the stage rules are the talent spec's.
 - **Reset popup**: a full-area `GUIBackgroundBlocker`, a 0.6 × 0.8 frame: header
@@ -872,6 +988,94 @@ Layout:
   (`[count]` = min(reset count, level)) when reset before, "Hold to confirm"
   (`holdtoconfirm`, hold 1.5 s) and `decidelater` (the popup flies to the Reset button
   over 0.25 s, which flashes green).
+
+### 8.3.1 Talent data format (confirmed from the reference)
+
+Sources: `S/Characters/Talents/TalentPrefab.cs`, `S/Characters/Talents/TalentTree.cs`,
+`S/ContentManagement/ContentFile/TalentsFile.cs`, `.../TalentTreesFile.cs`,
+`S/Text/TextManager.cs` (description construction). This replaces the earlier
+data-only reading. The talent spec (phase 5) adds the ability elements and the rules.
+
+Both content types are generic prefab files (`content-packages.md` §5.2): plural root
+`Talents` / `TalentTrees` or a single `Talent` / `TalentTree` root, with `Override` and
+`Clear`; element and attribute names are case-insensitive. "Content error" below means a
+console error during loading, which refuses the whole package (`content-packages.md`
+§6.3).
+
+**`<Talent>`** (prefab identifier = `identifier`):
+
+| Attribute / child | Default | Meaning |
+|---|---|---|
+| `identifier` | empty | prefab identifier |
+| `nameidentifier` | none | if given: display name = text `<nameidentifier>`, falling back to the **identifier** (not to `talentname.<id>`); vanilla uses it for the apprenticeship talents (`jobname.<job>`) and for a few talents sharing another talent's name (`talentname.<other>`) |
+| — | — | without `nameidentifier`: display name = text `talentname.<id>`, falling back to the identifier |
+| `trackedstat`, `trackedmax` | none, 100 | tracked permanent stat; `trackedmax` is used only when `trackedstat` is not empty |
+| `coloroverride` | transparent black | icon colour override; a value equal to (0, 0, 0, 0) means "none" |
+| `ishiddenextratalent` | false | hide from the stat panel's extra talents (§8.2) |
+| `abilityeffectsstackwithsametalent` | true | phase 5 |
+| `<Icon>` | none | a sprite element (sprite rules); if there are several, the last one wins; none → "???" (§8.3) |
+| `<Description tag>` | — | one description line per element, in order (below) |
+| `<Migrations>` | — | save migrations (phase 5) |
+| `description` attribute | — | dead in practice (see the quirk below) |
+
+**Description.** It starts as an empty raw text. For each `<Description>` child, in
+order:
+
+1. line = text `<tag>`, falling back to the literal tag;
+2. for each `<Replace>` child (other child names are ignored): the value is `value` split
+   on commas; each part becomes text `<part>`, falling back to the literal part (so
+   numbers stay numbers); the parts are joined with ", ". If the element has a `color`
+   attribute, the value is wrapped as `‖color:<color as written>‖…‖color:end‖` (rich
+   text). Then every occurrence of the `tag` attribute's text in the line is replaced
+   (ordinal, case-sensitive);
+3. a line break is appended to the description **unless it is still the initial empty
+   text**, then the line. So lines are joined with a line feed ("\n"), with none
+   before the first.
+
+Quirk (reproduce): the fallbacks to the `description` attribute and then to text
+`talentdescription.<id>` are applied only when the built description "did not load".
+The initial empty raw text counts as loaded, so a talent **without `<Description>`
+children has an empty description**, even with a `description` attribute or a
+`talentdescription.<id>` text.
+
+**`<TalentTree jobidentifier>`** (prefab identifier = `jobidentifier`, i.e. the job):
+an empty value is a content error and the tree has no sub-trees. Children named
+`SubTree` (others are ignored):
+
+| `SubTree` attribute | Default | Meaning |
+|---|---|---|
+| `identifier` | empty | sub-tree identifier |
+| `nameidentifier` | empty | text key of the display name; if empty or whitespace, `talenttree.<identifier>` is used. The display name falls back to the identifier. Vanilla primaries use `talenttree.primary`; specialisations have none, so `talenttree.gunslinger` etc. |
+| `type` | `specialization` | `primary` or `specialization`, case-insensitive (a number is also accepted: 0 = specialization, 1 = primary); anything else is a content error and gives the default |
+| `requires`, `blocks` | empty | comma lists of sub-tree identifiers |
+
+**Stages.** The `TalentOptions` children of a sub-tree, in file order, are its stages
+(index 0, 1, …); other children are ignored.
+
+| `TalentOptions` attribute | Default |
+|---|---|
+| `maxchosentalents` | **1** |
+| `requiredtalents` | **= `maxchosentalents`** (after its own default, so 1 when neither is given) |
+
+Children of `TalentOptions`:
+- `<TalentOption identifier>`: one talent of the stage;
+- `<ShowCaseTalent identifier>`: a showcase. Its children, **of any element name**, each
+  give one talent through their `identifier` attribute. These talents belong to the
+  stage, and the showcase maps its identifier to them. The showcase identifier itself
+  is not one of the stage's talents.
+- any other child is ignored.
+
+The stage's talents are a set: duplicates count once. Content errors (the package is
+refused; the stage is still built): requiredtalents > maxchosentalents; requiredtalents
+> number of talents; maxchosentalents > number of talents. A stage is *complete* when the
+number of its talents that are selected or unlocked ≥ requiredtalents, and *full* when it
+is ≥ maxchosentalents. Vanilla: the primary stages give 2 / 6 (2 / 5 for the second
+security stage); specialisation stages give no attributes, so 1 / 1.
+
+**Personality trait name** (CI §5.5): text `personalitytrait.<identifier>`, falling back
+to the identifier. Legacy: a trait with a `name` attribute uses that value **literally**
+as its display name (no lookup), and also as its identifier when `identifier` is
+missing. Vanilla traits have `identifier` only.
 
 ### 8.4 Footer
 
@@ -904,8 +1108,9 @@ nothing.
 ### 8.6 Test mode result (vanilla, `play --sub`)
 
 C = the captain: portrait; name in the captain colour; "Captain"; "Trait: …"; Skills list
-(helm first); the captain's talent tree, every talent locked (0 points, grey icons, locked
-corner icons); footer "0 / 450", empty bar, "Talent Points: 0", Reset and Apply disabled.
+(helm first); the captain's talent tree, every talent locked (0 points, grey icons; the
+`TalentTreeLocked` padlock in the bottom-right corner of **every** row, the 2 primary rows
+and the 3 × 4 specialisation rows alike; all backgrounds (48, 48, 48)); footer "0 / 450", empty bar, "Talent Points: 0", Reset and Apply disabled.
 Until talents exist in Abyssal, D3 decides what the talent area shows.
 
 ---
@@ -1010,7 +1215,9 @@ Character tab: `talentmenu.extratalents`, `talentmenu.points`,
 `talentmenu.points.spending`, `talentmenu.alltalentsunlocked`, `experiencetooltip`,
 `reset`, `refund`, `applysettingsbutton`, `talentprogress`, `talentprogresscompleted`,
 `talentresetheader`, `talentresetprompt`, `talentresetpromptwarning`, `holdtoconfirm`,
-`decidelater`.
+`decidelater`; talent names `talentname.<id>` or the talent's `nameidentifier`, sub-tree
+names `talenttree.<id>` or the sub-tree's `nameidentifier`, description lines from
+`<Description tag>` (§8.3.1); trait names `personalitytrait.<id>` (§8.3.1).
 
 Campaign and multiplayer: `bankbalanceformat`, `bankdescription`, `defaultsalary`,
 `ResetSalaries`, `resetsalaries.tooltip`, `ResetSalaries.Warning`, `walletdescription`,
@@ -1103,6 +1310,20 @@ two factions):
 11. World-step counter: 0 s → "0 work shifts", "10:00 of current shift remaining"; 630 s
     → "1 work shift", "9:30 …"; cap at 5.
 12. Sounds: `Select` on tab-button, top-left button and row clicks; none on key toggles.
+13. Character tab per build path (§8.1 table): tab button → frame 662, talent area 442 at
+    y 334; Manage talents → 663, 443.
+14. Talent rows (§8.3), hand-written tree with one primary of 2 stages and 3
+    specialisations of 4 stages: primary group 130, specialisation list 290, groups 239
+    wide; with 1 or 2 specialisations they fill the width; with 4 the list gets room for
+    the scroll bar. Slot widths round(432 / n); icons square, centred; slot order sorted
+    with `_` before digits; a missing prefab gives no slot. Corner icon (1333, 385, 13,
+    13) on the first primary row; padlock style on every row with 0 points.
+15. Talent data (§8.3.1), fixtures: stage defaults (none → 1/1; only max = 3 → 3/3);
+    errors for required > max, required > count, max > count; `ShowCaseTalent` with a
+    child named `Foo`; `nameidentifier` missing from the texts → the identifier; a
+    description with two lines, a comma list `value="skillname.helm,skillname.weapons"`
+    and a `color`; a talent with only a `description` attribute → empty description;
+    sub-tree `type="Primary"` and `type="1"`; trait with a legacy `name`.
 
 Parity (`crates/abyssal-parity`, with the install):
 
@@ -1125,8 +1346,11 @@ Parity (`crates/abyssal-parity`, with the install):
 - **U4** Reputation element order inside the row (icon at the right edge, text to its
   left): screenshot the Reputation tab in a single-player campaign.
 - **U5** Faction order for equal `menuorder` (vanilla has none equal; mods only).
-- **U6** Character tab stretch result (stat panel 147 px, talent area 443 px, footer
-  34 px at 1920×1080): screenshot and measure.
+- **U6** Character tab stretch result at 1920×1080 (tab-button path: frame 662, stat
+  panel 147, talent area 442 at y 334, footer 34 at y 784; Manage-talents path: 663 /
+  148 / 443 / 785) and the talent rows (primary rows at y 339 and 404, specialisation
+  headers at y 469, corner padlocks 13 × 13 inside the bottom-right of every row):
+  screenshot both paths and measure.
 
 ## Decisions for the user
 
@@ -1157,7 +1381,8 @@ Parity (`crates/abyssal-parity`, with the install):
 - `character-hud.md` §17: the tab menu's tabs are crew, mission (with the event log),
   reputation, submarine and character/talents; the notification dots are specified here.
 - `character-info.md`: the info panel UI (job icon, head, skills list) is this spec §4.5,
-  §8.2.
+  §8.2. §5.5 now names the trait's display-name key (`personalitytrait.<id>`) and the
+  legacy `name` attribute.
 
 ## Ledger notes (to apply)
 
@@ -1182,6 +1407,13 @@ Parity (`crates/abyssal-parity`, with the install):
 
 `ledger/characters.toml` (wherever `C/Characters/CharacterInfo.cs` is): add to notes
 "CreateInfoFrame / DrawJobIcon / DrawIcon (spec: docs/specs/tab-menu.md §4.5)".
+- `Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/TalentPrefab.cs`,
+  `.../Talents/TalentTree.cs`, `.../ContentFile/TalentsFile.cs`,
+  `.../ContentFile/TalentTreesFile.cs`: `todo` → `studying`, notes "Talent and tree data
+  format, stage defaults, stage states for the tree UI (spec: docs/specs/tab-menu.md
+  §8.3, §8.3.1); abilities and selection rules: talent spec (phase 5)".
+- `Barotrauma/BarotraumaShared/SharedSource/Characters/NPCPersonalityTrait.cs`: add
+  "display name key (spec: docs/specs/character-info.md §5.5)".
 
 `ledger/map.toml`: `Barotrauma/BarotraumaClient/ClientSource/Map/SubmarineInfo.cs`: add
 "tab-menu specs window options (spec: docs/specs/tab-menu.md §5.2)".
@@ -1189,3 +1421,121 @@ Parity (`crates/abyssal-parity`, with the install):
 `ledger/events.toml`: `Barotrauma/BarotraumaClient/ClientSource/Events/EventLog.cs` and
 `C/Events/Missions/Mission.cs`: add "tab-menu mission/event entries (spec:
 docs/specs/tab-menu.md §6.4)".
+
+## Implementation status (Abyssal)
+
+Implemented 2026-12-21 from this spec only (D1–D4 = (a)).
+
+Code:
+- `crates/abyssal-ui/src/hud/tab_menu/`: `TabMenu` owns its GUI tree (styles, layout
+  groups, list boxes, buttons, tool tips) and rebuilds the whole info frame on every tab
+  selection (§3.3). `mod.rs`: toggle and refusal (§2.1), keys with text focus and pause
+  (§2.2, §2.3 incl. the Escape-with-chat quirk through the client's order), the menu
+  update (Talents rebuild after a switch, crew refresh on deaths, §2.5–§2.6, §4.6), tab
+  clicks, row selection, arrow keys, Manage talents, custom draws (head portraits,
+  icons, faction portrait, reputation bar, experience bar), the talent dot, and drawing
+  the top-left buttons above the blocker. `build.rs`: frame and tab buttons (§3.1–§3.2,
+  disabled Talents → Crew), the Crew tab (§4.2–§4.5: header columns, rows with the gold
+  own row, the panel with portrait, upper-case name, job, trait with the colon rule,
+  Manage talents, skills sorted with the .NET rule and dimmed, deceased text) and the
+  Submarine tab (§5.1–§5.2: preview with the expand icon, name and class lines, specs list
+  through the campaign-setup specs code, now shared: `screens/new_game.rs`
+  `preview_image`, `class_text`, `fill_specs`). `character.rs`: the Character tab (§8.1,
+  §8.2 stat panel with floored skills and coloured changes, §8.3 tree layout with every
+  talent locked: locked backgrounds, corner styles, grey icons, tool tips, specialisation
+  headers; §8.4 footer "0 / 450", talent points, disabled Reset/Apply) and Manage talents
+  inside the Crew tab (§4.4 step 5). `campaign.rs`: balance frame (§3.7, single player),
+  Reputation tab (§7.4–§7.5: sort, elements with portrait, icon, name, bar, value with
+  change, recovery tool tip, short description, height equalisation with the doubled
+  header), Mission tab (§6.1–§6.6: location block, world-step counter, mission and event
+  entries, separators, state overlay). `rules.rs`: the pure rules. `model.rs`: the data
+  the client fills, incl. `FactionView::from_reputation`.
+- Campaign data contract (§12): `abyssal_content::factions` (`FactionPrefabs`, defaults of
+  §7.2, metadata key, value cap, normalised value; `CampaignReputation` with the metadata
+  read and the round-start snapshot). `abyssal_content::talents` (§8.3.1). Both use the
+  generic prefab-file helper `abyssal_content::prefab_files`. The client loads them at
+  start (factions are only validated and logged until a campaign exists).
+- Client `crates/abyssal/src/view/tab_menu.rs` (model from the simulation: crew in list
+  order, job names/colours/icons, heads, traits, skills with effective levels, outpost
+  skills; the main sub's header and preview; talent trees with names, descriptions and
+  icons; the `InfoTab` binding, Escape, arrows) and `viewer.rs` (update after the crew HUD;
+  while open: no gameplay keys, no world mouse, inventory/machines/health HUD get no mouse,
+  the crew HUD only clicks on the top-left buttons; Escape never quits the view while
+  open; drawn after the crew HUD, the top-left buttons redrawn above it). The crew HUD's
+  `TabMenuButton` returns `CrewAction::ToggleTabMenu` and is drawn selected while open.
+- GUI: list boxes can keep their scroll bar visible (`set_list_scroll_always`) and take a
+  code padding (`set_list_padding`).
+
+Tests: `crates/abyssal-ui/src/hud/tab_menu/tests.rs` (§14 items 1–12 without fonts: tab
+sets, opening tab and the remembered-tab quirk, toggle rules, frame and holder rectangles
+non-campaign/campaign, tab buttons, dots on 67 × 40 and 57 × 57, header columns 101/632,
+list and content rectangles, rows at 177 + 33 i, refresh on death, panel and info panel
+rectangles, Select sounds, arrows, panel skill rules, Character tab rectangles and footer,
+Manage talents, Submarine preview rectangle, reputation tiers/format/change/bar/marker/
+sort/recovery/element height, value texts, world-step counter, icon size, difficulty
+colours, 1280×720 frame); `abyssal-content` unit tests for factions, talents and the
+prefab-file helper; ignored install tests `crates/abyssal-ui/tests/tab_menu_install.rs`
+(vanilla factions of §7.2, six talent trees, every tree talent has an icon; tab buttons
+with the install styles).
+
+Deviations and gaps:
+- Layout-group rounding: the stat panel is 148 px (spec 147) and the info panel's skills
+  area starts at y 298 (spec 299); the tests allow 2 px (U6). The GUI's relative-spacing
+  rounding differs from the derivation by one pixel.
+- Not yet: the event-log dot and pulse (no event log), notification dot pulses, rich
+  colours in talent tool tips, the §5.2 common text-scale normalisation of the specs list
+  (as in campaign setup), the reset popup and talent clicks (phase 5), the path-unlock
+  notice (§7.7), the multiplayer parts (§9), the full-screen sub preview (D4). The head
+  portrait draws the head sprite only (no hair/beard, like the HUD portrait). Ultrawide:
+  the blocker covers the whole screen, the frame the 16:9 part.
+- Screenshots: see the report; parity screenshots against the original are open.
+
+Spec corrections after implementation (2026-12-21, from the reference; **code must
+change**):
+- §3.4 / §8.1: the Character tab built by a tab selection reads the **pre-layout** holder
+  (656): frame 745 × 641, scaled to 662 by the holder stretch; content 648, talent area
+  442 at y 334, footer at y 784. Only Manage talents (§4.4 step 5) builds from the final
+  holder (663 / 649 / 443 / 785). The code uses the final height for both; the Crew
+  header (656) was already right.
+- §8.3 sub-tree heights: a sub-tree group is resized to the sum of its rows (primary 130,
+  specialisation 30 + 4 × 65 = 290), not "at least half"; the specialisation list is
+  max(tallest group, half of the main list content at build) = 290. Vanilla trees then
+  fit (420 ≤ 432) and the list does not scroll; the "grow and scroll" deviation goes away.
+- §8.3 centre group: the slots go into a horizontal **stretching** group (1 × 1, child
+  anchor `CenterLeft`) that is the only child of the 0.6 × 0.9 centre group; the slots
+  share the width equally (round(width / n) each), with each icon a height-sized square
+  centred in its slot. Slot order: talent identifiers sorted culture-invariant and
+  case-insensitive, then the showcase identifiers; talents without a prefab get no slot.
+- §8.3 corner icon: the offset (size / 2) moves it **inward** (mirrored for a
+  bottom-right anchor): 13 × 13 at 6 px inside the row's bottom-right corner. Every row,
+  primary rows included, gets the stage style; with 0 points all rows are *locked* and
+  show the `TalentTreeLocked` padlock (81, 81, 81). The old spec text said "outward",
+  which can push the primary rows' icons out of the list's clip area.
+- §8.3.1 is now confirmed: `maxchosentalents` defaults to 1, `requiredtalents` to
+  `maxchosentalents`; `nameidentifier` falls back to the identifier, not to
+  `talentname.<id>`; description lines are joined with "\n", and replacement values are
+  comma lists of text keys, joined with ", ", with `color` as rich text; a talent with
+  no `<Description>` has an empty description (quirk). `ShowCaseTalent` children of any
+  element name count. `abyssal_content::talents` needs to be checked against this.
+
+Applied in code (2026-12-21, follow-up session): the Character tab frame is relative to
+the holder as built (tab button 662, Manage talents 663); sub-tree groups are the sum of
+their rows and the specialisation list max(tallest group, half the content at build)
+(groups 239 wide via the integer quotient, filling the width with fewer than 3, rows of
+63 and scroll-bar room with more than 3); the centre group holds one stretching
+horizontal group of equal slots with height-sized squares; slot order sorted (`_` first)
+then showcases, no slot without a prefab; corner icon 13 × 13 at 6 px inside on every row,
+`TalentTreeLocked` colour (81, 81, 81); the `HorizontalLine` is a 1 × 1 child limited to
+2 px (not fixed size), so the spacing after it is stretched; `abyssal_content::talents`
+follows §8.3.1 (names with the identifier fallback, stage defaults 1 / = max, the three
+stage errors, showcase children of any name, showcase identifiers not stage talents,
+comma-list replacements with rich colour, empty description without `<Description>`,
+numeric and case-insensitive `type`, `trackedmax` 100, `coloroverride` (0,0,0,0) = none,
+last `<Icon>`); trait names follow CI §5.5 (`PersonalityTrait::display_name`, legacy
+`name`). Tests: §14 items 13–15 (`tab_menu/tests.rs`
+`character_tab_rectangles_per_build_path`, `talent_rows_slots_and_corner_icons`,
+`specialisation_widths_by_count`; `talents.rs` tests; `traits.rs`
+`display_names_with_legacy_name_and_fallback`). Remaining difference: inside the column
+the GUI's stretch rounding gives stat 148 / talent area y 333 h 443 / footer 783 on the
+tab-button path (spec 147 / 334 / 442 / 784, the original's two-pass layout); tests allow
+1 px.

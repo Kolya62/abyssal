@@ -94,6 +94,12 @@ pub struct Body {
     pub active: bool,
     /// Arm length (upper arm + forearm, m).
     pub arm: f32,
+    /// Aim source, world (px) (`animation.md` §12.2); the collider centre
+    /// when it cannot be computed.
+    pub aim: [f32; 2],
+    /// The character breaks doors it cannot open (enemy AI,
+    /// `ai-pathfinding.md` §7.3 "should break").
+    pub break_doors: bool,
 }
 
 impl Body {
@@ -149,6 +155,9 @@ impl Body {
             humanoid: ch.humanoid,
             active: ch.alive && !ch.incapacitated && !ch.removed,
             arm: rd.anim.lengths.upper_arm + rd.anim.lengths.forearm,
+            aim: crate::sim::weapons::hold::aim_source_in(rd, solver)
+                .map_or(wpos, |(sub, p, _)| spaces.to_world(p, sub)),
+            break_doors: false,
         })
     }
 

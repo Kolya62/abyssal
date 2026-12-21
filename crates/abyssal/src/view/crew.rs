@@ -50,7 +50,7 @@ impl Texts {
 
 /// An icon from a content `<sprite>` element: `sourcerect`, or
 /// `sheetindex` × `sheetelementsize`, else the whole texture.
-fn sprite_icon(
+pub(super) fn sprite_icon(
     el: &Element,
     resolve: &dyn Fn(&str) -> Option<PathBuf>,
     sizes: &mut HashMap<PathBuf, Option<[f32; 2]>>,
@@ -90,15 +90,68 @@ fn sprite_icon(
     })
 }
 
+/// Fills a bot line (`ai-human.md` §5.2, `ai-objectives.md` lines):
+/// `[roomname]` with the room name, each argument `[k]` with its value,
+/// where `@key` values are text keys and `#room` is the room name.
+fn fill_line(
+    text: &str,
+    args: &[(String, String)],
+    room: &str,
+    lookup: &dyn Fn(&str) -> String,
+) -> String {
+    let mut out = text.replace("[roomname]", room);
+    for (k, v) in args {
+        let v = if v == "#room" {
+            room.to_owned()
+        } else if let Some(key) = v.strip_prefix('@') {
+            lookup(key)
+        } else {
+            v.clone()
+        };
+        out = out.replace(&format!("[{k}]"), &v);
+    }
+    out
+}
+
+#[cfg(test)]
+mod bot_line_tests {
+    #[test]
+    fn roomname_and_name_are_filled() {
+        let lookup = |k: &str| match k {
+            "entityname.pump" => "Pump".to_owned(),
+            k => k.to_owned(),
+        };
+        assert_eq!(
+            super::fill_line("Leak in [roomname]!", &[], "Engine room", &lookup),
+            "Leak in Engine room!"
+        );
+        let args = vec![("name".to_owned(), "#room".to_owned())];
+        assert_eq!(
+            super::fill_line(
+                "Can't get to the leak near [name]!",
+                &args,
+                "Bilge",
+                &lookup
+            ),
+            "Can't get to the leak near Bilge!"
+        );
+        let args = vec![("name".to_owned(), "@entityname.pump".to_owned())];
+        assert_eq!(
+            super::fill_line("Can't reach [name]!", &args, "", &lookup),
+            "Can't reach Pump!"
+        );
+    }
+}
+
 /// The order key, the UI style and the text key of an objective
-/// identifier (`ai-human.md` §20.1, `crew-and-orders.md` §4.4): spaces
-/// dropped, lower case; `<key>objectiveicon`, `objective.<key>`.
+/// identifier (`ai-human.md` §20.1, §23 item 31; `crew-and-orders.md`
+/// §4.4): the identifier as is (lower case for the case-insensitive
+/// lookups), spaces kept: `<id>objectiveicon`, `objective.<id>`. So only
+/// single-word objectives (`idle`, `combat`) find a style; `find safety`
+/// looks for `find safetyobjectiveicon` and shows no icon, as in the
+/// original.
 fn objective_keys(identifier: &str) -> (String, String, String) {
-    let key: String = identifier
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_lowercase();
+    let key = identifier.to_lowercase();
     let style = format!("{key}objectiveicon");
     let text = format!("objective.{key}");
     (key, style, text)
@@ -107,7 +160,7 @@ fn objective_keys(identifier: &str) -> (String, String, String) {
 #[cfg(test)]
 mod objective_icon_tests {
     #[test]
-    fn idle_and_find_safety_keys() {
+    fn keys_keep_spaces() {
         assert_eq!(
             super::objective_keys("idle"),
             (
@@ -117,11 +170,17 @@ mod objective_icon_tests {
             )
         );
         assert_eq!(
+            super::objective_keys("Combat").1,
+            "combatobjectiveicon".to_owned()
+        );
+        // The style `FindSafetyObjectiveIcon` and the text
+        // `objective.findsafety` exist in the install but are never found.
+        assert_eq!(
             super::objective_keys("find safety"),
             (
-                "findsafety".into(),
-                "findsafetyobjectiveicon".into(),
-                "objective.findsafety".into()
+                "find safety".into(),
+                "find safetyobjectiveicon".into(),
+                "objective.find safety".into()
             )
         );
     }
@@ -199,6 +258,8 @@ pub struct CrewFrame {
     pub mouse_on_ui: bool,
     /// The command interface is open (digit keys and Escape are its).
     pub command_open: bool,
+    /// The `TabMenuButton` was clicked (`tab-menu.md` §2.4).
+    pub toggle_tab_menu: bool,
 }
 
 /// The crew HUD of the submarine view.
@@ -364,7 +425,7 @@ impl CrewView {
             buttons: [
                 key_text("hudbutton.crewlist", "CrewOrders"),
                 key_text("hudbutton.commandinterface", "Command"),
-                self.texts.get("hudbutton.tabmenu").unwrap_or_default(),
+                key_text("hudbutton.tabmenu", "InfoTab"),
             ],
             chat_toggle: key_text("hudbutton.chatbox", "ChatBox"),
             command_tooltip: self.texts.get("inputtype.command").unwrap_or_default(),
@@ -635,6 +696,25 @@ impl CrewView {
         (kind != abyssal_ui::CursorKind::Default).then_some(kind)
     }
 
+    /// The top-left buttons, their selected states and whether the
+    /// command button is disabled (the tab menu draws them above its
+    /// blocker, `tab-menu.md` §2.5); also marks the tab button selected.
+    pub fn top_buttons(&mut self, tab_menu_open: bool) -> ([abyssal_ui::Rect; 3], [bool; 3], bool) {
+        self.hud.tab_menu_open = tab_menu_open;
+        let sprite = abyssal_ui::hud::character::paint::style_sprite(
+            &self.ui,
+            "CrewListToggleButton",
+            abyssal_ui::State::None,
+        )
+        .and_then(|s| s.sprite.source)
+        .map_or([111, 66], |r| [r[2], r[3]]);
+        (
+            abyssal_ui::hud::crew::layout::top_buttons(&self.hud.layout, sprite),
+            [self.hud.list.open, self.hud.command.open, tab_menu_open],
+            !self.model.can_issue,
+        )
+    }
+
     /// The chat input has the keyboard focus.
     pub fn has_text_focus(&self) -> bool {
         self.ui.keyboard_focus().is_some()
@@ -682,20 +762,20 @@ impl CrewView {
             }
         }
         // Bot lines (`ai-human.md` §5.2, §11.9; `chat.md` §4.2): the game
-        // text with its `[name]` replacements, spoken through the queue.
+        // text with its replacements, spoken through the queue. `[roomname]`
+        // is the line's hull (the target's), else the speaker's hull, named
+        // by the room name rules (`room_name`).
         for line in sim.take_ai_lines() {
             let Some(text) = self.texts.get(&line.identifier) else {
                 tracing::debug!("bot line {} has no text", line.identifier);
                 continue;
             };
-            let mut text = text;
-            for (k, v) in &line.args {
-                let v = match v.strip_prefix('@') {
-                    Some(key) => self.texts.or_key(key),
-                    None => v.clone(),
-                };
-                text = text.replace(&format!("[{k}]"), &v);
-            }
+            let hull = line
+                .hull
+                .or_else(|| sim.member_state(line.speaker).and_then(|m| m.hull));
+            let room = self.room_name(sim, hull);
+            let texts = &self.texts;
+            let text = fill_line(&text, &line.args, &room, &|k| texts.or_key(k));
             let kind = line
                 .order
                 .then_some(abyssal_sim::sim::crew::ChatKind::Order);
@@ -836,6 +916,10 @@ impl CrewView {
             .get("crewlistobjectivetooltip")
             .map(|t| t.replace("[objective]", &name))
             .unwrap_or(name);
+        // The frame is visible only with a sprite (§4.4 step 3).
+        if icon.is_none() {
+            return (None, None);
+        }
         (Some(ObjectiveIcon { icon, tooltip }), None)
     }
 
@@ -1108,6 +1192,7 @@ impl CrewView {
                 CrewAction::Select(id) => frame.switch_to = Some(EntityId(id)),
                 CrewAction::Sound(s) => frame.sounds.push(s),
                 CrewAction::OpenCommand { .. } => {}
+                CrewAction::ToggleTabMenu => frame.toggle_tab_menu = true,
                 CrewAction::Issue {
                     order,
                     option,

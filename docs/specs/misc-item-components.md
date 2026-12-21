@@ -307,8 +307,13 @@ attributes × the turret ammunition multipliers (§2.15); "mult" = effective
 
 - Nodes := [] then: with RC > 0, a root node at the item position (or the turret's firing
   position) followed by the main arc's intermediate nodes from the item position to C with the
-  main variance (§2.8.7); without, a single root node at C. The search continues from the
-  **last** node.
+  main variance (§2.8.7; these start from the **item** position even when the root is at the
+  turret's firing position, and no node is placed at C); without, a single root node at C.
+  The first recursive step (§2.8.4) starts at **position C** (the search centre), with the
+  **last node in the list** as its parent. That parent is the last intermediate node of the
+  main arc, or the root when the arc is too short for any. The step does **not** start at that
+  node's position: the first branch's intermediate nodes run from C, while its first new node
+  hangs off the last main-arc node (settled 2026-12-21).
 - Character candidates, in character-list order: skip characters that are not enabled, the
   user when `IgnoreUser`, characters inside a submarine when `OutdoorsOnly`, characters in a
   submarine that is not in range. A character is a candidate when |pos − C|² < (RC + R)² ×
@@ -364,7 +369,13 @@ For a horizontal wall (vertical walls: swap the axes as noted):
 6. **Second continuation**: the same towards the last section's centre (shifted the same way),
    also ending with a node at T and a recursion from T with the same reduced range. The first
    continuation removes what it reaches; the second sees the rest.
-7. **Characters near the wall** (over the remaining candidates, list order): skip non-
+7. **Characters near the wall**: an index loop over the **live** candidate list, which the
+   recursions below also modify. It is not a snapshot. Each iteration re-reads the list's
+   length and takes the entry at index j, then j advances. When a deeper recursion removes an
+   entry at an index ≤ j, the later entries shift down one place and the one that moves into
+   slot j is **skipped**. This is common: the recursion started for character X usually reaches
+   X and removes it (step 5), so the candidate right after X is not checked in this loop.
+   Entries removed beyond j are simply not visited. In list order: skip non-
    characters, the user when `IgnoreUser`, characters in a submarine when `OutdoorsOnly`.
    Using the bounding box of the character's limb positions: horizontal wall — the box must
    overlap the wall's x-span (inclusive), and at least one of |box min y − wall centre y|,
@@ -372,8 +383,11 @@ For a horizontal wall (vertical walls: swap the axes as noted):
    of the x distances to the wall centre x must be ≤ r. A matching character is added to the
    hit list (unless already in it) with node p (the node before the wall node, i.e. the last
    intermediate node of step 4 or the parent the step started with); then, if any node exists,
-   recurse from the character's closest node with that node as parent and range r − distance to
-   it. The character is **not** removed here, so that recursion may reach it again as a
+   recurse from the closest node's **position** (closest to the character's position over all
+   nodes that exist now, including those created by earlier recursions; strict minimum of
+   squared distance, so the first one wins on ties) with that node as parent and range r − √(that
+   squared distance) (f32). Here r is the range already reduced by the wall distance (§2.8.4
+   step 3). The character is **not** removed here, so that recursion may reach it again as a
    character candidate (step 5, which then removes it).
 
 Effect: once an arc touches a wall it keeps almost all of its range (with mult 25 a
@@ -462,10 +476,28 @@ none), it has no light and no battery. EMP drains the supercapacitors that feed 
   length segments emit no sparks.
 - **Arc drawing**: nothing while the discharge timer ≤ 0 (except in the editor). Sprite sheet
   `Content/Lights/Electricity.png`, 4 × 4 frames of 128 × 128, origin (0.5, 0) of a frame.
-  For node i with length > 1: frame (i + frame offset) mod 16; position = node (y flipped to
-  screen); colour = mix of colour 1 and colour 2 by a fresh U(0, 1); rotation = −angle − π/2;
-  scale = (min(length ÷ 128, 1) × U(random multiplier x, y), length ÷ 128) × `ElectricityScale`
-  (per component). Draw passes: with the additive particles inside submarines in the scene
+  - **Frame offset**: an integer in [0, 16), drawn at the very start of **every** update of the
+    active component (§2.5), before the timer checks, with `Int(16)` on the process-wide
+    **unsynced** stream (`random.md`). It is not drawn per frame, so it changes once per tick.
+  - For node i with length > 1 (nodes in list order):
+    - frame (i + frame offset) mod 16;
+    - position = node (y flipped to screen);
+    - colour = mix of colour 1 and colour 2;
+    - rotation = −angle − π/2;
+    - scale = (min(length ÷ 128, 1) × U(random multiplier x, y), length ÷ 128) ×
+      `ElectricityScale` (per component).
+  - **Colour mix** (settled 2026-12-21): t := U(0, 1) as f32, clamped to [0, 1]. Per channel
+    (R, G, B, A, bytes as f32): c1 + (c2 − c1) × t in f32, then **truncated** toward zero to
+    an integer. There is no rounding; the result always stays within 0…255. A turret's
+    loaded ammunition may replace colour 1, colour 2 and the scale (§2.15).
+  - **Random draws per drawn node** (settled 2026-12-21): exactly two, **colour first, then
+    width**, both on the unsynced stream. U(a, b) = a + (b − a) × the stream's next double,
+    in double, then converted to f32. Nodes with length ≤ 1 draw nothing. Every rendered
+    frame draws again, so a paused game still flickers.
+
+    The stream is not shared with any peer, so a renderer-local stream is acceptable. The only
+    difference is that in the original these draws also advance the client simulation's
+    unsynced draws, which nothing compares. Draw passes: with the additive particles inside submarines in the scene
   (`world-rendering.md` pass list step 12) **and** into the light map's additive pass, so arcs
   also light their surroundings. Debug draw: segments and 10-px squares in light cyan.
 - **Editor**: while Space is held on a selected coil, the node search runs every frame
@@ -588,11 +620,21 @@ rectangle min(width, height), × 100.
 5. Force fluctuation (§3.6).
 6. For each triggerer (the original's set iterates in insertion order, reusing freed slots;
    the order does not change any result here — Abyssal: insertion order):
-   - status effects (in list order; an effect of type OnBroken ends the whole list): effects
-     targeting `This` run on the item's property objects at the item position; for a
-     character triggerer, on the character (and with `Contained` on every item contained in
-     items of its inventory); for an item triggerer, on the item; for a submarine, with no
-     targets; `NearbyItems`/`NearbyCharacters` on the targets near the item;
+   - status effects (in list order; an effect of type OnBroken ends the whole list). For each
+     effect, in this order (settled 2026-12-21):
+     1. If it targets `This`: run it on the item's property objects at the item's world
+        position.
+     2. Triggerer, **regardless of the effect's target flags** (no `Character`/`UseTarget`
+        flag is needed). A character triggerer gets the effect on the character; with
+        `Contained` it also runs on every item contained in items of its inventory, not on
+        the inventory items themselves. An item triggerer gets it on its property objects. A
+        submarine triggerer runs it with the submarine as entity and no targets.
+
+        The position passed is the item's world position **only if** the effect targets
+        `This`; otherwise none, so the effect uses its target's own position
+        (`status-effects.md`). The normal target filters (target identifiers, conditionals)
+        still apply.
+     3. With `NearbyItems`/`NearbyCharacters`: on the targets near the item's world position.
    - attacks: damageable triggerers (characters, items, structures) take each attack with no
      attacker at the item position with this dt (`attacks-and-explosions.md` §5.1); a submarine
      triggerer: ranged structure damage (`wall-damage.md` §4.4) at the item position with each
@@ -1025,7 +1067,13 @@ Orca `wallpipeweakpoint` (id 20) linked to `y_wallwpipes` (max health 75, sectio
 A crawler bite of 35 on section 1: lowest = 1 − 35/75 = 0.5333 → condition 53.33 (max
 condition 100): no leak. A second bite (section damage 70): 1 − 70/75 = 0.0667 → condition
 6.67 < 20 → the pump leaks at up to 300 and the triggers start. Welding the section back to
-damage 60: 1 − 60/75 = 0.2 → condition 20 → not < 20 → the leak stops.
+damage exactly 60: everything is f32 (section damage and max health are f32, the condition is
+max condition × the f32 fraction, and the pump's `IsActiveConditional condition="lt 20"`
+compares f32 values with a strict `<`, `conditionals.md`). 60/75 = 0.80000001, 1 − that =
+0.19999999, × 100 = **19.999998** < 20, so the pump **keeps leaking** at exactly 60. The leak
+stops on the first weld step that takes the damage below 60: the next f32 below 60 (59.999996)
+gives 20.000004 ≥ 20, and 59.9 gives 20.133327. (Settled 2026-12-21: the formula was right and
+the old example's "condition 20" was wrong.)
 
 ### 9.5 Extinguisher and scooter
 
@@ -1248,7 +1296,63 @@ None.
 
 ## Implementation status (Abyssal)
 
-`ItemLabel` client drawing (2026-12-20, from §6.1, §6.3–§6.5 only;
+Simulation (2026-12-21, `crates/abyssal-sim/src/sim/misc_items/`, implemented from this spec
+only): every item with one of these components gets a `MiscParts` list; the item loop runs each
+part at its component's place (`Part::Misc` in `sim/items.rs`) and delivers signals to it; the
+client-facing and would-be network events go out as `MiscEvent`s
+(`Simulation::take_misc_events`). Child components (§1.3) follow their parent's active flag,
+take it at the end of the item's load and skip their own activity conditionals while the parent
+is off; parents are found from the prefab's nested component elements.
+
+- **Discharger** (§2, `discharger.rs`): data with the prefab's legacy `Duration`; use (§2.4:
+  refused while active or for a character when not character-usable, always reports failure,
+  `DischargerUsed` event with the user's id); update with the 34-tick cycle (§2.5); the power
+  check on the directly wired batteries and the draw over them without the condition check
+  (§2.6; the discharger reports 0 grid consumption, `power/device.rs`); the discharge (§2.7:
+  OnUse with dt 1 and no character through the interaction `Used` event, which also plays the
+  component's own OnUse sounds, power check again, draw, search, damage, `Discharged` event);
+  the node search (§2.8) as a function over a scene of walls, characters and hulls (submarines
+  in range from the hull bounds, the outdoors wall filter, candidates, raycast main arc and
+  direct hits, wall branches with both continuations and near-wall characters, random arcs,
+  intermediate nodes, final pass, all on the unsynced stream); damage (§2.9: voltage factor
+  scales only the impulse, closest limb, OnSuccess effects always); broken update (§2.10);
+  signals (§2.12: `activate`/`use`/`trigger_in` ≠ "0" use the item with no user).
+- **Trigger** (§3, `trigger.rs`): data with the setter clamps; the body (§3.2) created when the
+  item has finished loading, in the item's submarine space (circle with the 1-px minimum or
+  rectangle, density 1.5, category wall, mask from `triggeredby`, sensor flag); triggerers
+  (§3.3) read from the body's contacts at each update (a fixture touching now and not at the
+  last update is a "contact begins"; overlap is tested directly because a contact another
+  handler vetoed stays "not touching" in the solver), with the same-sub, species/group,
+  human/creature, item and submarine rules and the `<Conditional>`s; re-collection on
+  activation, clearing on deactivation; the update (§3.4: trigger-once quirk, `TriggerActive`,
+  the And/Or deactivation quirk, status effects per triggerer, attacks with afflictions × 1/60
+  at load, forces with the uncapped distance factor and the capped helper, `state_out`); the
+  fluctuation (§3.6, round time as the f32 sum of the steps, 8-bit event value); the signals
+  (§3.7).
+- **Pipe weak points** (§4): the composition works through the pump, the triggers and
+  `InheritConditionFromLinkedWall` (§4.4, `inherit.rs`: linked walls with a body in both link
+  directions, subscribed after the map loaded; `walls::set_damage` step 9 calls the listener,
+  which writes max condition × the lowest section fraction through the condition setter). The
+  effects layer gained `IsHullFull` on pumps (`pumps-vents-oxygen.md` §3) and `IsPlayer` on
+  characters (player input or the crew's controlled character) for the weak points'
+  conditionals.
+- **Propulsion** (§5, `propulsion.rs`): the use from the character's item use and from items
+  used without a character (fails: no user); gates, the environment rule (success without
+  force), the 200-px aim clamp, the `PropulsionSpeed` stat, target movement in water, capped
+  forces on the collider and the holding hands, the particle event, the 0.1 s activity; the
+  generic signal inputs (use with the sender).
+- **Label** (§6.2, §6.6, `label.rs`): the simulation keeps the text and colour
+  (`Simulation::item_label`), `set_text` / `set_text_color`, the 0.1 s debounced `LabelText`
+  event, `save_attributes`. The client's label drawing follows the simulation's text and
+  colour (`LabelViews::sync`, re-localised with the game texts).
+- **Unknown component elements** (§7): `Item::unknown_components` keeps unmatched elements as
+  read with the matched component they followed; `Item::component_elements_for_save` puts them
+  back in place (there is no save writer yet).
+- **Client** (`crates/abyssal/src/view/misc_items.rs`): the discharge smoke and spark particles
+  and the propulsion particle (§2.13, §5.2 step 10); sounds come from the OnUse effects and the
+  interaction `Used` events (scooter loop, discharge sounds).
+
+`ItemLabel` client drawing (2026-12-20, from §6.1, §6.3–§6.5;
 `crates/abyssal/src/view/labels.rs`): instance attributes over the prefab element over the
 §6.1 defaults; displayed text through the game texts (`[CurrentSubName]` = the sub's name, the
 location and biome tags are empty without a level; no text on rects narrower than 5 px); the
@@ -1258,14 +1362,100 @@ scrollable → one left-aligned line with the §6.5 scrolling (preparation, per-
 dropped overshoot, index wrap, visible part); top-left at (x − w/2, y + h/2); depth = item
 sprite depth − 0.0001, drawn with the per-frame item sprites (lit, hidden by LOS like items),
 not when the item is in an inventory. Glyphs are rasterised on the client thread with the
-original's font metrics into atlas pages, uploaded by the renderer as generated textures.
+original's font metrics into atlas pages, uploaded by the renderer as generated textures. The
+label's editor parts and the `textdisplay` light overlay (light spec) are not done.
 
-Not yet: the label's signals and the text kept by the simulation (`set_text`,
-`set_text_color`: the drawn text is the loaded one), network events, the editor parts, the
-`textdisplay` light overlay (light spec), the other components of this spec (the
-discharger, trigger, weak points, propulsion are simulation specs implemented elsewhere, if
-at all).
+Arc drawing (2026-12-21, §2.13, §2.5; `view/misc_items.rs` `arc_quads`,
+`MiscVisuals::arc_sprites`): while `Simulation::discharge_arcs` reports a discharger, every
+node with a drawn length > 1 is one sprite of `Content/Lights/Electricity.png` (frame
+(i + offset) mod 16 of the 4 × 4 sheet of 128-texel frames, origin (0.5, 0), pivot at the
+node in the drawn frame, rotation −angle − π/2 so it runs to the parent, size
+(min(length ÷ 128, 1) × U(random multiplier), length ÷ 128) frames × `ElectricityScale`,
+colour colour 1 + (colour 2 − colour 1) × U(0, 1) per channel, truncated to bytes). The frame
+offset is redrawn once per simulation tick (Int(16)); colour and width draws are fresh every
+drawn frame (colour first). The client draws come from the view's own random stream, not the
+simulation's unsynced stream. The sprites go to `WorldFrame::electrical_arcs`: additive into
+the light map after the character silhouettes and into the final image after the additive
+particles in subs (`world-rendering.md` §15). The client attributes are read from the
+prefab's component element (instance values not kept, like the particle attributes). Install
+test (`view/viewer.rs` `a_vanilla_coil_draws_its_arcs`): Orca's coil fires on `trigger_in`,
+its arcs are visible for 16 ticks and drawn (19 nodes, 18 sprites on 1.15.40.0). Typhon2's
+coil produced no discharge in the same test: no power at load, not investigated further.
 
-Tests: `labels.rs` unit tests (attribute precedence and defaults, real scale clamp, displayed
-text rules, centred/wrapped and scrollable placement, the §9.6 scrolling example: 7 visible
-characters, 18 ticks per character, dropped overshoot).
+The two §2.8 points settled on 2026-12-21 are fixed in `discharger.rs`: the first recursive
+step starts at C with the main arc's last node as its parent (test
+`first_step_starts_at_the_search_centre`); the near-wall character loop of §2.8.5 step 7 walks
+the live candidate list by index (test
+`near_wall_loop_skips_the_candidate_after_a_removed_one`), recursing from the closest node
+(strict minimum of the squared distance over all current nodes) with r − √(squared distance).
+
+Not yet: the editor preview, turret ammunition (§2.15) and
+`<AttackOverride>` of contained items (§2.1; no vanilla content), the client event read and the
+network events themselves, `MoveOutsideSub` and triggers that follow a moving item (§3.4 step
+1; no vanilla submarine places one), the trigger body's rebuild when `Radius`/`Width`/`Height`
+change, `TriggerActive` and the components' other properties for conditionals and status-effect
+writes (e.g. the discharger's `Reload`), the propulsion speed multiplier set by status effects
+(always 1, §5.2 step 7) and limbs wearing a propulsion item, the label's special tags at runtime
+(no level), the AI sound range hook (§5.3).
+
+Deviations: the discharger's impulse direction is the hit limb's position − the node (the
+shared attack code), not the character's position − the node (§2.9).
+
+Arc drawing questions settled from the reference (2026-12-21):
+- **Frame offset.** §2.13 now defines it. Check that the code draws it once per simulation
+  update of an active coil, not per rendered frame.
+- **Colour mix.** It is f32 `c1 + (c2 − c1) × t` with truncation, not rounding. If the code
+  rounds, switch to truncation (a visual difference only).
+- **Draw order.** Colour first, then width. The view's own stream is acceptable (the stream
+  is unsynced and visual only); no code change is needed for the stream choice.
+- **Typhon2 coil in the install test: not a code bug.** Typhon2's coil (id 1177) is wired
+  correctly: `trigger_in` from nav terminal 212 `signal_out3`, and `power_in` from
+  supercapacitors 371, 372 and 373.
+  - All three supercapacitors are saved with **charge 0** (Orca's single one, 345, has 20).
+    The only source on their grid (junction 1121) is reactor 1621, which is off at load.
+    Nothing starts a player sub's reactor automatically. The grid's two batteries, 426 and
+    427, are empty too.
+  - So the power check (§2.6) fails on all 16 retries and the coil turns off. That matches
+    the original.
+  - With the reactor feeding the grid at voltage 1, each supercapacitor (rate 400 of 1000,
+    exponential → 160 kW, efficiency 0.1) gains 0.0044444 per tick. The first shot needs
+    3 × charge × 3600 ≥ 10000, about **209 ticks (3.5 s)** after the reactor powers the grid.
+  - Each shot then drains 2.78 kW·min, so a continuous trigger fires about every 3.5 s, not
+    every 34 ticks.
+
+  For the install test, power the reactor (or set the capacitors' charge) before triggering.
+  Coil data on Typhon2 differs from Orca's: `Range` 1000 and the legacy instance attribute
+  `Duration` (ignored, §2.1).
+
+Questions settled from the reference (2026-12-21):
+- **§9.4: no code change.** The implementation's f32 result is right. The example was wrong
+  and has been fixed: at exactly 60 the condition is 19.999998 < 20 and the leak goes on. It
+  stops below 60. Keep the evaluation order max condition × (1 − damage ÷ max health), all f32,
+  and the strict `<`. Nothing is left to verify in game.
+- **§2.8.3: done (2026-12-21).** The first recursive step starts at C, with the last main-arc
+  node only as its **parent**.
+- **§2.8.5 step 7: done (2026-12-21).** The loop runs by index over the **live** candidate
+  list; the range is r − √(squared distance) with r already reduced by the wall distance, and
+  the closest node is taken over all current nodes.
+- **§3.4 step 6: no code change**, if "the triggerer itself" is applied without any target
+  flag. Check only the position argument: the item's position when the effect targets `This`,
+  otherwise none.
+
+Tests: `misc_items/tests.rs` (the §9.2 arc tree, random arc counts and the `OutdoorsOnly` start
+rule, direct hits within range and intermediate nodes, the raycast centre, the §9.3 force and
+factor, flips/rotation, rectangles, the 61-tick fluctuation with its bounds and setter clamps,
+the per-tick attack scaling, `triggeredby` parsing, child component parents, the label rules
+and debounce, the propulsion aim clamp, unknown elements in place); `tests/misc_items.rs` (the
+34-tick cycle with the §9.1 charges and arcs for 16 updates and zero grid load, no power → off
+after 16 retries, the draw shared over two unequal batteries in two rounds, a character hit with the full afflictions, a trigger pushing a character with
+re-collection on activation, `IsPlayer` conditionals, the §9.4 wall weak point with its pump and
+four triggers, a scooter moving a diver with its 0.1 s activity, a label changed by signals with
+one text event, an unknown component element kept, the meltdown's ignored subs); install
+(`tests/misc_items_install.rs`, ignored): the §12 counts with every vanilla sub running, a
+scooter with a battery in flooded Humpback, a vanilla text display taking `set_text`, a
+Humpback meltdown sparing another sub's wall (all four pass on 1.15.40.0: 15 coils in 11 subs,
+60 trigger components in 5 subs, 244 labels, 41 propulsion items, 8 wall weak points linked to
+75-health walls; 113 `InfestableVentComponent` and 11 `ConditionalResourceGeneratorComponent`
+elements kept). `view/labels.rs` unit tests (attribute
+precedence and defaults, real scale clamp, displayed text rules, centred/wrapped and scrollable
+placement, the §9.6 scrolling example).

@@ -11,13 +11,20 @@
 mod character_pass;
 pub mod characters;
 mod light_volume;
+mod overlay;
+mod placement;
 mod renderer;
 mod screen_fx;
+mod wall_damage;
 
 use std::path::Path;
 use std::sync::Arc;
 
 pub use characters::{CharacterFrame, HighlightFrame};
+pub use overlay::{DebugLine, DebugShapes};
+pub use placement::{
+    SubTags, place_sprite, placed_lights, placed_los_segments, placed_occluders, sub_offset,
+};
 pub use renderer::{WorldRenderer, los_segments_now};
 
 /// Texture index meaning "solid white" (filled rectangles).
@@ -46,7 +53,11 @@ pub struct WorldSprite {
     /// Moving bodies: `i + 1` applies [`WorldFrame::bodies`]`[i]`; 0 = static.
     pub body: f32,
     /// `pad[0]`: the damageable wall this sprite belongs to
-    /// ([`WorldScene::walls`] index + 1, 0 = none); the rest is padding.
+    /// ([`WorldScene::walls`] index + 1, 0 = none). `pad[1]`: the
+    /// submarine of a scene sprite (load index + 1, 0 = none), moved by
+    /// [`WorldFrame::sub_offsets`] after its body transform (the character
+    /// pass reads `pad[1]` as its sprite mode instead, see
+    /// [`place_sprite`]). `pad[2]` is padding.
     pub pad: [f32; 3],
 }
 
@@ -323,6 +334,9 @@ pub struct WorldScene {
     pub ambient: [f32; 4],
     /// Background clear colour, 0–1.
     pub background: [f32; 4],
+    /// The submarine of every light, occluder, door, LOS segment and hull
+    /// (sprites carry theirs in [`WorldSprite::pad`]`[1]`).
+    pub subs: SubTags,
 }
 
 /// The camera.
@@ -387,11 +401,16 @@ pub struct ParticleLists {
     /// (`world-rendering.md` §3.5): background sprites and water particle
     /// layers, alpha-blended right after the clear.
     pub backdrop: Vec<SceneSprite>,
+    /// §3.2 step 6, first: hull decals (`decals.md` §9), hull by hull in
+    /// list order, older first. Their depth (1.0 and below by 10⁻⁶ steps)
+    /// puts them behind every other sprite of the back batch, so they are
+    /// drawn before it, alpha-blended (non-premultiplied).
+    pub hull_decals: Vec<SceneSprite>,
 }
 
 impl ParticleLists {
     /// The lists in a fixed order (upload order).
-    pub fn all(&self) -> [&[SceneSprite]; 9] {
+    pub fn all(&self) -> [&[SceneSprite]; 10] {
         [
             &self.behind_alpha,
             &self.behind_additive,
@@ -402,6 +421,7 @@ impl ParticleLists {
             &self.light_water,
             &self.light_air,
             &self.backdrop,
+            &self.hull_decals,
         ]
     }
 }
@@ -446,6 +466,27 @@ pub struct WorldFrame {
     /// Screen effects of the controlled character's health (grain,
     /// blur, distortion, aberration, overlays); default = none.
     pub screen: ScreenEffects,
+    /// Additive light-map sprites drawn right after the hulls are filled
+    /// and before the walls are blacked out: the gap glow at open breaches
+    /// (`world-rendering.md` §4.5 step 3, §8.3). Textures index
+    /// [`WorldScene::textures`].
+    pub gap_glows: Vec<SceneSprite>,
+    /// Additive light-map sprites drawn last: the halo around the
+    /// controlled character (§4.5 step 4).
+    pub halos: Vec<SceneSprite>,
+    /// Electrical discharge arcs (`misc-item-components.md` §2.13), drawn
+    /// additively twice: into the light map after the character
+    /// silhouettes (§4.5 step 3, "electrical discharges"), and into the
+    /// final image with the additive particles inside subs (§3.2 step 12).
+    /// Textures index [`WorldScene::textures`].
+    pub electrical_arcs: Vec<SceneSprite>,
+    /// Debug lines drawn over the finished world image (console debug
+    /// drawing); empty = none.
+    pub debug_lines: Vec<DebugLine>,
+    /// Where each submarine (by load index) is drawn this frame relative to
+    /// where the scene placed it (`world-rendering.md` §1.1: each sub's
+    /// entities follow its own position); missing entries are zero.
+    pub sub_offsets: Vec<[f32; 2]>,
 }
 
 /// Health-driven screen effects of one frame (`character-hud.md` §8,
@@ -641,6 +682,7 @@ mod tests {
             ("character", character_pass::CHARACTER_SHADER),
             ("highlight", character_pass::HIGHLIGHT_SHADER),
             ("post", screen_fx::POST_SHADER),
+            ("debug", overlay::DEBUG_SHADER),
         ] {
             let module =
                 naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {e}"));

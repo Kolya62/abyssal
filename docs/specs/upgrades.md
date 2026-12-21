@@ -497,13 +497,13 @@ Setters run on assignment (§5.4); details belong to each component's spec.
 | `Fabricator`, `Deconstructor`, `Turret`, `Pump` | `PowerConsumption` | 0 | yes | plain | `power.md` |
 | `Turret` | `RotationSpeedLowSkill` | 1 | **no** (prefab each load) | plain | `turrets.md` |
 | `LightComponent` | `Range` | 100 | yes | clamped to [0, 4096]; light range updated **[client]** | `world-rendering.md` §4.1 |
-| `Reactor` | `MaxPowerOutput` | — | yes | `max(0, value)` | `reactor.md` §2.4 |
-| `Reactor` | `FuelConsumptionRate`, `MeltdownDelay` | —, 120 | yes | `MeltdownDelay` ≥ 0 | `reactor.md` |
+| `Reactor` | `MaxPowerOutput` | 10000 | yes | `max(0, value)` | `reactor.md` §2.4 |
+| `Reactor` | `FuelConsumptionRate`, `MeltdownDelay` | 0.2, 120 | yes | `FuelConsumptionRate`: a non-finite value is ignored (old value kept), else `max(0, value)`; `MeltdownDelay` ≥ 0 | `reactor.md` |
 | `Pump` | `MaxFlow` | 80 | **no** (prefab value on every load) | plain | `pumps-vents-oxygen.md` |
 | `Engine` | `MaxForce` | 500 | yes | `max(0, value)` | `engine-steering.md` |
 | `PowerContainer` | `Capacity` | 10 | yes | `max(value, 1)`; adjusted capacity recomputed | `power.md` |
 | `PowerContainer` | `MaxRechargeSpeed` | 10 | yes | `max(value, 1)` | `power.md` |
-| `PowerTransfer`, `PowerDistributor` | `FireProbability`, `OverloadVoltage` | 0.15, — | yes | plain | `power.md` §7 |
+| `PowerTransfer`, `PowerDistributor` | `FireProbability`, `OverloadVoltage` | 0.15, 2.0 | yes | plain | `power.md` §7 |
 | `Repairable` | `FixDurationLowSkill`, `SkillRequirementMultiplier` | 100, 1 | yes | plain (the multiplier refreshes the repair UI **[client]**) | `repair.md` |
 | `Sonar` | `HasMineralScanner` | false | **no** | plain | `sonar.md` |
 
@@ -708,10 +708,19 @@ snapshot.
 
 ### 16.4 Mineral scanner on an attack sub
 
-`<Upgrade identifier="enablemineralscanner" level="1"/>` on Humpback's sonar monitor:
-max level = 0 (base) with no matching class bonus (Attack) → not applicable → refused.
-`HasMineralScanner` is not saved, so it stays the prefab's `false`. On a scout or
-transport sub it is accepted and set to `true` (bool modifier).
+Humpback (class Attack) has no `sonarmonitor`; its `monitors`-category items are one
+`navterminal` and one `statusmonitor`. The navigation terminal carries the `Sonar`
+component, so the example uses it.
+
+`<Upgrade identifier="enablemineralscanner" level="1"/>` on Humpback's `navterminal`:
+max level = 0 (base) with no matching class bonus (Attack) → not applicable → refused and
+dropped on save. `HasMineralScanner` is not saved, so it stays the prefab's `false`.
+
+The same element on the `navterminal` of a Scout sub (Dugong, Azimuth, Orca) or a
+Transport sub (Camel, Mule) is accepted: max level 1, and the bool modifier sets
+`HasMineralScanner` to `true`. On that sub's `statusmonitor` it is also accepted (same
+category, same max level), but the item has no `Sonar` component, so it changes nothing
+and is kept on save.
 
 ### 16.5 Modifier maths (hand-made module)
 
@@ -781,3 +790,68 @@ docs/specs/upgrades.md §…" where they exist): `S/Map/MapEntity.cs` (§7.4),
 `C/Items/Item.cs` (§10, §11), `C/Items/ItemPrefab.cs` (§10),
 `S/Map/MapEntityPrefab.cs` (§3.2), `S/GameSession/UpgradeManager.cs` (§13, phase 5;
 status stays `todo`), `S/ContentManagement/ContentFile/UpgradeModulesFile.cs` (§2).
+
+## 21. Implementation status (Abyssal)
+
+Implemented from this spec only (no reference source read):
+
+- **Content** (`abyssal-content/src/prefabs/upgrades.rs`, in `MapPrefabs::upgrades`): §2
+  dispatch (`Override`, `Clear`, container, invalid elements and empty identifiers are
+  package errors), §3 categories, §4 modules (all children, merged duplicate targets with a
+  warning, empty modifiers warned, the overlap warning, `GetMaxLevel` with the campaign
+  values as parameters), §5 `ParsePercentage` and every modifier form in f32 order,
+  §13.1–13.2 data (prices with the 1000 default, resource costs). Item prefabs keep
+  `<UpgradeOverride>` sprites (`ItemPrefab::upgrade_overrides`); `allowedupgrades` and
+  `DisallowedUpgrades` are read from the prefab and instance attributes.
+- **Loading** (`abyssal-sim/src/upgrades.rs`, called from the item and structure loaders of
+  `submarine.rs`): §7.2–§7.7 and §12. Upgrades act on the **records** before the simulation
+  is built: an upgraded component property is written into the item's component element
+  (created when the item saved none), `HealthMultiplier` into `Item::health_multiplier`,
+  other item-level properties into `Item::upgraded_properties`, a wall's `MaxHealth` and
+  `CrushDepth` into `Structure`; every system then reads the upgraded value through its own
+  load path and setters. Document order is reproduced: an upgrade without saved originals
+  takes the value of a component element only if that element came earlier; the final
+  re-application pass runs after all children. Stacking, reset of dropped properties,
+  admission (§3.2, §7.4) with the sub's tier and class (`SubContext::from_root`), level not
+  clamped, bool modifiers at level 0, ties-to-even for int properties.
+- **Saving** (§9): `UpgradeEntry::to_element`; the simulation keeps the entries
+  (`sim/upgrades.rs`, `EntityUpgrades`) and writes them with `Simulation::save_upgrades`.
+  Unknown modules are kept verbatim in place; unknown attributes and non-target children of
+  a known `<Upgrade>` are kept; refused upgrades are dropped.
+- Also: `upgrades::crush_depth` (the sub's crush depth, min over walls with a body that are
+  not indestructible), `upgrades::decorative_sprites` (§10 list per item).
+- Tests: content unit tests (parsing, max levels, percentages, modifier forms, §16.5),
+  `abyssal-sim/tests/upgrades.rs` (§16.1–§16.4, admission, stacking, order, dropped
+  properties, health multiplier, save → load round trip), install tests
+  `abyssal-content/tests/decals_upgrades_install.rs` (§3.3, §4.5 tables: every vanilla
+  module's max level per tier and class) and `abyssal-sim/tests/decals_upgrades_install.rs`
+  (upgrades injected into Humpback in memory apply in the simulation and survive a save →
+  load round trip).
+
+Deviations and gaps:
+
+- Property lookup (§6.2): the original finds any serializable property; Abyssal knows the
+  property when the saved element, the prefab element or the table of §8 defaults has it.
+  A property found nowhere is reported as missing (the original would use its code
+  default). Types come from the §8 table, else they are inferred from the text (bool,
+  float, text). Setter clamps are those of §8 (`FuelConsumptionRate`: NaN and ±∞
+  ignored, else `max(0, v)`). Defaults the §8 table leaves open: `MaxPowerOutput` 10 000,
+  `FuelConsumptionRate` 0.2, `OverloadVoltage` 2.0.
+- A non-numeric property (vector, colour, string) is left unchanged with a warning (§5.1:
+  the original throws).
+- Decorative sprites of upgrades (§10) are listed by `upgrades::decorative_sprites` but the
+  scene builder does not draw them yet (vanilla has none).
+- Phase-5 hooks not implemented: the store, purchases, pending upgrades, round-start
+  application, sanity check, item swaps (§13.4), the network reader (§11), `maxupgrades`,
+  the perk and talent sources, the wall-module statics (§4.4).
+
+Spec answers to the implementer's questions (2026-12-21), with the code changes they need:
+
+- §8 defaults filled from the reference: `MaxPowerOutput` 10000, `FuelConsumptionRate` 0.2,
+  `OverloadVoltage` 2.0. These match the values the code already uses. **Code change**:
+  add the `FuelConsumptionRate` setter rule (a non-finite value is ignored, else
+  `max(0, value)`) to the setter clamps.
+- §16.4 rewritten: Humpback's sonar is in its `navterminal`, and Humpback has no
+  `sonarmonitor`. **Test change**: the §16.4 test must put the upgrade on the
+  `navterminal`. It should also cover the accepted case on a Scout/Transport `navterminal`
+  (`HasMineralScanner` = true) and the accepted no-op on a `statusmonitor` (kept on save).

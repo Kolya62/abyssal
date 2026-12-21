@@ -39,6 +39,9 @@ pub struct SteeringUi {
     dock_button: NodeId,
     nudges: [NodeId; 4],
     last: Option<(bool, bool)>,
+    /// Dock / undock button texts and which one is shown.
+    dock_texts: [String; 2],
+    undock_shown: bool,
 }
 
 /// A box of the steering frame with its padded content area (§6.2).
@@ -270,6 +273,9 @@ impl SteeringUi {
         let dock_text = texts
             .text("label.navterminaldock")
             .unwrap_or_else(|| t("captain.dock"));
+        let undock_text = texts
+            .text("label.navterminalundock")
+            .unwrap_or_else(|| t("captain.undock"));
         let dock_button = ui.button(
             Some(docking),
             Layout::rel(0.6, 0.6).anchor(Anchor::Center),
@@ -315,6 +321,8 @@ impl SteeringUi {
             dock_button,
             nudges: [nudges[0], nudges[1], nudges[2], nudges[3]],
             last: None,
+            dock_texts: [dock_text, undock_text],
+            undock_shown: false,
         };
         s.refresh(ui, m, false);
         s
@@ -380,6 +388,13 @@ impl SteeringUi {
                         SteeringAction::Autopilot(!m.autopilot),
                     ));
                 }
+                UiEvent::Clicked(id) if id == self.dock_button => {
+                    ctx.actions.push(MachineAction::Steering(
+                        item,
+                        k,
+                        SteeringAction::ToggleDocking,
+                    ));
+                }
                 UiEvent::Toggled(id, on) if id == self.radios[0] => {
                     ctx.actions.push(MachineAction::Steering(
                         item,
@@ -411,7 +426,15 @@ impl SteeringUi {
         for (v, t) in self.values.iter().zip(texts) {
             ui.set_text(*v, &t);
         }
-        ui.set_visible(self.docking, m.docking_mode);
-        ui.set_visible(self.status, !m.docking_mode);
+        // §6.4: outside docking mode a docked port shows the undock button.
+        let undock = !m.docking_mode && m.docking_undock;
+        if undock != self.undock_shown {
+            self.undock_shown = undock;
+            let text = &self.dock_texts[usize::from(undock)];
+            ui.set_text(self.dock_button, text);
+        }
+        let shown = m.docking_mode || undock;
+        ui.set_visible(self.docking, shown);
+        ui.set_visible(self.status, !shown);
     }
 }

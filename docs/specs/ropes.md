@@ -82,13 +82,40 @@ the source.
 | Part | Tick stage (`TickSet`) |
 |---|---|
 | Attach | stage of the launcher (`handheld-weapons.md` §1, `turrets.md` §1); status-effect spawns attach when the spawn queue runs at the end of the map-entity stage (`game-loop.md` §3.7) |
-| Rope update (snaps, ray, forces, character flags) | `Items`, inside the projectile item's component loop (component order = prefab XML order; vanilla puts `<Rope>` before `<Projectile>`, so the projectile's queued impacts and sticking of the same tick are already applied, `game-loop.md` §3.3 step 1) |
+| Rope update (snaps, ray, forces, character flags) | `Items`, inside the projectile item's component loop. See "Order of the rope and the projectile" below |
 | Snaps by holdables, turrets, projectiles | `Items` (their updates) or `Characters` (firing) |
 | Snaps by AI | `Characters` (AI decision) |
 | Snaps by status effects (`snapped` property) | `StatusEffects` (delayed list) or wherever the effect fires |
 | Character rope flags reset | `Animation` (end of each controller update, §8) |
 | Forces take effect | `Physics` step of the same tick |
 | Drawing, sounds | client frame / client part of the rope update |
+
+### Order of the rope and the projectile (settled 2026-12-21)
+
+XML order does **not** decide this. Neither component starts active, so neither is in the
+item's updateable list after loading. A component joins the **end** of that list when it
+becomes active and leaves it when it turns inactive (`game-loop.md` §3.3 step 5). The order
+is therefore the order of **activation**.
+
+The projectile's impacts are **not** handled in the item's own step 1. The projectile
+component queues them in its collision callback during the physics step. It works through
+that queue, and sticks, at the start of its own update. A rope that runs before the
+projectile therefore sees the previous tick's stick state.
+
+- **Handheld weapons and turrets** (`handheld-weapons.md`, `turrets.md`): the launcher shoots
+  first, which activates the projectile, then attaches the rope, which activates the rope.
+  Order: **projectile, then rope**. The rope sees this tick's impacts and sticking.
+- **Status-effect spawns with a limb source** (§4.2, e.g. the latcher tongue §15.4): the
+  rope is attached first and the projectile launched afterwards. Order: **rope, then
+  projectile**, so the rope lags one tick behind sticking.
+- **Re-use** (a spear picked up and fired again): a component already in the list keeps its
+  place. The rope stays active until its snap animation ends (§5.2, `SnapAnimDuration`, spear
+  0.5 s). The projectile leaves the list as soon as it is unstuck and no longer a bullet.
+  If the item is fired again while the old rope is still animating its snap, the projectile
+  is appended after the rope: **rope, then projectile** for the rest of that flight.
+- **[client]** A component with Always sounds or a playing sound stays in the list while
+  inactive (`game-loop.md` §3.3 step 5), so the client's order can differ from the server's.
+  Vanilla rope projectiles have none of these sounds.
 
 ## 2. Data (`<Rope>` element)
 
@@ -373,7 +400,8 @@ not ragdolled):
 
 ### 5.9 Capped force helper (as used here)
 
-Owned by `physics.md` §6.6; the exact rule matters for every rope force: non-dynamic
+Owned by `physics.md` §6.6, which now states the same exact rule (one helper for every
+capped force in the game, not a rope-specific variant). The exact rule matters for every rope force: non-dynamic
 bodies and invalid caps ignore the force; |F|² < 0.01 is ignored; Δv := F / mass × step
 (f32 1/60); if |v + Δv| > cap: when F points along the current velocity (dot > 0) the
 added velocity is clamped to max(cap − |v|, 0); else when F points along the new
@@ -789,6 +817,8 @@ rectangle body, a `<Rope>` and a `<Projectile>`, a humanoid character fixture (c
 
 ## Decisions for the user
 
+**Decided (user, 2026-12-21):** 1 — play the snap sound on the client when the event flips the snapped flag; 2 — reset the client snap timer on the event. Both are client-side presentation only (no protocol change); implement with multiplayer (phase 6).
+
 1. **Client snap sound in multiplayer** (§12): the original never plays it on clients.
    Reproduce the silence (strict parity) or play it on the client when the event flips
    the flag (better feedback, no protocol change)?
@@ -841,3 +871,57 @@ rectangle body, a `<Rope>` and a `<Projectile>`, a humanoid character fixture (c
   docs/specs/ropes.md §5.9)"
 - `C/GUI/GUI.cs` — add to notes: "Textured line quad (truncated rectangle, centred
   origin). (spec: docs/specs/ropes.md §11.3)"
+
+## Implementation status (Abyssal)
+
+Implemented from this spec only (2026-12-21) in `crates/abyssal-sim/src/sim/ropes/`
+(`rules.rs` data and formulas, `mod.rs` the component, update, snaps and flags), with hooks in
+`sim/weapons/ranged.rs` (snap the last round's rope, attach), `weapons/turret.rs` (§4.3 turret
+rule and attach), `weapons/projectile.rs` (unstick snaps), `weapons/hold/mod.rs` (not aimed,
+not in hands, dropped; aiming while ragdolled when holding and hanging),
+`weapons/mod.rs` (rope and projectile in activation order), `effects/props.rs`
+(`snapped` read and written through the setter). Client: `crates/abyssal/src/view/items/ropes.rs`
+(line, tiles, snap animation, start/end sprites) and `view/audio/ropes.rs` (snap and reel
+sounds).
+
+Done: §2 data (`ReelSoundPitchSlide` only from `<Rope>`, clamped); §3 ends, start position
+(turret barrel pivot, held ranged weapon barrel), pull bodies, target mass; §4.1 attach with
+`OnUse` effects; §4.3 both rules; §5 the whole update (validity, snap timer, length/angle,
+13-update ray, projectile/source/target pulls with the §5.9 capped helper, character flags
+with the hang side effects); §7 the flag setter and the triggers of handheld weapons, turrets,
+projectiles and effects; §8 flags and their reset after the animation stage; §11 drawing;
+§12 sounds (single player).
+
+Deviations: the turret start point's barrel length and recoil offset are not added when
+drawing (§11.2), the end offset is rotated by the body angle without the facing-left mirror,
+and a limb source's sprite orientation is taken as 90° (§3.1). The turret's "previous
+projectile" is the last entry of its active projectile list. The ray ignores hidden-space
+interior bodies by height. Ropes are created on an item the first time one is attached.
+
+Spec contradictions settled 2026-12-21, code changed the same day:
+- §5.9 / `physics.md` §6.6: `physics::limit_force` now follows the exact rule for every
+  caller (trigger on |v + Δv|, clamp to max(cap − |v|, 0) along the motion, cap + |v| for a
+  turning or reversing force, |F|² < 0.01 dropped, range check after clamping). The
+  rope-local copy is gone; ropes use the shared helper on dynamic bodies.
+- §1 order: each rope keeps whether its projectile joined the update list first
+  (`Rope::projectile_first`, set when the rope activates and cleared when the projectile
+  activates while the rope is active); `weapons::update_weapons` runs the two in that order.
+  Handheld weapons and turrets: projectile, then rope; a rope attached to a resting
+  projectile, or a projectile re-fired during the snap animation: rope first.
+- Install test: the spear came loose through the slide rule because the prismatic stick
+  joint had limits ±max translation. The limits are now 0 and 0 (`projectiles.md` §10); the
+  Humpback spear stays stuck for 120 ticks of reeling and pulls the crawler about 340 px.
+
+Not yet (hooks): the status-effect spawn caller with limb sources and its event (§4.2), enemy
+and human AI snaps (§7.2, §9), the network event and client read (§10), the two multiplayer
+decisions (snap sound, stale timer; hook at `ropes::set_snapped`), flag consumers outside
+aiming (stun, "knocked down", running, holdable aiming at the rope item, crosshair, network
+tolerance, dead-character update interval), broken item updates (§5.10).
+
+Tests: unit tests in `ropes/rules.rs` (§2 parsing, §5.9 helper, §15.1, §15.2, §15.3 (b),
+§15.4 target pull, catch-up, angle, §15.5 tiles, snap pieces); `crates/abyssal-sim/tests/ropes.rs`
+(fired spear attaches, sticks in a wall, pulls the sub body, holding flag, snap when not aimed
+with the event, 30-update snap animation; `MaxLength` snap; `snapped` property; activation
+order); `physics.rs` `force_limit` (the §6.6 cases);
+`view/items/ropes.rs` (quad); ignored install test `tests/ropes_install.rs` (§14 values;
+Humpback harpoon spear stays stuck while it reels a crawler in).

@@ -14,7 +14,7 @@ use bevy_ecs::prelude::{Entity, World};
 use super::data::ItemInteract;
 use super::reach::{self, Spaces, Who};
 use super::{InteractionEvent, Interactor, KeyState, controller, emit, focus, ladders, picking};
-use crate::sim::characters::{Character, Ragdoll, anim};
+use crate::sim::characters::{Character, Ragdoll, anim, drag};
 use crate::sim::doors::DoorState;
 use crate::sim::inventory::{Inventories, Owner};
 use crate::sim::power::PowerNet;
@@ -95,10 +95,12 @@ pub(crate) fn interaction_update(world: &mut World, e: Entity) {
             st.focused_item = None;
             if !allow {
                 st.focused_character = None;
-                st.selected_character = None;
             }
         }
         if !allow {
+            // The "cannot act" path: no joint reset (`cpr-and-dragging.md`
+            // §2.4).
+            drag::clear(world, e);
             return;
         }
     }
@@ -113,29 +115,26 @@ pub(crate) fn interaction_update(world: &mut World, e: Entity) {
     let i = st.input;
     let same = i.select_deselect_same;
     if st.selected_character.is_some() && (i.grab.hit || i.health.hit) {
-        // 5.1 Stop dragging / treating.
-        if let Some(mut s) = world.get_mut::<Interactor>(e) {
-            s.selected_character = None;
-        }
+        // 5.1 Stop dragging / treating (`cpr-and-dragging.md` §2.1 step 1).
+        drag::release(world, e);
         return;
     }
     if let Some(fc) = st.focused_character {
-        if i.grab.hit && can_drag(world, fc) && (who.can_interact || can_eat_dead(world, e, fc)) {
-            // 5.2 Drag (the dragging animation is a hook).
-            if let Some(mut s) = world.get_mut::<Interactor>(e) {
-                s.selected_character = Some(fc);
-            }
+        if i.grab.hit
+            && drag::can_be_dragged_by(world, fc, e)
+            && (who.can_interact || can_eat_dead(world, e, fc))
+        {
+            // 5.2 Drag (§2.1 step 2; the pull is the drag step, §3).
+            drag::select(world, e, fc);
             return;
         }
         // 5.3 Pets and 5.5 custom interactions are AI/event hooks.
-        if i.health.hit && who.can_interact && within(world, &who, fc, &spaces, 160.0) {
-            // 5.4 Treat (the health window is a UI hook).
-            if let Some(mut s) = world.get_mut::<Interactor>(e) {
-                s.selected_character = if s.selected_character == Some(fc) {
-                    None
-                } else {
-                    Some(fc)
-                };
+        if i.health.hit && drag::can_be_healed_by(world, fc, e) {
+            // 5.4 Treat (§2.1 step 4; the health window is the client's).
+            if st.selected_character == Some(fc) {
+                drag::release(world, e);
+            } else {
+                drag::select(world, e, fc);
             }
             return;
         }
@@ -170,20 +169,6 @@ pub(crate) fn interaction_update(world: &mut World, e: Entity) {
         }
         try_interact(world, e, item, Force::None);
     }
-}
-
-/// Draggable by the character (§12: knocked down, ragdolled or hands
-/// locked; pets and bots need AI).
-pub(crate) fn can_drag(world: &World, other: Entity) -> bool {
-    let (Some(ch), Some(rd)) = (world.get::<Character>(other), world.get::<Ragdoll>(other)) else {
-        return false;
-    };
-    !ch.removed
-        && (ch.ragdolled
-            || ch.stun_value() > 0.0
-            || ch.incapacitated
-            || !ch.alive
-            || reach::hands_disabled(rd))
 }
 
 fn can_eat_dead(world: &World, e: Entity, other: Entity) -> bool {
@@ -737,9 +722,7 @@ pub(crate) fn forced_deselection(world: &mut World, e: Entity) {
     if dead || incapacitated {
         set_selected(world, e, None);
         set_secondary(world, e, None);
-        if let Some(mut st) = world.get_mut::<Interactor>(e) {
-            st.selected_character = None;
-        }
+        drag::clear(world, e);
         return;
     }
     if ragdolled || stunned {
@@ -748,9 +731,7 @@ pub(crate) fn forced_deselection(world: &mut World, e: Entity) {
             set_selected(world, e, None);
         }
         set_secondary(world, e, None);
-        if let Some(mut st) = world.get_mut::<Interactor>(e) {
-            st.selected_character = None;
-        }
+        drag::clear(world, e);
     }
 }
 

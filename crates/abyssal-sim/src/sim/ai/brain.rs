@@ -52,8 +52,24 @@ pub struct Brain {
     pub idle: IdleBehavior,
     /// Next objective uid.
     pub uids: u64,
-    /// Protected from pressure (wears a suit).
-    pub protected: bool,
+    /// The bot's gear facts this decision (§4.2 step 1 pressure
+    /// protection, §4.3 ignore oxygen, §7).
+    pub gear: super::gear::Facts,
+    /// Hull of the item the current order operates (§7.1 suit rule).
+    pub order_item_hull: Option<Entity>,
+    /// A suit search for the depth failed (`ai-objectives.md` §12).
+    pub failed_suit_depth: bool,
+    /// Items moved out of their slots to wear gear, re-equipped later
+    /// (`ai-core.md` §3.9).
+    pub unequipped: Vec<Entity>,
+    /// The running stow move of unequipping (`ai-human.md` §7.4): uid.
+    pub stow: Option<u64>,
+    /// A combat objective with priority > 0 exists (find safety, §14.2).
+    pub combat_active: bool,
+    /// Attack and heal memory (`ai-human.md` §6.4).
+    pub attacks: super::reactions::AttackMemory,
+    /// Intruders spotted by this tick's report (§5.1 step 1).
+    pub spotted: Vec<Entity>,
 }
 
 impl Brain {
@@ -78,7 +94,14 @@ impl Brain {
             flip_timer: 0.0,
             idle,
             uids: 0,
-            protected: false,
+            gear: super::gear::Facts::default(),
+            order_item_hull: None,
+            failed_suit_depth: false,
+            unequipped: Vec::new(),
+            stow: None,
+            combat_active: false,
+            attacks: super::reactions::AttackMemory::default(),
+            spotted: Vec::new(),
         }
     }
 
@@ -95,14 +118,26 @@ impl Brain {
     ) -> f32 {
         let Some(h) = hull else {
             // Quirk: the bot view of "no hull" is inverted.
-            return if self.protected { 0.0 } else { 100.0 };
+            return if self.gear.pressure_protected {
+                0.0
+            } else {
+                100.0
+            };
         };
         if let Some(k) = self.known.iter().find(|k| k.0 == h)
             && k.2 > 0.0
         {
             return k.1;
         }
-        let v = hulls::safety(world, me, Some(h), list, pos, self.protected, self.flags);
+        let v = hulls::safety(
+            world,
+            me,
+            Some(h),
+            list,
+            pos,
+            self.gear.pressure_protected,
+            self.flags,
+        );
         match self.known.iter_mut().find(|k| k.0 == h) {
             Some(k) => {
                 k.1 = v;

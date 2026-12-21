@@ -297,8 +297,12 @@ fn swim(cx: &mut Cx<'_>, rd: &mut Ragdoll, anim: &mut Animator) {
         set_pull_target(cx.solver, &rd.limbs[main], cp.position);
         return;
     }
-    // 6. Moving. The AI's reverse flag is a hook.
-    let m = movement;
+    // 6. Moving; the AI's reverse flag swims backwards.
+    let m = if anim.ai_reverse {
+        Vec2::new(-movement.x, -movement.y)
+    } else {
+        movement
+    };
     let dir = rd.dir;
     let sm = anim.speed_multiplier;
     let main_body_angle = pose(cx.solver, rd.limbs[main].body).angle;
@@ -681,7 +685,7 @@ fn flip_state(cx: &mut Cx<'_>, rd: &mut Ragdoll, anim: &mut Animator) {
     let Some((flip, delay, cooldown, speed, swim, mirror)) = flip_params(anim, rd) else {
         return;
     };
-    if !flip {
+    if !flip || anim.ai_no_flip {
         return;
     }
     anim.flip_cooldown -= cx.dt;

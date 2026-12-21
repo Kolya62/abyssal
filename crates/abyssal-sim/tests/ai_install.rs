@@ -80,6 +80,17 @@ fn xml(install: &GameInstall, rel: &str) -> abyssal_xml::Document {
 /// The play setup of `play --sub Humpback`: test crew (captain
 /// controlled), supplies, order prefabs.
 fn humpback(reactor_on: bool) -> (Simulation, Vec<EntityId>) {
+    humpback_seeded(reactor_on, 0)
+}
+
+/// As [`humpback`] with an unsynced seed and the viewer's submarine forces.
+fn humpback_seeded(reactor_on: bool, seed: u32) -> (Simulation, Vec<EntityId>) {
+    let (sim, crew, _) = humpback_full(reactor_on, seed);
+    (sim, crew)
+}
+
+/// As [`humpback_seeded`], also returning the character prefabs.
+fn humpback_full(reactor_on: bool, seed: u32) -> (Simulation, Vec<EntityId>, CharacterPrefabs) {
     let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
     let (prefabs, characters, crew) = content(&install);
     let doc = abyssal_formats::sub_file::read_submarine_file(
@@ -90,7 +101,12 @@ fn humpback(reactor_on: bool) -> (Simulation, Vec<EntityId>) {
     world
         .load_submarine(&doc.root, &prefabs, [0.0; 2])
         .expect("loads");
-    let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+    let mut options = SimOptions {
+        unsynced_seed: seed,
+        ..SimOptions::default()
+    };
+    options.physics.submarine_forces = true;
+    let mut sim = Simulation::new(&world, &prefabs, options);
     if reactor_on {
         sim.power_up_reactors();
     }
@@ -108,7 +124,7 @@ fn humpback(reactor_on: bool) -> (Simulation, Vec<EntityId>) {
     let captain = ids[0];
     sim.set_controlled(Some(captain));
     sim.set_character_input(captain, Some(MovementInput::default()));
-    (sim, ids)
+    (sim, ids, characters)
 }
 
 fn member(sim: &Simulation, crew: &[EntityId], job: &str) -> EntityId {
@@ -265,7 +281,45 @@ fn wall_section_at(sim: &Simulation, p: [f32; 2]) -> Option<(EntityId, usize)> {
 #[test]
 #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
 fn mechanic_fixes_a_leak_when_ordered() {
-    let (mut sim, crew) = humpback(true);
+    // §2.3: once the gap is gone the bot keeps welding the section below 0.1
+    // and says the leak-fixed line, unless the loop's own target refresh
+    // drops the fix-leak first (quirk: welding then stops below 20 without a
+    // line). Which one happens depends on timing, so at least one of the
+    // seeds must show the full weld.
+    let mut full = false;
+    for seed in [0u32, 1, 2] {
+        let (fixed, d, lines) = weld_bilge_breach(seed);
+        let ids: Vec<&str> = lines.iter().map(|l| l.identifier.as_str()).collect();
+        eprintln!("seed {seed}: gap removed at tick {fixed:?}, damage {d}, lines {ids:?}");
+        assert!(
+            fixed.is_some(),
+            "seed {seed}: the breach was not welded (damage {d})"
+        );
+        assert!(d < 20.0, "seed {seed}: welding stopped at {d}");
+        let report = lines
+            .iter()
+            .find(|l| l.identifier.starts_with("OrderDialog.report"));
+        if let Some(r) = report {
+            assert!(r.hull.is_some(), "{r:?}");
+        }
+        if d >= 0.1 {
+            continue;
+        }
+        full = true;
+        // The leak line names the bilge (`[roomname]` from the line's hull).
+        let fixed_line = lines
+            .iter()
+            .find(|l| l.identifier == "DialogLeaksFixed" || l.identifier == "DialogLeakFixed")
+            .unwrap_or_else(|| panic!("no leak-fixed line: {lines:?}"));
+        assert!(fixed_line.hull.is_some(), "{fixed_line:?}");
+    }
+    assert!(full, "no seed welded the section below 0.1");
+}
+
+/// One ordered bilge-breach weld: the tick the gap went away, the section
+/// damage 2 s later and the AI lines.
+fn weld_bilge_breach(seed: u32) -> (Option<u32>, f32, Vec<abyssal_sim::sim::ai::AiLine>) {
+    let (mut sim, crew) = humpback_seeded(true, seed);
     let captain = crew[0];
     let mechanic = member(&sim, &crew, "mechanic");
     let o = offset(&sim);
@@ -277,7 +331,6 @@ fn mechanic_fixes_a_leak_when_ordered() {
     assert!(sim.damage_wall_section(wall, section, 90.0, None));
     sim.tick();
     let damaged = sim.wall(wall).expect("wall").sections[section].damage;
-    eprintln!("wall {wall:?} section {section}: damage {damaged}");
     assert!(damaged > 50.0);
     assert!(
         sim.wall(wall).expect("wall").sections[section]
@@ -287,32 +340,26 @@ fn mechanic_fixes_a_leak_when_ordered() {
     );
     give(&mut sim, mechanic, captain, "fixleaks", "", None);
     let mut fixed = None;
+    let mut lines = Vec::new();
     for t in 0..60 * 120 {
         sim.tick();
-        if t % 300 == 0 {
-            let ob = sim.ai_objective(mechanic);
-            eprintln!(
-                "t {:>3}s mechanic {:?} {:?} path {}",
-                t / 60,
-                position(&sim, mechanic),
-                ob.map(|o| (o.identifier, o.priority)),
-                sim.ai_path(mechanic).len()
-            );
-        }
+        lines.extend(sim.take_ai_lines());
         // The breach gap is removed below 10 % of the wall's health
         // (`wall-damage.md` §6).
-        if sim.wall(wall).expect("wall").sections[section]
-            .gap
-            .is_none()
+        if fixed.is_none()
+            && sim.wall(wall).expect("wall").sections[section]
+                .gap
+                .is_none()
         {
             fixed = Some(t);
+        }
+        // Welding goes on after the gap is gone (§2.3): up to 2 s more.
+        if fixed.is_some_and(|f| t > f + 120) {
             break;
         }
     }
     let d = sim.wall(wall).expect("wall").sections[section].damage;
-    eprintln!("fixed at tick {fixed:?}, damage {d}");
-    assert!(fixed.is_some(), "the breach was not welded (damage {d})");
-    assert!(d < 20.0);
+    (fixed, d, lines)
 }
 
 /// The engineer, ordered to operate the reactor, walks to it and powers it
@@ -402,4 +449,1040 @@ fn idle_crew_wanders() {
         assert_eq!(o.identifier, "idle", "{o:?}");
     }
     assert!(moved.iter().any(|m| *m > 50.0), "nobody walked: {moved:?}");
+}
+
+fn items_tagged(sim: &Simulation, tag: &str) -> Vec<(EntityId, bevy_ecs::entity::Entity)> {
+    let world = sim.world();
+    world
+        .resource::<EntityOrder>()
+        .items
+        .iter()
+        .filter(|&&e| abyssal_sim::sim::ai::items::has_tag(world, e, tag))
+        .filter_map(|&e| world.get::<GameId>(e).map(|g| (g.0, e)))
+        .collect()
+}
+
+fn condition_pct(sim: &Simulation, e: bevy_ecs::entity::Entity) -> f32 {
+    abyssal_sim::sim::ai::items::condition_pct(sim.world(), e)
+}
+
+/// `ai-objectives.md` §4.1: once a bot repairs an item, the repair threshold
+/// no longer applies to it: a junction box reported at 39 % is repaired to
+/// 100 % (Completed, no Stopped before) and leaves the reported sets.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn reported_junction_box_is_repaired_to_full() {
+    use abyssal_sim::sim::repair::RepairEvent;
+    let (mut sim, crew) = humpback(true);
+    let captain = crew[0];
+    let engineer = member(&sim, &crew, "engineer");
+    for _ in 0..60 {
+        sim.tick();
+    }
+    let eng_hull = sim.member_state(engineer).and_then(|m| m.hull);
+    let jbs = items_tagged(&sim, "junctionbox");
+    let hull_of = |sim: &Simulation, e| {
+        abyssal_sim::sim::ai::objectives::item_hull(sim.world(), e)
+            .and_then(|h| sim.world().get::<GameId>(h).map(|g| g.0))
+    };
+    let (jb, jb_e) = jbs
+        .iter()
+        .copied()
+        .find(|&(_, e)| hull_of(&sim, e) == eng_hull)
+        .or_else(|| jbs.first().copied())
+        .expect("junction box");
+    let max = sim
+        .world()
+        .get::<abyssal_sim::sim::ItemCondition>(jb_e)
+        .expect("condition")
+        .max;
+    assert!(sim.set_item_condition(jb, 0.39 * max));
+    let hull = hull_of(&sim, jb_e).expect("hull");
+    let prefab = sim
+        .order_prefabs()
+        .get("reportbrokendevices")
+        .cloned()
+        .expect("report");
+    let mut report = Order::new(prefab);
+    report.giver = Some(captain);
+    report.target = OrderTarget::Entity(hull);
+    assert!(sim.issue_order(None, report, "", true));
+    let mut events = Vec::new();
+    let mut done = None;
+    for t in 0..60 * 300 {
+        sim.tick();
+        for ev in sim.take_repair_events() {
+            match &ev {
+                RepairEvent::Stopped { item, .. } | RepairEvent::Completed { item, .. }
+                    if *item == jb =>
+                {
+                    events.push((t, ev.clone()));
+                }
+                _ => {}
+            }
+        }
+        if condition_pct(&sim, jb_e) >= 100.0 {
+            done = Some(t);
+            break;
+        }
+    }
+    eprintln!(
+        "junction box {jb:?} at {:.1} % (tick {done:?}), events {events:?}",
+        condition_pct(&sim, jb_e)
+    );
+    assert!(
+        done.is_some(),
+        "not repaired to full: {:.1} %",
+        condition_pct(&sim, jb_e)
+    );
+    // The repairable stops its fixer right after completing (same update):
+    // no Stopped may come before the Completed.
+    let completed = events
+        .iter()
+        .position(|(_, e)| matches!(e, RepairEvent::Completed { .. }))
+        .expect("Completed");
+    assert!(
+        !events[..completed]
+            .iter()
+            .any(|(_, e)| matches!(e, RepairEvent::Stopped { .. })),
+        "stopped before full: {events:?}"
+    );
+    for _ in 0..120 {
+        sim.tick();
+    }
+    let reported = sim
+        .world()
+        .resource::<abyssal_sim::sim::ai::Reported>()
+        .0
+        .values()
+        .any(|v| v.contains(&jb_e));
+    assert!(!reported, "the repaired item is still reported");
+}
+
+/// `ai-objectives.md` §5.3: the engineer refuels the reactor from the
+/// supplies when the rod runs out (one rod lasts ≈ 1110 s).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn engineer_refuels_the_reactor() {
+    let (mut sim, _) = humpback(true);
+    let reactor = sim.snapshot().reactors.first().expect("reactor").id;
+    let rods_at_start = |sim: &Simulation| {
+        let world = sim.world();
+        let e = abyssal_sim::sim::ai::items::entity_of(world, reactor).expect("reactor");
+        abyssal_sim::sim::ai::items::contained(world, e)
+    };
+    let first = rods_at_start(&sim);
+    eprintln!("rods at start {first:?}");
+    let mut dark = 0u32;
+    let mut longest_dark = 0u32;
+    for t in 0..60 * 1300 {
+        sim.tick();
+        if t % 60 == 0 {
+            let r = sim.snapshot().reactors.into_iter().next().expect("reactor");
+            if r.output <= 0.0 && r.load > 0.0 {
+                dark += 1;
+                longest_dark = longest_dark.max(dark);
+            } else {
+                dark = 0;
+            }
+            if t % (60 * 100) == 0 {
+                eprintln!(
+                    "t {:>4}s output {:.0} load {:.0} rods {:?}",
+                    t / 60,
+                    r.output,
+                    r.load,
+                    rods_at_start(&sim)
+                );
+            }
+        }
+    }
+    let now = rods_at_start(&sim);
+    let r = sim.snapshot().reactors.into_iter().next().expect("reactor");
+    eprintln!(
+        "rods at 1300 s {now:?}, output {:.0}, load {:.0}, longest dark {longest_dark} s",
+        r.output, r.load
+    );
+    assert!(
+        now.iter().any(|i| !first.contains(i)),
+        "no new rod was loaded"
+    );
+    assert!(
+        r.output >= r.load - 1.0,
+        "output {} < load {}",
+        r.output,
+        r.load
+    );
+    assert!(longest_dark <= 30, "dark for {longest_dark} s");
+}
+
+/// Different unsynced seeds draw different wear delays (the viewer seeds
+/// from the clock unless `--seed`).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn unsynced_seed_changes_wear_delays() {
+    let delays = |seed| {
+        let (sim, _) = humpback_seeded(true, seed);
+        let world = sim.world();
+        world
+            .resource::<EntityOrder>()
+            .items
+            .iter()
+            .filter_map(|&e| world.get::<abyssal_sim::sim::repair::ItemRepair>(e))
+            .flat_map(|r| r.units.iter().map(|u| u.deterioration_timer))
+            .collect::<Vec<f32>>()
+    };
+    let a = delays(1);
+    let b = delays(2);
+    assert!(!a.is_empty());
+    assert_ne!(a, b);
+    assert_eq!(a, delays(1), "the same seed must reproduce");
+}
+
+/// `ai-human.md` §13: an Active-idle bot changes hulls (new targets every
+/// 40–60 s).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn active_idle_bot_visits_several_hulls() {
+    let (mut sim, crew) = humpback(true);
+    let mechanic = member(&sim, &crew, "mechanic");
+    let mut hulls = Vec::new();
+    for t in 0..60 * 600 {
+        sim.tick();
+        if t % 60 == 0
+            && let Some(h) = sim.member_state(mechanic).and_then(|m| m.hull)
+            && !hulls.contains(&h)
+        {
+            eprintln!("t {:>3}s mechanic in hull {h:?}", t / 60);
+            hulls.push(h);
+        }
+    }
+    assert!(hulls.len() >= 2, "the mechanic stayed in {hulls:?}");
+}
+
+/// The available fuel of the (first) reactor.
+fn reactor_fuel(sim: &Simulation) -> f32 {
+    let world = sim.world();
+    world
+        .resource::<EntityOrder>()
+        .items
+        .iter()
+        .find_map(|&e| world.get::<ReactorState>(e).map(|r| r.available_fuel))
+        .unwrap_or(0.0)
+}
+
+/// The audit setup (`play --sub Humpback --reactor-on`, crew AI) for 30
+/// minutes, asserting what the original guarantees (`ai-human.md` §4.7,
+/// §5.6): the reactor stays fuelled and powered, items the crew saw and
+/// finished repairing are repaired, and the gear logic does not lock up.
+/// Unseen rooms (and the junction boxes in them) may stay unrepaired, and
+/// an idle-only crew may keep moving between 569 and 571 with every other
+/// hull stale-unsafe, as in the original.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR); long"]
+fn humpback_thirty_minutes_maintained() {
+    let (mut sim, crew) = humpback_seeded(true, 7);
+    let mut longest_dark = 0u32;
+    let mut dark = 0u32;
+    let mut visited: Vec<(EntityId, EntityId)> = Vec::new();
+    let ladder399 = abyssal_sim::sim::ai::items::entity_of(sim.world(), EntityId(399));
+    let mut ladder_users: Vec<(u64, EntityId)> = Vec::new();
+    let mut door_open_ticks = 0u32;
+    // Items ever reported, and per bot the current run of ticks with a
+    // diving-gear search in its current objective's tree.
+    let mut reported_now: Vec<bevy_ecs::entity::Entity> = Vec::new();
+    // Items that left the reported sets, with their condition then.
+    let mut left: Vec<(bevy_ecs::entity::Entity, f32)> = Vec::new();
+    let mut gear_run = vec![0u32; crew.len()];
+    let mut longest_gear_run = 0u32;
+    for t in 0..60 * 1800 {
+        sim.tick();
+        {
+            let world = sim.world();
+            let mut now: Vec<bevy_ecs::entity::Entity> = world
+                .resource::<abyssal_sim::sim::ai::Reported>()
+                .0
+                .values()
+                .flatten()
+                .copied()
+                .collect();
+            now.sort();
+            now.dedup();
+            for &i in &reported_now {
+                if !now.contains(&i)
+                    && world
+                        .get::<abyssal_sim::sim::repair::ItemRepair>(i)
+                        .is_some()
+                {
+                    left.push((i, condition_pct(&sim, i)));
+                }
+            }
+            reported_now = now;
+            let ais = world.resource::<abyssal_sim::sim::ai::HumanAis>();
+            for (k, &c) in crew.iter().enumerate().skip(1) {
+                let e = entity(&sim, c);
+                let searching = ais
+                    .0
+                    .get(&e)
+                    .and_then(|ctl| ctl.manager.current_objective())
+                    .is_some_and(|cur| {
+                        let mut all = Vec::new();
+                        cur.walk(&mut all);
+                        all.iter().any(|o| o.identifier == "find diving gear")
+                    });
+                gear_run[k] = if searching { gear_run[k] + 1 } else { 0 };
+                longest_gear_run = longest_gear_run.max(gear_run[k]);
+            }
+        }
+        if sim
+            .snapshot()
+            .doors
+            .iter()
+            .any(|d| d.id == EntityId(265) && d.amount > 0.9)
+        {
+            door_open_ticks += 1;
+        }
+        for &c in &crew[1..] {
+            let on = abyssal_sim::sim::ai::items::entity_of(sim.world(), c)
+                .and_then(|e| {
+                    sim.world()
+                        .get::<abyssal_sim::sim::interaction::Interactor>(e)
+                })
+                .is_some_and(|st| st.secondary.is_some() && st.secondary == ladder399);
+            if on
+                && ladder_users
+                    .last()
+                    .is_none_or(|&(lt, lc)| lc != c || t > lt + 600)
+            {
+                ladder_users.push((t, c));
+            }
+        }
+        if t % 60 == 0 {
+            for &c in &crew[1..] {
+                if let Some(h) = sim.member_state(c).and_then(|m| m.hull)
+                    && !visited.contains(&(c, h))
+                {
+                    visited.push((c, h));
+                }
+            }
+            if t % (60 * 60) == 0 {
+                let r = sim.snapshot().reactors.into_iter().next().expect("reactor");
+                let objs: Vec<_> = crew[1..]
+                    .iter()
+                    .map(|&c| {
+                        let h = sim.member_state(c).and_then(|m| m.hull);
+                        let ox = h.and_then(|h| sim.hull_oxygen_fraction(h));
+                        let conscious = sim
+                            .world()
+                            .get::<abyssal_sim::sim::characters::Character>(entity(&sim, c))
+                            .is_some_and(|ch| ch.alive && !ch.incapacitated);
+                        (
+                            sim.ai_objective(c)
+                                .map(|o| (o.identifier, o.priority as i32)),
+                            h.map(|h| h.0),
+                            ox.map(|x| (x * 100.0) as i32),
+                            conscious,
+                            worn_gear(&sim, c),
+                        )
+                    })
+                    .collect();
+                eprintln!(
+                    "t {:>4}s reactor on {} out {:.0} load {:.0} fission {:.0} fuel {:.0} | {objs:?}",
+                    t / 60,
+                    r.power_on,
+                    r.output,
+                    r.load,
+                    r.fission_rate,
+                    reactor_fuel(&sim)
+                );
+            }
+            // The reactor is unfuelled (reachable in engineering 569).
+            if reactor_fuel(&sim) <= 0.0 {
+                dark += 1;
+                longest_dark = longest_dark.max(dark);
+            } else {
+                dark = 0;
+            }
+        }
+    }
+    let world = sim.world();
+    let mut rows = Vec::new();
+    for &e in &world.resource::<EntityOrder>().items {
+        if world
+            .get::<abyssal_sim::sim::repair::ItemRepair>(e)
+            .is_none()
+        {
+            continue;
+        }
+        let id = abyssal_sim::sim::ai::items::identifier(world, e).unwrap_or_default();
+        let g = world.get::<GameId>(e).map(|g| g.0.0).unwrap_or(0);
+        let hull = abyssal_sim::sim::ai::objectives::item_hull(world, e);
+        let wet = hull
+            .and_then(|h| world.get::<abyssal_sim::sim::HullState>(h))
+            .is_some_and(|h| h.is_wet_room);
+        if id.contains("junctionbox") {
+            let hid = hull.and_then(|h| world.get::<GameId>(h).map(|g| g.0));
+            eprintln!("jb {g} in hull {hid:?} (wet room {wet})");
+        }
+        rows.push((id, g, condition_pct(&sim, e), wet));
+    }
+    rows.sort_by(|a, b| a.2.total_cmp(&b.2));
+    for (id, g, c, _) in rows.iter().take(25) {
+        eprintln!("{id:>24} {g:>5} {c:6.1} %");
+    }
+    let r = sim.snapshot().reactors.into_iter().next().expect("reactor");
+    eprintln!(
+        "reactor output {:.0} load {:.0}, longest without fuel {longest_dark} s",
+        r.output, r.load
+    );
+    eprintln!("visited {visited:?}");
+    eprintln!("ladder 399 grabbed (tick, bot): {ladder_users:?}");
+    eprintln!("door 265 open for {door_open_ticks} ticks");
+    for &c in &crew[1..] {
+        eprintln!("{c:?} objective {:?}", sim.ai_objective(c));
+    }
+    eprintln!(
+        "longest diving-gear search {:.1} s",
+        longest_gear_run as f32 / 60.0
+    );
+    // The reactor (in engineering, reachable) stays fuelled and on. The
+    // grid may still go dark when junction boxes in unseen rooms break
+    // (§5.6).
+    assert!(r.power_on, "the reactor was switched off");
+    assert!(reactor_fuel(&sim) > 0.0, "the reactor ran out of fuel");
+    assert!(
+        longest_dark < 120,
+        "the reactor was without fuel for {longest_dark} s"
+    );
+    // Seen items: a reported item leaves the reported sets when its repair
+    // completes (`ai-objectives.md` §4.1: repairs run to full).
+    for &i in &reported_now {
+        let id = sim.world().get::<GameId>(i).map(|g| g.0.0);
+        eprintln!("still reported: {id:?} at {:.1} %", condition_pct(&sim, i));
+    }
+    for &(i, pct) in &left {
+        let id = sim.world().get::<GameId>(i).map(|g| g.0.0);
+        eprintln!("repaired: {id:?} at {pct:.1} %");
+        assert!(
+            pct > 99.0,
+            "reported item {id:?} left the reports at {pct:.1} %"
+        );
+    }
+    eprintln!("{} reported items repaired", left.len());
+    // No lock-up in the gear logic: no bot keeps a diving-gear search going
+    // for two minutes.
+    assert!(
+        longest_gear_run < 60 * 120,
+        "a diving-gear search ran for {:.0} s",
+        longest_gear_run as f32 / 60.0
+    );
+}
+
+/// `ai-human.md` §5.6: the motion sensor 349 → OR 389 → door 265 chain
+/// only closes the door (the gate's empty chosen output sends nothing), so
+/// the door stays closed for a character in the sensor zone; once a
+/// character opens it, a bot in engineering sees the airlock access 568
+/// through the open gap and reports JB 367.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn door_265_opens_and_jb_367_is_reported() {
+    let (mut sim, crew) = humpback_seeded(true, 7);
+    let captain = crew[0];
+    let mechanic = member(&sim, &crew, "mechanic");
+    let o = offset(&sim);
+    let world_origin = |sim: &Simulation| {
+        // Sub-local → world: the captain's snapshot position minus its local
+        // position is not available; use the hull frame of sub 0.
+        abyssal_sim::sim::ai::body::origin(sim.world(), Some(0))
+    };
+    let jb = abyssal_sim::sim::ai::items::entity_of(sim.world(), EntityId(367)).expect("jb 367");
+    let max = sim
+        .world()
+        .get::<abyssal_sim::sim::ItemCondition>(jb)
+        .expect("cond")
+        .max;
+    assert!(sim.set_item_condition(EntityId(367), 0.3 * max));
+    for _ in 0..60 {
+        sim.tick();
+    }
+    let door = |sim: &Simulation| {
+        sim.snapshot()
+            .doors
+            .into_iter()
+            .find(|d| d.id == EntityId(265))
+            .expect("door 265")
+    };
+    assert!(!door(&sim).open, "door 265 starts closed");
+    // The captain (no AI) stands in the sensor zone, engineering floor:
+    // motion sensor 349 detects him (minimum velocity 0), but OR 389 is
+    // saved with `Output=""`, so the chain sends nothing while someone is
+    // detected and only closes the door 4 s after the last detection
+    // (`ai-human.md` §5.6). The door stays closed.
+    let w = world_origin(&sim);
+    let at = |x: f32, y: f32| [x + o[0] + w[0], y + o[1] + w[1]];
+    assert!(sim.teleport_character(captain, at(470.0, -215.0)));
+    let detected = |sim: &Simulation| {
+        let world = sim.world();
+        let e = abyssal_sim::sim::ai::items::entity_of(world, EntityId(349)).expect("sensor");
+        world
+            .get::<abyssal_sim::sim::signals::logic::LogicParts>(e)
+            .is_some_and(|lp| format!("{lp:?}").contains("detected: true"))
+    };
+    let mut seen_detection = false;
+    for _ in 0..120 {
+        sim.tick();
+        seen_detection |= detected(&sim);
+        assert!(door(&sim).amount < 1.0, "the sensor chain opened door 265");
+    }
+    assert!(
+        seen_detection,
+        "motion sensor 349 did not detect the captain"
+    );
+    // A character uses the door (as a bot whose path goes through it
+    // would); with the captain still detected the chain keeps it open.
+    let d = door(&sim);
+    let p = sim
+        .world()
+        .get::<abyssal_sim::sim::LocalRect>(
+            abyssal_sim::sim::ai::items::entity_of(sim.world(), d.id).expect("door"),
+        )
+        .map(|r| r.0.center())
+        .expect("rect");
+    assert_eq!(
+        sim.toggle_door_at([p[0] + w[0], p[1] + w[1]], 5.0),
+        Some(true)
+    );
+    for _ in 0..60 {
+        sim.tick();
+    }
+    assert!(door(&sim).amount >= 1.0);
+    // The mechanic in engineering near the door sees 568 and reports 367.
+    assert!(sim.teleport_character(mechanic, at(250.0, -215.0)));
+    let hull568 = EntityId(568);
+    let mut seen = None;
+    let mut reported = None;
+    for t in 0..60 * 4 {
+        sim.tick();
+        if seen.is_none() && sim.ai_visible_hulls(mechanic).contains(&hull568) {
+            seen = Some(t);
+        }
+        let rep = sim
+            .world()
+            .resource::<abyssal_sim::sim::ai::Reported>()
+            .0
+            .values()
+            .any(|v| v.contains(&jb));
+        if rep {
+            reported = Some(t);
+            break;
+        }
+    }
+    eprintln!(
+        "mechanic sees {:?}; 568 seen at {seen:?}, JB 367 reported at {reported:?}",
+        sim.ai_visible_hulls(mechanic)
+    );
+    assert!(
+        seen.is_some(),
+        "hull 568 never visible through the open door"
+    );
+    assert!(reported.is_some(), "JB 367 was not reported");
+}
+
+/// A bot that keeps steering while its position stays within a small box
+/// (pressing into an obstacle, or turning back and forth in place).
+#[derive(Debug, Default, Clone)]
+struct StuckWatch {
+    window: Vec<([f32; 2], f32)>,
+}
+
+impl StuckWatch {
+    /// Feeds one sample (position, target movement x); true when, over the
+    /// last 10 s, the bot moved less than 40 px while steering at least half
+    /// of the samples.
+    fn feed(&mut self, p: [f32; 2], tm_x: f32) -> bool {
+        self.window.push((p, tm_x));
+        if self.window.len() > 20 {
+            self.window.remove(0);
+        }
+        if self.window.len() < 20 {
+            return false;
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for (q, _) in &self.window {
+            for k in 0..2 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        let steering = self.window.iter().filter(|(_, x)| x.abs() > 0.3).count();
+        hi[0] - lo[0] < 40.0 && hi[1] - lo[1] < 40.0 && steering >= 10
+    }
+}
+
+fn target_movement_x(sim: &Simulation, id: EntityId) -> f32 {
+    abyssal_sim::sim::ai::items::entity_of(sim.world(), id)
+        .and_then(|e| sim.world().get::<abyssal_sim::sim::characters::Ragdoll>(e))
+        .map_or(0.0, |r| r.target_movement.x)
+}
+
+/// User report: bots walk into a corner and cannot get out, or turn back and
+/// forth in place. No bot may steer for 10 s without moving.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR); long"]
+fn bots_do_not_get_stuck() {
+    let mut problems = Vec::new();
+    for seed in [3u32, 11, 29, 47] {
+        let (mut sim, crew) = humpback_seeded(true, seed);
+        let mut watches = vec![StuckWatch::default(); crew.len()];
+        for t in 0..60 * 600 {
+            sim.tick();
+            if t % 30 != 0 {
+                continue;
+            }
+            for (k, &c) in crew.iter().enumerate().skip(1) {
+                let p = position(&sim, c);
+                if watches[k].feed(p, target_movement_x(&sim, c)) {
+                    let o = sim.ai_objective(c).map(|o| o.identifier);
+                    let hull = sim.member_state(c).and_then(|m| m.hull);
+                    problems.push((seed, t / 60, c, p, hull, o));
+                    watches[k] = StuckWatch::default();
+                }
+            }
+        }
+    }
+    for p in &problems {
+        eprintln!(
+            "stuck: seed {} t {}s bot {:?} at {:?} hull {:?} objective {:?}",
+            p.0, p.1, p.2, p.3, p.4, p.5
+        );
+    }
+    assert!(problems.is_empty(), "{} stuck episodes", problems.len());
+}
+
+fn lines_of(sim: &mut Simulation, who: EntityId) -> Vec<String> {
+    sim.take_ai_lines()
+        .into_iter()
+        .filter(|l| l.speaker == who)
+        .map(|l| l.identifier)
+        .collect()
+}
+
+/// `ai-human.md` §6.5: the player hits a crew bot above minor (10 for the
+/// same team): the bot retreats, says the line, and never fights back.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn player_hit_makes_bot_retreat_and_complain() {
+    use abyssal_sim::sim::ai::objectives::combat::Mode;
+    let (mut sim, crew) = humpback(true);
+    let captain = crew[0];
+    let mechanic = member(&sim, &crew, "mechanic");
+    for _ in 0..60 {
+        sim.tick();
+    }
+    sim.take_ai_lines();
+    sim.ai_report_attack(mechanic, Some(captain), 12.0);
+    let mut lines = Vec::new();
+    let mut modes = Vec::new();
+    for _ in 0..60 * 15 {
+        sim.tick();
+        lines.extend(lines_of(&mut sim, mechanic));
+        if let Some((enemy, mode)) = sim.ai_combat(mechanic)
+            && !modes.contains(&(enemy, mode))
+        {
+            modes.push((enemy, mode));
+        }
+    }
+    eprintln!(
+        "lines {lines:?} combat {modes:?} now {:?}",
+        sim.ai_combat(mechanic)
+    );
+    assert!(
+        lines.iter().any(|l| l == "DialogAttackedByFriendly"),
+        "{lines:?}"
+    );
+    assert_eq!(modes, vec![(captain, Mode::Retreat)]);
+    // The retreat ends after the 10 s cool-down.
+    assert!(sim.ai_combat(mechanic).is_none());
+}
+
+/// Welder touches (real damage below 1 each, below minor in all) get no
+/// reaction.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn welder_touch_gets_no_reaction() {
+    let (mut sim, crew) = humpback(true);
+    let captain = crew[0];
+    let mechanic = member(&sim, &crew, "mechanic");
+    for _ in 0..60 {
+        sim.tick();
+    }
+    sim.take_ai_lines();
+    let mut lines = Vec::new();
+    for t in 0..60 * 3 {
+        // A few short touches, 3 damage in all: below the same-team minor
+        // threshold 10 even summed over the attacker's history (§6.5 step 8;
+        // continuous welding past 10 would make the bot retreat).
+        if t % 30 == 0 {
+            sim.ai_report_attack(mechanic, Some(captain), 0.5);
+        }
+        sim.tick();
+        lines.extend(lines_of(&mut sim, mechanic));
+        assert!(
+            sim.ai_combat(mechanic).is_none(),
+            "reacted to a welder touch"
+        );
+    }
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.to_ascii_lowercase().contains("attacked")),
+        "{lines:?}"
+    );
+}
+
+/// A monster attacks a bot: the bot fights or retreats by its job, and
+/// witnesses in the sub are informed (`ai-human.md` §6.5 step 9, §6.6).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn monster_attack_makes_bots_react() {
+    let (mut sim, crew, characters) = humpback_full(true, 5);
+    let mechanic = member(&sim, &crew, "mechanic");
+    let engineer = member(&sim, &crew, "engineer");
+    for _ in 0..60 {
+        sim.tick();
+    }
+    // Put the engineer next to the mechanic so it witnesses.
+    let p = position(&sim, mechanic);
+    assert!(sim.teleport_character(engineer, [p[0] + 60.0, p[1]]));
+    let crawler = sim
+        .spawn_character(&characters, "crawler", [p[0] - 120.0, p[1]])
+        .expect("crawler");
+    for _ in 0..30 {
+        sim.tick();
+    }
+    // Whatever the crawler does, an attack on the mechanic is answered.
+    sim.ai_report_attack(mechanic, Some(crawler), 15.0);
+    let mut seen = (None, None);
+    for _ in 0..60 * 5 {
+        sim.tick();
+        if seen.0.is_none() {
+            seen.0 = sim.ai_combat(mechanic);
+        }
+        if seen.1.is_none() {
+            seen.1 = sim.ai_combat(engineer);
+        }
+    }
+    eprintln!("mechanic {:?}, engineer {:?}", seen.0, seen.1);
+    let (enemy, _) = seen.0.expect("the mechanic did not react");
+    assert_eq!(enemy, crawler);
+    let (enemy, _) = seen.1.expect("the engineer (a witness) was not informed");
+    assert_eq!(enemy, crawler);
+}
+
+// ---------------------------------------------------------------------------
+// Diving gear and per-bot hull safety (`ai-human.md` §4.4, §7, §14;
+// `ai-objectives.md` §12).
+
+fn entity(sim: &Simulation, id: EntityId) -> bevy_ecs::entity::Entity {
+    abyssal_sim::sim::ai::items::entity_of(sim.world(), id).expect("entity")
+}
+
+/// The worn gear of a character: (suit worn, mask worn).
+fn worn_gear(sim: &Simulation, id: EntityId) -> (bool, bool) {
+    let world = sim.world();
+    let e = entity(sim, id);
+    let worn = abyssal_sim::sim::ai::items::worn(world, e);
+    let has = |tag: &str| {
+        worn.iter()
+            .any(|&i| abyssal_sim::sim::ai::items::has_tag(world, i, tag))
+    };
+    (has("deepdiving"), has("lightdiving"))
+}
+
+/// Sets every hull's oxygen to a percentage.
+fn set_all_oxygen(sim: &mut Simulation, pct: f32) {
+    let world = sim.world_mut();
+    let hulls = world.resource::<EntityOrder>().hulls.clone();
+    for h in hulls {
+        if let Some(mut s) = world.get_mut::<abyssal_sim::sim::HullState>(h) {
+            s.oxygen = s.volume() * pct / 100.0;
+        }
+    }
+}
+
+fn gear_inventory(sim: &Simulation) {
+    let world = sim.world();
+    for tag in ["deepdiving", "lightdiving", "oxygensource"] {
+        let rows: Vec<_> = items_tagged(sim, tag)
+            .into_iter()
+            .map(|(id, e)| {
+                let hull = abyssal_sim::sim::ai::objectives::item_hull(world, e)
+                    .and_then(|h| world.get::<GameId>(h).map(|g| g.0.0));
+                let root = abyssal_sim::sim::ai::items::root_of(world, e);
+                (
+                    id.0,
+                    hull,
+                    world.get::<GameId>(root).map(|g| g.0.0),
+                    condition_pct(sim, e) as i32,
+                )
+            })
+            .collect();
+        eprintln!("{tag}: {rows:?}");
+    }
+}
+
+/// Low oxygen everywhere: bots fetch masks (`ai-human.md` §7.1 step 2 asks
+/// for a mask, not a suit); once the air is back the gear comes off
+/// (§7.4).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn low_oxygen_brings_masks_and_safe_air_removes_them() {
+    let (mut sim, crew) = humpback_seeded(true, 3);
+    gear_inventory(&sim);
+    for _ in 0..120 {
+        sim.tick();
+    }
+    let bots: Vec<EntityId> = crew[1..].to_vec();
+    let mut masked = Vec::new();
+    for t in 0..60 * 90 {
+        set_all_oxygen(&mut sim, 20.0);
+        sim.tick();
+        for &b in &bots {
+            let (suit, mask) = worn_gear(&sim, b);
+            if (suit || mask) && !masked.iter().any(|(x, _, _)| *x == b) {
+                eprintln!("t {:>3}s {b:?} suit {suit} mask {mask}", t / 60);
+                masked.push((b, suit, mask));
+            }
+        }
+        if t % 600 == 0 {
+            let objs: Vec<_> = bots
+                .iter()
+                .map(|&c| {
+                    sim.ai_objective(c)
+                        .map(|o| (o.identifier, o.priority as i32))
+                })
+                .collect();
+            eprintln!("t {:>3}s {objs:?}", t / 60);
+        }
+        if masked.len() == bots.len() {
+            break;
+        }
+    }
+    let lines: Vec<String> = sim
+        .take_ai_lines()
+        .into_iter()
+        .map(|l| l.identifier)
+        .collect();
+    eprintln!("lines {lines:?}");
+    assert!(!masked.is_empty(), "nobody put on gear");
+    assert!(
+        masked.iter().all(|(_, suit, mask)| *mask && !*suit),
+        "low oxygen asks for masks: {masked:?}"
+    );
+    // The air comes back: the masks come off.
+    let mut off = Vec::new();
+    for t in 0..60 * 60 {
+        set_all_oxygen(&mut sim, 100.0);
+        sim.tick();
+        for &(b, _, _) in &masked {
+            let (suit, mask) = worn_gear(&sim, b);
+            if !suit && !mask && !off.contains(&b) {
+                eprintln!("t {:>3}s {b:?} took the gear off", t / 60);
+                off.push(b);
+            }
+        }
+        if off.len() == masked.len() {
+            break;
+        }
+    }
+    assert_eq!(off.len(), masked.len(), "gear kept on in safe air");
+}
+
+/// A breach in the bilge opens Humpback's engineering area to the outside
+/// (`ai-human.md` §7.1: an open (> 0.55) non-room-to-room gap among the
+/// depth-5 connected hulls): bots there fetch suits, not masks.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn flooding_to_outside_brings_suits() {
+    let (mut sim, crew) = humpback_seeded(true, 5);
+    let o = offset(&sim);
+    let (wall, section) =
+        wall_section_at(&sim, [-16.0 + o[0], -454.0 + o[1] - 20.0]).expect("bilge shell");
+    for _ in 0..60 {
+        sim.tick();
+    }
+    for &c in &crew[1..] {
+        eprintln!(
+            "{c:?} in hull {:?}",
+            sim.member_state(c).and_then(|m| m.hull)
+        );
+    }
+    // Full damage: the breach opens to 0.75 (`wall-damage.md` §6.6).
+    assert!(sim.damage_wall_section(wall, section, 1.0e6, None));
+    sim.tick();
+    let gap = sim.wall(wall).expect("wall").sections[section]
+        .gap
+        .expect("breach");
+    let open = sim
+        .world()
+        .get::<abyssal_sim::sim::water::GapState>(gap)
+        .map(|g| g.open);
+    eprintln!("breach {gap:?} open {open:?}");
+    let mut suited = Vec::new();
+    let mut masked = Vec::new();
+    for t in 0..60 * 120 {
+        sim.tick();
+        for &b in &crew[1..] {
+            let (suit, mask) = worn_gear(&sim, b);
+            if suit && !suited.contains(&b) {
+                eprintln!("t {:>3}s {b:?} wears a suit", t / 60);
+                suited.push(b);
+            }
+            if mask && !masked.contains(&b) {
+                masked.push(b);
+            }
+        }
+        if t % 600 == 0 {
+            let objs: Vec<_> = crew[1..]
+                .iter()
+                .map(|&c| {
+                    (
+                        sim.ai_objective(c)
+                            .map(|o| (o.identifier, o.priority as i32)),
+                        sim.member_state(c).and_then(|m| m.hull),
+                    )
+                })
+                .collect();
+            eprintln!("t {:>3}s {objs:?}", t / 60);
+        }
+        if suited.len() == crew.len() - 1 {
+            break;
+        }
+    }
+    let lines: Vec<String> = sim
+        .take_ai_lines()
+        .into_iter()
+        .map(|l| l.identifier)
+        .collect();
+    eprintln!("lines {lines:?}; masks {masked:?}");
+    assert!(!suited.is_empty(), "nobody fetched a suit");
+    assert!(
+        masked.is_empty(),
+        "a gap to outside asks for a suit: {masked:?}"
+    );
+}
+
+/// §4.4: a suited and an unsuited bot in the same low-oxygen hull judge it
+/// differently; the seeing bot's verdict is not copied.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn suited_and_unsuited_bots_judge_low_oxygen_differently() {
+    let (mut sim, crew) = humpback_seeded(true, 3);
+    let (a, b) = (crew[1], crew[2]);
+    for _ in 0..60 {
+        sim.tick();
+    }
+    // Bot a puts on the suit 1138 (with its tank) from the airlock locker.
+    let ea = entity(&sim, a);
+    let suit = entity(&sim, EntityId(1138));
+    assert!(abyssal_sim::sim::ai::items::take_and_equip(
+        sim.world_mut(),
+        ea,
+        suit,
+        true
+    ));
+    assert_eq!(worn_gear(&sim, a), (true, false));
+    // Both stand in the same hull.
+    let p = position(&sim, a);
+    assert!(sim.teleport_character(b, [p[0] + 40.0, p[1]]));
+    for _ in 0..30 {
+        sim.tick();
+    }
+    let hull = sim.member_state(a).and_then(|m| m.hull).expect("hull a");
+    assert_eq!(sim.member_state(b).and_then(|m| m.hull), Some(hull));
+    let hull_e = entity(&sim, hull);
+    let unsafe_for = |sim: &Simulation, bot: EntityId| {
+        let e = entity(sim, bot);
+        sim.world()
+            .resource::<abyssal_sim::sim::ai::HumanAis>()
+            .0
+            .get(&e)
+            .is_some_and(|c| c.brain.unsafe_hulls.contains(&hull_e))
+    };
+    let mut seen = (false, false);
+    for _ in 0..90 {
+        if let Some(mut s) = sim
+            .world_mut()
+            .get_mut::<abyssal_sim::sim::HullState>(hull_e)
+        {
+            s.oxygen = s.volume() * 0.2;
+        }
+        sim.tick();
+        seen.0 |= unsafe_for(&sim, a);
+        seen.1 |= unsafe_for(&sim, b);
+    }
+    eprintln!("unsafe for suited {}, unsuited {}", seen.0, seen.1);
+    assert!(!seen.0, "the suited bot ignores oxygen");
+    assert!(seen.1, "the unsuited bot finds the hull unsafe");
+}
+
+/// A full breach in the bilge shell with no level (the sub sinks): the
+/// fix-leak go-to reaches the leak and the leak is welded shut; no bot
+/// stands still on an unfinished task for 10 s (`ai-objectives.md` §2.2:
+/// the leak go-to measures from the aim source; `ai-human.md` §15.1: item
+/// go-tos use the item's interact distance).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn bilge_breach_is_welded_without_stalls() {
+    for seed in [5u32, 6] {
+        let (mut sim, crew) = humpback_seeded(true, seed);
+        let o = offset(&sim);
+        let (wall, section) =
+            wall_section_at(&sim, [-16.0 + o[0], -454.0 + o[1] - 20.0]).expect("bilge shell");
+        for _ in 0..60 {
+            sim.tick();
+        }
+        assert!(sim.damage_wall_section(wall, section, 1.0e6, None));
+        sim.tick();
+        let open = |sim: &Simulation| {
+            sim.wall(wall).expect("wall").sections[section]
+                .gap
+                .is_some()
+        };
+        assert!(open(&sim), "no breach");
+        let mut still: Vec<([f32; 2], String, u32)> =
+            vec![([0.0; 2], String::new(), 0); crew.len()];
+        let mut welded = None;
+        for t in 0..60 * 120 {
+            sim.tick();
+            if welded.is_none() && !open(&sim) {
+                welded = Some(t / 60);
+            }
+            if t % 30 != 0 {
+                continue;
+            }
+            let o = offset(&sim);
+            for (k, &c) in crew.iter().enumerate().skip(1) {
+                let p = position(&sim, c);
+                let p = [p[0] - o[0], p[1] - o[1]];
+                let d = sim.ai_debug(c);
+                let chain = d.split(" | ").next().unwrap_or("").to_owned();
+                let s = &mut still[k];
+                let busy = !chain.is_empty()
+                    && !chain.starts_with("idle")
+                    && !chain.ends_with("operateitem(0)")
+                    && !chain.contains("operateitem(0)#");
+                if busy && chain == s.1 && (p[0] - s.0[0]).hypot(p[1] - s.0[1]) < 5.0 {
+                    s.2 += 1;
+                    assert!(s.2 < 20, "seed {seed}: {c:?} stands still at {p:?}: {d}");
+                } else {
+                    *s = (p, chain, 0);
+                }
+            }
+        }
+        eprintln!("seed {seed}: breach welded at {welded:?} s");
+        assert!(
+            welded.is_some(),
+            "seed {seed}: the bilge breach was not welded"
+        );
+    }
 }

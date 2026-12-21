@@ -829,6 +829,15 @@ Implemented:
   containables replaced by index, extra entries appended; `maxstacksize`).
 - §13 removal of a container drops its contents (`Inventories::remove_from_world`).
 
+- Items created at runtime (spawned into inventories or the world) get everything a loaded
+  item gets through one path, `items::register_runtime` (2026-12-21): power net entry,
+  machine states, item-loop parts in component order (containers included), repair state,
+  trigger bodies; before, a spawned
+  diving suit or mask never updated its container, so its tank's OnWearing effects
+  (oxygen for the wearer, the tank's drain) never ran. Tests: `tests/worn_containers.rs`,
+  install `tests/worn_containers_install.rs` (Humpback, no hull oxygen, 60 s: suit and mask
+  wearers keep breathing, tanks drain 18 condition; an empty tank suffocates).
+
 Assumptions: `allowvariants` matches the **direct** variant parent; a container "with a
 body" uses its free physics body, else the stored pose of a contained item whose prefab
 has a body; the body direction comes from the flip flags; quality is 0 everywhere.

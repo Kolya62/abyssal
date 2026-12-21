@@ -241,7 +241,8 @@ per tick, not scaled by `dt`). `r` rotates the world transform (`world-rendering
 `N` is Ken Perlin's improved 3-D noise (2002 reference permutation table, single octave,
 cell index = integer part & 255, quintic fade, result mapped from [−1, 1] to [0, 1]) —
 the same basis function that builds the cached table of `character-rendering.md` §6.9,
-evaluated directly here (not through the table).
+evaluated directly here (not through the table). Exact rules, including truncation toward
+zero for negative inputs (irrelevant here: the timer is non-negative): `perlin-noise.md` §1.
 
 `S` is **added to the position** (step 5), so shake displacements accumulate: in follow
 mode the follow term pulls the view back by 1/8 of the error per tick; in free mode (and

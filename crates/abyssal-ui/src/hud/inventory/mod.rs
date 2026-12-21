@@ -1067,7 +1067,17 @@ impl InventoryHud {
             // Matches original behaviour: *drop* returns at once, nothing
             // happens (inventory-hud.md §14 quirk 1); treatment goes to the
             // health window without a sound here.
-            Some(QuickUse::Drop | QuickUse::UseTreatment) => return,
+            Some(QuickUse::Drop) => return,
+            Some(QuickUse::UseTreatment) => {
+                // §8.6: the health window takes it, the mouse position
+                // ignored (`medical-treatment.md` §2.2).
+                for &item in items {
+                    if backend.treat(item, None) {
+                        break;
+                    }
+                }
+                return;
+            }
             Some(_) => {
                 if result.moved.is_empty() {
                     out.sounds.push(UiSound::PickItemFail);
@@ -1788,7 +1798,19 @@ impl InventoryHud {
             self.geom(s.slot)
                 .is_some_and(|(g, off, _)| offset(g.interact, off).contains(mouse))
         });
-        // Steps 1–2 (health window, planters) are hooks.
+        // Step 1: the open health window (the portrait drop and step 2,
+        // planters, are hooks).
+        if selected.is_none() && model.health_window_open {
+            for &item in &dragged {
+                if backend.treat(item, Some(mouse)) {
+                    if let Some(src) = source {
+                        let green = Color::rgba(154, 213, 163, 255);
+                        self.flash(src, Flash::new(green, 0.1, 0.4));
+                    }
+                    return;
+                }
+            }
+        }
         let Some(sel) = selected else {
             // Step 3: outside drop.
             let to_world = !model.has_selected_item && !model.health_window_open;

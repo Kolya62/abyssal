@@ -629,6 +629,14 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
             "maxflow" => return f(p.max_flow),
             "disabled" => return b(p.disabled),
             "currflow" => return f(p.current_flow),
+            // `pumps-vents-oxygen.md` §3: a current hull whose water is
+            // ≥ 1.05 × its volume (the weak points' activity conditional).
+            "ishullfull" => {
+                return b(p
+                    .hull
+                    .and_then(|h| world.get::<HullState>(h))
+                    .is_some_and(|h| h.water >= 1.05 * h.volume()));
+            }
             _ => {}
         }
     }
@@ -682,6 +690,42 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
     {
         return f(s.zoom());
     }
+    // `ropes.md` §14: the rope timers' conditionals read whether the
+    // projectile is stuck.
+    if name == "isstucktotarget"
+        && let Some(st) = world
+            .get::<crate::sim::weapons::Weapon>(e)
+            .and_then(|w| w.projectile.as_ref())
+        && world
+            .get::<crate::sim::weapons::Weapon>(e)
+            .is_some_and(|w| {
+                w.defs
+                    .defs
+                    .projectile
+                    .as_ref()
+                    .is_some_and(|p| p.component == k as usize)
+            })
+    {
+        return b(st.stick.is_some());
+    }
+    // `ropes.md` §2.4: `snapped` on a rope that exists.
+    if name == "snapped"
+        && let Some(r) = world.get::<crate::sim::ropes::Rope>(e)
+        && r.component == k as usize
+    {
+        return b(r.snapped);
+    }
+    // `docking-port.md` §14: the lights' conditionals read `docked`.
+    if has_part(world, e, k, Part::Docking)
+        && let Some(d) = world.get::<crate::sim::docking::DockingPort>(e)
+    {
+        match name {
+            "docked" => return b(d.docked),
+            "maindockingport" => return b(d.def.main),
+            "isactive" => return b(true),
+            _ => {}
+        }
+    }
     match name {
         "isactive" => {
             let v = world
@@ -728,6 +772,13 @@ fn read_character(world: &World, e: Entity, name: &str) -> Option<(PropType, Val
     let in_water = rd.is_some_and(|r| r.in_water);
     match name {
         "isdead" => b(!ch.alive),
+        // A player controls it: player input, or the crew's controlled
+        // character (pipe weak point triggers, `misc-item-components.md`
+        // §4.1).
+        "isplayer" => b(ch.input.is_some()
+            || world
+                .get_resource::<crate::sim::crew::CrewState>()
+                .is_some_and(|s| s.controlled.is_some() && s.controlled == Some(ch.id))),
         "inwater" => b(in_water),
         "stun" => f(ch.stun_value()),
         "ishuman" => b(ch.species.eq_ignore_ascii_case("human")),
@@ -1013,6 +1064,19 @@ fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) 
             "maintainpos" => return done(want_bool(v).map(|x| s.maintain_pos = x)),
             _ => {}
         }
+    }
+    // `ropes.md` §7.1: writing `snapped` goes through the flag setter.
+    if name == "snapped"
+        && world
+            .get::<crate::sim::ropes::Rope>(e)
+            .is_some_and(|r| r.component == k as usize)
+    {
+        let on = match want_bool(v) {
+            Ok(b) => b,
+            Err(m) => return Some(Err(m)),
+        };
+        crate::sim::ropes::set_snapped(world, e, on);
+        return done(Ok(()));
     }
     if has_part(world, e, k, Part::Machine(DevicePart::Sonar)) && name == "zoom" {
         let mut s = world.get_mut::<SonarState>(e)?;

@@ -272,10 +272,19 @@ equal priority for a different file is ignored but reported as success.
 3. `TargetMovement` = movement limits (§4.2) applied to raw with the current speed
    (§3.6) for `run`.
 
-AI characters write `TargetMovement` from their steering (AI spec). Enemy AI passes its
-steering vector through the same limits (§4.2) with the current speed (or the steering
-length), and clamps the result to 5 m/s inside a hull in water; human AI does the same
-(AI spec; UNVERIFIED whether any other AI path bypasses the limits).
+AI characters write `TargetMovement` from their steering (`ai-pathfinding.md` §6.2,
+§7.5; `ai-enemy.md` §3 step 13). The steering vector goes through the **same** limits
+(§4.2) as the raw input, unchanged: step 2 really **multiplies** it by the current speed,
+and step 3 then clamps the length. There are two clamps in total: the steering
+accumulator is first clamped to length |speed| (`ai-pathfinding.md` §6.2), then the
+limits multiply by the speed and clamp again. On land (not normalised) a steering of
+length L becomes min(L × speed, limit): a full walking steering (L = 1.7449) gives
+3.045 → clamped to 1.7449 m/s; a weak steering of 0.3 gives 0.52 m/s; any L ≥ 1 walks at
+full speed. In water the vector is normalised first, so only its direction matters.
+Enemy AI uses max(speed, 1) for the accumulator and the current speed (or the steering
+length, which squares it before the clamp) for the limits, and clamps the result to
+5 m/s inside a hull in water; human AI clamps the vertical component to ±1 on land
+before the limits. No AI path bypasses the limits.
 
 ### 4.2 Movement limits
 
@@ -1049,11 +1058,33 @@ The Perlin function is a deterministic library routine (UNVERIFIED algorithm, §
   f = sin(100·eatTimer)·mouth mass; impulse (0, f·`eatimpulse`) capped 64 m/s, torque
   −f·`eattorque`. Jaw (first Jaw limb) torque −sin(150·eatTimer)·mass·25. OnEating
   effects (`character-health.md`).
-- Dead target: pf = clamp(eatSpeed/2, 0.02, 0.5); **unsynced** draws: < pf/6 → damage
-  `eatingspeed`, < pf → bleeding (`character-health.md`). When eatTimer crosses an integer: if no
-  severable joint remains, drop the target's inventory if the eater is lighter, queue
-  the target's removal, pet hook, release; else (not a multiplayer client) sever a
-  random severable joint (unsynced draw).
+- Dead target (after the OnEating effects): pf = clamp(eatSpeed/2, 0.02, 0.5); dmg = `eatingspeed`.
+  1. **Gate A**: one draw `Value()` from the **unsynced** stream; < pf/6 → a *cosmetic hit*
+     with `internaldamage` of strength dmg.
+  2. **Gate B**: one more unsynced draw (always taken, after gate A's hit if there was one);
+     < pf → a cosmetic hit with `bleeding` of strength dmg.
+
+  A *cosmetic hit* is on the target's **main limb**. Its hit point is the target
+  **character's** position, not the limb's. Sound is off. It runs only steps 3–4 of the
+  limb damage routine (`character-health.md` §5.5): no stun, impulse, `ApplyDamage`, attacker
+  or OnDamaged effects.
+  - The affliction is never admitted to the target's health, so eating does not change a dead
+    body's afflictions.
+  - Step 3 still draws one unsynced `Value()` for the template and applies the limb's
+    modifiers.
+  - **[client]** damage or blood particles appear as in `character-health.md` §5.5.1 "Sounds and particles".
+  - A bleeding hit on a target that bleeds leaves a blood decal of size clamp(bleeding/5,
+    0.5, 1) in its hull.
+  - dmg ≤ 0 creates no affliction, so no step-3 draw and nothing visible.
+
+  Unsynced draws per tick, in order: A, [A's step-3 draw], B, [B's step-3 draw], [sever
+  draw below].
+  - **Bite boundary**: frac(eatTimer) < 0.5 **and** frac(eatTimer − dt·eatSpeed) > 0.5 (f32).
+    This means an integer was just crossed, with the previous fraction strictly above 0.5.
+  - At a bite: if no severable joint remains (a joint not severed, `canbesevered`, both
+    limbs not severed), drop the target's inventory when the eater is lighter, queue the
+    target's removal, pet hook, release. Otherwise, unless this is a multiplayer client,
+    sever a random severable joint (unsynced draw).
 - Latching is AI (latch spec).
 
 ### 16.9 Leg penalty quirk
@@ -1301,6 +1332,9 @@ Unit tests:
 11. Fish walk: cycle from main limb velocity, ×3/×2 step vector, claws of the same type
     in phase.
 12. Leg penalty double-add quirk; crouch extra angles used as radians.
+13. Eating a dead body (§16.8): with a fixed unsynced seed, the draw order A, [A hit], B,
+    [B hit], [sever]; the target's afflictions are unchanged after many ticks; bleeding hits on a
+    bleeding target in a hull add decals; bite boundary only when the previous fraction > 0.5.
 
 Parity (needs the install and a probe in the original, `#[ignore]`):
 - **Walk trace**: spawn a human on a flat hull floor, hold Right for 300 ticks, dump per
@@ -1350,7 +1384,8 @@ Parity (needs the install and a probe in the original, `#[ignore]`):
 Implemented from this spec in `crates/abyssal-sim/src/sim/characters/`: `anim.rs` (§1
 helpers, §3 state, parameter selection, speeds, constant torque, §4 control, §7 IK and
 limb lengths, §11, ray-checked limb placement, §18 step events), `humanoid.rs` (§5, §6,
-§8, §9, §12.3, §15), `ladder.rs` (§10, both controllers), `fish.rs` (§16 except §16.8),
+§8, §9, §12.3, §15), `ladder.rs` (§10, both controllers), `fish.rs` (§16 except §16.8; §14 and §16.8 are in `drag.rs` and `cpr.rs`, see the status of
+`cpr-and-dragging.md`; test 13 is in `crates/abyssal-sim/tests/dragging.rs`),
 `control.rs` (§4 as step 20 of the character update in `TickSet::Characters`; the
 controller dispatch in the first pass of `TickSet::Animation`). The noise of §16.7 is
 `abyssal_core::perlin::NoiseMap` (`character-rendering.md` §6.9). The temporary
@@ -1396,7 +1431,14 @@ mirror), `handle1`/`handle2` defaults and which hand takes which handle for two-
 items, the queued parameter list of `HoldItem`, the smoothing formula in full, and the
 placement of non-weapon holdables.
 
-Not implemented (hooks): items (§12: use, hold, aim, the `PostPhysics` placement, grab
+§12.1 `UpdateUseItem` (2026-12-21): `sim/characters/use_item.rs` (state and 0.05 s timer,
+no-movement branch with facing and walking toward the target, hands clamped to 0.9 × arm
+length from the right/left shoulder or main limb before and after the move amount, both
+hands disabled and pulled, low-target crouch with the crouch `movedownamountwhenstationary`
+when crouching); used by the repair fix animation (`repair.md` §3 step 7.1, test
+`fix_animation_targets_the_item`). Timed picking and grabbing still do not call it.
+
+Not implemented (hooks): items (§12: use (except §12.1 above), hold, aim, the `PostPhysics` placement, grab
 positions, handcuffs, pose-controlling controllers), CPR (§14.1), dragging (§14.2,
 §16.8), eating, ropes, the editor test pose (§12.4), temporary animation swaps (§3.9),
 health penalties (limp, leg and hand penalties, space herpes: healthy values), status-

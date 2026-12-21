@@ -475,7 +475,10 @@ For each item in the item list (list order):
   Several fires in range each apply them; an instant effect then acts once per fire,
   while a non-stackable duration effect (all vanilla machine `OnFire` effects) is only
   refreshed to max(remaining, duration) (`status-effects.md`). Vanilla machines with
-  `OnFire` effects are listed in `repair.md` §5.3 (worked example §18.5);
+  `OnFire` effects are listed in `repair.md` §5.3 (worked example §18.5). The
+  reactor (`reactor1`) and its fuel rods have none, so a fire never damages or heats a
+  reactor; the reactor's own overheating starts fires instead (`reactor.md` §8.1, §8.2
+  "Fire and the reactor");
 - **[server]** if the item's condition is ≤ 0 afterwards, an entity event tells clients
   to run its `OnFire` effects once (item network spec).
 

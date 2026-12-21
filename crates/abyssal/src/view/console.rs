@@ -51,6 +51,14 @@ pub fn dev_key_command(code: &str, controlling: bool) -> Option<&'static str> {
     })
 }
 
+/// True when a key press is taken by its `--dev` debug command and must
+/// not reach the game bindings: only with the free camera (while
+/// controlling, C, B, R, X, E and H stay game keys and the other debug
+/// keys keep reaching the bindings as before).
+pub fn dev_key_consumed(dev: bool, code: &str, controlling: bool) -> bool {
+    dev && !controlling && dev_key_command(code, false).is_some()
+}
+
 /// What the view itself must change after a command (state the view owns).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewAction {
@@ -82,6 +90,9 @@ pub enum ViewAction {
     Cycle,
     /// Take control of a character (`None` = free camera).
     Control(Option<EntityId>),
+    /// `freecam`: leave the character, or return to the one left
+    /// (§10.5).
+    FreeCam,
     /// Objective list operations (`add:<id>/<parent>` …).
     Objective(String),
 }
@@ -229,7 +240,9 @@ pub fn find_item<'a>(items: &'a [ItemEntry], name: &str) -> Option<&'a ItemEntry
 }
 
 /// The explosion of `explosion` (§10.4): range, force, damage, structure,
-/// item, EMP and ballast flora damage; an unparsable argument is 0.
+/// item, EMP and ballast flora damage; an unparsable argument is 0. Built
+/// like the original's code-built explosions (`internaldamage`,
+/// `attacks-and-explosions.md` §7).
 pub fn explosion_xml(args: &[String]) -> String {
     let defaults = [500.0, 10.0, 50.0, 20.0, 100.0, 0.0, 50.0];
     let v: Vec<f32> = defaults
@@ -237,11 +250,8 @@ pub fn explosion_xml(args: &[String]) -> String {
         .enumerate()
         .map(|(i, d)| args.get(i).map_or(*d, |a| a.parse().unwrap_or(0.0)))
         .collect();
-    // The damage goes in as explosion damage (UNVERIFIED mapping, see the
-    // implementation status of the spec).
-    format!(
-        r#"<Explosion range="{}" force="{}" structuredamage="{}" itemdamage="{}" empstrength="{}" ballastfloradamage="{}"><Affliction identifier="explosiondamage" strength="{}"/></Explosion>"#,
-        v[0], v[1], v[3], v[4], v[5], v[6], v[2]
+    abyssal_content::prefabs::weapons::code_built_explosion(
+        v[0], v[1], v[2], v[3], v[4], v[5], v[6],
     )
 }
 
@@ -254,7 +264,8 @@ fn parse_flag(a: Option<&String>) -> Option<bool> {
     }
 }
 
-/// Debug toggles that only print their state in Abyssal so far.
+/// Debug toggles (`debugdraw` draws; the others only print their state so
+/// far).
 #[derive(Debug, Default)]
 struct Toggles {
     los: bool,
@@ -354,6 +365,11 @@ impl ViewConsole {
         self.toggles.los
     }
 
+    /// Global debug drawing (`debugdraw`)?
+    pub fn debug_draw(&self) -> bool {
+        self.toggles.debug_draw
+    }
+
     /// Water editing with the mouse (`editwater`)?
     pub fn edit_water(&self) -> bool {
         self.toggles.edit_water
@@ -397,23 +413,22 @@ impl ViewConsole {
                 let answer = args.first().map_or("", String::as_str);
                 match cx.settings_path {
                     Some(p) => crate::play::console::save_binds(core, cx.settings, p, answer),
-                    None => core.print_red("No settings file to save into."),
+                    None => core.fail("console-savebinds-failed", &[("error", "-")]),
                 }
             }
             "items" => crate::play::console::list_items(core, &self.items),
             "spawnitem" => spawn_item(core, cx, &self.items, args),
             "give" => {
-                let Some(id) = cx.controlled else {
-                    core.error("No character is selected!");
+                if cx.controlled.is_none() {
+                    core.fail("console-no-controlled-character", &[]);
                     return actions;
-                };
+                }
                 if args.is_empty() {
-                    core.error("Please specify an item.");
+                    core.fail("console-give-no-item", &[]);
                     return actions;
                 }
                 let mut a = vec![args[0].clone(), "inventory".to_owned()];
                 a.extend(args[1..].iter().cloned());
-                let _ = id;
                 spawn_item(core, cx, &self.items, &a);
             }
             "spawn" => {
@@ -430,18 +445,16 @@ impl ViewConsole {
                 };
                 for id in list {
                     heal(cx, id, all);
-                    let you = if Some(id) == cx.controlled {
-                        " (you)"
+                    let mut name = name_of(cx.sim, id);
+                    if Some(id) == cx.controlled {
+                        name = core.tr("console-character-you", &[("name", &name)]);
+                    }
+                    let key = if all {
+                        "console-healed-all"
                     } else {
-                        ""
+                        "console-healed"
                     };
-                    let what = if all {
-                        "all afflictions"
-                    } else {
-                        "damage and common afflictions"
-                    };
-                    let name = name_of(cx.sim, id);
-                    core.print(&format!("Healed {name}{you}: {what}"), colors::YELLOW);
+                    core.say(key, &[("name", &name)], colors::YELLOW);
                 }
             }
             "revive" => {
@@ -458,9 +471,63 @@ impl ViewConsole {
             "killall" => {
                 for t in targets(cx.sim) {
                     if cx.sim.kill_character(t.id) {
-                        core.print(&format!("Killed {}.", t.name), colors::WHITE);
+                        core.say("console-killed", &[("name", &t.name)], colors::WHITE);
                     }
                 }
+            }
+            "disablecrewai" | "enablecrewai" => {
+                let on = inv.command == "enablecrewai";
+                cx.sim.set_crew_ai_enabled(on);
+                let (key, color) = if on {
+                    ("console-crewai-enabled", colors::LIME_GREEN)
+                } else {
+                    ("console-crewai-disabled", colors::RED)
+                };
+                core.say(key, &[], color);
+            }
+            "disableenemyai" | "enableenemyai" => {
+                let on = inv.command == "enableenemyai";
+                cx.sim.set_enemy_ai_enabled(on);
+                let (key, color) = if on {
+                    ("console-enemyai-enabled", colors::LIME_GREEN)
+                } else {
+                    ("console-enemyai-disabled", colors::RED)
+                };
+                core.say(key, &[], color);
+            }
+            "monstersignoreplayer"
+            | "monstersignoresub"
+            | "monstersrestoretargets"
+            | "monstertargetingrestrictions" => {
+                // debug-console.md §10.12.6: one toggle for all four.
+                use abyssal_sim::sim::ai::enemy::restrictions as r;
+                let current = cx.sim.monster_restrictions();
+                let argument = match inv.command {
+                    "monstersignoreplayer" => r::PLAYER_CHARACTERS,
+                    "monstersignoresub" => r::PLAYER_SUBMARINES,
+                    "monstersrestoretargets" => 0,
+                    _ => match args.first() {
+                        None => current,
+                        Some(token) => match r::parse(token) {
+                            Some(v) => v,
+                            None => {
+                                core.say(
+                                    "console-monster-restrictions-bad",
+                                    &[("value", token)],
+                                    colors::RED,
+                                );
+                                return actions;
+                            }
+                        },
+                    },
+                };
+                let set = r::toggle(current, argument);
+                cx.sim.set_monster_restrictions(set);
+                core.say(
+                    "console-monster-restrictions",
+                    &[("set", &r::format(set))],
+                    colors::YELLOW,
+                );
             }
             "killmonsters" => {
                 for t in targets(cx.sim).into_iter().filter(|t| !t.human && t.alive) {
@@ -483,9 +550,9 @@ impl ViewConsole {
                     }
                     let name = name_of(cx.sim, id);
                     if new {
-                        core.print(&format!("Enabled godmode on {name}"), colors::LIME_GREEN);
+                        core.say("console-godmode-on", &[("name", &name)], colors::LIME_GREEN);
                     } else {
-                        core.print(&format!("Disabled godmode on {name}"), colors::GRAY);
+                        core.say("console-godmode-off", &[("name", &name)], colors::GRAY);
                     }
                 }
             }
@@ -509,10 +576,12 @@ impl ViewConsole {
             "teleport" => teleport(core, cx, args),
             "control" => match resolve_one(core, cx, args) {
                 Some(id) => actions.push(ViewAction::Control(Some(id))),
-                None if args.is_empty() => core.error("Please specify a character."),
+                None if args.is_empty() => {
+                    core.say("console-no-matching-character", &[], colors::RED);
+                }
                 None => {}
             },
-            "freecam" => actions.push(ViewAction::Control(None)),
+            "freecam" => actions.push(ViewAction::FreeCam),
             "loslightingfreecam" => {
                 self.toggles.los = !self.toggles.los;
                 actions.push(ViewAction::Lighting(None));
@@ -528,6 +597,9 @@ impl ViewConsole {
                 }
             }
             "fixhulls" => actions.push(ViewAction::FixWalls),
+            // Decals only: hull background sections are not modelled yet
+            // (`decals.md` §8.2, §12).
+            "cleanhulls" => cx.sim.clean_all_hulls(),
             "power" => {
                 cx.sim.power_up_reactors();
             }
@@ -541,27 +613,20 @@ impl ViewConsole {
             }
             "water" => {
                 self.toggles.edit_water = !self.toggles.edit_water;
-                let state = if self.toggles.edit_water { "on" } else { "off" };
-                core.print(&format!("Water editing {state}"), colors::WHITE);
+                let on = self.toggles.edit_water;
+                core.toggled("console-feature-editwater", on, colors::WHITE);
             }
             "fire" => {
                 self.toggles.edit_fire = !self.toggles.edit_fire;
-                let state = if self.toggles.edit_fire { "on" } else { "off" };
-                core.print(&format!("Fire spawning {state}"), colors::WHITE);
+                let on = self.toggles.edit_fire;
+                core.toggled("console-feature-editfire", on, colors::WHITE);
             }
             "explosion" => actions.push(ViewAction::Explosion(explosion_xml(args))),
             "godmode_mainsub" => {
                 self.toggles.god_mainsub = !self.toggles.god_mainsub;
                 cx.sim.set_god_mode(0, self.toggles.god_mainsub);
-                let state = if self.toggles.god_mainsub {
-                    "on"
-                } else {
-                    "off"
-                };
-                core.print(
-                    &format!("Godmode on the main submarine {state}"),
-                    colors::YELLOW,
-                );
+                let on = self.toggles.god_mainsub;
+                core.toggled("console-feature-godmode-mainsub", on, colors::WHITE);
             }
             "listlocations" => {
                 core.print("***************", colors::CYAN);
@@ -573,12 +638,8 @@ impl ViewConsole {
             "lighting" => actions.push(ViewAction::Lighting(parse_flag(args.first()))),
             "los" => {
                 self.toggles.los = parse_flag(args.first()).unwrap_or(!self.toggles.los);
-                let state = if self.toggles.los {
-                    "enabled"
-                } else {
-                    "disabled"
-                };
-                core.print(&format!("Line of sight effect {state}"), colors::YELLOW);
+                let on = self.toggles.los;
+                core.toggled("console-feature-los", on, colors::YELLOW);
             }
             "debugdraw"
             | "debugdrawlos"
@@ -588,36 +649,34 @@ impl ViewConsole {
             | "debugdrawlocalization"
             | "devmode" => {
                 let t = &mut self.toggles;
-                let (flag, label) = match inv.command {
-                    "debugdraw" => (&mut t.debug_draw, "Debug draw mode"),
-                    "debugdrawlos" => (&mut t.debug_draw_los, "LOS debug draw mode"),
-                    "debugwiring" => (&mut t.debug_wiring, "Wiring debug mode"),
-                    "interactdebugdraw" => (&mut t.interact, "Interaction debug draw mode"),
-                    "hudlayoutdebugdraw" => (&mut t.hud_layout, "HUD layout debug draw mode"),
-                    "debugdrawlocalization" => {
-                        (&mut t.localization, "Localization debug draw mode")
+                let (flag, feature) = match inv.command {
+                    "debugdraw" => (&mut t.debug_draw, "console-feature-debugdraw"),
+                    "debugdrawlos" => (&mut t.debug_draw_los, "console-feature-debugdrawlos"),
+                    "debugwiring" => (&mut t.debug_wiring, "console-feature-debugwiring"),
+                    "interactdebugdraw" => (&mut t.interact, "console-feature-interactdebugdraw"),
+                    "hudlayoutdebugdraw" => {
+                        (&mut t.hud_layout, "console-feature-hudlayoutdebugdraw")
                     }
-                    _ => (&mut t.dev_mode, "Dev mode"),
+                    "debugdrawlocalization" => {
+                        (&mut t.localization, "console-feature-debugdrawlocalization")
+                    }
+                    _ => (&mut t.dev_mode, "console-feature-devmode"),
                 };
                 *flag = parse_flag(args.first()).unwrap_or(!*flag);
                 let on = *flag;
-                let state = if on { "enabled" } else { "disabled" };
-                core.print(&format!("{label} {state}"), colors::YELLOW);
+                core.toggled(feature, on, colors::YELLOW);
                 if inv.command == "devmode" {
                     // Dev mode turns lighting and line of sight off.
                     self.toggles.los = !on;
                     actions.push(ViewAction::Lighting(Some(!on)));
-                } else {
-                    core.print(
-                        "(Abyssal draws no debug overlay for this yet.)",
-                        colors::LIGHT_GRAY,
-                    );
+                } else if inv.command != "debugdraw" {
+                    core.say("console-no-debug-overlay", &[], colors::LIGHT_GRAY);
                 }
             }
             "togglehud" => {
                 self.hud_hidden = !self.hud_hidden;
-                let state = if self.hud_hidden { "hidden" } else { "shown" };
-                core.print(&format!("HUD {state}"), colors::YELLOW);
+                let shown = !self.hud_hidden;
+                core.toggled("console-feature-hud", shown, colors::YELLOW);
             }
             "objective" => match (args.first().map(String::as_str), args.get(1)) {
                 (Some(op @ ("add" | "complete" | "fail" | "remove")), Some(id)) => {
@@ -627,22 +686,28 @@ impl ViewConsole {
                     };
                     actions.push(ViewAction::Objective(line));
                 }
-                _ => core.error("Usage: objective add|complete|fail|remove [id] [parent id]"),
+                _ => core.fail("console-objective-usage", &[]),
             },
-            "mainmenu" => core.print_red("Abyssal's submarine view has no main menu to return to."),
+            "mainmenu" => core.say("console-no-main-menu", &[], colors::RED),
             "abyssal.aberration" => actions.push(ViewAction::Aberration),
             "abyssal.loseye" => actions.push(ViewAction::LosEye),
             "abyssal.door" => actions.push(ViewAction::Door),
             "abyssal.doors" => actions.push(ViewAction::AllDoors),
             "abyssal.breakwalls" => actions.push(ViewAction::BreakWalls),
             "abyssal.fire" => actions.push(ViewAction::Fire),
+            "abyssal.decal" => {
+                let id = args.first().map_or("blood", String::as_str);
+                let scale = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(1.0);
+                let timer = args.get(2).and_then(|a| a.parse().ok());
+                cx.sim.add_decal_at(id, cx.cursor, scale, timer);
+            }
             "abyssal.explosion" => actions.push(ViewAction::Explosion(
                 super::weapons::DEBUG_EXPLOSION.to_owned(),
             )),
             "abyssal.cycle" => actions.push(ViewAction::Cycle),
             "abyssal.kit" => match args.first() {
                 Some(k) => actions.push(ViewAction::Kit(k.to_uppercase())),
-                None => core.error("Please specify a kit: k, m, y, u, f9, f10 or f11."),
+                None => core.fail("console-kit-missing", &[]),
             },
             "abyssal.lowoxygen" => actions.push(ViewAction::HealthKey("F5".into())),
             "abyssal.nextaffliction" => actions.push(ViewAction::HealthKey("F6".into())),
@@ -656,7 +721,7 @@ impl ViewConsole {
         match args.len() {
             0 => return,
             1 => {
-                core.error("Please give a strength for the affliction.");
+                core.fail("console-affliction-no-strength", &[]);
                 return;
             }
             _ => {}
@@ -672,11 +737,11 @@ impl ViewConsole {
             })
             .map(|(i, _)| i.clone())
         else {
-            core.error(&format!("Affliction \"{}\" not found.", args[0]));
+            core.fail("console-affliction-unknown", &[("name", &args[0])]);
             return;
         };
         let Ok(strength) = args[1].parse::<f32>() else {
-            core.error(&format!("\"{}\" is not a valid strength.", args[1]));
+            core.fail("console-affliction-bad-strength", &[("value", &args[1])]);
             return;
         };
         let target = if args.len() == 2 {
@@ -785,25 +850,22 @@ fn resolve_one(core: &mut ConsoleCore, cx: &Ctx<'_>, args: &[String]) -> Option<
     match find_target(args, &targets(cx.sim), cx.controlled) {
         Targeted::Found(id, n) => {
             if n > 1 {
-                core.print(
-                    &format!(
-                        "Found multiple matching characters. Add an index (0-{}) to pick one.",
-                        n - 1
-                    ),
+                let max = (n - 1).to_string();
+                core.say(
+                    "console-several-characters",
+                    &[("max", &max)],
                     colors::LIGHT_GRAY,
                 );
             }
             Some(id)
         }
         Targeted::None => {
-            core.print_red("No matching character found!");
+            core.say("console-no-matching-character", &[], colors::RED);
             None
         }
-        Targeted::BadIndex(i, n) => {
-            core.error(&format!(
-                "Index {i} is out of range (0-{}).",
-                n.saturating_sub(1)
-            ));
+        Targeted::BadIndex(_, n) => {
+            let max = n.saturating_sub(1).to_string();
+            core.fail("console-character-index-range", &[("max", &max)]);
             None
         }
     }
@@ -855,14 +917,16 @@ fn spawn_item(core: &mut ConsoleCore, cx: &mut Ctx<'_>, items: &[ItemEntry], arg
         return;
     };
     let Some(item) = find_item(items, &a.item) else {
-        let mut text = format!("Item \"{}\" not found!", a.item);
+        let mut text = core.tr("console-item-not-found", &[("item", &a.item)]);
         if let Some(s) = items
             .iter()
             .find(|i| i.name.to_lowercase().starts_with(&a.item.to_lowercase()))
         {
-            text.push_str(&format!(" Did you mean \"{}\"?", s.name));
+            text.push(' ');
+            text.push_str(&core.tr("console-item-did-you-mean", &[("name", &s.name)]));
             if s.name.contains(' ') {
-                text.push_str(" Please use quotation marks around item names that contain spaces.");
+                text.push(' ');
+                text.push_str(&core.tr("console-item-quote-hint", &[("name", &s.name)]));
             }
         }
         core.error(&text);
@@ -904,10 +968,7 @@ fn spawn_item(core: &mut ConsoleCore, cx: &mut Ctx<'_>, items: &[ItemEntry], arg
                 cx.sim.set_item_condition(id, condition);
             }
             None => {
-                core.error(&format!(
-                    "Failed to spawn \"{}\" with the arguments {args:?}.",
-                    item.name
-                ));
+                core.fail("console-item-spawn-failed", &[("args", &args.join(" "))]);
                 return;
             }
         }
@@ -937,15 +998,15 @@ fn spawn(core: &mut ConsoleCore, cx: &mut Ctx<'_>, args: &[String]) -> Option<En
                 .get(1)
                 .is_some_and(|p| !p.eq_ignore_ascii_case("cursor"))
             {
-                core.print(
-                    "Spawn points are not available yet: spawned at the cursor.",
-                    colors::LIGHT_GRAY,
-                );
+                core.say("console-spawn-at-cursor", &[], colors::LIGHT_GRAY);
             }
             Some(id)
         }
         Err(e) => {
-            core.error(&format!("Failed to spawn \"{what}\": {e}"));
+            core.fail(
+                "console-spawn-failed",
+                &[("name", what), ("error", &e.to_string())],
+            );
             None
         }
     }
@@ -978,14 +1039,12 @@ fn teleport(core: &mut ConsoleCore, cx: &mut Ctx<'_>, args: &[String]) {
         None | Some("cursor") => cx.cursor,
         Some("mainsub") => cx.main_sub,
         Some(other) => {
-            core.error(&format!(
-                "Location \"{other}\" not found (see listlocations)."
-            ));
+            core.fail("console-teleport-unknown-location", &[("location", other)]);
             return;
         }
     };
     if who.is_empty() {
-        core.print("Invalid arguments", colors::YELLOW);
+        core.say("console-teleport-no-character", &[], colors::YELLOW);
         return;
     }
     for id in who {
@@ -1092,7 +1151,11 @@ mod tests {
         assert!(find_item(&items, "harpoon").is_none());
         let x = explosion_xml(&s(&["300", "nope"]));
         assert!(x.contains(r#"range="300""#) && x.contains(r#"force="0""#));
-        assert!(x.contains(r#"strength="50""#) && x.contains(r#"structuredamage="20""#));
+        assert!(x.contains(r#"structuredamage="20""#));
+        assert!(x.contains(r#"identifier="internaldamage" strength="50""#));
+        assert!(x.contains(r#"dividebylimbcount="false""#) && !x.contains("explosiondamage"));
+        // Damage 0 (or unparsable): no affliction (§10.4).
+        assert!(!explosion_xml(&s(&["300", "1", "x"])).contains("Affliction"));
     }
 
     #[test]
@@ -1103,5 +1166,14 @@ mod tests {
         assert_eq!(dev_key_command("Y", false), None);
         assert_eq!(dev_key_command("F9", true), Some("abyssal.kit f9"));
         assert_eq!(dev_key_command("X", false), Some("abyssal.explosion"));
+        // Free camera: X is the debug explosion only, not
+        // SelectPreviousCharacter; while controlling it stays the crew key.
+        assert!(dev_key_consumed(true, "X", false));
+        assert!(!dev_key_consumed(true, "X", true));
+        assert!(
+            !dev_key_consumed(false, "X", false),
+            "no --dev: original rules"
+        );
+        assert!(!dev_key_consumed(true, "Z", false), "Z is no debug key");
     }
 }

@@ -328,13 +328,23 @@ no-hull case is never cached.
   with search depth 1 (§4.5) as the list, else no list; read the safety (cache rules,
   §4.3); safety > 40 → remove H from unsafe hulls, else add it.
 - **Propagate** (player-team bots, §3 step 14.2, and player reports §5.4): every bot in
-  the crew (§5.3 crew definition, any range) refreshes H for itself. The crew thereby
-  "radios" danger: a fire seen by one bot makes the room unsafe for all.
-- **Dirty**: objectives ask for a recomputation of a hull (go-to targeting an unsafe hull,
-  idle stay-in-hull, §15.2 step 6, §13.2 step 7); the hull is refreshed in the next react
-  cycle.
-- Nothing else removes a hull from the unsafe set: a hull nobody sees and nobody asks
-  about stays unsafe (or safe) as last computed.
+  the crew (§5.3 crew definition, any range; the seeing bot itself included) refreshes H
+  **for itself**: with its own flags (§4.3), its own cache and its own dirty set, and
+  with no visible list unless H is dirty for that bot. The seeing bot's verdict is
+  **not copied**: a suited bot that finds a low-oxygen room safe does not make it safe
+  for an unsuited crewmate, and an unsuited bot's "unsafe" does not stick on a suited
+  one. The crew thereby "radios" danger: a fire seen by one bot makes the room unsafe for
+  all.
+- **Dirty**: objectives ask for a recomputation of a hull (go-to targeting an unsafe hull
+  or with an unsafe hull on its path, §15.2 step 6 — only when the current objective does
+  not ignore unsafe hulls and the bot has no order or is waiting; idle stay-in-hull,
+  §13.2 step 7); the hull is refreshed in the next react cycle. Operate-item does **not**
+  ask: its priority is just 0 while the target's hull is unsafe (`ai-objectives.md` §5.1).
+- Nothing else removes a hull from the unsafe set: there is no periodic sub-wide refresh,
+  and entries never decay or expire (the 0.5 s cache of §4.3 only holds the **value**; the
+  set changes only on a refresh). A hull nobody sees and nobody asks about stays unsafe
+  (or safe) as last computed. Checked against the reference, spec review 2026-12-21; see
+  §4.7 for what this means after a sub-wide danger.
 
 ### 4.5 Connected hulls (search depth quirk)
 
@@ -357,6 +367,34 @@ Reproduce exactly (`hull-water.md` §4 owns gap linking and gap-list order).
 | Same fire, character in the box | 1 | 0 | 0 | yes |
 | Oxygen 50 %, dry | 1 | 1 | 69.5 (fo = 0.695) | no |
 | Oxygen 30 % | 1 | 1 | 39 | yes |
+
+### 4.7 After a sub-wide danger (stale unsafe hulls)
+
+Checked against the reference (spec review 2026-12-21). When a danger covers the whole sub
+(e.g. oxygen below 31 % everywhere), every hull a bot sees while it lasts becomes unsafe for
+it. An entry clears only through §4.4: a crew bot sees the hull again (propagation), or an
+objective asks for it (dirty). The suit does count, but only when a refresh happens: a bot
+wearing gear with an oxygen source ignores oxygen (§4.3), so each hull it refreshes now
+reads safe. Idle filters candidates by the unsafe set whether or not the bot wears a suit
+(§13.3). Nothing makes a suited bot treat its stale entries as safe.
+
+**Humpback, idle-only crew in engineering (hull 569), suits on.** The bots see 569, the
+central access passage 571 through the open hatch gap 577 (when within 500 px of it), and
+the bilge 570 through the open floor gap 576 (a wet room, never an idle target). Hull 571's
+other exits are closed button doors 664 (engine room 573) and 1014 (medbay 581) and the
+closed duct 461, so it shows nothing new. Idle therefore only moves between 569 and 571, and
+every other hull keeps its stale "unsafe" until the end, even after oxygen recovers. The
+original behaves the same. The loop breaks only through:
+
+- an order: while a bot has an order other than wait, its go-tos do not abandon on unsafe
+  hulls (§15.2 step 6). Their paths open doors, so new hulls become visible;
+- a reported loop target: its go-to finds the target hull unsafe, asks for a
+  recalculation, abandons this attempt, and on the next react cycle the suited bot reads
+  the hull as safe and the loop retries;
+- a player's report (§5.4).
+
+Loop targets need reports (§5.6), so in an idle-only run with no player none of these
+happens, and broken items in the unseen rooms stay unrepaired.
 
 ## 5. Reporting problems to the crew
 
@@ -442,6 +480,70 @@ oxygen < 30 → `DialogLowOxygen`; bleeding above its treatment threshold and no
 `DialogInsufficientPressureProtection` if it has some protection, else `DialogPressure`
 with the room name (only when in a hull). The delay is drawn even when the line is then
 suppressed by its cool-down.
+
+### 5.6 What the crew can learn about (rooms behind closed doors)
+
+Checked against the reference (spec review 2026-12-21). The fire, leak, rescue,
+intruder and repair loops of autonomous (non-order) objectives target only what has been
+reported (`ai-objectives.md` §1.2 "requires reports"), and a report needs the hull in some
+bot's visible-hull list (§4.1). There is no other route:
+
+- nothing is seen through walls or closed doors (a closed door's gap is ≤ 0.9 open);
+- the job objectives `repairsystems` / `repairmechanical` / `repairelectrical` of mechanic,
+  engineer and assistant (`Jobs.xml` autonomous objectives) are not orders and need reports;
+  only an objective that is the bot's **current order** ignores the reported set;
+- no crew behaviour inspects rooms for broken devices (`inspectnoises` is for security
+  jobs and is about noises); the AI ship captain (§17.3) that issues repair orders exists
+  only on AI-crewed subs, not for the player's crew;
+- any bot reports, whatever its job, from its own current hull or any visible hull.
+
+A room that bots avoid (wet rooms: idle never picks them, §13.3) is therefore learnt about
+only when a bot is inside it for another reason, or sees it through an **open** gap.
+
+**Humpback, junction box 367 in the airlock access (hull 568).** Hull 568 is a wet room in
+vanilla (saved `IsWetRoom="True"`, and forced anyway because its room name contains
+`airlock`). Its only inner door, 265 (`doorwbuttons`, closed at start), is **self-closing,
+not automatic** (corrected 2026-12-21 from the saved sub and the reference): motion sensor
+349 at the door (`Target` Any, `RangeX` 120, `RangeY` 100, `DetectOffset` 0,−100,
+`MinimumVelocity` 0) feeds OR 389 (`TimeFrame` 4, saved `Output=""`, `FalseOutput="0"`)
+into the door's `set_state` (`signal-components.md` §2, §21). While anyone was detected in
+the last 4 s the gate's chosen output is empty, so it sends **nothing** and the door keeps
+whatever state it has; once nobody has been detected for 4 s it sends `"0"` every update and
+the door closes (or stays closed). Nothing in the sub sends a non-`"0"` value to the door, so
+the chain can only **close** it. Its detection rectangle is about x 352…592, y −331…−131
+(engineering 569's floor area within ~110 px of the door, plus the left part of 568); with
+minimum velocity 0 a character standing still there counts too — which only keeps an
+already open door open.
+
+Door 265 opens only when a character uses it: a player clicking it, or a bot whose path
+goes through it (door handling, `ai-pathfinding.md` §7.3). It closes about 4 s after the
+last character leaves the rectangle. While open (openness 1 > 0.9) a bot in engineering
+within 500 px of the door gap 539 sees hull 568 (its centre (808, −200) is within 1000 px),
+and its next report cycle (≈ 1–1.4 s) reports JB 367 once it is below its repair-icon
+threshold. Reasons for a bot's path to pass door 265: fetching a diving suit or oxygen tank
+from 568's lockers and shelves (§7), going out through the airlock, or an order or objective
+whose target is in 568. Using ladder 399 or standing near the door does **not** open it.
+Idle wander never enters 568 (wet room, §13.3) and keeps a bot ≥ 150 px from the closed
+door (`ai-pathfinding.md` §7.6). So in the original JB 367 stays unreported unless such a
+trip happens; a run without one leaves it
+unreported, as in Abyssal (UNVERIFIED 4).
+
+**Humpback, the worn oxygen generator 541.** Checked against the reference and the install
+(spec review 2026-12-21). Nothing in the crew AI reacts to low oxygen except diving gear
+(§7, find safety §14): no objective checks the generator, and nothing reports items from a
+distance or below a threshold without seeing them. A worn device is reported only by the
+§5.1 rule: its hull must be visible and the device below its repair-icon threshold, which
+is half of `RepairThreshold` (`repair.md` §2.4). For the oxygen generator that is 80 ÷ 2 =
+**40 %**. The generator wears 0.125 % per second while running, after a start delay of
+U(120, 750) s, so from 100 % it reaches 40 % about 480 s after it starts wearing. Its output
+scales with (condition ratio)² (`pumps-vents-oxygen.md` §5.2), so at the moment it first
+becomes reportable it already gives only 16 % of full output (36 % at condition 60). The
+generator sits in hull 572 (`roomname.oxygengenerator`), reached only through button door
+263 from the electrical room 558 (closed at start) or the closed duct 461 from the central
+passage 571. Only a bot whose path enters 572 or opens door 263 sees it. Idle can pick 572
+(not wet, 432 px wide), but rarely, from far away, and only while 572 and the path to it
+are not unsafe (§13.3). A run in which nobody reports the generator before oxygen gets low
+is therefore plausible in the original.
 
 ## 6. Hostility, enemy spotting and reaction to attacks
 
@@ -800,7 +902,9 @@ is applied to the animation at the next update (one-tick lag).
    tolerance (never drop from too high). Climbing a ladder whose next node is on the
    same ladder: horizontal movement := 0 (keep the sign of vertical).
 2. Out of water the vertical target movement is clamped to ±1. Then the character's
-   movement limits are applied for the chosen speed (`animation.md`).
+   movement limits are applied for the chosen speed (`animation.md` §4.1–§4.2): the
+   steering is **multiplied** by the current speed and then length-clamped (two clamps
+   in total with `ai-pathfinding.md` §6.2).
 
 ### 8.3 Facing
 
@@ -827,7 +931,7 @@ for them.
 
 | Item | Default | Meaning |
 |---|---|---|
-| identifier | per type | Data-format name (order identifiers for order objectives; e.g. `idle`, `find safety`, `go to`, `return`). Order-created objectives get the order's identifier (§11.9). |
+| identifier | per type | Data-format name (order identifiers for order objectives; e.g. `idle`, `find safety`, `go to`, `return`). Order-created objectives get the order's identifier (§11.9). The value is used **exactly as written, spaces included**; nothing strips them. Lookups built from it compare case-insensitively only, so multi-word identifiers do not match the space-free style and text names in the install (§20.1, §23). |
 | option | empty | Order option (e.g. `powerup`, `pumpout`). |
 | priority modifier | 1 (constructor) | Scales the objective's own priority (job `prioritymodifier`, §12.5). |
 | base priority | 0 | Used by the default priority rule. |
@@ -1604,9 +1708,10 @@ current safety := 0, priority untouched.
    the minimum oxygen (§7.2). If so:
    - after a failed gear search, up to 2 retries: restart a 5 s retry timer (which
      resets the retry count when it expires), flip suit ↔ mask, drop the old search;
-   - with no gear search: inside, drop the go-to; add **find diving gear** (suit or
-     mask). Abandoned → search for a hull within ≤ 1 s and remember the failure (keep the
-     objective). Completed → pending reset, search within ≤ 1 s, remove it.
+   - with no gear search: inside, drop the go-to; add **find diving gear**: a suit when
+     §7.1 says *needs suit*, else a mask (`lightdiving`; low oxygen and high water alone
+     ask for a mask). Abandoned → search for a hull within ≤ 1 s and remember the
+     failure (keep the objective). Completed → pending reset, search within ≤ 1 s, remove it.
 3. With no gear search running (or it cannot complete):
    - current safety < 40 → hull search timer := min(1, timer);
    - timer > 0 → count down; else run one step of the hull search (§14.4); not finished
@@ -1952,7 +2057,16 @@ The order info comes from the **non-forced** current order (a forced order sends
 regular order's info, or "invalid"). Clients use it only to highlight order icons or show
 an objective icon in the crew list (`C/.../AIObjective.cs`: option sprite, else the
 target item's minimap icon, else the order symbol, else a UI style named
-`<identifier>objectiveicon`). Byte layout: networking spec.
+`<identifier>objectiveicon`; tooltip: the order tooltip for orders, else the text
+`objective.<identifier>` inside `crewlistobjectivetooltip`). Both names are built from
+the identifier **as is**, spaces kept, compared case-insensitively. The install defines
+only `IdleObjectiveIcon`, `CombatObjectiveIcon`, `FindSafetyObjectiveIcon` and the texts
+`objective.idle`, `objective.combat`, `objective.findsafety`. Result: idle and combat get
+icon and tooltip; find safety looks up `find safetyobjectiveicon` / `objective.find
+safety`, finds neither, and **shows no icon** (no sprite → the icon frame is hidden); every
+other non-order objective (`go to`, `rescue all`, `fix leaks`…) likewise shows none, since
+no style exists for it. The vanilla `FindSafety…` style and text are unreachable.
+Byte layout: networking spec.
 
 ### 20.2 Orders in saves
 
@@ -2301,6 +2415,11 @@ an order), the security officer extinguishes, the medic hides in the burning med
     autonomous objective, e.g. `vip`).
 30. Find safety of a bot outside: its update does not touch the priority, which is set
     only at sorts (80 or 0, §14.2).
+31. **Objective identifiers keep their spaces** (§9.1, §20.1): the crew-list icon
+    style and tooltip text are looked up as `<identifier>objectiveicon` and
+    `objective.<identifier>` with the spaces kept, so a bot in find safety (and in any
+    other multi-word non-order objective) shows no objective icon, although the install
+    has `FindSafetyObjectiveIcon` and `objective.findsafety`. Do not strip spaces.
 
 ## 24. Test plan
 
@@ -2369,6 +2488,19 @@ the report hand-off order and the priority table at 6 s.
    holds one diving suit with one oxygen tank inside, in every mode (campaign: the
    `campaignonly` element while the level difficulty is ≤ 35; otherwise the `notcampaign`
    element), no masks. The in-game check stays `initial-supplies.md` §15 item 1.
+3. Missing find-safety icon (§20.1, §23 item 31; derived from the reference, not checked
+   against the shipped build): Humpback, single player, bot crew, start a fire in the
+   medbay with the medic inside; while the medic's current objective is find safety
+   (AI debug overlay), its crew-list entry shows **no** objective icon, whereas an idle
+   bot shows the idle icon with the "idle" tooltip. If an icon appears, the shipped
+   identifier differs and §9.1/§20.1 must change.
+4. **Humpback door 265 is self-closing** (§5.6). In the original, bot crew, no orders:
+   (a) stand a bot at the top of ladder 399 with door 265 closed — it stays closed; open
+   it by hand, step away — it closes about 4 s after the last character leaves the
+   sensor rectangle, and stays open while someone stands inside it; (b) set JB 367's
+   condition to 10 % with the console and watch a 30 min run with the AI debug overlay:
+   note whether it is reported at all, by whom (`reportbrokendevices` line naming the
+   airlock access) and what took that bot through door 265.
 
 ## Decisions for the user
 
@@ -2508,7 +2640,7 @@ elements, current selection, wait timer, controller reset, set order with
 affirmative/negative reply, self-dismissal; §12.4 order → objective), `objectives/
 idle.rs` (§13 without spacing, chairs and cleanup), `safety.rs` (§14: priority,
 accumulation and the in-room escape; the best-hull search is the as-written zero for
-crew bots), `goto.rs` (§15 without gear, scooters, holes). Reports (§5.1–§5.3: fire,
+crew bots), `goto.rs` (§15 without scooters and holes; gear: see below). Reports (§5.1–§5.3: fire,
 leaks, broken devices, intruders, the one-bot-per-call hand-off, crew-wide active
 orders with the report line) and player reports (§5.4). Crew integration
 (`sim/crew/mod.rs` AI hooks): orders, control switch reset, report feed,
@@ -2517,9 +2649,182 @@ client speaks them (`view/crew.rs`). The crew list shows the objective icon
 (`<identifier>ObjectiveIcon` style or the order symbol, `crewlistobjectivetooltip`)
 and the order highlight.
 
-Not yet: attack responses and combat creation by sensing (§6), diving gear (§7.1–
-§7.2 beyond "wears a suit"), unequipping and relocation (§7.4–§7.6), crouching rays
+**Done 2026-12-21** (`view/crew.rs` `objective_keys` with test `keys_keep_spaces`; `controller::ai_movement`); the bot lines fill `[roomname]` from the line's hull (else the speaker's) and `[name]` from the target (`fill_line`, test `roomname_and_name_are_filled`). Was required:
+- Objective icon and tooltip: build the style name and text key from the identifier
+  **with its spaces** (`find safety` → `find safetyobjectiveicon`,
+  `objective.find safety`), compared case-insensitively. Only idle and combat then find
+  an icon; find safety and the other multi-word objectives show none (§20.1, §23 item 31).
+  Removing the spaces would show an icon the original never shows.
+- Movement (§8 step 2): apply the full movement limits to the steering (multiply by the
+  current speed, then clamp), not a length clamp alone (`ai-pathfinding.md` §6.2,
+  `animation.md` §4.1).
+
+Not yet: attack responses and combat creation by sensing (§6), §7.4 step 3 and
+relocation (§7.6) (diving gear and taking it off: see below), crouching rays
 (§8.1), return (§16, answers "cannot do"), mental state, chatter, ship command
 (§17), the forced order, saves (§20.2), the steering buffer, outposts and teams of
-NPCs. Deviation: when a go-to has arrived in the target hull but cannot reach its
-item, it steps toward the item instead of stopping (§15.2 step 12).
+NPCs. Deviation (§15.2 step 12, §15.3): "inside the target hull with a finished path"
+counts only after the go-to has path-seeked itself (since its creation or last reset).
+The steering path outlives objectives; without this a new go-to "arrived" on the previous
+objective's finished path without planning, and an item go-to whose item was out of reach
+from there stood still forever (install test `reported_junction_box_is_repaired_to_full`
+failed this way). Go-to close enough for item targets follows §15.1 (interact distance +
+half the larger side, at least the minimum: operate 50, get item 100); distances can be
+measured from the aim source (used by fix leak, `ai-objectives.md` §2.2).
+
+Idle fix (2026-12-21): the §13.2 step 9 "low" rule now applies only while the timer exceeds
+the margin; before, it raised the timer every tick so idle bots never picked a target hull
+(test `idle_low_rule_never_holds_a_due_timer`, install `active_idle_bot_visits_several_hulls`).
+The viewer seeds the unsynced stream from the clock; `play --seed <n>` reproduces a run.
+
+Spec review 2026-12-21 (JB 367 at 0 % after 30 min): the report rules are the original's
+(§5.6); no rule change. **To check in the code** (not a spec change): in that run door 265
+never opened. Settled 2026-12-21: the sensor → OR 389 chain only closes door 265 (OR 389
+is saved with `Output=""`, so it sends nothing while someone is detected and `"0"` after
+4 s without detection; §5.6). The door opens only when a character uses it, so a run in
+which no bot's path went through door 265 legitimately leaves JB 367 unreported. Code: the
+gate must keep sending nothing for an empty chosen output (`signal-components.md` §1.3,
+§2); no change is needed for this case.
+
+Spec review 2026-12-21 (Humpback seed 7: unsafe-hull deadlock, oxygen generator, diving
+gear). Checked against the reference.
+
+1. **Stale unsafe hulls.** The original has no other refresh: no periodic sub-wide pass, no
+   decay, no suit exception in idle (§4.4, §4.7). An idle-only crew stuck between 569 and
+   571 with every other hull stale is the original's behaviour; so are the unrepaired
+   junction boxes in unseen rooms (§5.6). One code difference: `controller::react` copies
+   the seeing bot's verdict to the other bots with `set_unsafe`. **Required change:** for
+   each crew bot (bots only: active, not incapacitated, same team, human AI; the seeing
+   bot included) call that bot's own `brain.refresh(h)`. It then uses its own flags,
+   cache and dirty set, at the seeing bot's report time.
+2. **Worn oxygen generator.** No missing rule. Reportable only from a visible hull and
+   below 40 % (output then 16 %), and hull 572 sits behind closed button door 263 (§5.6).
+   Nobody reporting it before oxygen gets low is plausible in the original.
+3. **Reduced diving gear** (`safety.rs` `needs_gear` + get item `deepdiving` with `wear`).
+   Thresholds match §7.1: oxygen < 31 % (strict), water > 60 %, water > 10 % in a wet
+   room, water > 90 %, lethal pressure > 0. **Required changes**, in order of effect:
+   - Gear kind (§7.1, §14.3 step 2): ask for a **suit** only when §7.1 says *needs suit*
+     (no hull, lethal pressure, a gap to outside, or the current order operates an item in
+     this hull; each only under the step-1 conditions and when not immune to pressure).
+     Low oxygen, water > 60 % and the wet-room case ask for a **mask** (`lightdiving`); a
+     suit the bot already has satisfies a mask request (`ai-objectives.md` §12). Today
+     every case fetches a suit.
+   - "Gaps to outside" (§7.1: depth-5 connected hulls, a non-room-to-room gap with
+     openness > 0.55) is missing from `needs_gear`.
+   - "Has the gear" (§7.2): today `has_diving_suit` = any worn `deepdiving` item. It must be
+     a worn suit with an oxygen source above the minimum oxygen (10 % in the own sub, §7.2),
+     suitable for the depth (pressure protection ≥ depth + 500), or, for a mask request, a
+     worn mask with a tank. Only the first matching item is examined.
+   - Split `brain.protected` in two: *ignore oxygen* = diving gear (suit **or** mask) with
+     an oxygen source (§4.3); *protected from pressure* = immune or a suit good for the
+     depth (§4.2 steps 1, 3). Today one flag drives both, and a suit with an empty tank
+     ignores oxygen.
+   - Find safety priority (§14.2 inside steps 1–2): 100 when suffocating in a suit, or when
+     the hull needs more gear than worn (0 after a failed suit search for the depth while
+     some suit is worn); at least 89 while the gear search runs. Today only the
+     accumulation drives it, so a wet room at 10–60 % water (safety > 40) never
+     fetches a mask.
+   - Act gate (§14.3 step 2): skip the gear step under unprotected lethal pressure unless
+     suffocating in a suit or no safe hull was found; suffocating in a suit alone needs
+     equipment. On failure: up to 2 retries with a 5 s timer, flipping suit ↔ mask; abandon
+     → hull search within 1 s and remember the failure.
+   - Left out of `ai-objectives.md` §12: the oxygen-tank step (contain `oxygensource` into
+     the suit's oxygen slot at 10 %, retry with any condition and remove-existing), suit
+     item priority (1000 / 0 / 1), the depth-failure memory, moving worn masks after
+     getting a suit, stealing when the hull needs gear, the dialog lines
+     (`DialogGetDivingGear`, `dialogswappingoxygentank`, `dialoglastoxygentank`,
+     `DialogGetOxygenTank`, `DialogOutOfOxygenTanks`, `DialogLowOnOxygenTanks`,
+     `dialogcantfindtoxygen`).
+   - Elsewhere: taking gear off (§7.4: kept while hull oxygen < 40 %, in a wet room, in
+     water, climbing, etc.; a suit removed when suffocating in it), and go-to fetching gear
+     for a path that needs it (§15.2 step 9). Without §7.4 a bot
+     keeps its suit forever.
+
+Attack reactions (2026-12-21, `sim/ai/reactions.rs`): §6.4 accumulation (active pool
+answered every 1 s, incapacitated pool at once above 0.01, players at once, heal memory with
+the −5 decay), §6.5 responses (thresholds 5/20 and 10/40, accidental bot hits → retreat,
+the friendly-attack lines with 0.5 s delay and 10 s gap, reaction-time delay only when
+real > 1), §6.5.1 mode table (rules 1–4 and 8; no events, instigators, friendly NPCs),
+§6.6 informing others (witnesses by visible hulls, the stop-at-first-in-combat quirk,
+non-witnesses ignore defensive/retreat, U(2, 3) delay), §6.3 adding combat (offensive kept,
+300 px similar target), §5.1 step 1 immediate combat against spotted intruders, §3 steps
+1–2 (freeze on an attack while incapacitated, unfreeze). Combat now has the 10 s cool-down
+(§10.4) and a defensive mode (keep away, shoot when close). The attack code feeds
+`HumanAttacked` through `ai::enemy::report_attack`. Not modelled: CPR exemption, karma
+afflictions, criminals, security triggers, spotting enemies outside (§6.2 needs a level).
+Tests: unit `attack_thresholds`, `combat_mode_table`, `heal_memory`; install
+`player_hit_makes_bot_retreat_and_complain`, `welder_touch_gets_no_reaction`,
+`monster_attack_makes_bots_react`.
+
+Hull safety and diving gear (2026-12-21, review items 1 and 3 above done):
+- **Per-bot hull safety** (§4.4, §5.4): `controller::propagate`. The seeing bot refreshes its
+  visible hulls; then every other crew bot (active, not incapacitated, same team,
+  AI-controlled) refreshes each of them with its own flags, 0.5 s cache, dirty set and
+  position. Nothing is copied (`set_unsafe` is no longer called by propagation). Player
+  reports propagate the reported hull the same way. Test `hull_safety_is_per_bot` (unit),
+  `suited_and_unsuited_bots_judge_low_oxygen_differently` (install).
+- **Gear rules** (§7.1–§7.2): `sim/ai/gear.rs`. Suit only under the step-1 conditions (no
+  hull, lethal pressure, gaps to outside, or an order operating an item in the hull);
+  oxygen < 31 %, water > 60 % and the wet-room case ask for a mask. Gaps to outside: the
+  depth-5 connected set (closed gaps skipped), a non-room-to-room gap open > 0.55. Has-gear:
+  only the first equipped (and, for suits, depth-suitable) item is examined; its tanks are
+  those of the slot restricted to `oxygensource` when the container has one, else all, with
+  condition % > the minimum. `brain.gear` replaces `brain.protected`: `ignores_oxygen` (suit
+  or mask with a tank above 0 %) and `pressure_protected` (immune, health pressure
+  protection ≥ depth, or a depth-suitable suit worn). The wearable's pressure protection is
+  the largest `PressureProtection` its `OnWearing` effects assign to the character
+  (interpretation, see below); depth without a level = 1. Tests `needs_gear_branches`,
+  `gaps_to_outside_open_threshold`, `has_gear_first_item_and_tanks`.
+- **Find safety** (§14.2–§14.3): priority 100 when suffocating in a suit / drowning without
+  gear or when the hull needs more gear than worn (0 after a failed suit search for the
+  depth while a suit is worn), ≥ 89 while the gear search runs; the gear step with the
+  lethal-pressure gate, suit/mask from §7.1, two retries on the 5 s timer flipping the kind,
+  pending reset on completion; the best-hull search runs one candidate per call (the
+  shortcut of §14.4 step 2 included) and ends without a hull, which sets "no safe hull
+  found". Tests `find_safety_gear_priorities`, `find_safety_retries_and_accumulation`.
+- **Go-to step 9** (§15.2): gear for a target outside, an outdoor path, a target hull that
+  needs gear, and the follow mimic; the retry once with the other kind; "keeps gear on" when
+  the target has no hull. The go-tos of a gear search skip the step (`GearRule::Skip`).
+- **Taking gear off** (§7.4 steps 1–2, §7.5): `sim/ai/unequip.rs`, in the react cycle. Keep
+  reasons, the wait-order and suffocation rules, the idle and tree walks (go-to needing gear
+  on its path, mimic), dropping at priority ≥ 50, stowing in the best reachable container
+  (scores of §7.5) through a move-item subobjective at the front of the current objective,
+  masks first to a free slot, re-equipping what the gear pushed out of its slots. Test
+  `unequip_decisions`; install `low_oxygen_brings_masks_and_safe_air_removes_them`,
+  `flooding_to_outside_brings_suits`.
+- Install tests changed: `humpback_thirty_minutes_maintained` asserts the reactor kept on and
+  fuelled, reported items leaving the reports at full condition and no diving-gear search
+  running ≥ 120 s; it no longer asserts junction boxes above 40 %.
+  `door_265_opens_and_jb_367_is_reported` asserts that the sensor chain does **not** open
+  door 265; the door is opened by a character use, then JB 367 is reported.
+
+Not implemented: §7.4 step 3 (other held items), relocation (§7.6), shuttles and
+non-friendly subs among the keep-on reasons, the friendly-NPC outpost mask rule (§14.3
+step 2), the friendly-NPC path rules and outside branch of the best-hull search, return
+(§16), prefab `BotPriority` in the item search (1 for every item), incremental container
+search (one call). The depth-failure memory is a flag on the controller, never cleared (no
+levels yet).
+
+Spec questions found while implementing (decide or confirm):
+1. "The wearable's pressure protection" (§7.2, `ai-objectives.md` §12) is not defined in
+   terms of data; Abyssal reads the `PressureProtection` value of the wearable's
+   `OnWearing` character effects.
+2. "Suffocating in a suit" differs: §7.4 requires carrying no oxygen source ≥ 1 %, §14.2
+   rule 1 does not. Both are implemented as written, so a suited bot with a full tank that
+   is low on oxygen gets find safety 100 but does not take the suit off.
+3. §14.2 "at least 89 while its own diving-gear subobjective is running (… priority > 0)":
+   subobjective priorities are not computed by the framework; the floor applies while the
+   search exists and can complete.
+4. §7.2 minimum oxygen: whether "already in the inventory" looks into containers (the
+   suit's own tank) is not stated; Abyssal searches recursively.
+5. `ai-objectives.md` §12 tank counts ("at 0", "below 10 in the main sub"): which tanks
+   count is not stated; Abyssal counts oxygen sources in the bot's sub above the search
+   minimum.
+
+Finding for other specs (not AI): a worn diving suit or mask with a full tank gives no
+oxygen. On Humpback, with suit 1138 (tank inside) equipped on a bot in a full-oxygen hull,
+the character's oxygen available falls by 50/s to 0 and the tank keeps 100 % condition: the
+`Containable` `OnWearing` effects of `divinggear.xml` (OxygenAvailable +1000, tank −0.3/s)
+do not take effect while "use hull oxygen" is switched off. Bots in masks therefore pass out
+in low-oxygen hulls (seen in the 30-minute run at about 1500 s), and suited bots read "low on
+oxygen". Belongs to `status-effects.md` / `item-containers.md` / `character-health.md` §9.1.

@@ -994,17 +994,32 @@ A dictionary keyed by the linked object (only for C; requests for other characte
 ignored). A request (object, world position, progress, empty colour, full colour, text key)
 creates or updates a bar: colours and key updated (the text is looked up only when the key
 changes; at creation a missing key falls back to the raw value — the update path has no
-fallback, `texts.md` §3.1 decides what shows), world position set (stored relative to C's
-submarine at creation time), fade timer = max(timer, 1), progress clamped to [0, 1]. Size
-100 × 20 unless the caller changes it. Each tick (§4.1 step 2e) bars with fade timer ≤ 0
-are removed, the others' timers decrease by dt.
+fallback, `texts.md` §3.1 decides what shows), world position set, fade timer =
+max(timer, 1), progress clamped to [0, 1]. Size 100 × 20 at creation; a caller may change
+it after the request returns (the repair tool sets 60 × 20 on every request). Each tick
+(§4.1 step 2e) bars with fade timer ≤ 0 are removed, the others' timers decrease by dt. So
+a bar stays fully opaque while it is requested at least once a second, and fades out
+linearly over 1 s (alpha = timer) after the last request; there is no fade-in.
 
-Drawing (§4.4 step 3c): alpha = min(timer, 1); the world point (x − 50, y + 10)
-(plus the sub's draw position) is converted to screen; outline rectangle of the bar size
-(screen px, not zoomed) in white × alpha × 0.8 and a filled inner rectangle inset 2 px,
-width (w − 4) × progress, colour lerp(empty, full, progress) × alpha; text (if any) in
-SmallFont centred above the bar (y − 1.2 × text height), black shadow at (−1, −1) then
-white, × alpha. (At zoom ≠ 1 the bar is not centred on the object; derived.)
+**Position frame.** A bar remembers a *parent submarine*: C's current submarine when the
+bar is **created** (none when C is outside every sub), fixed for the bar's life. Every
+request stores the given world position minus the parent sub's current draw position; the
+draw adds the parent sub's draw position at that frame back. So between requests and during
+the fade the bar moves with C's submarine (with no parent it stays at its world point).
+Callers pass world positions in the **drawn** frame (they add the sub's draw position, e.g.
+`repair-tool.md` §9.1).
+
+Drawing (§4.4 step 3c): alpha = min(timer, 1); the anchor is the world point
+(x − w/2, y + h/2), with the bar size (w, h) **at draw time** (60 × 20 → (x − 30, y + 10);
+100 × 20 → (x − 50, y + 10)), plus the parent sub's draw position, converted to screen
+(world y up, screen y down: the anchor is the bar's top-left corner). Outline rectangle
+(1 px, not filled, float coordinates) at the anchor with the bar size (screen px, not
+zoomed) in white × alpha × 0.8; filled rectangle at (int(ax) + 2, int(ay + 2)) with
+width int((w − 4) × progress) and height int(h) − 4 (integers truncated toward zero),
+colour lerp(empty, full, progress) × alpha; text (if any) in SmallFont at
+(ax + (w − text width) / 2, ay − 1.2 × text height): black × alpha at (−1, −1), then
+white × alpha. At zoom 1 the bar is centred on the requested point; at other zooms only its
+top-left corner follows the zoom, so it drifts off centre (quirk 8).
 
 Callers (hooks; their logic is in the named specs):
 
@@ -1019,6 +1034,19 @@ Callers (hooks; their logic is in the named specs):
 | attached scanner | scanner | scan timer / duration | Red → Green | `progressbar.scanning` | 100 × 20 |
 | planter (growth/health) | planter | plant state | caller's | caller's | 100 × 20 |
 | ballast flora root under attack (same hull) | behaviour | health / max | `HealthBarColorLow` → `High` | the flora's display name | 100 × 20 |
+
+**Walls (structures).** The repair-tool row above is the **only** source of a wall bar.
+A wall section shows a bar exactly while C's own repair tool (welder, plasma cutter, any
+`RepairTool` that may fix the wall, `repair-tool.md` §9.1) hits that section, one bar per
+**section** (key structure × 1000 + section; sweeping along a wall leaves a row of fading
+bars), centred on the section, 60 × 20, red → green, no text, fading 1 s after the last hit.
+No bar appears when a wall is damaged by anything else (explosions, monster or character
+attacks, projectiles, collisions and impacts, depth pressure, console commands), when it is
+repaired by other means (`fixwalls`, status effects), when the cursor merely hovers a
+damaged wall, or for another character's tool (requests for anyone but C are dropped).
+Those cases show only the wall's own damage look (`wall-damage.md` §7.5, §12). Only the
+debug draw (`debugdraw`, zoom > 0.5) prints a yellow `Damage: N%` text per damaged section
+(debug only; optional for Abyssal).
 
 ### 10.5 Top-centre messages
 
@@ -1111,11 +1139,25 @@ target (world), max default 1000; ≤ 0 → not drawn.
 
 ### 11.4 Broken items
 
-Every 1 s (HUD update): the list = items on a submarine of C's team (not a wreck) with a
-repairable below its **repair icon threshold** (`repair.md`), currently visible (render
-culling) and with a clear line from C to the item (visibility ray, INT §3.5). Drawn each
-frame for those C can interact with (INT §3.2): distance alpha (max 1000), `BrokenIcon`
-style sprite, colour lerp(`gui.Red`, `gui.Orange` × 0.5, condition / max) × alpha, hide 100.
+Every 1 s (HUD update; the timer and the list are shared, not per character): the list
+is cleared and rebuilt from every item that is on a submarine whose team is C's team,
+not a wreck, has any repairable below its **repair icon threshold** (`repair.md` §2.4),
+is in the client's visible-entity set (render culling) when that set exists, and has a
+clear line from C (visibility ray from C's sim position to C's sim position + the world
+difference converted to sim units, INT §3.5; no hit → kept). Between rebuilds the list is
+not rechecked, so an icon can stay up to 1 s after its item was repaired or went out of
+sight.
+
+Drawn each frame, for each listed item:
+1. skipped unless the item is **interactable by C** (INT §3.2: the hidden / player-team /
+   non-interactable flags). This is the whole rule; there is no interaction-distance or
+   "can reach" check.
+2. distance alpha (§11.2: distance from C's world position to the item's, max 1000, so
+   full up to 500, fading to 0 at 1000); alpha ≤ 0 → skipped.
+3. indicator (§11.1) at the item's draw position, visible range [100, ∞) measured from
+   the **camera view centre** (not from C), `BrokenIcon` style sprite, colour
+   lerp(`gui.Red`, `gui.Orange` × 0.5, condition ÷ max condition) × alpha, offset mode,
+   scale 1, no alpha override, no label.
 
 ### 11.5 Deconstruct markers
 
@@ -1539,7 +1581,8 @@ No Abyssal-own strings are introduced by this spec.
    drop path checks C's (§7.9).
 6. A boss bar is not refreshed by new hits (§15).
 7. The crosshair pointer ignores the camera zoom while the crosshair follows it (§13.3).
-8. HUD progress bars are sized in screen pixels but offset in world units (§10.4).
+8. HUD progress bars are sized in screen pixels but offset in world units, with the
+   offset taken from the size at draw time (§10.4).
 9. HUD progress bar text updates have no raw-text fallback (§10.4).
 10. Character hover texts with C exactly on F's position: the direction is undefined
     (0/0); the original produces NaN coordinates and draws nothing visible. Abyssal: draw
@@ -1595,7 +1638,15 @@ No Abyssal-own strings are introduced by this spec.
     (campaign interaction, missing requirement grey, duplicates, contextual key), layout
     for dir −1/0/1.
 12. Label overlap removal (§10.3) on a fixture set of rectangles (deterministic result).
-13. HUD progress bar lifecycle and draw rectangle (§10.4).
+13. HUD progress bar lifecycle and draw rectangle (§10.4): a 60 × 20 bar requested at
+    world (500, 300) with the camera centred there at zoom 1 on 1920 × 1080 has its
+    outline at (930, 530, 60, 20) and, at progress 0.5, its fill at (932, 532, 28, 16);
+    at zoom 2 the outline starts at (900, 520); one request then no more: alpha 1 for the
+    first tick, then timer 1 − n·dt, removed after the tick where it reaches ≤ 0; a bar
+    whose parent sub moves by (40, 0) between requests is drawn 40 px further right;
+    request filter: a request for another character creates nothing; walls: a welder
+    sweep across three sections leaves three bars with distinct keys; an explosion that
+    damages a wall creates no bar.
 14. Top message queue (§10.5): duplicates ignored, scroll vs centre paths.
 15. Indicator placement and de-overlap (§11.1) for several targets.
 16. Name colour (§12.2) for all team combinations and disguises.
@@ -1659,6 +1710,16 @@ same camera (masking the world where noted). Each scene lists the regions to com
 
 ## 24. Implementation status (Abyssal)
 
+World indicators (2026-12-21): the §11.1 primitive (`hud/character/indicators.rs`:
+distance fade, symbol scale, offset mode with the 0.05 rad de-overlap, blend-back, clamp at
+0.4 W/H and the `Arrow` sprite at scale 0.5) and §11.4 broken-item icons (`BrokenIcon`,
+lerp(`Red`, `Orange` × 0.5, c ÷ M) × the §11.2 distance alpha from C, indicator range
+[100, ∞) from the camera centre) from `Simulation::broken_item_markers` (icon threshold and
+the visibility ray, every 1 s; every loaded sub counts as C's team's) culled to the view
+rectangle at the rebuild (`view/repair_visuals.rs`), filtered each frame by
+`Simulation::item_interactable_by` (§3.2 flags only); drawn right after the name tags. Not yet: the other
+§11 users (orders, missions, objectives, deconstruct markers).
+
 Code: `crates/abyssal-ui/src/hud/character/` (layout `layout.rs`, model `model.rs`, health
 bar and icons `health.rs`, limb figure maths and treatments `limbs.rs`, health window
 `window.rs`, prompts and labels `focus.rs`, bars/messages/name tags/crosshair `world.rs`,
@@ -1717,6 +1778,27 @@ Done:
   projectile hits of the controlled character (`showhealthbar` default true,
   `shownameinhealthbar`), and `Simulation::request_progress` for repair tools, welding,
   detaching, scanners, planters (the callers are hooks until those components exist);
+  **wall bars do not show in game** — code changes required (§10.4, found 2026-12-21):
+  1. `abyssal/src/view/hud.rs` (progress block of `tick`, ~line 613): every bar position
+     from the simulation (`ProgressRequest::position`, `item_interaction_rects`) is in
+     simulation world space, but `HudCamera` is the drawn frame of the viewer; shift each
+     position into the drawn frame with the same `drift` the model uses (`draw(p)` in
+     `model`, i.e. `p − drift`) before `request_bar`. Without it every bar is off by the
+     submarine's drift since load (in the viewer the sub floats, so after a short time
+     the bars are off screen or far from the wall).
+  2. `abyssal-ui/src/hud/character/world.rs` `ProgressBars::draw`: the anchor is
+     `(x − w/2, y + h/2)` with the bar's current size, not the fixed `(x − 50, y + 10)`
+     (a 60 × 20 wall bar is drawn 20 px left of the section); fill rectangle with the
+     integer truncations of §10.4.
+  3. Parent submarine (§10.4 "Position frame"): store the controlled character's sub at
+     creation and the position relative to that sub's drawn position, so a fading bar
+     moves with the sub; needs the character's current sub in the `CharHudModel`.
+  4. Check in game after 1–2: hold the welder on a damaged Humpback wall section — one
+     bar per section, centred, rising to the right; plasma cutter on a whole wall — the
+     bar falls. If it still does not show, log `take_progress_requests()` per tick: no
+     `WallSection` request means the tool never reaches `fix_wall` (ray or fixable
+     filter, `repair-tool.md` §5, §7.1), a request that is dropped means the
+     controlled-id filter does not match the request's `character`.
   §10.5 messages (queue, duplicates, centre/scroll, `UIMessage` sound) from missing
   required items (`ItemMsgUnauthorizedAccess`, …) and insufficient skills.
 - §12 name tags (font, colour, shadow, zoom > 0.4, alpha by cursor distance) and health

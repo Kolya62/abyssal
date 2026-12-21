@@ -224,4 +224,74 @@ mod tests {
         let unknown = Localizer::new(Some("Klingon"));
         assert_eq!(unknown.language(), system_language());
     }
+    /// Every source of every language parses, and every message of the
+    /// English console file formats in every language without errors
+    /// (`debug-console.md` §16 item 10a).
+    #[test]
+    fn every_source_parses_and_console_messages_format() {
+        for (code, _, _, sources) in LANGUAGES {
+            for source in *sources {
+                assert!(
+                    FluentResource::try_new((*source).to_owned()).is_ok(),
+                    "syntax error in a {code} file"
+                );
+            }
+        }
+        let english = LANGUAGES
+            .iter()
+            .find(|l| l.0 == SOURCE_CODE)
+            .map(|l| l.3)
+            .unwrap_or_default();
+        let console = english
+            .iter()
+            .find(|s| s.contains("console-unknown-command"))
+            .expect("en console.ftl");
+        let ids: Vec<&str> = console
+            .lines()
+            .filter_map(|l| l.split_once(" = ").map(|(id, _)| id.trim()))
+            .filter(|id| id.starts_with("console-"))
+            .collect();
+        assert!(ids.len() > 80, "{}", ids.len());
+        let args = [
+            ("line", "x"),
+            ("name", "x"),
+            ("command", "x"),
+            ("text", "x"),
+            ("max", "2"),
+            ("item", "x"),
+            ("args", "x"),
+            ("value", "x"),
+            ("default", "x"),
+            ("location", "x"),
+            ("paused", "true"),
+            ("feature", "x"),
+            ("on", "false"),
+            ("key", "x"),
+            ("existing", "x"),
+            ("count", "1"),
+            ("tags", "x"),
+            ("links", "x"),
+            ("error", "x"),
+            ("path", "x"),
+            ("fps", "1"),
+            ("avg", "1"),
+            ("set", "x"),
+            ("percent", "1"),
+        ];
+        for lang in languages() {
+            let l = Localizer::new(Some(lang.original));
+            // Only this language's bundle: a missing message falls back.
+            let own = &l.bundles[0];
+            for id in &ids {
+                let message = own.get_message(id);
+                assert!(message.is_some(), "{id} missing in {}", lang.code);
+                let text = l.tr_args(id, &args);
+                assert!(
+                    !text.contains('{') && !text.is_empty(),
+                    "{id} ({}): {text}",
+                    lang.code
+                );
+            }
+        }
+    }
 }

@@ -251,12 +251,15 @@ fn px(v: [f32; 2]) -> Vec2 {
 /// *Can aim* (`holdable.md` §5.2 step 3, §6.9): no primary selection, or
 /// one whose first controller allows aiming (a selected item without a
 /// controller forbids it); not knocked down (stun > 1 s or incapacitated);
-/// not ragdolled (ropes are not modelled).
+/// not ragdolled, unless holding and hanging on a rope (`ropes.md` §8).
 pub fn can_aim(world: &World, holder: Entity) -> bool {
     let Some(ch) = world.get::<Character>(holder) else {
         return false;
     };
-    if ch.removed || !ch.alive || ch.incapacitated || ch.stun > 1.0 || ch.ragdolled {
+    let on_rope = world
+        .get::<crate::sim::ropes::RopeFlags>(holder)
+        .is_some_and(|f| f.holding && f.hanging);
+    if ch.removed || !ch.alive || ch.incapacitated || ch.stun > 1.0 || (ch.ragdolled && !on_rope) {
         return false;
     }
     match world.get::<Interactor>(holder).and_then(|i| i.selected) {
@@ -407,9 +410,22 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         return;
     };
     let Some(holder) = world.get::<Weapon>(e).and_then(|w| w.hold.holder) else {
+        // `ropes.md` §7.2: equipped outside the hands, or dropped, snaps
+        // the last projectile's rope; a plain inventory slot does not.
+        let in_inventory = gid(world, e).is_some_and(|id| {
+            world
+                .get_resource::<Inventories>()
+                .is_some_and(|s| s.parent(id).is_some())
+        });
+        if !in_inventory || wearer_of(world, e).is_some() {
+            crate::sim::ropes::holdable_check(world, e, false, false);
+        }
         place_worn(world, e, &def);
         return;
     };
+    // `ropes.md` §7.2: not aiming snaps the last projectile's rope.
+    let aiming = is_aiming(world, holder, e);
+    crate::sim::ropes::holdable_check(world, e, aiming, true);
     if def.name != "holdable" {
         return;
     }
@@ -528,7 +544,7 @@ fn holding_hand_anchor(world: &World, holder: Entity, item: Entity) -> Option<Ve
 }
 
 /// Is the item the first `RightHand` / `LeftHand` slot's item?
-fn hand_slots(world: &World, holder: Entity, item: Entity) -> (bool, bool) {
+pub(crate) fn hand_slots(world: &World, holder: Entity, item: Entity) -> (bool, bool) {
     let (Some(store), Some(hid), Some(iid)) = (
         world.get_resource::<Inventories>(),
         gid(world, holder),
@@ -567,7 +583,7 @@ fn sprite_orientation(rd: &Ragdoll, t: LimbType) -> f32 {
 
 /// The world anchor A of a shoulder joint (§6.2 step 5): Torso–Arm, else
 /// Head–Arm, else Arm–Forearm/Hand, else Torso–Hand.
-fn shoulder(rd: &Ragdoll, solver: &abyssal_physics::World, right: bool) -> Option<Vec2> {
+pub(crate) fn shoulder(rd: &Ragdoll, solver: &abyssal_physics::World, right: bool) -> Option<Vec2> {
     let (arm, forearm, hand) = if right {
         (
             LimbType::RightArm,

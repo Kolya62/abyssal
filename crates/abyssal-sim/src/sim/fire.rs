@@ -9,10 +9,10 @@
 //! Fires live in a per-hull [`HullFires`] component and are updated from the
 //! hull update (`water::update_hulls`) between oxygen deterioration and the
 //! water part, hull by hull, so a fire that spreads into a hull later in the
-//! hull list burns in the same tick (§4.1). Characters, item status effects,
-//! decal fading, lights and particles do not exist yet: what a fire would do
-//! to characters and items is published as [`FireDamageArea`]s, and the
-//! renderer reads fires from the snapshot.
+//! hull list burns in the same tick (§4.1). What a fire does to characters
+//! and items is published as [`FireDamageArea`]s, and the renderer reads
+//! fires from the snapshot. Burn decals go through a
+//! [`super::decals::BurnSink`] (`decals.md` §7.3).
 
 use abyssal_core::random::{self, GameRng};
 use bevy_ecs::prelude::{
@@ -21,6 +21,7 @@ use bevy_ecs::prelude::{
 use bevy_ecs::schedule::Schedule;
 use bevy_ecs::system::SystemParam;
 
+use super::decals::{BurnSink, DecalRegistry, FireDecal, HullBurns, HullDecals, HullGeometry};
 use super::water::{GapState, HullState, SubFrames};
 use super::{EntityOrder, GameId, PowerNet, TickSet, Unsynced};
 use crate::{EntityId, Rect};
@@ -50,7 +51,6 @@ const MAX_FLAME_HEIGHT: f32 = 400.0;
 /// Margin of the positional extinguish box (§6.3).
 pub const EXTINGUISH_MARGIN: f32 = 100.0;
 const DECAL_WIDTH: f32 = 256.0;
-const MAX_DECALS: usize = 10;
 /// Maximum size of psychosis fake fires (§11).
 pub const PSYCHOSIS_MAX_SIZE: [f32; 2] = [500.0, 500.0];
 
@@ -88,8 +88,9 @@ pub struct FireSource {
     pub damages_items: bool,
     /// Set for fake fires.
     pub fake: Option<FakeFire>,
-    /// Burn decals this fire keeps alive, sub-local positions, sorted by X.
-    pub decals: Vec<[f32; 2]>,
+    /// Burn decals this fire keeps alive (they may be gone from the hull,
+    /// `decals.md` §5.2), sorted by X.
+    pub decals: Vec<FireDecal>,
 }
 
 impl FireSource {
@@ -196,17 +197,13 @@ impl FireSource {
     }
 }
 
-/// The fires and burn decals of one hull (§3.3, §10).
+/// The fires of one hull (§3.3).
 #[derive(Component, Debug, Clone, Default, PartialEq)]
 pub struct HullFires {
     /// Real fires in creation order (at most 16).
     pub real: Vec<FireSource>,
     /// Fake (psychosis) fires in creation order.
     pub fake: Vec<FireSource>,
-    /// Burn decals on the hull, sub-local positions (at most 10). Fire is
-    /// the only decal source so far, so the hull's decal limit counts only
-    /// these.
-    pub decals: Vec<[f32; 2]>,
 }
 
 /// What a [`FireDamageArea`] reaches.
@@ -526,18 +523,31 @@ fn update_first(
     Phase::Alive { spread }
 }
 
-/// §4.2 steps 11–13; true when the fire goes out.
-fn update_last(f: &mut FireSource, decals: &mut Vec<[f32; 2]>, authority: bool) -> bool {
-    // Step 11: a client's decal creation returns nothing.
-    if f.fake.is_none() && authority {
-        burn_decal(f, decals);
+/// §4.2 steps 11–13; true when the fire goes out. A fire that goes out
+/// stops the fade-in of its burn decals (`decals.md` §7.3).
+fn update_last(f: &mut FireSource, decals: &mut dyn BurnSink, authority: bool) -> bool {
+    if f.fake.is_none() {
+        // Step 11: a client's decal creation returns nothing.
+        if authority {
+            burn_decal(f, decals);
+        }
+        // Every decal of the fire keeps fading in, then stays.
+        for d in &f.decals {
+            decals.refresh(d.id);
+        }
     }
     // Step 13.
-    f.size[0] < REMOVE_WIDTH && authority
+    let out = f.size[0] < REMOVE_WIDTH && authority;
+    if out {
+        for d in &f.decals {
+            decals.stop_fade_in(d.id);
+        }
+    }
+    out
 }
 
 /// §10: at most one decal per tick; nothing when the hull is full.
-fn burn_decal(f: &mut FireSource, hull_decals: &mut Vec<[f32; 2]>) {
+fn burn_decal(f: &mut FireSource, decals: &mut dyn BurnSink) {
     if f.size[0] <= DECAL_WIDTH {
         return;
     }
@@ -547,25 +557,26 @@ fn burn_decal(f: &mut FireSource, hull_decals: &mut Vec<[f32; 2]>) {
             false,
             [f.left() + f.size[0] / 2.0, f.top() + f.size[1] / 2.0],
         ),
-        (Some(first), _) if f.left() < first[0] - DECAL_WIDTH => (true, [f.left(), f.top()]),
-        (_, Some(last)) if f.right() > last[0] + DECAL_WIDTH => (false, [f.right(), f.top()]),
+        (Some(first), _) if f.left() < first.x - DECAL_WIDTH => (true, [f.left(), f.top()]),
+        (_, Some(last)) if f.right() > last.x + DECAL_WIDTH => (false, [f.right(), f.top()]),
         _ => return,
     };
-    if hull_decals.len() >= MAX_DECALS {
+    let Some(d) = decals.burn(at) else {
         return;
-    }
-    hull_decals.push(at);
+    };
     if front {
-        f.decals.insert(0, at);
+        f.decals.insert(0, d);
     } else {
-        f.decals.push(at);
+        f.decals.push(d);
     }
 }
 
 /// §7: overlapping fires of one list merge; the older (lower index) fire
 /// survives. The index arithmetic is reproduced exactly because it decides
-/// the survivor and the list order sent to clients.
-fn merge(list: &mut Vec<FireSource>) {
+/// the survivor and the list order sent to clients. Returns the burn
+/// decals of the absorbed fires (their fade-in stops, `decals.md` §7.3).
+fn merge(list: &mut Vec<FireSource>) -> Vec<u64> {
+    let mut absorbed_decals = Vec::new();
     let mut i = list.len() as isize - 1;
     while i >= 0 {
         let mut j = i - 1;
@@ -584,14 +595,16 @@ fn merge(list: &mut Vec<FireSource>) {
                 keep.position[0] = left;
                 keep.size[0] = right - left;
                 if keep.fake.is_none() {
+                    absorbed_decals.extend(absorbed.decals.iter().map(|d| d.id));
                     keep.decals.extend(absorbed.decals);
-                    keep.decals.sort_by(|p, q| p[0].total_cmp(&q[0]));
+                    keep.decals.sort_by(|p, q| p.x.total_cmp(&q.x));
                 }
             }
             j -= 1;
         }
         i -= 1;
     }
+    absorbed_decals
 }
 
 /// A gap as spreading sees it.
@@ -692,9 +705,46 @@ pub struct FireParams<'w, 's> {
     rng: ResMut<'w, Unsynced>,
     fires: Query<'w, 's, &'static mut HullFires>,
     control: ResMut<'w, Fires>,
+    decals: Query<'w, 's, &'static mut HullDecals>,
+    registry: Option<Res<'w, DecalRegistry>>,
+}
+
+/// A sink for hulls without decals: nothing is created or changed.
+struct NoDecals;
+
+impl BurnSink for NoDecals {
+    fn burn(&mut self, _: [f32; 2]) -> Option<FireDecal> {
+        None
+    }
+    fn refresh(&mut self, _: u64) {}
+    fn stop_fade_in(&mut self, _: u64) {}
 }
 
 impl FireParams<'_, '_> {
+    /// Runs `f` with the burn decal sink of a hull (`decals.md` §7.3).
+    fn with_decals<R>(
+        &mut self,
+        site: Site,
+        rect: Rect,
+        f: impl FnOnce(&mut dyn BurnSink) -> R,
+    ) -> R {
+        match (self.registry.as_deref(), self.decals.get_mut(site.hull)) {
+            (Some(reg), Ok(mut decals)) => {
+                let mut sink = HullBurns {
+                    decals: &mut decals,
+                    prefabs: &reg.prefabs,
+                    hull: HullGeometry {
+                        rect,
+                        origin: site.origin,
+                    },
+                    rng: &mut self.rng.0,
+                };
+                f(&mut sink)
+            }
+            _ => f(&mut NoDecals),
+        }
+    }
+
     /// Clears last tick's damage areas.
     pub(crate) fn begin_tick(&mut self) {
         self.control.damage.clear();
@@ -734,7 +784,15 @@ impl FireParams<'_, '_> {
             merge(&mut lists.fake);
         }
         self.update_list(&mut lists, false, site, dt, order, hulls, gaps);
-        merge(&mut lists.real);
+        let absorbed = merge(&mut lists.real);
+        if !absorbed.is_empty() {
+            let rect = hulls.get(e).map(|h| h.rect).unwrap_or_default();
+            self.with_decals(site, rect, |sink| {
+                for id in absorbed {
+                    sink.stop_fade_in(id);
+                }
+            });
+        }
         if let Ok(mut f) = self.fires.get_mut(e) {
             // Fires spread into this hull by itself were pushed to `lists`.
             *f = lists;
@@ -771,6 +829,7 @@ impl FireParams<'_, '_> {
                 };
                 update_first(&mut list[i], &mut hull, site, dt, &mut self.control)
             };
+            let rect = hulls.get(site.hull).map(|h| h.rect).unwrap_or_default();
             match phase {
                 Phase::Removed => {
                     let list = if fake {
@@ -778,7 +837,12 @@ impl FireParams<'_, '_> {
                     } else {
                         &mut lists.real
                     };
-                    list.remove(i);
+                    let gone = list.remove(i);
+                    self.with_decals(site, rect, |sink| {
+                        for d in &gone.decals {
+                            sink.stop_fade_in(d.id);
+                        }
+                    });
                     continue;
                 }
                 Phase::Alive { spread: true } => {
@@ -787,13 +851,15 @@ impl FireParams<'_, '_> {
                 }
                 Phase::Alive { spread: false } => {}
             }
-            let HullFires {
-                real,
-                fake: fakes,
-                decals,
-            } = lists;
-            let list = if fake { fakes } else { real };
-            if update_last(&mut list[i], decals, self.control.authority) {
+            let list = if fake {
+                &mut lists.fake
+            } else {
+                &mut lists.real
+            };
+            let authority = self.control.authority;
+            if self.with_decals(site, rect, |sink| {
+                update_last(&mut list[i], sink, authority)
+            }) {
                 list.remove(i);
             }
         }
@@ -932,6 +998,7 @@ pub fn extinguish_at(
     let authority = world.get_resource::<Fires>().is_none_or(|c| c.authority);
     let amount = amount_per_second * STEP;
     let mut query = world.query::<(&mut HullState, &mut HullFires)>();
+    let mut gone: Vec<(Entity, Vec<u64>)> = Vec::new();
     for &(e, id) in &hits {
         let Ok((mut hull, mut lists)) = query.get_mut(world, e) else {
             continue;
@@ -942,9 +1009,14 @@ pub fn extinguish_at(
                 && list[i].extinguish(amount, &mut hull)
                 && authority
             {
-                list.remove(i);
+                let f = list.remove(i);
+                gone.push((e, f.decals.iter().map(|d| d.id).collect()));
             }
         }
+    }
+    // A removed fire stops the fade-in of its burn decals (`decals.md` §7.3).
+    for (e, ids) in gone {
+        super::decals::stop_fade_in(world, e, &ids);
     }
     hits.len()
 }
@@ -1069,6 +1141,26 @@ mod tests {
             &r,
             0,
         )
+    }
+
+    /// A test sink: decals are their creation points (at most 10).
+    impl BurnSink for Vec<[f32; 2]> {
+        fn burn(&mut self, at: [f32; 2]) -> Option<FireDecal> {
+            if self.len() >= crate::sim::decals::MAX_DECALS_PER_HULL {
+                return None;
+            }
+            self.push(at);
+            Some(FireDecal {
+                id: self.len() as u64,
+                x: at[0],
+            })
+        }
+        fn refresh(&mut self, _: u64) {}
+        fn stop_fade_in(&mut self, _: u64) {}
+    }
+
+    fn xs(f: &FireSource) -> Vec<f32> {
+        f.decals.iter().map(|d| d.x).collect()
     }
 
     fn site() -> Site {
@@ -1328,17 +1420,19 @@ mod tests {
         for (i, f) in list.iter_mut().enumerate() {
             f.id = i as u64;
         }
-        list[1].decals = vec![[300.0, 0.0]];
-        list[0].decals = vec![[100.0, 0.0]];
-        list[2].decals = vec![[50.0, 0.0]];
-        merge(&mut list);
+        let d = |id, x| FireDecal { id, x };
+        list[1].decals = vec![d(11, 300.0)];
+        list[0].decals = vec![d(10, 100.0)];
+        list[2].decals = vec![d(12, 50.0)];
+        let mut absorbed = merge(&mut list);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, 0);
         assert_eq!((list[0].left(), list[0].right()), (0.0, 210.0));
-        assert_eq!(
-            list[0].decals,
-            vec![[50.0, 0.0], [100.0, 0.0], [300.0, 0.0]]
-        );
+        assert_eq!(xs(&list[0]), vec![50.0, 100.0, 300.0]);
+        absorbed.sort_unstable();
+        // F2 merges into F1, then F1 (holding F2's decal too) into F0:
+        // every removed fire stops its whole list.
+        assert_eq!(absorbed, vec![11, 12, 12], "absorbed decals stop fading in");
         // Touching edges merge; a gap of any size does not.
         let mut list = vec![fire(0.0, 50.0, 10.0, 10.0), fire(10.0, 50.0, 10.0, 10.0)];
         merge(&mut list);
@@ -1522,15 +1616,17 @@ mod tests {
         let mut f = fire(0.0, 50.0, 300.0, 50.0);
         let mut hull_decals = Vec::new();
         burn_decal(&mut f, &mut hull_decals);
-        assert_eq!(f.decals, vec![[150.0, 75.0]]);
+        assert_eq!(hull_decals, vec![[150.0, 75.0]]);
         burn_decal(&mut f, &mut hull_decals);
         assert_eq!(f.decals.len(), 1, "edges within 256 of the decal");
         f.size[0] = 500.0;
         burn_decal(&mut f, &mut hull_decals);
-        assert_eq!(f.decals, vec![[150.0, 75.0], [500.0, 50.0]]);
+        assert_eq!(hull_decals, vec![[150.0, 75.0], [500.0, 50.0]]);
+        assert_eq!(xs(&f), vec![150.0, 500.0]);
         f.position[0] = -200.0;
         burn_decal(&mut f, &mut hull_decals);
-        assert_eq!(f.decals[0], [-200.0, 50.0]);
+        assert_eq!(hull_decals[2], [-200.0, 50.0]);
+        assert_eq!(xs(&f)[0], -200.0);
         assert_eq!(hull_decals.len(), 3);
         // A full hull adds nothing.
         let mut g = fire(0.0, 50.0, 300.0, 50.0);

@@ -988,6 +988,53 @@ pub fn parse_turret(el: &Element, component: usize) -> TurretParams {
     }
 }
 
+/// An explosion built in code with the legacy argument list (range, force,
+/// damage, structure damage, item damage, EMP strength, ballast flora
+/// damage), as the `explosion` console command and breaking structures
+/// make it (`attacks-and-explosions.md` §7, `debug-console.md` §10.4): one
+/// `internaldamage` affliction of `damage` when it is > 0, probability 1,
+/// not divided by the limb count; level wall damage = structure damage;
+/// damage range = min(range, 1 000 000); sever probability 1; duration 0;
+/// sparks, shockwave, flames, smoke, bubbles and debris on; flash, tinnitus,
+/// fire effects, camera shake and screen colour off. Returned as XML for
+/// [`ExplosionDef::parse`].
+pub fn code_built_explosion(
+    range: f32,
+    force: f32,
+    damage: f32,
+    structure: f32,
+    item: f32,
+    emp: f32,
+    ballast_flora: f32,
+) -> String {
+    let affliction = if damage > 0.0 {
+        format!(
+            r#"<Affliction identifier="internaldamage" strength="{damage}" probability="1" dividebylimbcount="false"/>"#
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        concat!(
+            r#"<Explosion range="{range}" force="{force}" structuredamage="{structure}" "#,
+            r#"levelwalldamage="{structure}" itemdamage="{item}" empstrength="{emp}" "#,
+            r#"ballastfloradamage="{flora}" damagerange="{damage_range}" "#,
+            r#"severlimbsprobability="1" duration="0" sparks="true" shockwave="true" "#,
+            r#"flames="true" smoke="true" underwaterbubble="true" debris="true" flash="false" "#,
+            r#"playtinnitus="false" applyfireeffects="false" camerashake="0" "#,
+            r#"screencolorrange="0">{affliction}</Explosion>"#
+        ),
+        range = range,
+        force = force,
+        structure = structure,
+        item = item,
+        emp = emp,
+        flora = ballast_flora,
+        damage_range = range.min(1_000_000.0),
+        affliction = affliction,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

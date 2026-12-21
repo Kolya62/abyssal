@@ -88,9 +88,11 @@ impl Idle {
         h.is_none_or(|h| cx.world.get::<HullState>(h).is_none_or(|s| s.is_wet_room))
     }
 
-    fn low(&mut self) {
+    /// The "low" rule (§13.2 step 9): applied only while the timer exceeds
+    /// the margin; it builds a floor and never shortens a running timer.
+    pub fn apply_low(&mut self) {
         let (target, _) = intervals(self.behavior);
-        if self.timer > self.margin {
+        if self.timer <= self.margin {
             return;
         }
         self.margin = (self.margin + 0.5).min(target[0]);
@@ -147,7 +149,7 @@ impl Idle {
         // Step 9.
         let (target_iv, _) = intervals(self.behavior);
         if !valid || (Self::forbidden(cx, cx.body.hull) && cx.brain.steering.path_finished()) {
-            self.low();
+            self.apply_low();
         } else if cx.body.climbing && cx.brain.steering.acc.y.abs() > 0.9 {
             self.high();
         }
@@ -195,7 +197,7 @@ impl Idle {
                     self.candidates.remove(pick);
                     cx.brain.steering.reset();
                     self.target = None;
-                    self.low();
+                    self.apply_low();
                     return;
                 }
                 self.target = Some(hull);

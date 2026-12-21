@@ -36,6 +36,8 @@
 pub mod body;
 pub mod brain;
 pub mod controller;
+pub mod enemy;
+pub mod gear;
 pub mod graph;
 pub mod hulls;
 pub mod items;
@@ -44,10 +46,13 @@ pub mod nav;
 pub mod objective;
 pub mod objectives;
 pub mod pathfinder;
+pub mod reactions;
 pub mod steering;
 pub mod summary;
+pub mod targets;
 #[cfg(test)]
 mod tests;
+pub mod unequip;
 
 use std::collections::HashMap;
 
@@ -70,6 +75,23 @@ pub struct HumanAis(pub HashMap<Entity, Controller>);
 #[derive(Resource, Debug, Default)]
 pub struct Reported(pub HashMap<(Entity, LoopTag), Vec<Entity>>);
 
+/// Attacks on characters for the human AI (`ai-human.md` §6.4), queued by
+/// the attack code.
+#[derive(Resource, Debug, Default)]
+pub struct HumanAttacked(pub Vec<(Entity, Option<Entity>, f32)>);
+
+/// Queues an attack on a character for the human AI.
+pub fn report_human_attack(
+    world: &mut World,
+    victim: Entity,
+    attacker: Option<Entity>,
+    damage: f32,
+) {
+    if let Some(mut q) = world.get_resource_mut::<HumanAttacked>() {
+        q.0.push((victim, attacker, damage));
+    }
+}
+
 /// Room name text keys of hulls (`roomname.*`).
 #[derive(Resource, Debug, Default)]
 pub struct HullNames(pub HashMap<Entity, String>);
@@ -91,6 +113,9 @@ pub struct AiLine {
     pub min_interval: f32,
     /// Order channel (reports, order replies).
     pub order: bool,
+    /// The hull whose room name fills `[roomname]` (and `[name]` args with
+    /// the value `#room`); `None` = the speaker's hull.
+    pub hull: Option<EntityId>,
 }
 
 /// The outbox of [`AiLine`]s.
@@ -113,6 +138,20 @@ pub fn say(
     delay: f32,
     min_interval: f32,
 ) {
+    say_at(world, speaker, identifier, args, None, delay, min_interval);
+}
+
+/// Queues a speech line about a hull (`[roomname]`).
+pub fn say_at(
+    world: &mut World,
+    speaker: EntityId,
+    identifier: &str,
+    args: &[(&str, String)],
+    hull: Option<Entity>,
+    delay: f32,
+    min_interval: f32,
+) {
+    let hull = hull.and_then(|h| items::id_of(world, h));
     let order = identifier.starts_with("OrderDialog")
         || identifier.starts_with("Dialog") && identifier.contains("ffirmative");
     if let Some(mut lines) = world.get_resource_mut::<AiLines>() {
@@ -126,13 +165,36 @@ pub fn say(
             delay,
             min_interval,
             order,
+            hull,
         });
     }
 }
 
 /// Builds the AI resources (after physics, doors and gaps exist).
-pub(crate) fn build(world: &mut World, records: &crate::World) {
+pub(crate) fn build(
+    world: &mut World,
+    records: &crate::World,
+    prefabs: &abyssal_content::prefabs::MapPrefabs,
+) {
     graph::build(world, records);
+    targets::build(world, prefabs);
+    enemy::insert_resources(world);
+    enemy::build_subs(world, records);
+    let mut tags = HashMap::new();
+    {
+        let index = world.resource::<crate::sim::EntityIndex>();
+        for s in &records.submarines {
+            for e in &s.entities {
+                if let crate::EntityKind::Structure(st) = &e.kind
+                    && let Some(ent) = index.get(e.id)
+                    && let Some(p) = prefabs.structures.get(st.prefab)
+                {
+                    tags.insert(ent, p.tags.clone());
+                }
+            }
+        }
+    }
+    world.insert_resource(enemy::perception::WallTags(tags));
     let mut names = HashMap::new();
     let index = world.resource::<crate::sim::EntityIndex>();
     for s in &records.submarines {
@@ -148,6 +210,7 @@ pub(crate) fn build(world: &mut World, records: &crate::World) {
     world.insert_resource(HullNames(names));
     world.insert_resource(HumanAis::default());
     world.insert_resource(Reported::default());
+    world.insert_resource(HumanAttacked::default());
     world.insert_resource(AiLines::default());
     world.insert_resource(AiSettings::default());
 }
@@ -156,10 +219,12 @@ pub(crate) fn build(world: &mut World, records: &crate::World) {
 /// stage, in the character set.
 pub(crate) fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems(
-        controller::decisions
+        (controller::decisions, enemy::decisions)
+            .chain()
             .in_set(TickSet::Characters)
             .after(crate::sim::interaction::after_characters),
     );
+    schedule.add_systems(targets::update_hulls.in_set(TickSet::Hulls));
 }
 
 /// What the crew list shows of a bot's current objective
@@ -240,6 +305,110 @@ impl Simulation {
                 [n.pos[0] + o[0], n.pos[1] + o[1]]
             })
             .collect()
+    }
+
+    /// The hulls a bot sees (last computed, `ai-human.md` §4.1; debug and
+    /// tests).
+    pub fn ai_visible_hulls(&self, id: EntityId) -> Vec<EntityId> {
+        let world = self.world();
+        let Some(e) = items::entity_of(world, id) else {
+            return Vec::new();
+        };
+        world
+            .get_resource::<HumanAis>()
+            .and_then(|a| a.0.get(&e))
+            .map(|c| {
+                c.brain
+                    .visible
+                    .iter()
+                    .filter_map(|&h| items::id_of(world, h))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A bot's combat objective (enemy, mode), also while its addition is
+    /// delayed (`ai-human.md` §6.3).
+    pub fn ai_combat(&self, id: EntityId) -> Option<(EntityId, objectives::combat::Mode)> {
+        let world = self.world();
+        let e = items::entity_of(world, id)?;
+        let c = world.get_resource::<HumanAis>()?.0.get(&e)?;
+        c.manager
+            .objectives
+            .iter()
+            .chain(c.manager.delayed.iter().map(|(_, o)| o))
+            .find_map(|o| match &o.kind {
+                objective::Kind::Combat(k) => Some((items::id_of(world, k.enemy)?, k.mode)),
+                _ => None,
+            })
+    }
+
+    /// A debug line: the active objective chain and the path state.
+    pub fn ai_debug(&self, id: EntityId) -> String {
+        let world = self.world();
+        let Some(e) = items::entity_of(world, id) else {
+            return String::new();
+        };
+        let Some(c) = world.get_resource::<HumanAis>().and_then(|a| a.0.get(&e)) else {
+            return String::new();
+        };
+        let mut chain = Vec::new();
+        let mut at = c.manager.current_objective();
+        while let Some(o) = at {
+            let item = match &o.kind {
+                objective::Kind::Operate(op) => items::id_of(world, op.item).map(|i| i.0),
+                objective::Kind::RepairItem(r) => items::id_of(world, r.item).map(|i| i.0),
+                objective::Kind::GoTo(g) => match g.target {
+                    objectives::goto::GoToTarget::Entity(t) => items::id_of(world, t).map(|i| i.0),
+                    objectives::goto::GoToTarget::World(_) => None,
+                },
+                _ => None,
+            };
+            chain.push(format!(
+                "{}({:.0}){}",
+                o.identifier,
+                o.priority,
+                item.map(|i| format!("#{i}")).unwrap_or_default()
+            ));
+            at = o.subs.first();
+        }
+        let s = &c.brain.steering;
+        let graph = world.get_resource::<WaypointGraph>().map(|g| g.0.clone());
+        let path = s.path.as_ref().map(|p| {
+            let ids: Vec<u16> = graph.as_ref().map_or(Vec::new(), |g| {
+                p.nodes
+                    .iter()
+                    .filter_map(|&n| g.nodes.get(n).map(|x| x.id.0))
+                    .collect()
+            });
+            format!(
+                "nodes {ids:?} {} index {} unreachable {} finished {}",
+                p.nodes.len(),
+                p.index,
+                p.unreachable,
+                p.finished()
+            )
+        });
+        format!(
+            "{} | indoor {} dirty {} path {path:?} wait {:.1}",
+            chain.join(" > "),
+            s.indoor,
+            s.dirty,
+            c.manager.wait
+        )
+    }
+
+    /// Reports an attack result on a character to the AI, as the attack
+    /// code does (debug and tests; `ai-human.md` §6.4).
+    pub fn ai_report_attack(&mut self, victim: EntityId, attacker: Option<EntityId>, damage: f32) {
+        let world = self.world_mut();
+        let (Some(v), a) = (
+            items::entity_of(world, victim),
+            attacker.and_then(|a| items::entity_of(world, a)),
+        ) else {
+            return;
+        };
+        report_human_attack(world, v, a, damage);
     }
 
     /// Turns the crew AI on or off (debug).

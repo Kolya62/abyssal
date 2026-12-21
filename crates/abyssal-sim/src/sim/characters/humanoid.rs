@@ -8,8 +8,11 @@
 //! walking), §8 (simple standing), §9 (swimming), §11 (falling prone), §12.3
 //! (looking at the cursor), §15 (flipping). Ladders are in [`super::ladder`].
 //!
+//! Dragging and CPR: [`super::drag`], [`super::cpr`]
+//! (`cpr-and-dragging.md` §3, §4).
+//!
 //! Hooks (no code yet behind them): items (use, hold, aim, handcuffs,
-//! pose-controlling controllers), CPR, dragging, ropes, the editor test
+//! pose-controlling controllers), ropes, the editor test
 //! pose, health penalties (limp, leg and hand penalties, space herpes),
 //! status-effect speed multipliers and temporary animation swaps.
 
@@ -26,10 +29,12 @@ use super::anim::{
     lerp_v, limb_any, mass, move_limb, omega, place_limb, placement_mask, pull, rotate, rotate_v,
     set_pull_target, shortest, smooth, smooth_v, step_event, torque, up, wrap_pi,
 };
+use super::drag::{Held, PassResult};
 use super::math::{dot, len, mul, normalize};
 use super::ragdoll::{Ragdoll, enabled, pose, reset_dynamics, set_pose, velocity, warn_err};
 use super::update::{Cx, sign};
 use super::{Character, DISPLAY_TO_SIM};
+use bevy_ecs::prelude::Entity;
 
 /// Health hook: the leg penalty (`character-health.md`); 0 while healthy.
 const LEG_PENALTY: f32 = 0.0;
@@ -38,8 +43,16 @@ const HAND_PENALTY: f32 = 0.0;
 /// Health hook: space-herpes strength over its maximum.
 const HERPES: f32 = 0.0;
 
-/// One humanoid controller update (§5).
-pub(crate) fn update(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
+/// One humanoid controller update (§5). `held`: the character this one
+/// holds, lent for the drag step and CPR (`cpr-and-dragging.md` §3, §4).
+pub(crate) fn update(
+    cx: &mut Cx<'_>,
+    me: Entity,
+    ch: &mut Character,
+    rd: &mut Ragdoll,
+    held: Option<&mut Held<'_>>,
+    out: &mut PassResult,
+) {
     // 1.
     if !ch.enabled || ch.removed || rd.frozen || rd.main_limb().is_none() {
         return;
@@ -48,7 +61,7 @@ pub(crate) fn update(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
     if anim.disabled.len() != rd.limbs.len() {
         anim.clear_disabled(rd.limbs.len());
     }
-    run(cx, ch, rd, &mut anim);
+    run(cx, me, ch, rd, &mut anim, held, out);
     rd.anim = anim;
 }
 
@@ -63,7 +76,15 @@ pub(crate) fn refresh_heights(anim: &Animator, humanoid: bool, rd: &mut Ragdoll)
     rd.torso_height = g.and_then(|g| set(g.torso_position));
 }
 
-fn run(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll, anim: &mut Animator) {
+fn run(
+    cx: &mut Cx<'_>,
+    me: Entity,
+    ch: &mut Character,
+    rd: &mut Ragdoll,
+    anim: &mut Animator,
+    mut held: Option<&mut Held<'_>>,
+    out: &mut PassResult,
+) {
     let dt = cx.dt;
     refresh_heights(anim, true, rd);
     // 2.
@@ -112,11 +133,14 @@ fn run(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll, anim: &mut Animato
     reenable_collider(cx, rd);
     // 8.
     collider_rotation(cx, rd, anim.swimming);
-    // 9. Nobody drags yet; handcuffs are an item hook.
-    match anim.state {
-        s if !s.using_item() => rd.reset_pull_joints(cx.solver),
-        super::anim::AnimState::UsingItemWhileClimbing => reset_lower_body(cx, rd),
-        _ => {}
+    // 9. A held character keeps the joints its holder pulls; handcuffs
+    // are an item hook.
+    if !rd.dragged {
+        match anim.state {
+            s if !s.using_item() => rd.reset_pull_joints(cx.solver),
+            super::anim::AnimState::UsingItemWhileClimbing => reset_lower_body(cx, rd),
+            _ => {}
+        }
     }
     // 10. Simple physics.
     if rd.simple_physics {
@@ -131,14 +155,24 @@ fn run(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll, anim: &mut Animato
         glue_limbs(cx.solver, rd);
         return;
     }
-    // 11–12: dragging, CPR timers and timed picking are hooks.
+    // 11. Dragging (`cpr-and-dragging.md` §3); CPR timers.
+    if let Some(h) = held.as_deref_mut()
+        && !super::drag::humanoid_step(cx, me, rd, anim, h, out)
+    {
+        held = None;
+    }
+    if anim.state != super::anim::AnimState::Cpr {
+        anim.cpr_timer = 0.0;
+        anim.cpr_pump_timer = 0.0;
+    }
+    // 12. Timed picking reach is a hook.
     // 13.
     if anim.state.climbing() {
         rd.levitating = false;
         super::ladder::climb(cx, ch, rd, anim);
         anim.use_item_timer -= dt;
     } else if anim.state == super::anim::AnimState::Cpr {
-        // CPR (§14.1) is a hook: nothing starts it yet.
+        super::cpr::animate(cx, me, ch, rd, anim, held, out);
     } else {
         anim.use_item_timer -= dt;
         if anim.use_item_timer <= 0.0 && anim.state == super::anim::AnimState::UsingItem {
@@ -383,7 +417,7 @@ pub(crate) fn swing_hands(
 }
 
 /// §6: standing and walking.
-fn stand(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) {
+pub(crate) fn stand(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) {
     let Some(params) = anim.current(true, rd).cloned() else {
         return;
     };

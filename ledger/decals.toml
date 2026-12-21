@@ -3,16 +3,25 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Decals/Decal.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: decals.md §9; abyssal/src/view/decals.rs, renderer step 6"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Decals/Decal.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: decals.md §4, §6, §8; abyssal-sim/src/sim/decals.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Decals/DecalManager.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: decals.md §3.1, §3.4 (file loading, grime sprites)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Decals/DecalPrefab.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: spec: docs/specs/decals.md §3; code: abyssal-content/src/prefabs/decals.rs"
+

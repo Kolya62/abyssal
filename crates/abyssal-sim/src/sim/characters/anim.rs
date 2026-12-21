@@ -186,6 +186,23 @@ pub struct Animator {
     pub lengths: LimbLengths,
     /// The upper arm's sprite orientation (rad, §7.2).
     pub upper_arm_orientation: f32,
+    /// CPR animation timer (s, `cpr-and-dragging.md` §4.2), f32 like the
+    /// original so the tick counts match (§4.3).
+    pub cpr_timer: f32,
+    /// CPR pump timer (s).
+    pub cpr_pump_timer: f32,
+    /// Game time of the last CPR revive that gave skill (s, §4.2 step 12).
+    pub last_revive_time: f64,
+    /// `CanRunWhileDragging` of this tick (`cpr-and-dragging.md` §1), set by
+    /// the interaction stage before the control step reads it.
+    pub run_while_dragging: bool,
+    /// Eating timer of a non-humanoid holder (`animation.md` §16.8).
+    pub eat_timer: f32,
+    /// The enemy AI's reverse flag (`animation.md` §16.2 step 6,
+    /// `ai-enemy.md` §8.4): the fish swims backwards.
+    pub ai_reverse: bool,
+    /// The enemy AI forbids flipping (`ai-enemy.md` §7.7).
+    pub ai_no_flip: bool,
 }
 
 impl Default for Animator {
@@ -223,6 +240,13 @@ impl Default for Animator {
             climb_feet: [None; 2],
             lengths: LimbLengths::default(),
             upper_arm_orientation: PI,
+            cpr_timer: 0.0,
+            cpr_pump_timer: 0.0,
+            last_revive_time: 0.0,
+            run_while_dragging: true,
+            eat_timer: 0.0,
+            ai_reverse: false,
+            ai_no_flip: false,
         }
     }
 }
@@ -1133,7 +1157,8 @@ pub fn player_control(
     if ch.humanoid && rd.on_ground {
         anim.crouching = input.crouch;
     }
-    let can_run = !anim.crouching && !anim.moving_backwards(ch.humanoid, rd);
+    let can_run =
+        anim.run_while_dragging && !anim.crouching && !anim.moving_backwards(ch.humanoid, rd);
     let run = input.run && anim.forced.is_none() && can_run;
     let speed = anim.current_speed(ch.humanoid, rd, run);
     // Health movement penalties are a hook (r = 0); the speed multiplier

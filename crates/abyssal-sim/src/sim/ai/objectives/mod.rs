@@ -7,6 +7,7 @@
 //! docs/specs/ai-objectives.md (task objectives).
 
 pub mod combat;
+pub mod diving;
 pub mod get_item;
 pub mod goto;
 pub mod idle;

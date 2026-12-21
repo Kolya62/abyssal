@@ -41,6 +41,17 @@ pub fn file_path(dir: &Path, now: &Stamp, exists: &dyn Fn(&Path) -> bool) -> Pat
     path
 }
 
+/// Why the log could not be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogError {
+    /// The folder could not be created (else: the file not written).
+    pub folder: bool,
+    /// The folder or file.
+    pub path: PathBuf,
+    /// The system's error text.
+    pub error: String,
+}
+
 /// The unsaved buffer and where it goes.
 #[derive(Debug, Default)]
 pub struct LogFile {
@@ -72,8 +83,8 @@ impl LogFile {
 
     /// Writes the buffer to a new file. Nothing happens for an empty
     /// buffer. A missing folder that cannot be created keeps the buffer;
-    /// a failed write clears it. Returns the error text, if any.
-    pub fn write(&mut self, now: &Stamp) -> Result<Option<PathBuf>, String> {
+    /// a failed write clears it.
+    pub fn write(&mut self, now: &Stamp) -> Result<Option<PathBuf>, LogError> {
         if self.buffer.is_empty() {
             return Ok(None);
         }
@@ -82,10 +93,11 @@ impl LogFile {
             return Ok(None);
         };
         if let Err(e) = std::fs::create_dir_all(dir) {
-            return Err(format!(
-                "Failed to create the folder {} ({e})",
-                dir.display()
-            ));
+            return Err(LogError {
+                folder: true,
+                path: dir.clone(),
+                error: e.to_string(),
+            });
         }
         let path = file_path(dir, now, &|p| p.exists());
         let mut text = self.buffer.join("\n");
@@ -93,7 +105,11 @@ impl LogFile {
         self.buffer.clear();
         std::fs::write(&path, text)
             .map(|()| Some(path.clone()))
-            .map_err(|e| format!("Failed to write the console log {} ({e})", path.display()))
+            .map_err(|e| LogError {
+                folder: false,
+                path: path.clone(),
+                error: e.to_string(),
+            })
     }
 }
 

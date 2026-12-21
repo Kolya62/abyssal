@@ -85,8 +85,11 @@ impl EnvHull {
 /// A gap in the original's hidden frame with its flow state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvGap {
-    /// Game id (keys the per-gap particle timer).
+    /// Game id.
     pub id: abyssal_sim::EntityId,
+    /// Creation index: unique per gap (keys the per-gap particle timer;
+    /// runtime gaps can share a freed id).
+    pub creation: u32,
     /// x, top, width, height (hidden).
     pub rect: [i32; 4],
     /// Submarine index.
@@ -175,6 +178,7 @@ impl Env {
             .iter()
             .map(|g| EnvGap {
                 id: g.id,
+                creation: g.creation,
                 rect: to_hidden(&g.rect, g.sub),
                 sub: g.sub,
                 horizontal: g.horizontal,

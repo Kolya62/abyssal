@@ -264,6 +264,10 @@ pub struct Ragdoll {
     pub torso_height: Option<f32>,
     /// The animation controller's state (`animation.md`).
     pub anim: super::anim::Animator,
+    /// Someone holds this character this tick (`cpr-and-dragging.md` §2.3):
+    /// the controllers then keep its pull joints, which the holder sets
+    /// (`ragdoll.md` §9.2, `animation.md` §5 step 9).
+    pub dragged: bool,
 }
 
 /// Logs a rejected solver call; the ragdoll keeps going (the original's
@@ -607,8 +611,10 @@ impl Ragdoll {
         warn_err("velocity", solver.set_linear_velocity(c.body, v));
         let p = pose(solver, main_body);
         set_pose(solver, c.body, &mut c.prev, p.position, p.angle);
-        // Never dragged yet (no dragging), so the pull joints always reset.
-        self.reset_pull_joints(solver);
+        // A held, draggable ragdoll keeps the joints its holder pulls.
+        if !(self.dragged && self.params.draggable) {
+            self.reset_pull_joints(solver);
+        }
     }
 
     /// Frozen on or off (§9.4).

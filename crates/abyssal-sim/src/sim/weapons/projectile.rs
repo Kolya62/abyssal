@@ -485,7 +485,12 @@ fn set_active(world: &mut World, e: Entity, on: bool) {
     let k = world
         .get::<Weapon>(e)
         .and_then(|w| w.defs.defs.projectile.as_ref().map(|p| p.component));
+    let was = state(world, e).is_some_and(|s| s.active);
     with_state(world, e, |s| s.active = on);
+    if on && !was {
+        // Activation order decides rope vs projectile (`ropes.md` §1).
+        crate::sim::ropes::projectile_activated(world, e);
+    }
     if let (Some(k), Some(mut bags)) = (k, world.get_resource_mut::<PropBags>()) {
         bags.0.insert(
             (Target::Component(e, k as u16), "isactive".to_owned()),
@@ -654,6 +659,7 @@ fn physical_launch(
     angle: f32,
     impulse: f32,
 ) {
+    crate::sim::ai::targets::raise_to_max(world, e, true);
     drop_silently(world, e);
     let Some(body) = ensure_body(world, e, space, position, angle) else {
         tracing::warn!("projectile {:?}: no body, not launched", gid(world, e));
@@ -695,6 +701,7 @@ fn physical_launch(
     if let Some(st) = had_stick {
         unstick_joint(world, st.joint);
         with_state(world, e, |s| s.stick = None);
+        crate::sim::ropes::snap(world, e);
     }
     let world_pos = to_world(world, space, position);
     let event = (gid(world, e), world.get::<Weapon>(e).map(|w| w.prefab));
@@ -1655,8 +1662,10 @@ fn stick_to(world: &mut World, e: Entity, def: &ProjectileDef, imp: &Impact) {
                 local_axis_a: axis_a,
                 reference_angle: reference,
                 enable_limit: true,
-                lower_translation: -max_translation,
-                upper_translation: max_translation,
+                // `projectiles.md` §10: the limits are never set, so both
+                // stay 0 and the slide is locked.
+                lower_translation: 0.0,
+                upper_translation: 0.0,
                 enable_motor: true,
                 max_motor_force: STICK_MOTOR_FORCE,
                 motor_speed: 0.0,
@@ -1742,6 +1751,8 @@ fn update_stick(world: &mut World, e: Entity) {
     if target_removed || broken || slid {
         unstick_joint(world, st.joint);
         with_state(world, e, |s| s.stick = None);
+        // Unsticking snaps a rope (`ropes.md` §7.2).
+        crate::sim::ropes::snap(world, e);
         let bullet = world
             .get::<Weapon>(e)
             .and_then(|w| w.body)

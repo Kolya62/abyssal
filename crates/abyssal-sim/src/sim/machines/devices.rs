@@ -179,62 +179,37 @@ pub fn build(world: &mut EcsWorld, records: &World, prefabs: &MapPrefabs) {
             let Some(&entity) = index.get(&e.id) else {
                 continue;
             };
-            let has_turret = prefab.turret.is_some()
-                || prefab
-                    .components
+            if device_states(world, entity, prefab, item, e.scale, legacy) {
+                steering.push(entity);
+            }
+            // The reactor's fuel catalog: every loaded item the containables
+            // accept or tagged `reactorfuel`, so rods moved in at run time
+            // are known too.
+            if let Some(c) = prefab.container.as_ref()
+                && world.get::<ReactorState>(entity).is_some()
+            {
+                let list = reactor::containables(&prefab.components[c.component].element);
+                let catalog = items
+                    .keys()
+                    .filter_map(|id| {
+                        let entity = *index.get(id)?;
+                        let f = fuel_item(*id, entity, &items, prefabs, &list)?;
+                        (f.fuel.is_some() || f.reactor_fuel).then_some((*id, f))
+                    })
+                    .collect();
+                let contents = item
+                    .contained
                     .iter()
-                    .any(|c| c.name.eq_ignore_ascii_case("turret"));
-            let mut spawned = world.entity_mut(entity);
-            for (k, def) in prefab.components.iter().enumerate() {
-                let saved = item.components.get(k).and_then(Option::as_ref);
-                match def.name.to_ascii_lowercase().as_str() {
-                    "reactor" if !spawned.contains::<ReactorState>() => {
-                        let mut r = ReactorState::load(k, &def.element, saved);
-                        if let Some(c) = prefab.container.as_ref() {
-                            r.container = Some(c.component);
-                            let list =
-                                reactor::containables(&prefab.components[c.component].element);
-                            // Every loaded item the containables accept or
-                            // tagged `reactorfuel`, so rods moved in at run
-                            // time are known too.
-                            r.catalog = items
-                                .keys()
-                                .filter_map(|id| {
-                                    let entity = *index.get(id)?;
-                                    let f = fuel_item(*id, entity, &items, prefabs, &list)?;
-                                    (f.fuel.is_some() || f.reactor_fuel).then_some((*id, f))
-                                })
-                                .collect();
-                            r.contents = item
-                                .contained
-                                .iter()
-                                .flatten()
-                                .filter_map(|id| {
-                                    let entity = *index.get(id)?;
-                                    fuel_item(*id, entity, &items, prefabs, &list)
-                                })
-                                .collect();
-                        }
-                        spawned.insert(r);
-                    }
-                    "engine" if !spawned.contains::<EngineState>() => {
-                        let mut s = EngineState::load(k, &def.element, saved, item.flipped, legacy);
-                        s.has_turret = has_turret;
-                        s.rotation = item.rotation;
-                        s.scale = e.scale;
-                        spawned.insert(s);
-                    }
-                    "steering" if !spawned.contains::<SteeringState>() => {
-                        spawned.insert(SteeringState::load(k, &def.element, saved));
-                        steering.push(entity);
-                    }
-                    "sonar" if !spawned.contains::<SonarState>() => {
-                        spawned.insert(SonarState::load(k, &def.element, saved));
-                    }
-                    "sonartransducer" if !spawned.contains::<TransducerState>() => {
-                        spawned.insert(TransducerState::new(k));
-                    }
-                    _ => {}
+                    .flatten()
+                    .filter_map(|id| {
+                        let entity = *index.get(id)?;
+                        fuel_item(*id, entity, &items, prefabs, &list)
+                    })
+                    .collect();
+                if let Some(mut r) = world.get_mut::<ReactorState>(entity) {
+                    r.container = Some(c.component);
+                    r.catalog = catalog;
+                    r.contents = contents;
                 }
             }
         }
@@ -248,6 +223,55 @@ pub fn build(world: &mut EcsWorld, records: &World, prefabs: &MapPrefabs) {
             refresh_position(world, e);
         }
     }
+}
+
+/// The reactor, engine, steering, sonar and transducer states of one item
+/// (at load, and for items created at runtime; the reactor's fuel catalog
+/// is the loader's). Returns true when it has a steering component.
+pub(crate) fn device_states(
+    world: &mut EcsWorld,
+    entity: Entity,
+    prefab: &abyssal_content::prefabs::ItemPrefab,
+    item: &Item,
+    scale: f32,
+    legacy: bool,
+) -> bool {
+    let has_turret = prefab.turret.is_some()
+        || prefab
+            .components
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case("turret"));
+    let mut steering = false;
+    let mut spawned = world.entity_mut(entity);
+    for (k, def) in prefab.components.iter().enumerate() {
+        let saved = item.components.get(k).and_then(Option::as_ref);
+        match def.name.to_ascii_lowercase().as_str() {
+            "reactor" if !spawned.contains::<ReactorState>() => {
+                let mut r = ReactorState::load(k, &def.element, saved);
+                r.container = prefab.container.as_ref().map(|c| c.component);
+                spawned.insert(r);
+            }
+            "engine" if !spawned.contains::<EngineState>() => {
+                let mut s = EngineState::load(k, &def.element, saved, item.flipped, legacy);
+                s.has_turret = has_turret;
+                s.rotation = item.rotation;
+                s.scale = scale;
+                spawned.insert(s);
+            }
+            "steering" if !spawned.contains::<SteeringState>() => {
+                spawned.insert(SteeringState::load(k, &def.element, saved));
+                steering = true;
+            }
+            "sonar" if !spawned.contains::<SonarState>() => {
+                spawned.insert(SonarState::load(k, &def.element, saved));
+            }
+            "sonartransducer" if !spawned.contains::<TransducerState>() => {
+                spawned.insert(TransducerState::new(k));
+            }
+            _ => {}
+        }
+    }
+    steering
 }
 
 /// A contained item resolved against the reactor container's
@@ -400,18 +424,13 @@ fn send(
 
 /// The item condition setter (`game-loop.md` §3.4), flagging the power
 /// net when the value crosses 0.
+/// Condition writes of the machines go through the item condition setter
+/// (`repair.md` §1.2): Indestructible/Invulnerable are respected and
+/// OnBroken runs at the moment of the write (`status-effects.md`), e.g. the
+/// reactor's meltdown explosion while its fuel is still counted
+/// (`reactor.md` §8.2).
 fn set_condition(world: &mut EcsWorld, entity: Entity, value: f32) {
-    let Some(id) = world.get::<GameId>(entity).map(|g| g.0) else {
-        return;
-    };
-    let Some(mut c) = world.get_mut::<ItemCondition>(entity) else {
-        return;
-    };
-    let crossed = c.set(value);
-    let now = c.value;
-    if crossed {
-        world.resource_mut::<PowerNet>().condition_changed(id, now);
-    }
+    crate::sim::repair::set_condition(world, entity, value);
 }
 
 /// A submarine's world position (body position; the load position
@@ -599,7 +618,14 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
     if let Some(mut r) = world.get_mut::<ReactorState>(e) {
         r.fuel_left = fuel_left;
     }
-    // Step 8 (AI sound range) is a hook. Step 9: signals.
+    // Step 8: the AI sound range (`reactor.md` §4.1 step 8).
+    let (fission, max_output) = world
+        .get::<ReactorState>(e)
+        .map_or((0.0, 0.0), |r| (r.fission_rate(), r.max_power_output()));
+    if fission > 0.0 && max_output > 0.0 {
+        crate::sim::ai::targets::reactor_noise(world, e, info.consumption.abs() / max_output);
+    }
+    // Step 9: signals.
     let values = [
         ("power_value_out", trunc_i32(output)),
         ("load_value_out", trunc_i32(info.load)),
@@ -680,6 +706,11 @@ fn melt_down(world: &mut EcsWorld, e: Entity, id: EntityId) {
             item: id,
             damages_other_subs,
         });
+    // Step 1: the explosions of the component's OnBroken effects ignore
+    // every other submarine before the write below runs them.
+    if !damages_other_subs && let Some(k) = world.get::<ReactorState>(e).map(|r| r.component) {
+        crate::sim::weapons::explosion::ignore_other_subs(world, e, k);
+    }
     set_condition(world, e, 0.0);
     if let Some(mut r) = world.get_mut::<ReactorState>(e) {
         r.melt_down();
@@ -724,10 +755,21 @@ fn update_engine(world: &mut EcsWorld, e: Entity) {
     // The user's effective `helm` skill (`character-info.md` §4.5).
     let user = s.user;
     let helm = user.map(|u| crate::sim::info::skill_level(world, u, "helm"));
-    let Some(mut s) = world.get_mut::<EngineState>(e) else {
+    let Some(s) = world.get::<EngineState>(e) else {
         return;
     };
     let f = s.thrust(info.voltage, info.min_voltage, ratio, helm, false);
+    // engine-steering.md §4.2 AI noise: |f × v^(2/3)| × lerp(1.5, 1, c).
+    let v = if info.min_voltage <= 0.0 {
+        1.0
+    } else {
+        info.voltage.min(2.0)
+    };
+    let noise = (s.force() * v.powf(2.0 / 3.0)).abs() * (1.5 - 0.5 * ratio);
+    crate::sim::ai::targets::engine_noise(world, e, noise);
+    let Some(mut s) = world.get_mut::<EngineState>(e) else {
+        return;
+    };
     let v = s.direction(f, None);
     let force = [v[0] * dt * FORCE_RATE, v[1] * dt * FORCE_RATE];
     s.last_thrust = force;
@@ -912,6 +954,14 @@ fn update_sonar(world: &mut EcsWorld, e: Entity) {
         s.tick_transducers(dt);
         s.ping_step(dt, info.voltage >= info.min_voltage)
     };
+    // sonar.md §4 steps 4b–5: the AI targets hear the ping.
+    crate::sim::ai::targets::sonar_tick(
+        world,
+        e,
+        started
+            .as_ref()
+            .map(|p| (p.sector.to_radians(), p.direction)),
+    );
     if let Some(p) = started {
         world
             .resource_mut::<MachineEvents>()

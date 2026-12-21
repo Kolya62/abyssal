@@ -453,7 +453,12 @@ ticks**. Behaviours add to it:
 4. Host steering := the accumulator.
 
 Speed: human — the current walk or run speed (`animation.md`; human walk 1.7449 m/s);
-enemy — max(current speed, 1). The accumulator thus behaves like a saturating
+enemy — max(current speed, 1). This clamp is the **first** of two: the controller then
+passes the host steering through the character's movement limits (§7.5 step 4,
+`animation.md` §4.2), which **multiply** it by the current speed and clamp the length
+again (worked numbers in `animation.md` §4.1). Implementing only this clamp makes weak
+steering too slow (L instead of L × speed) and caps a steering between 1 and the speed
+at L instead of the full speed. The accumulator thus behaves like a saturating
 integrator: a weight-1 seek reverses a full walking steering in two to three ticks,
 weight-10 seeks dominate at once.
 
@@ -724,7 +729,8 @@ for at most 1 s (§7.2 step 4).
    the character's impact tolerance (no long drops).
 3. Climbing with the next node on the same ladder: target movement := (0, sign(y)).
 4. Not in water: target y clamped to [−1, 1]. Then the character's movement limits
-   (`animation.md`).
+   (`animation.md` §4.2: normalise in water, **× current speed**, clamp to the temporary
+   limit, × speed multiplier) — a multiply followed by a clamp, not a clamp alone.
 5. **Crouching**: every 1 s, a ray upward from the collider position shifted by
    clamp(target x, −1, 1) m, length = half the standing collider height + radius + 0.1 m
    (0.2 m while already crouching), against walls but not sub bodies: crouch while
@@ -1184,6 +1190,12 @@ controls; indoor timers at 1/60 per call), `sim/ai/nav.rs` (§4.5 validity rays,
 stairs, swimming, §7.3 door check with integrated buttons and wired/linked buttons,
 §7.6 indoor wander). Install test `tests/ai_install.rs`: Humpback has 227 nodes,
 99 outdoor, 16 ladder, 13 gap/door nodes, all connected, and the §12.1 path.
+
+**Done 2026-12-21** (`controller::ai_movement`, test `ai_movement_multiplies_then_clamps`): the steering → target movement step
+must be the full movement limits of `animation.md` §4.2 (normalise in water, multiply by
+the current speed, clamp to the temporary limit, × speed multiplier) after the §6.2
+accumulator clamp; a length clamp to the speed alone is wrong for steering shorter than 1
+or between 1 and the speed (§6.2, §7.5 step 4).
 
 Not yet: obstacle avoidance ray casts (§6.4), obstructed connections and docking
 (§2.8), blocked cave nodes (§3.3), floor-gap traversability (§2.2), the swimming

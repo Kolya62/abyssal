@@ -397,3 +397,30 @@ None.
   buttons. (spec: docs/specs/medical-treatment.md §2.2)"
 - `Barotrauma/BarotraumaShared/SharedSource/Items/ItemPrefab.cs` — append: "Health-interface
   attributes. (spec: docs/specs/medical-treatment.md §1.1)"
+
+## Implementation status (Abyssal)
+
+Implemented (2026-12-21) from this spec only:
+
+- `crates/abyssal-sim/src/sim/medical.rs`: the §1.1 prefab attributes (`TreatmentFacts`), the
+  degree of success and skill roll (§1), `apply_treatment` (§2.1 steps 1, 2, 4–6: per-component
+  roll on the unsynced stream, `T`, `OnUse`, `OnTreatment` with dt 1, delete-on-use), the drop
+  limb rule with `requireamputablelimb` (§2.2), and the client entry points
+  (`Simulation::treat_limb_health`, `apply_treatment`, `carried_item`). Targets, the
+  character→user substitution and the broken guard (§4) are the existing effect application.
+- Client: dropping an item on the open health window (`inventory-hud.md` §8.5 step 1) and quick
+  use (§8.6) apply it to the hovered/selected limb health; the recommended-treatment buttons
+  apply the first carried item of that prefab; the 0.5 s client cooldown; the component's
+  success/failure and `OnUse` sounds (`InteractionEvent::Treated`).
+- Melee (§3.1) and projectile (§3.2) routes were already implemented with the weapons.
+- Tests: `crates/abyssal-sim/tests/dragging.rs` (bandage on a bleeding arm, self-treatment,
+  syringe single application through two components, refusals), unit tests in `medical.rs`;
+  ignored Humpback test in `dragging_install.rs`.
+
+Not yet (hooks):
+
+- §2.3 network event and the server cooldown (no networking yet).
+- The portrait drop, the UI warnings (`Warning.RequiresUserIntactHand`, …), bots told an item
+  was taken, the talent hook `OnApplyTreatment`, the cooldown started by the Health key.
+- §2.1 step 2: item prefabs do not record their content package, so the analytics draw happens
+  for every item, not only for vanilla ones (shifts the unsynced stream for mod items).
