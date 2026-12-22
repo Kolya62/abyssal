@@ -1724,6 +1724,11 @@ impl CrewView {
         self.hud.draw_tooltip(&mut self.ui, list);
     }
 
+    /// An event points at an order in the command interface.
+    pub fn highlight_order(&mut self, h: &abyssal_ui::hud::crew::OrderHighlight) {
+        self.hud.highlight_order(h);
+    }
+
     /// The objective list (event objectives, `objectives-hud.md` §2).
     pub fn objectives_mut(&mut self) -> &mut abyssal_ui::hud::crew::ObjectiveList {
         &mut self.hud.objectives

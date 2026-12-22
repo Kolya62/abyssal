@@ -14,6 +14,57 @@ use abyssal_sim::sim::npcs::{InteractionType, NpcView};
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::inventory::HudTexts;
 
+/// Logs what an outpost's people do in the player's submarine: they have no
+/// business there, so the log should say why they came.
+#[derive(Debug, Default)]
+pub struct Visitors {
+    aboard: std::collections::HashSet<EntityId>,
+    held: std::collections::HashMap<EntityId, Vec<EntityId>>,
+}
+
+impl Visitors {
+    /// Looks around; call about once per second.
+    pub fn watch(
+        &mut self,
+        sim: &Simulation,
+        prefabs: &abyssal_content::prefabs::MapPrefabs,
+        main: usize,
+    ) {
+        for b in sim.character_briefs() {
+            if b.team != abyssal_content::jobs::Team::FriendlyNpc || !b.alive {
+                continue;
+            }
+            let Some(m) = sim.member_state(b.id) else {
+                continue;
+            };
+            let task = || sim.ai_debug(b.id).chars().take(200).collect::<String>();
+            let items = sim.carried_items(b.id);
+            if m.sub != Some(main) {
+                self.aboard.remove(&b.id);
+            } else {
+                if self.aboard.insert(b.id) {
+                    tracing::info!("outpost: {} ({:?}) comes aboard: {}", m.name, m.job, task());
+                }
+                let before = self.held.get(&b.id);
+                for i in items
+                    .iter()
+                    .filter(|i| before.is_some_and(|b| !b.contains(i)))
+                {
+                    let world = sim.world();
+                    let what = world
+                        .get_resource::<abyssal_sim::sim::EntityIndex>()
+                        .and_then(|x| x.get(*i))
+                        .and_then(|e| world.get::<abyssal_sim::sim::ItemRef>(e))
+                        .and_then(|r| prefabs.items.get(r.prefab))
+                        .map_or("something", |p| p.identifier.as_str());
+                    tracing::info!("outpost: {} takes {what} aboard: {}", m.name, task());
+                }
+            }
+            self.held.insert(b.id, items);
+        }
+    }
+}
+
 /// The bubble style of a type (`CampaignInteractionBubble.<type>`); a
 /// style missing from the install means "no bubble" (§6.1).
 pub fn bubble_style(kind: InteractionType) -> Option<String> {

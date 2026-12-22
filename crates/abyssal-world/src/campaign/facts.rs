@@ -10,7 +10,7 @@
 //! `docs/specs/save-format.md` §5.10 (value types).
 
 use abyssal_formats::save::session::MetaValue as Saved;
-use abyssal_sim::sim::events::{CampaignFacts, MetaValue, MissionFact};
+use abyssal_sim::sim::events::{CampaignFacts, MetaValue, MissionFact, TradeFact};
 
 use crate::map::missions::Mission;
 use crate::round::{RoundContent, RoundView};
@@ -42,6 +42,18 @@ fn fact(m: &Mission) -> MissionFact {
         identifier: m.prefab.identifier.clone(),
         tags: m.prefab.tags.clone(),
         state: m.state,
+    }
+}
+
+/// A bought or sold item.
+fn traded(content: &RoundContent, item: &str, quantity: i32) -> TradeFact {
+    let prefab = content.prefabs.item(item);
+    TradeFact {
+        identifier: item.to_owned(),
+        tags: prefab
+            .and_then(|i| content.prefabs.items.get(i))
+            .map_or_else(Vec::new, |p| p.tags.clone()),
+        quantity,
     }
 }
 
@@ -98,6 +110,23 @@ pub fn sync(round: &mut RoundView<'_>, content: &RoundContent) {
         current: Some(current.iter().map(|m| fact(&m.mission)).collect()),
         selected: Some(selected),
         available: here.map(|l| l.missions.available().map(fact).collect()),
+        purchased: session
+            .trade
+            .purchased
+            .iter()
+            .map(|(_, lines)| {
+                lines
+                    .iter()
+                    .map(|l| traded(content, &l.item, l.quantity))
+                    .collect()
+            })
+            .collect(),
+        sold: session
+            .trade
+            .sold
+            .iter()
+            .map(|(_, items)| items.iter().map(|i| traded(content, &i.item, 1)).collect())
+            .collect(),
     };
     let factions = super::event_requests::faction_reputations(session, content);
     round.sim.set_campaign_metadata(metadata);

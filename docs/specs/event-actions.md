@@ -3692,6 +3692,8 @@ Flash:
 - Only flashes a component whose flash timer is ≤ 0.
 - Flash duration 1.5 s, orange; circular flash for orders.
 - `Bounce` is OR-ed into the component's bounce flag.
+- Abyssal draws the order highlights in the command interface (`CommandWheel::highlight`); target
+  nodes stand for the minimap nodes. The bounce of the nodes is not drawn.
 
 ---
 

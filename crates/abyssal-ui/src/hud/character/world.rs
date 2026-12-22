@@ -299,7 +299,7 @@ impl Messages {
 }
 
 // Matches original behaviour: §12.3 HUD info height and bar size.
-const HUD_INFO_HEIGHT: f32 = 78.0;
+pub(super) const HUD_INFO_HEIGHT: f32 = 78.0;
 
 /// Draws name tags and health bars of other characters (§12.3).
 pub fn draw_others(

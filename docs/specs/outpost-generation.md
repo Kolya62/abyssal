@@ -1001,8 +1001,11 @@ For each ladder item in X's entities whose horizontal extent overlaps the top ga
    edge, else the lowest hull bottom of the top module.
 2. New ladder rect (local): same x and width, top = that bottom (minus the sub's position y,
    truncated), height = that bottom − the ladder's current world bottom.
-3. Test rect = new rect shrunk by 30 at the top and bottom; height ≤ 0 → skip. Any wall body
-   (not platform) of X overlapping it (inclusive) → skip.
+3. Test rect = from 90 above the new rect's bottom to 30 above its top (the original moves the
+   rect up by 30 and shortens it by 60 at the bottom); height ≤ 0 → skip. Any wall body (not
+   platform) of X overlapping it (inclusive) → skip; a disabled wall has no body, so the hatch
+   cover that §12.6 switched off for the used door does not count. So the floor a ladder stands on or goes
+   through at its lower end does not stop it.
 4. Apply the rect. If both gaps' waypoints exist: enable them and their ladders; delete every
    waypoint of this ladder strictly between the two gaps' y (unlinking first); create path
    waypoints with this ladder from bottom gap y + 100 while ≤ top gap y − 100, step 75, at the

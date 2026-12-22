@@ -190,7 +190,7 @@ toward zero); if ≠ 0 and a character is controlled, that character gets a floa
 `reputationgainnotification` with `[reputationname]` = the faction's name (location
 reputations would use the location's name; none exist in this version), green for an
 increase, red for a decrease, merge identifier = the reputation's identifier, value = the
-increase (merged messages add up), lifetime 5 s, with the message sound (`UIMessage`).
+increase, which replaces `[value]` in the text without a plus sign (merged messages add up), lifetime 5 s, with the message sound (`UIMessage`).
 
 ## 6. Round-start snapshot
 

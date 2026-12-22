@@ -13,6 +13,7 @@
 //! once per simulation tick (timers of §4.1) and [`CharacterHud::update`]
 //! once per frame (mouse), and draws the layers in the order of §4.3.
 
+pub mod floating;
 pub mod focus;
 pub mod give_in;
 pub mod health;

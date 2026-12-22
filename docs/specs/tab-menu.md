@@ -618,7 +618,7 @@ A vertical layout group 1 × 0.3 of the content (absolute spacing trunc(10 g)):
   "scale to fit largest extent". After layout its width becomes min(trunc(height × a),
   current width) with a = source width **integer-divided** by source height (quirk: the
   aspect ratio is truncated to a whole number, e.g. 1.9 → 1).
-- Texts (each relative height 0 = from text):
+- Texts (each relative height 0 = from text, measured in the text's own font: the name is higher than the lines below it):
   1. L's display name, `LargeFont`;
   2. L's displayed location type name, `SubHeadingFont`;
   3. if L has a faction: label `Faction` (`SubHeadingFont`, `CenterLeft`, width 0.5) with a

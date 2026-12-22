@@ -7,12 +7,13 @@
 //! Rules: `docs/specs/tab-menu.md` §3.7, §6.2–§6.5, §7; the round's list and
 //! the texts: `docs/specs/missions.md` §2.5, §5.2, §9.5.
 //!
-//! Not shown: the location's portrait (location types do not load them) and
-//! the event log (only traitor events write one). The reward of encounter
-//! missions needs their submarine (`missions.md` §7.9): it is left out.
+//! Not shown: the event log (only traitor events write one). The reward of
+//! encounter missions needs their submarine (`missions.md` §7.9): it is left
+//! out.
 
 use std::sync::Arc;
 
+use abyssal_content::campaign_map::CampaignMapContent;
 use abyssal_content::factions::{FactionPrefab, FactionPrefabs, FactionReputation};
 use abyssal_sim::Simulation;
 use abyssal_ui::Color;
@@ -60,10 +61,24 @@ pub fn faction_name(f: &FactionPrefab, text: &dyn Fn(&str) -> Option<String>) ->
         .unwrap_or_else(|| "Unnamed".to_owned())
 }
 
+/// The picture of a location (`tab-menu.md` §6.2).
+fn portrait(looks: &CampaignMapContent, location: &Location) -> Option<Icon> {
+    let sprite = looks
+        .location_type(&location.location_type)?
+        .portrait(location.portrait_id)?;
+    (sprite.source[2] > 0.0 && sprite.source[3] > 0.0).then_some(())?;
+    Some(Icon {
+        texture: sprite.texture.clone()?,
+        source: sprite.source,
+        origin: sprite.origin,
+    })
+}
+
 /// The campaign views of a round; `None` outside a campaign or without a
 /// level.
 pub fn views(
     round: &RoundView<'_>,
+    looks: &CampaignMapContent,
     sources: &mut Sources<'_>,
 ) -> Option<(CampaignView, MissionTabView)> {
     let session = round.session.as_deref()?;
@@ -122,7 +137,7 @@ pub fn views(
                     .map(|f| sources.faction_name(f)),
                 biome: biome.unwrap_or_else(|| "Biome".to_owned()),
                 difficulty: level.difficulty,
-                portrait: None,
+                portrait: portrait(looks, location),
             },
             round_duration: round.campaign.duration,
             missions: Some(missions),

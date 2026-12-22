@@ -61,6 +61,19 @@ struct EffectSounds {
     last_applied: f64,
 }
 
+/// A one-shot effect sound that is still being decoded: it plays a moment
+/// late instead of never.
+#[derive(Debug)]
+struct Waiting {
+    effect: usize,
+    sound: RoundSound,
+    position: [f32; 2],
+    until: f64,
+}
+
+/// Longest wait for a sound's file (s).
+const LATEST: f64 = 1.0;
+
 /// A turret's move sounds and channel.
 #[derive(Debug, Default)]
 struct TurretSounds {
@@ -113,6 +126,7 @@ impl ChargeSound {
 pub struct WeaponAudio {
     resolve: Box<PathResolve>,
     effects: HashMap<usize, EffectSounds>,
+    waiting: Vec<Waiting>,
     known: HashSet<EntityId>,
     turrets: HashMap<EntityId, TurretSounds>,
     charges: HashMap<EntityId, ChargeSound>,
@@ -134,6 +148,7 @@ impl WeaponAudio {
         Self {
             resolve,
             effects: HashMap::new(),
+            waiting: Vec::new(),
             known: HashSet::new(),
             turrets: HashMap::new(),
             charges: HashMap::new(),
@@ -410,6 +425,23 @@ fn one_shot_group(
 
 /// §7.1: the `<Sound>` children of status effects applied this tick.
 fn effect_sounds(state: &mut WeaponAudio, sim: &Simulation, time: f64, p: &mut Play2<'_, '_>) {
+    // What waited for its file.
+    for w in std::mem::take(&mut state.waiting) {
+        if let Some(data) = p.decoder.get(&w.sound.path) {
+            let s = &w.sound;
+            let id = p.out.play(Play {
+                pitch: super::round_pitch(s, p.rng),
+                muffled: !s.dont_muffle && p.cx.muffled(w.position, s.range, None),
+                mute_music: s.mute_background_music,
+                ..Play::at(data, w.position, s.range, s.volume)
+            });
+            if let Some(e) = state.effects.get_mut(&w.effect) {
+                e.channel = id.or(e.channel);
+            }
+        } else if time < w.until {
+            state.waiting.push(w);
+        }
+    }
     for hook in sim.effect_hooks() {
         let heard = matches!(
             hook.kind,
@@ -490,6 +522,14 @@ fn effect_sounds(state: &mut WeaponAudio, sim: &Simulation, time: f64, p: &mut P
                 continue;
             }
             let Some(data) = p.decoder.get(&s.path) else {
+                if !entry.looping {
+                    state.waiting.push(Waiting {
+                        effect: key,
+                        sound: s,
+                        position: hook.position,
+                        until: time + LATEST,
+                    });
+                }
                 continue;
             };
             let id = p.out.play(Play {

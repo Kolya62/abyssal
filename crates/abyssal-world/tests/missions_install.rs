@@ -22,6 +22,15 @@ mod install;
 use install::{Scratch, content};
 
 fn new_session(content: &RoundContent, scratch: &Scratch, seed: &str) -> GameSession {
+    session_with(content, scratch, seed, &[("captain", "Ann")])
+}
+
+fn session_with(
+    content: &RoundContent,
+    scratch: &Scratch,
+    seed: &str,
+    crew: &[(&str, &str)],
+) -> GameSession {
     let root = GameInstall::discover(None)
         .expect("set ABYSSAL_GAME_DIR")
         .root;
@@ -35,7 +44,10 @@ fn new_session(content: &RoundContent, scratch: &Scratch, seed: &str) -> GameSes
         seed: seed.to_owned(),
         settings: abyssal_config::CampaignSettings::default(),
         appearance: Vec::new(),
-        crew: vec![("captain".to_owned(), "Ann".to_owned())],
+        crew: crew
+            .iter()
+            .map(|(job, name)| ((*job).to_owned(), (*name).to_owned()))
+            .collect(),
     };
     GameSession::new_campaign(setup, content, 1).expect("session")
 }
@@ -584,4 +596,112 @@ fn passengers_travel_along() {
         (Some(true), reward("escort3"))
     );
     play("terrorists", "escort4", &aboard);
+}
+
+/// The first voyage's task "move the submarine" (`event-actions.md` §7): it
+/// is done once the submarine is more than 40 m from every outpost
+/// (reported from play 2026-12-22).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn leaving_the_outpost_completes_the_move_task() {
+    const TASK: &str = "tutorial.campaign.objective_move";
+    let content = content();
+    let scratch = Scratch::new("move-task");
+    let (session, _, _) = voyage(&content, &scratch, &[]);
+    let mut round =
+        start_campaign_round(&content, session, &JobContext::detached()).expect("round");
+    let main = round.info.main_sub;
+    let task = |r: &BuiltRound| {
+        let list = r.sim.event_snapshot().objectives;
+        list.iter().find(|o| o.id == TASK).map(|o| o.completed)
+    };
+    round
+        .sim
+        .start_event("campaign_tutorial_onmission")
+        .expect("event");
+    run(&mut round, &content, 60);
+    assert_eq!(task(&round), Some(false), "still at the outpost");
+    let place = |r: &BuiltRound, s: usize| r.sim.physics().submarine_world_position(s);
+    let start = place(&round, main).expect("the submarine");
+    eprintln!(
+        "main {start:?}, outposts {:?} {:?}",
+        round.level.start_outpost.and_then(|o| place(&round, o)),
+        round.level.end_outpost.and_then(|o| place(&round, o))
+    );
+    for step in 1..=20 {
+        round.sim.move_submarine(main, [600.0, 0.0]);
+        run(&mut round, &content, 10);
+        eprintln!("{step}: {:?} {:?}", place(&round, main), task(&round));
+        if task(&round) == Some(true) {
+            return;
+        }
+    }
+    panic!("not completed: {:?}", round.sim.event_round_debug());
+}
+
+/// The first outpost's lessons (`round-flow.md` §7.6): once there is a
+/// mission and fuel was bought, nothing is left to do, although the last
+/// objective, "leave the station", never gets its tick; back aboard the
+/// button to leave appears (reported from play 2026-12-22).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn the_way_out_opens_after_the_first_lessons() {
+    use abyssal_world::store::PurchasedLine;
+    let content = content();
+    let scratch = Scratch::new("lessons");
+    let crew = [("captain", "Ann"), ("engineer", "Bo")];
+    let session = session_with(&content, &scratch, "abyssal", &crew);
+    let mut r = start_campaign_round(&content, session, &JobContext::detached()).expect("round");
+    let me = r.info.controlled.expect("me");
+    let left = |r: &BuiltRound| {
+        let list = r.sim.event_snapshot().objectives;
+        list.iter()
+            .filter(|o| o.can_be_completed && !o.completed)
+            .map(|o| o.id.replace("tutorial.campaign.objective_", ""))
+            .collect::<Vec<_>>()
+    };
+    // The engineer explains; then the manager has work.
+    for _ in 0..40 {
+        for u in run(&mut r, &content, 30).1 {
+            if let EventUi::Conversation { id, .. } = u {
+                r.sim.event_conversation_response(id, 0);
+                r.sim.event_conversation_closed();
+            }
+        }
+    }
+    let all = [
+        "missions",
+        "supplies",
+        "supplies_fuelrods",
+        "supplies_weldingfuel",
+    ];
+    assert_eq!(left(&r), all);
+    let mut npcs = r.info.npcs.iter();
+    let manager = npcs.find(|(_, p)| p.starts_with("outpostmanager"));
+    let manager = manager.map(|(id, _)| *id).expect("a manager");
+    talk(&mut r, &content, manager);
+    assert_eq!(left(&r), all[1..]);
+    for item in ["fuelrod", "weldingfueltank"] {
+        let line = PurchasedLine {
+            item: item.to_owned(),
+            quantity: 1,
+            immediate: true,
+            delivered: true,
+            buyer: 0,
+            saved: None,
+        };
+        let trade = &mut r.session.as_mut().expect("a campaign").trade;
+        trade.purchased.push(("merchant".to_owned(), vec![line]));
+    }
+    run(&mut r, &content, 300);
+    assert!(left(&r).is_empty(), "{:?}", left(&r));
+    let list = r.sim.event_snapshot().objectives;
+    assert!(list.iter().any(|o| !o.completed), "leave the station");
+    let main = r.info.main_sub;
+    let point = r.sim.waypoints().iter().find(|p| p.sub == main).cloned();
+    let aboard = r.sim.spawn_point_position(&point.expect("a point aboard"));
+    assert!(r.sim.teleport_character(me, aboard));
+    run(&mut r, &content, 60);
+    let button = r.campaign.button.as_ref().map(|(key, _)| *key);
+    assert_eq!(button, Some("LeaveLocation"));
 }

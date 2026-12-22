@@ -752,6 +752,10 @@ pub fn run(
         let mut give_kit = false;
         let mut last_frame = Instant::now();
         let mut hits: Vec<String> = Vec::new();
+        // Mouse buttons whose press came down to the world and its windows.
+        // `held` forgets them while a conversation locks the controls, but
+        // their release is still a click.
+        let mut mouse_down: Vec<&'static str> = Vec::new();
         // The opening and closing camera moments of a campaign round
         // (`round-flow.md` §6.2, §8).
         let mut director = super::cinematics::Director::begin(
@@ -913,6 +917,7 @@ pub fn run(
         let mut explosions: Vec<(String, [f32; 2])> = Vec::new();
         // Ticks for the bot trace (`RUST_LOG=info,ai_trace=debug`).
         let mut ai_trace_tick: u64 = 0;
+        let mut visitors = super::npcs::Visitors::default();
         // Ticks per second for the FPS counter's physics line.
         let mut physics_ticks: u32 = 0;
         let mut physics_window = Instant::now();
@@ -1185,12 +1190,18 @@ pub fn run(
                         // Mouse buttons as binding names; a click is hit on
                         // release (`key-bindings.md` §3.2).
                         if let Some(code) = super::interaction::mouse_code(button) {
+                            let was_down = mouse_down.contains(&code);
+                            mouse_down.retain(|k| *k != code);
                             held.retain(|k| k != code);
+                            if pressed {
+                                mouse_down.push(code);
+                            }
                             if pause_input {
                                 // The pause menu's click, not the world's.
                             } else if pressed {
                                 held.push(code.to_owned());
-                            } else {
+                            } else if was_down {
+                                // Else a window took the press.
                                 hits.push(code.to_owned());
                             }
                         }
@@ -1375,9 +1386,8 @@ pub fn run(
                 for b in notices.boxes {
                     events.notify(&b, &content.map.missions);
                 }
-                for (text, color) in notices.messages {
-                    tracing::info!("{text}");
-                    if let Some(s) = char_hud.notice(&text, color) {
+                for (who, notice) in notices.messages {
+                    if let Some(s) = char_hud.message_above(who, controlled, notice) {
                         sound.play_ui(s);
                     }
                 }
@@ -2043,6 +2053,8 @@ pub fn run(
                     slot_selected: inventory.slot_selected() && !to_world_drag,
                     in_sub_inventory: hud.mouse_on_window,
                     health_window: char_hud.window_open(),
+                    command_open: crew_out.command_open,
+                    talking: events.talking(),
                     interface_open: inventory.window_open() || machines.is_open(),
                     text_focus: machines.has_text_focus(),
                     direction: if controlled.is_some() {
@@ -2174,6 +2186,9 @@ pub fn run(
                 }
                 ai_trace_tick += 1;
                 physics_ticks += 1;
+                if ai_trace_tick.is_multiple_of(60) && session.is_some() {
+                    visitors.watch(&sim, &content.prefabs, info.main_sub);
+                }
                 if ai_trace_tick.is_multiple_of(60)
                     && tracing::enabled!(target: "ai_trace", tracing::Level::DEBUG)
                 {
@@ -2961,6 +2976,7 @@ pub fn run(
             let hud_hidden = console.hud_hidden || director.active();
             if !hud_hidden && !campaign_hud.map_open() {
                 char_hud.draw_world(&mut ui);
+                char_hud.draw_messages_above(&mut ui, &sim, clock.alpha(), drift);
                 if let Some(c) = controlled {
                     crew_view.draw_order_icons(&mut ui, &sim, c, &char_hud.hud_camera(), drift);
                 }
@@ -3761,11 +3777,17 @@ mod install_tests {
             }
             assert!(sim.discharge_arcs().is_empty(), "nothing before a use");
             assert!(sim.deliver_signal(coils[0], "trigger_in", "1"));
+            let mut crackles = false;
             let mut visible = 0;
             let mut quads = 0;
             let mut visuals = super::super::misc_items::MiscVisuals::default();
             for _ in 0..40 {
                 sim.tick();
+                crackles |= sim.effect_hooks().iter().any(|h| {
+                    let file = |s: &abyssal_xml::Element| s.attr("file").unwrap_or("").to_owned();
+                    let mut files = h.effect.sounds.iter().map(file);
+                    files.any(|f| f.to_lowercase().contains("electricaldischarge"))
+                });
                 let arcs = sim.discharge_arcs();
                 if arcs.is_empty() {
                     continue;
@@ -3791,6 +3813,7 @@ mod install_tests {
             eprintln!("{sub}: arcs visible for {visible} ticks, up to {quads} sprites");
             assert_eq!(visible, 16, "{sub}: the discharge tick and 15 more (§2.5)");
             assert!(quads > 0, "{sub}: the arcs are drawn");
+            assert!(crackles, "{sub}: the discharge has its sound");
         }
     }
 

@@ -110,6 +110,17 @@ impl HintBox {
         self.nodes.is_some() && !self.slide.closing
     }
 
+    /// Anything of the box is on the screen, also while it slides out.
+    pub fn visible(&self) -> bool {
+        self.nodes.is_some()
+    }
+
+    /// The middle of the button that hides the box, for tests.
+    pub fn dismiss_at(&self) -> Option<[f32; 2]> {
+        let r = self.ui.rect(self.nodes.as_ref()?.dismiss);
+        Some([(r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32])
+    }
+
     /// Closes the box.
     pub fn close(&mut self) {
         self.slide.closing = true;

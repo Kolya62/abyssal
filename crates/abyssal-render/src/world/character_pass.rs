@@ -59,6 +59,8 @@ struct FrameBuffers {
     /// The limbs' glow sprites.
     limb_glows: Range<u32>,
     limb_glow_meshes: Range<u32>,
+    background_glows: Range<u32>,
+    background_glow_meshes: Range<u32>,
     /// Level objects per layer: the mesh and sprite range of every run.
     level_objects: [Vec<(Range<u32>, Range<u32>)>; 3],
     /// Texture and mask per sprite instance, cells per mesh instance.
@@ -73,6 +75,8 @@ pub(crate) struct CharacterPass {
     grid_layout: wgpu::BindGroupLayout,
     sprite_pipeline: wgpu::RenderPipeline,
     mesh_pipeline: wgpu::RenderPipeline,
+    sprite_additive: wgpu::RenderPipeline,
+    mesh_additive: wgpu::RenderPipeline,
     /// Highlight map passes (`item-sprites.md` §17.3): silhouettes
     /// (Additive), blurred black (NonPremultiplied), scanlines.
     highlight_solid: wgpu::RenderPipeline,
@@ -184,7 +188,8 @@ impl CharacterPass {
                     groups: &[&wgpu::BindGroupLayout],
                     stride: u64,
                     attributes: &[wgpu::VertexAttribute],
-                    topology: wgpu::PrimitiveTopology| {
+                    topology: wgpu::PrimitiveTopology,
+                    blend: wgpu::BlendState| {
             let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> =
                 [camera_layout, &texture_layout]
                     .into_iter()
@@ -219,10 +224,9 @@ impl CharacterPass {
                     module: &module,
                     entry_point: Some(fs),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    // NonPremultiplied (`world-rendering.md` §1.2).
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -230,24 +234,42 @@ impl CharacterPass {
                 cache: None,
             })
         };
-        let sprite_pipeline = make(
-            "character sprites",
-            "vs_sprite",
-            "fs_sprite",
-            &[&texture_layout, &grid_layout],
-            size_of::<WorldSprite>() as u64,
-            &sprite_attrs,
-            wgpu::PrimitiveTopology::TriangleStrip,
-        );
-        let mesh_pipeline = make(
-            "character meshes",
-            "vs_mesh",
-            "fs_mesh",
-            &[&grid_layout],
-            size_of::<MeshInstance>() as u64,
-            &mesh_attrs,
-            wgpu::PrimitiveTopology::TriangleList,
-        );
+        // NonPremultiplied and Additive (`world-rendering.md` §1.2).
+        let add = |src_factor| wgpu::BlendComponent {
+            src_factor,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let additive = wgpu::BlendState {
+            color: add(wgpu::BlendFactor::SrcAlpha),
+            alpha: add(wgpu::BlendFactor::Zero),
+        };
+        let [sprite_pipeline, sprite_additive] =
+            [wgpu::BlendState::ALPHA_BLENDING, additive].map(|blend| {
+                make(
+                    "character sprites",
+                    "vs_sprite",
+                    "fs_sprite",
+                    &[&texture_layout, &grid_layout],
+                    size_of::<WorldSprite>() as u64,
+                    &sprite_attrs,
+                    wgpu::PrimitiveTopology::TriangleStrip,
+                    blend,
+                )
+            });
+        let [mesh_pipeline, mesh_additive] =
+            [wgpu::BlendState::ALPHA_BLENDING, additive].map(|blend| {
+                make(
+                    "character meshes",
+                    "vs_mesh",
+                    "fs_mesh",
+                    &[&grid_layout],
+                    size_of::<MeshInstance>() as u64,
+                    &mesh_attrs,
+                    wgpu::PrimitiveTopology::TriangleList,
+                    blend,
+                )
+            });
         let (highlight_solid, highlight_blur, highlight_raster) =
             highlight_pipelines(gpu, camera_layout, &texture_layout, format);
         let sampler = |mode: wgpu::AddressMode| {
@@ -275,6 +297,8 @@ impl CharacterPass {
             grid_layout,
             sprite_pipeline,
             mesh_pipeline,
+            sprite_additive,
+            mesh_additive,
             highlight_solid,
             highlight_blur,
             highlight_raster,
@@ -404,6 +428,7 @@ impl CharacterPass {
         let silhouette_queued = push_sprites(&frame.silhouettes.mesh_sprites);
         let front = push_sprites(&frame.front);
         let limb_glows = push_sprites(&frame.limb_lights.sprites);
+        let background_glows = push_sprites(&frame.background_lights.sprites);
         let empty = HighlightFrame::default();
         let highlight = frame.highlight.as_ref().unwrap_or(&empty);
         let highlight_solid = push_sprites(&highlight.silhouettes);
@@ -428,6 +453,7 @@ impl CharacterPass {
         let deferred_meshes = push_meshes(&frame.deferred_meshes);
         let silhouette_meshes = push_meshes(&frame.silhouettes.meshes);
         let limb_glow_meshes = push_meshes(&frame.limb_lights.meshes);
+        let background_glow_meshes = push_meshes(&frame.background_lights.meshes);
         let mut object_sprites = object_sprites.into_iter();
         let level_objects = frame.level_objects.each_ref().map(|runs| {
             runs.iter()
@@ -494,6 +520,8 @@ impl CharacterPass {
             silhouette_meshes,
             limb_glows,
             limb_glow_meshes,
+            background_glows,
+            background_glow_meshes,
             level_objects,
             sprite_keys,
             mesh_keys,
@@ -516,13 +544,23 @@ impl CharacterPass {
         camera: &wgpu::BindGroup,
         range: Range<u32>,
     ) {
+        self.draw_sprites_with(&self.sprite_pipeline, pass, camera, range);
+    }
+
+    fn draw_sprites_with(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+        range: Range<u32>,
+    ) {
         let (Some(buffer), Some(grid)) = (&self.frame.sprites, &self.frame.grid) else {
             return;
         };
         if range.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.sprite_pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, camera, &[]);
         pass.set_bind_group(3, grid, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
@@ -553,13 +591,23 @@ impl CharacterPass {
         camera: &wgpu::BindGroup,
         range: Range<u32>,
     ) {
+        self.draw_meshes_with(&self.mesh_pipeline, pass, camera, range);
+    }
+
+    fn draw_meshes_with(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+        range: Range<u32>,
+    ) {
         let (Some(buffer), Some(grid)) = (&self.frame.meshes, &self.frame.grid) else {
             return;
         };
         if range.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.mesh_pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, camera, &[]);
         pass.set_bind_group(2, grid, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
@@ -678,6 +726,19 @@ impl CharacterPass {
     ) {
         self.draw_meshes(pass, camera, self.frame.limb_glow_meshes.clone());
         self.draw_sprites(pass, camera, self.frame.limb_glows.clone());
+    }
+
+    /// The light of background creatures (`world-rendering.md` §4.5 step 3),
+    /// before the hulls are filled: it stays behind submarines.
+    pub(crate) fn draw_background_lights(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+    ) {
+        let f = &self.frame;
+        let (meshes, sprites) = (&f.background_glow_meshes, &f.background_glows);
+        self.draw_meshes_with(&self.mesh_additive, pass, camera, meshes.clone());
+        self.draw_sprites_with(&self.sprite_additive, pass, camera, sprites.clone());
     }
 
     /// Light map silhouettes (§10.1): the solid batch, then the deformable

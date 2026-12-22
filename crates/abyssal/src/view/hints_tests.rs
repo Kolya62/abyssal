@@ -101,3 +101,71 @@ fn every_hint_fits_its_box() {
         }
     }
 }
+
+/// "Hide" works with and without "disable hints" ticked: the box slides out
+/// even though no hint may appear any more.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_hidden_hint_slides_out_with_hints_off() {
+    use abyssal_ui::MouseButton;
+
+    let install = abyssal_platform::GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let content = crate::play::load_content(&install, &Settings::default()).expect("content");
+    let sub = abyssal_xml::Document::parse(
+        r#"<Submarine name="T" gameversion="1.15.40.0"><Hull ID="1" rect="-100,100,200,200"/></Submarine>"#,
+    )
+    .expect("sub");
+    let mut world = abyssal_sim::World::new();
+    world
+        .load_submarine(&sub.root, &content.prefabs, [0.0; 2])
+        .expect("loads");
+    let sim = Simulation::new(&world, &content.prefabs, abyssal_sim::SimOptions::default());
+    let still = HintFrame {
+        dt: 0.1,
+        paused: true,
+        controlled: None,
+        objectives: false,
+        hits: &[],
+        held: &[],
+        mouse_on_ui: false,
+        command_open: false,
+        tab_open: false,
+        map_open: false,
+        health_open: false,
+        outpost: false,
+        transition: TransitionKind::None,
+        at_outpost: [false; 2],
+        checkpoint: None,
+        helped: None,
+    };
+    for off in [false, true] {
+        let mut view =
+            HintView::new(&content, &Settings::default(), (1920, 1080), true).expect("view");
+        let id = "onstartedcontrolling.job.captain".to_owned();
+        assert!(view.show(want(id, Until::Dismissed), &[]));
+        let gameplay = GameplaySettings {
+            disable_in_game_hints: off,
+            ..GameplaySettings::default()
+        };
+        let run = |view: &mut HintView, frames: usize| {
+            for _ in 0..frames {
+                view.frame(&sim, &content, &gameplay, &still, None, &mut Vec::new());
+            }
+        };
+        run(&mut view, 30);
+        assert!(view.shown.is_open(), "it stays until it is hidden");
+        let at = view.shown.dismiss_at().expect("a button");
+        view.event(&InputEvent::PointerMoved(at));
+        run(&mut view, 1);
+        for pressed in [true, false] {
+            view.event(&InputEvent::Button {
+                button: MouseButton::Left,
+                pressed,
+            });
+            run(&mut view, 1);
+        }
+        assert!(!view.shown.is_open(), "hints off: {off}");
+        run(&mut view, 30);
+        assert!(!view.shown.visible(), "hints off: {off}");
+    }
+}

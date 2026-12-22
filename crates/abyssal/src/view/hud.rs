@@ -25,6 +25,7 @@ use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::sim::weapons::attack::HitKind;
 use abyssal_sim::sim::{BodySnapshot, CharacterSnapshot, GameId};
 use abyssal_sim::{EntityId, Simulation};
+use abyssal_ui::hud::character::floating::{Floating, Notice};
 use abyssal_ui::hud::character::window::WindowAction;
 use abyssal_ui::hud::character::{
     BarKey, BarRequest, CarriedItem, CharHudInput, CharHudModel, CharHudOutput, CharacterHud,
@@ -362,6 +363,8 @@ pub struct HudView {
     /// The turret the controlled character operates (its crosshair,
     /// `turrets.md` §13), set by the view before each tick.
     turret_aim: Option<TurretAim>,
+    /// Messages above characters.
+    floating: Floating,
     treatment_items: HashMap<String, TreatmentItem>,
     crew: Arc<CrewContent>,
     bindings: HashMap<String, String>,
@@ -401,12 +404,6 @@ const PURE_RED: Color = Color::rgba(255, 0, 0, 255);
 const TREATMENT_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl HudView {
-    /// A top-centre message (`character-hud.md` §10.5) from outside the
-    /// HUD (campaign notices); returns the sound to play.
-    pub fn notice(&mut self, text: &str, color: Color) -> Option<UiSound> {
-        self.hud.message(text, color)
-    }
-
     /// Tells the player what a husk infection does (`afflictions.md` §7.2
     /// "Messages"); returns the sounds to play.
     pub fn husk_messages(
@@ -539,6 +536,7 @@ impl HudView {
             jobs: HashMap::new(),
             crosshairs: HashMap::new(),
             turret_aim: None,
+            floating: Floating::default(),
             treatment_items,
             crew: Arc::clone(&content.crew),
             bindings,
@@ -994,6 +992,9 @@ impl HudView {
         if let Some((_, info)) = self.plant.clone() {
             self.out.mouse_on_hud |= self.on_plant_panel(&info);
         }
+        for _ in 0..self.floating.update(dt) {
+            self.out.sounds.push(UiSound::UiMessage);
+        }
         self.out.clone()
     }
 
@@ -1253,6 +1254,40 @@ impl HudView {
         if let (Some(c), Some(aim)) = (&mut self.model.crosshair, aim) {
             aim_crosshair(c, aim);
         }
+    }
+
+    /// A message floating above a character (`character-hud.md` §10.7),
+    /// `None`: above the controlled one. Returns the sound to play now.
+    pub fn message_above(
+        &mut self,
+        who: Option<EntityId>,
+        controlled: Option<EntityId>,
+        notice: Notice,
+    ) -> Option<UiSound> {
+        let c = who.or(controlled)?;
+        let own = who.is_none() || controlled == Some(c);
+        self.floating
+            .add(c.0, notice, own)
+            .then_some(UiSound::UiMessage)
+    }
+
+    /// Draws the messages above the characters.
+    pub fn draw_messages_above(
+        &mut self,
+        list: &mut UiDrawList,
+        sim: &Simulation,
+        alpha: f32,
+        drift: [f32; 2],
+    ) {
+        let snapshot = abyssal_sim::sim::characters::snapshot(sim.world());
+        let at = |id: u16| {
+            snapshot
+                .iter()
+                .find(|s| s.id.0 == id)
+                .map(|s| frame_position(&s.collider, alpha, drift))
+        };
+        self.floating
+            .draw(&mut self.ui, list, &self.model.camera, &at);
     }
 
     /// The HUD's camera this frame (after [`Self::place_for_frame`]).

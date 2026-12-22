@@ -618,3 +618,33 @@ fn a_mirrored_leaf_slides_the_other_way() {
     mirrored.close(-40.0, 0.0, 0.0, "the left half is open");
     mirrored.close(40.0, 0.0, 1.0, "the right half stays");
 }
+
+/// `world-rendering.md` §4.5 step 3: the glow of a creature behind the
+/// submarine lights the open water, adds up, and never reaches a room.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn creature_light_stays_behind_the_hull() {
+    let gpu = GpuContext::headless().expect("Vulkan GPU");
+    let dir = Dir::new("creatures");
+    let mut scene = WorldScene {
+        hulls: vec![HullView {
+            rect: [-100.0, 50.0, 100.0, 100.0],
+            surface: -50.0,
+            ambient: [0.0; 4],
+        }],
+        ..WorldScene::default()
+    };
+    scene.lists.front = vec![everything()];
+    let mut f = frame(scene);
+    let glow = CharacterSprite {
+        texture: FRAME_TEXTURE_BASE,
+        mask: None,
+        depth: 0.0,
+        sprite: sprite([-80.0, -40.0, 80.0, 40.0], [0.4, 0.4, 0.4, 0.5]),
+    };
+    f.characters.textures = vec![dir.white()];
+    f.characters.background_lights.sprites = vec![glow, glow];
+    let image = draw(&gpu, &f);
+    image.close(40.0, 0.0, 0.8, "2 × (0.2 + 0.2) in open water");
+    image.close(-40.0, 0.0, 0.0, "in the room");
+}

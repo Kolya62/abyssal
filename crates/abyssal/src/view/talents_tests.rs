@@ -115,6 +115,49 @@ impl Screen {
     }
 }
 
+/// The Mission tab (`tab-menu.md` §6.2): the place's picture is there, and
+/// no line of the place lies on the one below it (reported from play).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn the_mission_tab_shows_the_place() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let content = crate::play::load_content(&install, &Settings::default()).expect("content");
+    let dir = std::env::temp_dir().join(format!("abyssal-mission-tab-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let mut painter = Painter::from_env();
+    for language in ["English", "Russian", "German"] {
+        for size in [(1920, 1080), (1280, 720)] {
+            let mut round = round(&content, language, &dir);
+            let mut screen = Screen {
+                tab: TabMenuView::new(&content, &settings(language), size, Path::new("Humpback"))
+                    .expect("tab menu"),
+                size,
+                problems: Vec::new(),
+            };
+            screen.frame(&mut round, true);
+            screen.tab.select(Tab::Mission);
+            screen.frame(&mut round, false);
+            screen.frame(&mut round, false);
+            let place = screen.tab.campaign_model().mission.clone();
+            let place = place.expect("mission tab").location;
+            assert!(place.portrait.is_some(), "a picture");
+            screen.check(&mut painter, &format!("mission-tab-{language}-{}", size.0));
+            assert_eq!(screen.problems, Vec::<String>::new());
+            let lines = screen.tab.menu().ui().text_rects();
+            let line = |t: &str| {
+                let found = lines.iter().find(|(s, _)| s.eq_ignore_ascii_case(t));
+                found.unwrap_or_else(|| panic!("{t}: {lines:?}")).1
+            };
+            let (name, kind) = (line(&place.name), line(&place.type_name));
+            assert!(
+                name[1] + name[3] <= kind[1] + 1.0,
+                "{language} {size:?}: {name:?} on {kind:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
 fn talents_are_chosen_applied_and_given_back() {

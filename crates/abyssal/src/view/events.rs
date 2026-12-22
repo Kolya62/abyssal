@@ -489,6 +489,7 @@ impl EventView {
                         id: &o.id,
                         text: t,
                         parent: &o.parent,
+                        can_complete: o.can_be_completed,
                         completed: o.completed,
                         failed: o.failed,
                         removing: o.removing,
@@ -524,15 +525,26 @@ impl EventView {
             EventUi::UiHighlight {
                 id,
                 entity_identifier,
-                order,
+                order: (order, option, category, tag),
+                multiple,
                 ..
             } => {
                 if !id.is_empty() && !id.eq_ignore_ascii_case("none") {
                     self.ui_highlights.push(id.to_ascii_lowercase());
                 } else if !entity_identifier.is_empty() {
                     self.report("entity UI highlights (treatment suggestions)");
-                } else if !order.0.is_empty() {
-                    self.report("order UI highlights (command interface)");
+                } else if !order.is_empty() {
+                    let targets = (!tag.is_empty()).then(|| {
+                        let items = sim.items_with_tag(&tag);
+                        items.into_iter().map(|i| i.0).collect()
+                    });
+                    crew.highlight_order(&abyssal_ui::hud::crew::OrderHighlight {
+                        order,
+                        option,
+                        category,
+                        targets,
+                        multiple,
+                    });
                 }
             }
             EventUi::TutorialIcons(list) => self.icons = list,

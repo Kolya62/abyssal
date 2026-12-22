@@ -253,10 +253,30 @@ impl GetItem {
                 .is_some_and(|c| c.alive)
     }
 
+    /// Abyssal (`AiTweaks::dwellers_leave_players_items`): an outpost
+    /// dweller takes nothing from the player's submarine.
+    fn hands_off(cx: &Cx<'_>, sub: usize) -> bool {
+        let world = &*cx.world;
+        let me = cx.me();
+        world
+            .get_resource::<super::safety::AiTweaks>()
+            .is_none_or(|t| t.dwellers_leave_players_items)
+            && crate::sim::info::team_of(world, me) == abyssal_content::jobs::Team::FriendlyNpc
+            && !crate::sim::ai::conduct::is_escorted(world, me)
+            && !crate::sim::ai::conduct::may_use(world, me, sub)
+            && world
+                .get_resource::<crate::sim::ai::enemy::SubInfo>()
+                .and_then(|i| i.subs.get(sub))
+                .is_some_and(|s| s.player)
+    }
+
     /// The search (§11.2, all candidates at once).
     pub(crate) fn search(&self, cx: &Cx<'_>) -> Option<Entity> {
         let world = &*cx.world;
         let sub = cx.body.sub?;
+        if Self::hands_off(cx, sub) {
+            return None;
+        }
         let list = world.resource::<EntityOrder>().items.clone();
         let mut best: Option<(f32, Entity)> = None;
         for i in list {

@@ -79,6 +79,8 @@ pub struct SyncRow<'a> {
     pub text: &'a str,
     /// Parent identifier (empty: top level).
     pub parent: &'a str,
+    /// Can be completed; nothing waits for one that cannot.
+    pub can_complete: bool,
     /// Completed.
     pub completed: bool,
     /// Failed.
@@ -250,7 +252,7 @@ impl ObjectiveList {
                 None if r.removing => continue,
                 None => {
                     let parent = (!r.parent.is_empty()).then_some(r.parent);
-                    self.add(r.id, r.text, parent, true);
+                    self.add(r.id, r.text, parent, r.can_complete);
                     let Some(i) = self
                         .segments
                         .iter()

@@ -187,6 +187,9 @@ pub struct CharacterFrame {
     pub silhouettes: Silhouettes,
     /// Glow sprites of the lights on limbs.
     pub limb_lights: LimbLights,
+    /// The light of background creatures: added to the light map before the
+    /// hulls are filled, so it never reaches a room.
+    pub background_lights: LimbLights,
     /// Items drawn per frame over water (`world-rendering.md` §3.2 step
     /// 11, `item-sprites.md` §8), sorted back to front; interleaved with
     /// the scene's front list by depth. Items below water join

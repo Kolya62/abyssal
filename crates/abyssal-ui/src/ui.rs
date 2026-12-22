@@ -1911,8 +1911,11 @@ impl Ui {
                     self.mouse.held = true;
                     self.mouse.press_pos = self.mouse.pos;
                 } else {
+                    // Pressed elsewhere (a box above this interface took
+                    // it): no click here, wherever this one last saw the
+                    // mouse.
+                    self.mouse.clicked |= self.mouse.held;
                     self.mouse.held = false;
-                    self.mouse.clicked = true;
                 }
             }
             InputEvent::Button {

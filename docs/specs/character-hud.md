@@ -1956,7 +1956,7 @@ Deviations and hooks:
   not drawn. The prosthesis tick box and panel: since 2026-12-22 (`prosthetics.md`, status).
 - §8 overlays stay under the HUD (see §8.5). §9 give-in button, §11 world indicators,
   §13.4, §13.5, §13.7 (sprayer, attach prompt, controllers/turret HUD parts),
-  §10.6–§10.7 world/floating messages are hooks (not drawn). Mission bars and boss bars (§15,
+  §10.7: `floating.rs`; §10.6 world messages are hooks (not drawn). Mission bars and boss bars (§15,
   2026-12-22): `hud/character/mission_bars.rs`, fed by `view/events.rs`.
 - Multiplayer smoothing (displayed-vitality delay, strength spring) is not modelled
   (single player).

@@ -331,7 +331,17 @@ fn crate_rows_and_purchase_flow() {
         panic!("no delivery box");
     };
     pump(&mut s, &m);
+    // The items aboard change meanwhile: the box stays until it is answered,
+    // also with the mouse on it.
+    let mut m = m;
+    m.revision += 1;
     let to_sub = s.ui.rect(b.buttons()[1]);
+    s.event(&InputEvent::PointerMoved([
+        to_sub.x as f32 + 5.0,
+        to_sub.y as f32 + 5.0,
+    ]));
+    pump(&mut s, &m);
+    assert!(matches!(s.prompt, Some(Prompt::Delivery(_))), "it closed");
     let out = click(&mut s, &m, to_sub);
     assert_eq!(
         out.actions,

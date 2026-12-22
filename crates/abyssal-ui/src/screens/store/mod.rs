@@ -359,7 +359,11 @@ impl StoreScreen {
             }
             return out;
         }
-        if std::mem::take(&mut self.resized) || self.revision != Some(model.revision) {
+        // New numbers wait for the answer: a rebuild drops an open box, and
+        // the items aboard may change at any time.
+        let asking = self.prompt.is_some() || self.notice.is_some();
+        let stale = self.revision != Some(model.revision);
+        if std::mem::take(&mut self.resized) || (stale && !asking) {
             self.build(model, t);
         }
         let events = self.ui.update(dt);

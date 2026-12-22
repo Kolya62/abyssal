@@ -377,6 +377,7 @@ fn icon_distance_factor() {
 fn the_objective_list_follows_the_engine() {
     use crate::hud::crew::objectives::{Mark, ObjectiveList, SyncRow};
     let row = |id, parent, completed, failed, removing| SyncRow {
+        can_complete: id != "leave",
         id,
         text: id,
         parent,

@@ -404,13 +404,7 @@ impl TabMenu {
             let a = (portrait.source[2] as i32) / (portrait.source[3] as i32).max(1);
             let w = (r.h * a).min(r.w);
             ui.set_abs_size(img, [w, r.h]);
-            self.add_custom(
-                img,
-                Custom::Icon {
-                    icon: portrait,
-                    color: Color::WHITE,
-                },
-            );
+            self.add_custom(img, Custom::Cover { icon: portrait });
         }
         let ui = &mut self.ui;
         text(
@@ -460,6 +454,15 @@ impl TabMenu {
         );
         ui.recompute();
         let cw = ui.rect(content).w;
+        // Abyssal: in a low window the block grows with its lines (the
+        // original lets them run into the counter below).
+        let r = ui.rect(block);
+        let lines = ui.children(block).into_iter();
+        let bottom = lines.map(|l| ui.rect(l).bottom()).max().unwrap_or(0);
+        if bottom > r.bottom() {
+            ui.set_abs_size(block, [r.w, bottom - r.y]);
+            ui.recompute();
+        }
         let line = |ui: &mut Ui| {
             let id = ui.frame(
                 Some(content),
@@ -471,7 +474,10 @@ impl TabMenu {
         };
         line(ui);
         // World-step counter (§6.3).
-        let counter = ui.group(Some(content), Layout::abs(cw, 0), true, Anchor::TopLeft);
+        // As high as its label from the start: in a row without height the
+        // texts would keep none either.
+        let ch = measure(ui, "SubHeadingFont", &t.game("timeonmission.label"))[1].ceil() as i32;
+        let counter = ui.group(Some(content), Layout::abs(cw, ch), true, Anchor::TopLeft);
         ui.set_group(counter, 0, 0.0, true);
         let n = rules::world_steps(m.round_duration);
         let key = if n == 1 {
@@ -488,7 +494,7 @@ impl TabMenu {
             "SubHeadingFont",
         );
         ui.set_tooltip(label, Some(t.game("timeonmission.tooltip")));
-        text(
+        let steps = text(
             ui,
             counter,
             Layout::rel(0.3, 1.0),
@@ -496,7 +502,7 @@ impl TabMenu {
             Alignment::CENTER,
             "Font",
         );
-        text(
+        let remaining = text(
             ui,
             counter,
             Layout::rel(0.4, 1.0),
@@ -505,8 +511,8 @@ impl TabMenu {
             Alignment::CENTER_RIGHT,
             "Font",
         );
-        let ch = measure(ui, "SubHeadingFont", "T")[1].ceil() as i32 + 4;
-        ui.set_abs_size(counter, [cw, ch]);
+        ui.recompute();
+        crate::hud::machines::frame::normalize(ui, &[label, steps, remaining]);
         line(ui);
         ui.recompute();
         // Missions and events (§6.4).

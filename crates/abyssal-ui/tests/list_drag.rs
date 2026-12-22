@@ -99,6 +99,29 @@ fn plain_click_selects_one_ctrl_toggles_shift_ranges() {
     );
 }
 
+/// A box above this interface took the press; the release alone comes down
+/// here, where the mouse was last seen on a button.
+#[test]
+fn a_release_without_its_press_is_no_click() {
+    let mut ui = ui();
+    let canvas = ui.canvas();
+    let b = ui.button(
+        Some(canvas),
+        Layout::abs(100, 40),
+        "",
+        abyssal_ui::Alignment::CENTER,
+        StyleRef::None,
+    );
+    ui.update(0.016);
+    let clicked = |events: &[UiEvent]| events.contains(&UiEvent::Clicked(b));
+    step(&mut ui, &[moved(50.0, 20.0), button(true)]);
+    assert!(clicked(&step(&mut ui, &[button(false)])));
+    assert!(!clicked(&step(&mut ui, &[button(false)])));
+    assert!(!clicked(&step(&mut ui, &[])));
+    // Both within one frame count.
+    assert!(clicked(&step(&mut ui, &[button(true), button(false)])));
+}
+
 #[test]
 fn dragging_reorders_within_the_list() {
     let mut ui = ui();

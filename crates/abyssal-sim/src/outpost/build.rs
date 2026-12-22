@@ -1213,9 +1213,10 @@ impl<'a> Builder<'a> {
                     w: lr.w,
                     h: bottom - lr.bottom(),
                 };
+                // Matches original behaviour: the lowest 90 may touch a floor.
                 let test = BRect {
                     x: new.x,
-                    y: new.bottom() + 30,
+                    y: new.bottom() + 90,
                     w: new.w,
                     h: new.h - 60,
                 };
@@ -1230,7 +1231,10 @@ impl<'a> Builder<'a> {
                         return false;
                     };
                     let r = BRect::from_rect(&self.entities[w].rect);
+                    // A disabled wall (the cover of a hatch in use) has no
+                    // body.
                     self.alive(w)
+                        && !self.entities[w].disabled
                         && p.body
                         && !p.platform
                         && r.x <= test.right()

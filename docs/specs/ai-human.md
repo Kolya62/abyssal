@@ -1688,6 +1688,11 @@ humanoid head height. Weight = width × distance factor × water factor:
 - water factor: `1 − clamp(2 × water %, 0, 100)/100` (0 from half full);
 - outpost modules with a preferred tag: × U(10, 100).
 
+Hulls of weight 0 (too far, half full of water) stay candidates: the weighted pick takes them
+only when every remaining weight is 0, and then the first in hull order. So a bot far from
+every suitable room, like an outpost dweller washed into the player's submarine, still finds
+its way back.
+
 ### 13.4 Cleanup while idling
 
 Every `1 × U(0.9, 1.1)` s (first check immediately): inside a submarine whose items the

@@ -421,3 +421,157 @@ fn outpost_is_powered_from_the_first_tick() {
         "outpost lit from the start: {lit} of {all}"
     );
 }
+
+/// `ai-objectives.md` §17.4: the outpost's people refuel things from their
+/// own stock. None of them comes aboard the docked submarine, and nothing
+/// of it ends up with them (reported from play 2026-12-22).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn the_people_leave_the_players_things_alone() {
+    let content = content();
+    let (mut r, _scratch) = round(&content, 9);
+    let main = r.info.main_sub;
+    let people: Vec<_> = r
+        .sim
+        .character_briefs()
+        .into_iter()
+        .filter(|b| b.team == abyssal_content::jobs::Team::FriendlyNpc)
+        .map(|b| b.id)
+        .collect();
+    assert!(people.len() > 3, "{} people", people.len());
+    let sub = |r: &BuiltRound, id| r.sim.member_state(id).and_then(|m| m.sub);
+    assert!(people.iter().all(|&p| sub(&r, p) != Some(main)));
+    // Without anything fresh at home they look around.
+    let mut spent = 0;
+    for tag in [
+        "oxygensource",
+        "weldingfuel",
+        "weldingtoolfuel",
+        "mobilebattery",
+        "reactorfuel",
+    ] {
+        for i in r.sim.items_with_tag(tag) {
+            if r.sim.submarine_of_item(i).is_some_and(|s| s != main) {
+                assert!(r.sim.set_item_condition(i, 0.0));
+                spent += 1;
+            }
+        }
+    }
+    eprintln!("{spent} things are used up, {} people", people.len());
+    assert!(spent > 0);
+    for second in 0..150 {
+        for _ in 0..60 {
+            r.sim.tick();
+        }
+        for &p in &people {
+            assert_ne!(
+                sub(&r, p),
+                Some(main),
+                "{second} s: {} comes aboard: {}",
+                r.sim.member_state(p).map(|m| m.name).unwrap_or_default(),
+                r.sim.ai_debug(p)
+            );
+        }
+    }
+}
+
+/// `ai-human.md` §13.2 step 8: a resident who was washed aboard the docked
+/// submarine does not stay there to idle but goes home (reported from play
+/// 2026-12-22: an outpost under water).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn a_resident_goes_home_from_the_players_submarine() {
+    let content = content();
+    let (mut r, _scratch) = round(&content, 9);
+    let main = r.info.main_sub;
+    let sub = |r: &BuiltRound, id| r.sim.member_state(id).and_then(|m| m.sub);
+    let guest = r
+        .sim
+        .character_briefs()
+        .into_iter()
+        .filter(|b| b.team == abyssal_content::jobs::Team::FriendlyNpc)
+        .map(|b| b.id)
+        .find(|&p| {
+            r.sim
+                .member_state(p)
+                .is_some_and(|m| m.job.as_deref() == Some("mechanic"))
+        })
+        .expect("a mechanic");
+    let home = sub(&r, guest);
+    let point = r
+        .sim
+        .waypoints()
+        .iter()
+        .find(|p| p.sub == main)
+        .cloned()
+        .expect("a point aboard");
+    let at = r.sim.spawn_point_position(&point);
+    assert!(r.sim.teleport_character(guest, at));
+    r.sim.tick();
+    assert_eq!(sub(&r, guest), Some(main));
+    for second in 0..180 {
+        for _ in 0..60 {
+            r.sim.tick();
+        }
+        if sub(&r, guest) == home {
+            eprintln!("home after {second} s");
+            return;
+        }
+    }
+    panic!("still aboard: {}", r.sim.ai_debug(guest));
+}
+
+/// `ai-objectives.md` §11.2 (user decision 2026-12-22): a resident aboard
+/// the player's submarine finds none of its things to use; with the
+/// original's rule it does. At home and for the crew nothing changes.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn a_resident_aboard_finds_nothing_to_take() {
+    let content = content();
+    let (mut r, _scratch) = round(&content, 9);
+    let main = r.info.main_sub;
+    let briefs = r.sim.character_briefs();
+    let mechanic = |b: &&abyssal_sim::sim::campaign::CharacterBrief| {
+        r.sim
+            .member_state(b.id)
+            .is_some_and(|m| m.job.as_deref() == Some("mechanic"))
+    };
+    let resident = |b: &&abyssal_sim::sim::campaign::CharacterBrief| {
+        b.team == abyssal_content::jobs::Team::FriendlyNpc
+    };
+    let guest = briefs
+        .iter()
+        .filter(resident)
+        .find(mechanic)
+        .expect("a mechanic")
+        .id;
+    let own = briefs.iter().find(|b| !resident(b)).expect("a crew").id;
+    let tags = ["diving", "oxygensource", "weapon", "weldingequipment"];
+    let finds = |r: &mut BuiltRound, who| {
+        tags.map(|t| r.sim.ai_find_item(who, t))
+            .into_iter()
+            .flatten()
+            .count()
+    };
+    // The bots get their minds in the first updates.
+    for _ in 0..60 {
+        r.sim.tick();
+    }
+    assert!(finds(&mut r, guest) > 0, "nothing to use at home");
+    let point = r
+        .sim
+        .waypoints()
+        .iter()
+        .find(|p| p.sub == main)
+        .cloned()
+        .expect("a point aboard");
+    let at = r.sim.spawn_point_position(&point);
+    assert!(r.sim.teleport_character(guest, at));
+    assert!(r.sim.teleport_character(own, at));
+    r.sim.tick();
+    assert_eq!(r.sim.member_state(guest).and_then(|m| m.sub), Some(main));
+    assert_eq!(finds(&mut r, guest), 0, "aboard the player's submarine");
+    assert!(finds(&mut r, own) > 0, "the crew finds its things");
+    r.sim.set_dwellers_leave_players_items(false);
+    assert!(finds(&mut r, guest) > 0, "the original's rule");
+}

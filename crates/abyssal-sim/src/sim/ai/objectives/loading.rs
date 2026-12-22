@@ -16,9 +16,9 @@ use bevy_ecs::prelude::{Entity, World};
 use super::carry::{MoveItem, Room, used_up};
 use super::stowing::{fits, holder, in_reachable_sub};
 use super::{distance_factor, to_host_m};
+use crate::sim::ai::items;
 use crate::sim::ai::manager::LOWEST_ORDER;
 use crate::sim::ai::objective::{Cx, Kind, Objective};
-use crate::sim::ai::{conduct, items};
 use crate::sim::inventory::{EcsFacts, Inventories, InventoryDefs};
 use crate::sim::items::RuntimePrefabs;
 use crate::sim::{EntityOrder, ItemRef};
@@ -339,8 +339,9 @@ impl LoadItem {
             .collect();
         let mut found: Vec<(f32, Entity)> = Vec::new();
         for &i in &cx.world.resource::<EntityOrder>().items {
-            let sub = conduct::sub_of(cx.world, i);
-            if !conduct::subs_connected(cx.world, cx.body.sub, sub) || !self.valid(cx, i) {
+            // Only what lies where the bot may help itself: an outpost's
+            // people leave a docked submarine's things alone.
+            if !in_reachable_sub(cx.world, cx.me(), i) || !self.valid(cx, i) {
                 continue;
             }
             let Some(p) = items::world_pos(cx.world, i) else {

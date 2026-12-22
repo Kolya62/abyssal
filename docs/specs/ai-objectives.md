@@ -1411,6 +1411,13 @@ and it is not hold-trigger, else 0; melee → its reload; reload timer :=
   by descending `q` (.NET list sort: insertion sort — stable — for ≤ 16 entries,
   introspective sort otherwise; Abyssal must reproduce the tie order).
 
+**Abyssal deviation** (user decision 2026-12-22, setting `dwellers_leave_players_items`, on by
+default): a friendly NPC that nobody escorts finds nothing in a player's submarine it may not
+use (`ai-human.md` §13.4: neither its team's nor an outpost), whatever it needs and also when
+stealing is allowed. The original lets an outpost dweller who was washed aboard put on the
+crew's suits and masks. What it carries itself, and what it may spawn, still counts; off = the
+original's rule.
+
 ### 11.3 Handling candidates
 
 When seeking is done: with candidates (and a path steering): find a path from the bot to the
@@ -1620,7 +1627,9 @@ another item that item; all other targets stay targets.
   refills accept, narrowed to those that one of the container's effects (of its components, then of
   the containable entries) drains ("used up" = empty) or fills ("used up" = full); without such an
   effect all of them.
-- A **valid item** is of a wanted kind; not ignored by this child; legitimate for the player's
+- A **valid item** is of a wanted kind; not ignored by this child; in a room of a connected submarine whose
+  items the bot may use (`IsHomeSubmarine`: its own team's, for an outpost's people also a friendly outpost; so they
+  never take things from a docked player submarine); legitimate for the player's
   teams; not carried by another character; nowhere inside something tagged `donttakeitems` or
   `donttakeitemsunlessemergency`; accessible; can be held; can be put into the container; not used
   up; not being filled right now; with "full": not in a container it prefers as primary with a

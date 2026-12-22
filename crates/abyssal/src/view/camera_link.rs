@@ -31,6 +31,11 @@ pub struct CameraUi {
     /// The health window is open (no offset; character at 60 % of the
     /// width, §5).
     pub health_window: bool,
+    /// The command interface is open (no offset).
+    pub command_open: bool,
+    /// A conversation is open (no offset; character at 40 % of the height,
+    /// §5).
+    pub talking: bool,
     /// A selected item's interface frame is drawn (§4.2 case 4).
     pub interface_open: bool,
     /// A text field has the keyboard.
@@ -164,7 +169,7 @@ impl CameraLink {
             cursor: ui.cursor,
             allow_zoom: !ui.cursor_over_ui,
             cursor_over_ui: ui.cursor_over_ui,
-            no_offset: ui.health_window,
+            no_offset: ui.health_window || ui.command_open || ui.talking,
             mouse_look: self.mouse_look,
             pan: ui.pan,
             ..CameraInput::default()
@@ -215,6 +220,12 @@ impl CameraLink {
                     None if ui.health_window => shifted_target(
                         draw(c.position),
                         [size.0 as f32 * 0.6, size.1 as f32 / 2.0],
+                        camera.zoom,
+                        size,
+                    ),
+                    None if ui.talking => shifted_target(
+                        draw(c.position),
+                        [size.0 as f32 / 2.0, size.1 as f32 * 0.4],
                         camera.zoom,
                         size,
                     ),

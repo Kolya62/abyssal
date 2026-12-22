@@ -88,6 +88,8 @@ pub(crate) enum Custom {
     Head { icon: Icon, centred: bool },
     /// An icon fitted and centred in its rectangle.
     Icon { icon: Icon, color: Color },
+    /// A location's picture: covers its rectangle, the rest is cut (§6.2).
+    Cover { icon: Icon },
     /// A faction's background portrait (§7.4).
     Portrait { icon: Icon, color: Color },
     /// The reputation bar (§7.5).
@@ -507,6 +509,19 @@ pub(crate) fn draw_custom(ui: &mut Ui, list: &mut UiDrawList, c: &Custom, r: Rec
         }
         Custom::Icon { icon, color } => {
             paint::icon_fit(list, icon, r.to_f32(), *color, 1.0);
+        }
+        Custom::Cover { icon } => {
+            let [_, _, w, h] = icon.source;
+            if w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let k = (r.w as f32 / w).max(r.h as f32 / h);
+            let (dw, dh) = (w * k, h * k);
+            let x = r.x as f32 + (r.w as f32 - dw) / 2.0;
+            let y = r.y as f32 + (r.h as f32 - dh) / 2.0;
+            let outer = list.clip_inside(r.to_f32());
+            paint::icon_quad(list, icon, [x, y, dw, dh], Color::WHITE);
+            list.clip(outer);
         }
         Custom::Portrait { icon, color } => {
             let [_, _, w, h] = icon.source;

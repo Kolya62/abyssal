@@ -45,7 +45,7 @@ Architecture Decision Record in `docs/adr/` before code depends on them.
 
 - Cross-version play: compatibility is only with the exact pinned game version.
 - Epic Online Services crossplay (the install we target uses Steam only).
-- macOS, consoles, mobile.
+- Consoles, mobile. (macOS, BSD and ARM64 are planned for phase 9.)
 - Shipping or redistributing any original file.
 
 ---
@@ -851,7 +851,7 @@ behaviour updates its entries.
 | 6. Multiplayer | bit stream + Lidgren transport, Steam auth and P2P, all serializers with byte parity; Abyssal client joins an original server, original client joins an Abyssal server; voice; server listing |
 | 7. Code mods | .NET hosting, `Barotrauma.Compat` facade, hook points for Harmony patches, LuaCs-compatible Lua; top Workshop mods from the `mod-api-usage` ranking work; Abyssal-only Rust mods (WebAssembly components on wasmtime, versioned WIT API `abyssal:mod`, same hook points; ADR 0007, §7.5) with a template crate and an example mod |
 | 8. Editors and extras | sub editor, character editor, Workshop browser/publishing |
-| 9. Release | AppImage and Windows packages, performance passes, update channel |
+| 9. Release | AppImage and Windows packages, performance passes, update channel; ARM64 builds for every platform, macOS and BSD builds (user, 2026-12-22) |
 
 **Order inside phase 7** (user decision 2026-12-22):
 

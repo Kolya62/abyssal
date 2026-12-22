@@ -2584,7 +2584,12 @@ pub(crate) fn evaluate(def: &ActionDef, check: &Check, cx: &mut Cx<'_>) -> Optio
             .facts
             .difficulty
             .is_some_and(|d| *min <= d && d <= *max),
-        Check::PurchasedItems { .. } => false,
+        Check::PurchasedItems {
+            sold,
+            identifier,
+            tag,
+            min_count,
+        } => cx.sh.facts.check_trade(*sold, identifier, tag, *min_count),
         Check::Fire {
             submarine_type,
             connected: _,

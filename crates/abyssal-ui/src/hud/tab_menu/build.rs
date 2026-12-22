@@ -34,8 +34,15 @@ pub(super) fn text(
     align: Alignment,
     font: &'static str,
 ) -> NodeId {
+    let by_text = layout
+        .absolute
+        .map_or(layout.relative[1] == 0.0, |a| a[1] == 0);
     let id = ui.text(Some(parent), layout, s, align, StyleRef::Default);
     ui.set_text_options(id, Some(font), false, None);
+    // The height came from the default font's text; this font may be larger.
+    if by_text && !s.is_empty() {
+        ui.fit_text_height(id);
+    }
     id
 }
 

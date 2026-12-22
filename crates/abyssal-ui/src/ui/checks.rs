@@ -65,6 +65,24 @@ impl Ui {
         true
     }
 
+    /// The texts of the last update and the area each takes: the top of its
+    /// component, the size of its letters (layout tests).
+    pub fn text_rects(&self) -> Vec<(String, [f32; 4])> {
+        let shown = self.update_list.iter().filter_map(|&id| self.node(id));
+        shown
+            .filter(|n| n.visible)
+            .filter_map(|n| {
+                let Kind::Text(block) = &n.kind else {
+                    return None;
+                };
+                let l = block.layout.as_ref()?;
+                let (r, k) = (n.t.rect, l.scale);
+                let area = [r.x as f32, r.y as f32, l.size[0] * k, l.size[1] * k];
+                Some((block.raw.clone(), area))
+            })
+            .collect()
+    }
+
     /// Texts of the last update that are cut off, stick out of their
     /// component or the window, or run into a neighbour.
     pub fn text_problems(&self) -> Vec<String> {

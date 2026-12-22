@@ -53,8 +53,10 @@ pub enum RoundNotice {
         character: EntityId,
         /// Skill identifier.
         skill: String,
-        /// The new level.
-        level: f32,
+        /// The change.
+        change: f32,
+        /// The whole levels gained (at least 1), 0 when none was reached.
+        increase: i32,
         /// The change was at least 1 in one step (orange) or less (green).
         big: bool,
     },
@@ -528,10 +530,12 @@ fn skill_notices(round: &mut RoundView<'_>) {
         }
         let rose = new.floor() > old.floor();
         if rose || (force_notification && (new - old).abs() > 0.01) {
+            let whole = (new.floor() as i32) - (old.floor() as i32);
             round.campaign.notices.push(RoundNotice::Skill {
                 character,
                 skill,
-                level: new,
+                change: new - old,
+                increase: if rose { whole.max(1) } else { 0 },
                 big: new - old >= 1.0,
             });
         }

@@ -46,7 +46,7 @@ use abyssal_content::events::{EventContent, EventKind, EventPrefab, EventSet};
 use bevy_ecs::prelude::{Entity, Resource};
 
 pub use actions::{SpawnPointQuery, combine_data};
-pub use campaign::{CampaignFacts, CampaignRequest, MissionFact, MissionRequest};
+pub use campaign::{CampaignFacts, CampaignRequest, MissionFact, MissionRequest, TradeFact};
 pub use targets::Target;
 
 use crate::EntityId;
@@ -208,6 +208,9 @@ pub struct ObjectiveView {
     pub text: String,
     /// Parent objective id.
     pub parent: String,
+    /// Can be completed (`canbecompleted`): nothing waits for one that
+    /// cannot, such as the first outpost's "leave the outpost".
+    pub can_be_completed: bool,
     /// Completed.
     pub completed: bool,
     /// Failed.
@@ -376,6 +379,7 @@ impl Shared {
                 id: o.id.clone(),
                 text: self.text(&o.text_tag),
                 parent: o.parent.clone(),
+                can_be_completed: o.can_be_completed,
                 completed: o.completed,
                 failed: o.failed,
                 removing: o.removing.is_some(),

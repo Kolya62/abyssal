@@ -827,9 +827,8 @@ impl LevelObjectViews {
             swim(f32::NEG_INFINITY, &mut runs, &mut deformable, frame);
             frame.level_objects[layer] = runs;
         }
-        // Behind the lights of the characters.
-        frame.limb_lights.sprites.splice(0..0, glow.0);
-        frame.limb_lights.meshes.splice(0..0, glow.1);
+        frame.background_lights.sprites = glow.0;
+        frame.background_lights.meshes = glow.1;
     }
 }
 

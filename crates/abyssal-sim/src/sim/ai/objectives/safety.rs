@@ -77,6 +77,11 @@ pub struct AiTweaks {
     /// target timer runs out (§13.2 step 9 only shortens nothing). On by
     /// default.
     pub leave_forbidden_rooms: bool,
+    /// An outpost's people take nothing from a player's submarine, not
+    /// even diving gear in an emergency (`ai-objectives.md` §11.2). On by
+    /// default: the original lets those washed aboard put on the crew's
+    /// suits.
+    pub dwellers_leave_players_items: bool,
 }
 
 impl Default for AiTweaks {
@@ -85,6 +90,7 @@ impl Default for AiTweaks {
             crew_seeks_safe_hull: true,
             return_diving_gear: true,
             leave_forbidden_rooms: true,
+            dwellers_leave_players_items: true,
         }
     }
 }

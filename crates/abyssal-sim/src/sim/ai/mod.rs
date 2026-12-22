@@ -471,6 +471,16 @@ impl Simulation {
         }
     }
 
+    /// `AiTweaks::dwellers_leave_players_items`; off = the original's rule.
+    pub fn set_dwellers_leave_players_items(&mut self, on: bool) {
+        if let Some(mut t) = self
+            .world_mut()
+            .get_resource_mut::<objectives::safety::AiTweaks>()
+        {
+            t.dwellers_leave_players_items = on;
+        }
+    }
+
     /// Abyssal deviation switch: bots return diving gear they take off to
     /// the container they took it from and never drop it while busy (on by
     /// default; off = the original's rules, `ai-human.md` §7.4).

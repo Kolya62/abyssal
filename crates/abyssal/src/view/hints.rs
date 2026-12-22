@@ -478,8 +478,9 @@ impl HintView {
     ) -> Vec<(String, HintAction)> {
         if !self.enabled || gameplay.disable_in_game_hints {
             // A hint switched off with its own tick box stays until it is
-            // dismissed, so that the tick can be taken back.
-            if self.open.is_none() {
+            // dismissed, so that the tick can be taken back. Then it still
+            // has to slide out.
+            if self.open.is_none() && !self.shown.visible() {
                 self.wants.clear();
                 return Vec::new();
             }

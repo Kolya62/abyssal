@@ -345,6 +345,7 @@ Phase 2 so far:
 | Objectives HUD in `play --sub` (`objectives-hud.md`) | empty as in the original; implemented now, tested with console `objective add|complete|fail|remove <id>` (2026-12-20) |
 | CPU target | **x86-64-v2** for every x86-64 build (user decision 2026-12-21, replaces "baseline x86-64"; no v3 because FMA would change float results), `.cargo/config.toml`, ADR 0024 |
 | Performance pass (phase 9, user decision 2026-12-20) | deferred to phase 9 "Release": PGO, mimalloc, fat LTO for release builds, FPS/frame-time counter + Tracy first; free CPU texture copies after upload, atlases/one vertex buffer, load only needed textures, incremental light/shadow updates (later on GPU), deterministic parallel sim (islands, subs, particles, pathfinding), no per-frame allocations; BC7 texture compression allowed by the user (2026-12-20): on by default with a setting to turn it off; textures encoded once and cached in Abyssal's own cache folder (never in the install), encoder crate must be GPL-compatible (e.g. MIT). Nothing that changes the image. Target CPU: x86-64-v2 since 2026-12-21 (see the CPU target row). |
+| More platforms (phase 9, user 2026-12-22) | ARM64 builds for all platforms, macOS and BSD builds. To settle then: macOS renders through Metal (check every shader and wgpu feature we use); on ARM64 the simulation's float results must equal x86-64's (parity tests, multiplayer); C# mods and Steam load libraries from the install, which exist only for x86-64 Linux and Windows (macOS: check), so they may be missing elsewhere; BSD: sound, windowing and .NET. Without real devices such builds are only compiled, not tried in the game. An ADR when the work starts |
 | Debug console (`debug-console.md` §18) | viewer debug keys only behind `--dev` and mapped to console commands; own commands prefixed `abyssal.`; own English help, verbatim short status/error lines, no cosmetic original bugs; ERROR opens the console and pauses SP, WARN yellow, DEBUG/TRACE only with `verboselogging`; debug-build commands only behind `--dev`; Steam cloud/analytics/translation tools/achievements not implemented; console log file per the original's settings (2026-12-20) |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
 | Copying original code / line-by-line translation | forbidden (`AGENTS.md` §2.2) |
@@ -773,6 +774,70 @@ Phase 2 so far:
    Bare speeds were right; nothing slowed anybody down. Now: suit gaits (`<TriggerAnimation>`, animation.md §3.9),
    foot/hand injuries, limping, afflictions, `DisableRunning`, worn stats (combat suit +20 %, abyss suit −20 %):
    `characters/slowdown.rs`, `CharacterHealth::worn_stats`; test `a_suit_and_injuries_slow_a_human_down`.
+0-x. **User reports from play, 2026-12-22 (after the commit of phase 5)**:
+   1. Tab menu, mission tab: the location's type lies on its name (Russian, 1920×1080). Cause: heights came from the default
+      font, not the text's own; the location's picture at the right was missing too (`tab-menu.md` §6.2). Changed in
+      `hud/tab_menu/{build,campaign,mod}.rs`, `view/tab_campaign.rs`; test `the_mission_tab_shows_the_place`.
+   2. Store: after "Purchase", the window that asks "buy now or deliver to the submarine" closes by itself as soon as the
+      cursor moves onto it. Cause: not the cursor; the store recounts the items aboard every 1.5 s, and a changed count
+      rebuilt the screen without the box. The rebuild now waits for the answer (`screens/store/mod.rs`; the shipyard had
+      the same fault).
+   3. Starting outpost of a new campaign: buying welding fuel and a fuel rod does not complete the task, and the player
+      cannot leave the outpost. Cause of the first: `CheckPurchasedItemsAction` always answered no (never connected to
+      the store). Connected now (`sim/events/campaign.rs`, `campaign/facts.rs`). Why the label to leave stayed away: point 12.
+   4. Leaving while skipping the tutorial tasks: the question stays after the first click on its answer and closes only at
+      the second, or never lets the tutorial be skipped (the text does not change, user's picture). Cause: a released
+      mouse button counted as a click in every part of the interface that got the release, also where it was not pressed.
+      The terminal below the question still had its mouse on "undock" and asked again. A release now counts only where the
+      press was (`ui.rs` `input`, `viewer.rs` `hits`); this concerns **every window above another one**.
+   5. HUD message on a reputation change shows a placeholder: "Репутация: [value] Коалиция Европы -1". The number now takes
+      the placeholder's place (`view/campaign.rs`).
+   6. People of the outpost walk into the player's docked submarine, put on the player's things and take them. **Fixed.**
+      **When (user, 2026-12-22 20:1x)**: the outpost's walls are shot through and its rooms fill with water; then they take things.
+      Reproduced with every outpost room 85 % full: the water carries residents through the docking port into the dry
+      submarine. There they stayed for good: `idle.rs` `suitable_subs` accepted any submarine the bot stood in, and rooms
+      farther than 2500 (weight 0) were no candidates at all. Now they go home as in the original (`ai-human.md` §13.2 step 8,
+      §13.3; test `a_resident_goes_home_from_the_players_submarine`: 7 s). While the outpost is under water they stay aboard.
+      **Ban (user decision 2026-12-22, deviation)**: aboard a player's submarine they find nothing to take, not even diving
+      gear (`AiTweaks::dwellers_leave_players_items`, `ai-objectives.md` §11.2; test `a_resident_aboard_finds_nothing_to_take`,
+      which also shows that the original's rule finds the player's things). Escorted people are exempt.
+      Also fixed: "refuel items" (`objectives/loading.rs`) chose from every docked submarine. `npcs.rs` logs who of the outpost
+      comes aboard or takes something there (`RUST_LOG=info`, lines "outpost:").
+   7. Messages about skills, experience, money and reputation belong above the character, floating, not at the top of the
+      screen with the red notices. Written: `hud/character/floating.rs` (`character-hud.md` §10.7; the numbers of one
+      kind add up), used for all campaign messages. Also wrong before: a skill message showed the new level ("+17")
+      instead of the gain ("+1").
+   8. Conversations cannot be clicked on any more (**regression** of the fix of 4: the press never reached them, only the
+      release). Cause: a conversation clears the held buttons every frame; the viewer now remembers the pressed mouse buttons by
+      themselves (`mouse_down`). The camera no longer follows the mouse while a conversation or the command interface is
+      open, and the character sits at 40 % of the height during a conversation (`camera.md` §3 step 4, §5).
+   9. The discharge coil could not be heard. A status effect's sounds are only decoded when the effect first runs, and that
+      first time stayed silent (`audio/weapons.rs` `effect_sounds`), so rare one-shot sounds were affected. Now such a sound
+      waits up to a second for its file (`Waiting`). `a_vanilla_coil_draws_its_arcs` checks that the discharge asks for its
+      sound; hearing it in the game is not checked yet.
+   10. The hint box did not close at "Hide" when "disable hints" was ticked: with the hints off, `HintView::frame` stopped
+      before the box had slid out. Fixed (`HintBox::visible`); test `a_hidden_hint_slides_out_with_hints_off`.
+   11. Vertical corridors of outposts had no ladder (picture: a tall shaft with a fan, a person sits at its bottom). Ladders
+      were never extended to the module above: the hatch cover that the generator disables still counted as a wall
+      (`outpost/build.rs` `align_ladders`, spec `outpost-generation.md` §12.8). Fixed; `vanilla_outposts_generate` checks it.
+   12. Coming up to the submarine, the yellow "leave the station" label did not appear at the top of the screen (user,
+      2026-12-22 20:5x). Cause: the first outpost's objective "leave the outpost" is marked `canbecompleted="false"`; the mark
+      was lost between the event engine and the interface, so the label waited for it for ever. Fixed
+      (`ObjectiveView::can_be_completed`, `SyncRow::can_complete`); tests `what_cannot_be_completed_is_not_waited_for`,
+      `the_way_out_opens_after_the_first_lessons` (install, plays the lessons through).
+   13. The tutorial's task "man a gun" is not completed although the player used a turret and fired it (user, 2026-12-22).
+      As in the original it waits for an **order** (`operateweapons`) to anybody of the crew. The original shows this by
+      flashing the order in the command interface; ours did not. Written: `CommandWheel::highlight` (`event-actions.md`
+      §11.6; test `an_event_points_at_an_order`); not looked at in the game yet, the nodes do not bounce.
+   14. The tutorial's task "move the submarine" is not completed either (user, 2026-12-22 21:1x). In a real level the whole set
+      of tasks runs and this one completes 42 m from the outposts (`leaving_the_outpost_completes_the_move_task`): **not
+      reproduced**, cause unknown.
+   15. Soft blue-green moving patches of light on the back walls inside an outpost (picture, user, 2026-12-22 21:1x): the glow
+      of background creatures behind it. It was drawn with the characters' lights, after the rooms are closed off from outside
+      light. Fixed: `CharacterFrame::background_lights`, before the hull fill (`world-rendering.md` §4.5 step 3); test
+      `creature_light_stays_behind_the_hull`.
+   Where the crew starts (user's question, 2026-12-22): as in the original the whole crew starts in the outpost if the submarine
+      is docked to it, it is not hostile and its parameters allow it; else in the submarine (abandoned outposts, the last ones).
 0-w. **Final gate of phase 5, passed 2026-12-22 19:19**: fmt, clippy `-D warnings`, i18n-check, license-check; all ordinary tests
    (2864); every ignored install and graphics card test of the workspace in release, except
    `mods_hash_to_their_expected_hash` (needs a folder of mods, `ABYSSAL_TEST_MODS_DIR`). Parts that later edits did not touch
@@ -783,6 +848,10 @@ Phase 2 so far:
 0-v. **Optimizations without loss of picture (user asked for ideas 2026-12-22)**. Facts: recording and submitting a frame
    takes 1 to 4 ms even in Ridge and Great Sea; the simulation tick (one thread, budget 16.7 ms) takes about 6 ms in a full
    level, with ticks of 17 to 24 ms in event journeys (measured while others compiled). So the simulation comes first.
+   The user's own game, campaign start at an outpost, release, 2026-12-22 19:24 (frame limit 300, no vsync): thread `client`
+   99 % of a core (simulation and interface share it, so a long tick also holds up the interface: check whether it is
+   saturated or waits actively), `render` 59 %, everything else below 6 %; graphics card 98 % at its 60 W limit, 2.1 GB of
+   its memory; 2.1 GB of memory, 2.5 GB at most.
    Nothing here may change results (RNG order, item order, floats: no FMA) or pixels (render check "identical").
    1. Simulation: a span per tick stage and per component type, then the hot spots; path searches (cache, search budget,
       off-thread only if the answer arrives at a fixed tick); spatial grid for entity lookups; skip idle items without

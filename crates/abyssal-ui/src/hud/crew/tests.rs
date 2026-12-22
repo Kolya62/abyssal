@@ -431,3 +431,99 @@ fn channel_panel_rules() {
     assert_eq!(parse_channel("0042"), 42);
     assert_eq!(channel_text(7), "0007");
 }
+
+/// `objectives-hud.md` §4.1, `round-flow.md` §7.6: an objective that cannot
+/// be completed keeps nobody (the first outpost's "leave the outpost").
+#[test]
+fn what_cannot_be_completed_is_not_waited_for() {
+    use super::objectives::SyncRow;
+    let row = |id, can_complete, completed| SyncRow {
+        id,
+        text: "x",
+        parent: "",
+        can_complete,
+        completed,
+        failed: false,
+        removing: false,
+    };
+    let mut list = ObjectiveList::default();
+    list.sync(&[row("supplies", true, false), row("leave", false, false)]);
+    assert!(!list.all_done());
+    list.sync(&[row("supplies", true, true), row("leave", false, false)]);
+    assert!(list.all_done());
+}
+
+/// `event-actions.md` §11.6: an event points at an order; while the command
+/// interface shows only categories, its category flashes.
+#[test]
+fn an_event_points_at_an_order() {
+    use super::command::{CategoryDef, CommandWheel, Node, NodeKind, OrderDef, OrderHighlight};
+    let category = |name: &str| CategoryDef {
+        name: name.into(),
+        tooltip: String::new(),
+        icon: None,
+        color: Color::WHITE,
+    };
+    let order = |id: &str| OrderDef {
+        id: id.into(),
+        name: id.into(),
+        category: Some(1),
+        icon: None,
+        color: Color::WHITE,
+        options: Vec::new(),
+        manual: false,
+        crew_wide: false,
+        report: false,
+        hidden: false,
+        must_set_target: true,
+        needs_items: true,
+        appropriate_jobs: Vec::new(),
+        preferred_jobs: Vec::new(),
+    };
+    let data = WheelData {
+        categories: vec![category("Emergency"), category("Operate")],
+        orders: vec![order("steer"), order("operateweapons")],
+        ..WheelData::default()
+    };
+    let show = |kinds: Vec<NodeKind>| {
+        let options = kinds.into_iter().map(|k| Node::new(k, [0, 0], 100));
+        let mut w = CommandWheel::default();
+        w.open = true;
+        w.options = options.collect();
+        w
+    };
+    let gun = |target| NodeKind::Order {
+        order: 1,
+        option: None,
+        target,
+    };
+    let lit = |w: &CommandWheel| {
+        let on = w.options.iter().enumerate().filter(|(_, n)| n.flash > 0.0);
+        on.map(|(i, _)| i).collect::<Vec<_>>()
+    };
+    let mut any = OrderHighlight {
+        order: "operateweapons".into(),
+        category: "Operate".into(),
+        ..OrderHighlight::default()
+    };
+    let mut w = show(vec![NodeKind::Category(0), NodeKind::Category(1)]);
+    assert!(w.highlight(&data, &any));
+    assert_eq!(lit(&w), [1]);
+    let steer = NodeKind::Order {
+        order: 0,
+        option: None,
+        target: None,
+    };
+    let mut w = show(vec![steer, gun(None)]);
+    assert!(w.highlight(&data, &any));
+    assert_eq!(lit(&w), [1]);
+    // The guns themselves, all of them.
+    any.targets = Some(vec![7, 9]);
+    any.multiple = true;
+    let mut w = show(vec![gun(Some(7)), gun(Some(8)), gun(Some(9))]);
+    assert!(w.highlight(&data, &any));
+    assert_eq!(lit(&w), [0, 2]);
+    // Closed: nothing.
+    w.open = false;
+    assert!(!w.highlight(&data, &any));
+}

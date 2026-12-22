@@ -154,7 +154,9 @@ impl ShipyardScreen {
         if !self.is_open() {
             return (Vec::new(), Vec::new());
         }
-        if self.window.take_resized() || self.revision != Some(model.revision) {
+        // New numbers wait for the answer: a rebuild drops an open question.
+        let stale = self.revision != Some(model.revision) && self.question.is_none();
+        if self.window.take_resized() || stale {
             self.build(model, t);
         }
         let input = self.window.update(dt);

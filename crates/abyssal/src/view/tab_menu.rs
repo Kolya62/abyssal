@@ -82,6 +82,8 @@ pub struct TabMenuView {
     sizes: HashMap<PathBuf, Option<[f32; 2]>>,
     job_icons: HashMap<String, Option<Icon>>,
     factions: Arc<abyssal_content::factions::FactionPrefabs>,
+    /// The pictures of location types.
+    looks: Arc<abyssal_content::campaign_map::CampaignMapContent>,
     /// The full-screen preview of the submarine (§5.1a) and what it needs.
     preview: Option<SubPreview>,
     source: PreviewSource,
@@ -134,6 +136,7 @@ impl TabMenuView {
             sizes: HashMap::new(),
             job_icons: HashMap::new(),
             factions: Arc::clone(&content.factions),
+            looks: Arc::clone(&content.campaign_map),
             preview: None,
             source: PreviewSource {
                 prefabs: Arc::clone(&content.prefabs),
@@ -326,6 +329,7 @@ impl TabMenuView {
             resolve,
             sizes,
             factions,
+            looks,
             model,
             ..
         } = self;
@@ -340,6 +344,7 @@ impl TabMenuView {
         };
         let views = super::tab_campaign::views(
             round,
+            looks,
             &mut super::tab_campaign::Sources {
                 text: &|k| texts.game_opt(k),
                 icon: &mut |el| super::crew::sprite_icon(el, &find, sizes),

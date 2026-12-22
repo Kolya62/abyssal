@@ -28,6 +28,8 @@ use super::{CrewAction, CrewInput, CrewModel, IssueTarget, Tip, draw_style};
 pub const ANIM_TIME: f32 = 0.2;
 /// Clickless activation time (s, §7.11).
 pub const CLICKLESS_ACTIVATE: f32 = 0.75;
+/// Length of an event's flash on a node (s).
+pub const FLASH_TIME: f32 = 1.5;
 /// Clickless highlight and quick-release time (s).
 pub const CLICKLESS_HIGHLIGHT: f32 = 0.15;
 
@@ -215,10 +217,28 @@ pub struct Node {
     pub label: Option<String>,
     /// The context character's head (start node portrait).
     pub head: Option<Icon>,
+    /// Seconds left of an event's flash ([`CommandWheel::highlight`]).
+    pub flash: f32,
+}
+
+/// An order an event points at (`UIHighlightAction`, `event-actions.md`
+/// §11.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrderHighlight {
+    /// Order identifier.
+    pub order: String,
+    /// Option identifier (empty: the order without an option).
+    pub option: String,
+    /// Category to point at while the order is not shown.
+    pub category: String,
+    /// The target items asked for; `None` = no target tag.
+    pub targets: Option<Vec<u16>>,
+    /// Flash every match, not only the first.
+    pub multiple: bool,
 }
 
 impl Node {
-    fn new(kind: NodeKind, offset: [i32; 2], size: i32) -> Self {
+    pub(super) fn new(kind: NodeKind, offset: [i32; 2], size: i32) -> Self {
         Self {
             kind,
             offset,
@@ -234,6 +254,7 @@ impl Node {
             tooltip: String::new(),
             label: None,
             head: None,
+            flash: 0.0,
         }
     }
 
@@ -303,6 +324,67 @@ pub struct CommandWheel {
 }
 
 impl CommandWheel {
+    /// Flashes the nodes an event points at: the order on one of its
+    /// targets, else the order with the option, else the order, else its
+    /// category. With `multiple` a rule without a match ends the search.
+    /// Returns whether something was found.
+    pub fn highlight(&mut self, data: &WheelData, h: &OrderHighlight) -> bool {
+        if !self.open {
+            return false;
+        }
+        let parts = |n: &Node| match n.kind {
+            NodeKind::Order {
+                order,
+                option,
+                target,
+            } => {
+                let o = data.orders.get(order)?;
+                let chosen = option.and_then(|k| o.options.get(k));
+                let chosen = chosen.map_or("", |k| k.id.as_str());
+                let same = o.id.eq_ignore_ascii_case(&h.order);
+                same.then(|| (chosen.eq_ignore_ascii_case(&h.option), target))
+            }
+            _ => None,
+        };
+        let on_target = |n: &Node| {
+            let wanted = h.targets.as_deref().unwrap_or_default();
+            parts(n).is_some_and(|(o, t)| o && t.is_some_and(|t| wanted.contains(&t)))
+        };
+        let with_option = |n: &Node| parts(n).is_some_and(|(o, _)| o);
+        let any_option = |n: &Node| parts(n).is_some();
+        let category = |n: &Node| {
+            let NodeKind::Category(c) = n.kind else {
+                return false;
+            };
+            let name = data.categories.get(c).map(|c| c.name.as_str());
+            name.is_some_and(|n| n.eq_ignore_ascii_case(&h.category))
+        };
+        let rules: [&dyn Fn(&Node) -> bool; 4] = [&on_target, &with_option, &any_option, &category];
+        for (k, rule) in rules.into_iter().enumerate() {
+            if k == 0 && h.targets.is_none() {
+                continue;
+            }
+            let mut found = false;
+            for n in self.options.iter_mut().chain(&mut self.shortcuts) {
+                if !rule(n) {
+                    continue;
+                }
+                found = true;
+                if n.flash <= 0.0 {
+                    n.flash = FLASH_TIME;
+                }
+                if !h.multiple {
+                    break;
+                }
+            }
+            // The targets are looked for apart from the other rules.
+            if found || (h.multiple && k > 0) {
+                return found;
+            }
+        }
+        false
+    }
+
     fn sizes(&self) -> WheelSizes {
         self.sizes.unwrap_or(WheelSizes::new(1.0))
     }
@@ -894,6 +976,7 @@ impl CommandWheel {
             .chain(self.shortcut_centre.iter_mut())
         {
             n.t = (n.t + input.dt).min(ANIM_TIME);
+            n.flash = (n.flash - input.dt).max(0.0);
         }
         if !self.open {
             return;
@@ -1126,6 +1209,15 @@ impl CommandWheel {
                 } else {
                     n.color.mul_alpha(0.75)
                 };
+                if n.flash > 0.0
+                    && let Some(glow) = paint::slot_icon(ui, "UIGlowCircular")
+                {
+                    // Matches original behaviour: up from almost full
+                    // brightness, then out.
+                    let k = (n.flash / FLASH_TIME * 0.8 * std::f32::consts::PI).sin();
+                    let orange = Color::rgba(255, 165, 0, 255);
+                    paint::icon_quad(list, &glow, r.to_f32(), orange.mul_alpha(k));
+                }
                 match &n.kind {
                     NodeKind::Start if n.icon.is_none() => {
                         draw_style(

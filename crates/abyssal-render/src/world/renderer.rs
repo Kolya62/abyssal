@@ -2555,6 +2555,8 @@ impl WorldRenderer {
                 .as_ref()
                 .map_or(scene.ambient, |l| l.light_ambient);
             let mut pass = begin(encoder, "light map", &t.lightmap.view, Some(ambient));
+            self.characters
+                .draw_background_lights(&mut pass, &self.light_camera_group);
             self.draw_lights(&mut pass, up, up.behind.clone());
             self.draw_dynamic_lights(&mut pass, up, true);
             // Additive water particles (§4.5 step 3, first additive group).

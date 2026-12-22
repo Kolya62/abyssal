@@ -37,10 +37,12 @@ pub fn intervals(b: IdleBehavior) -> ([f32; 2], [f32; 2]) {
     }
 }
 
-/// The submarines the character may idle in (§13.3): its own and the
-/// connected ones. An outpost's NPCs keep to outposts and to subs of their
-/// team; everybody else to subs of the team that owns the current one, so
-/// the crew does not move between its sub and an outpost on its own.
+/// The submarines the character may idle in (§13.2 step 8, §13.3): those
+/// connected to the one it is in. An outpost's NPCs keep to outposts and to
+/// subs of their team, so one that was washed into the player's submarine
+/// goes back; everybody else keeps to subs of the team that owns the
+/// current one, so the crew does not move between its sub and an outpost on
+/// its own.
 fn suitable_subs(cx: &Cx<'_>) -> Vec<usize> {
     use crate::sim::ai::conduct::sub_team;
     use abyssal_content::jobs::Team;
@@ -57,19 +59,21 @@ fn suitable_subs(cx: &Cx<'_>) -> Vec<usize> {
             .unwrap_or("")
             .to_lowercase()
     };
+    let dweller = team == Team::FriendlyNpc && !conduct::is_escorted(cx.world, cx.me());
     connected
         .into_iter()
         .filter(|&s| {
             let k = kind(s);
             let outpost = k == "outpost" || k == "outpostmodule";
-            s == sub
-                || (k != "ruin"
-                    && k != "wreck"
-                    && if team == Team::FriendlyNpc {
-                        outpost || sub_team(cx.world, s) == team
-                    } else {
-                        sub_team(cx.world, s) == sub_team(cx.world, sub)
-                    })
+            let owner = sub_team(cx.world, s);
+            k != "ruin"
+                && k != "wreck"
+                && crate::sim::ai::hulls::teams_friendly(team, owner)
+                && if dweller {
+                    outpost || owner == team
+                } else {
+                    owner == sub_team(cx.world, sub)
+                }
         })
         .collect()
 }
@@ -371,7 +375,8 @@ impl Idle {
             } else {
                 let total: f32 = self.candidates.iter().map(|c| c.1).sum();
                 let mut r = cx.rand(0.0, 1.0) * total;
-                let mut pick = self.candidates.len() - 1;
+                // Matches original behaviour: without any weight the first.
+                let mut pick = self.candidates.iter().rposition(|c| c.1 > 0.0).unwrap_or(0);
                 for (i, c) in self.candidates.iter().enumerate() {
                     if r < c.1 {
                         pick = i;
@@ -509,9 +514,8 @@ impl Idle {
             }
             let water = (2.0 * s.water_percentage()).clamp(0.0, 100.0) / 100.0;
             let w = width * df * (1.0 - water);
-            if w > 0.0 {
-                self.candidates.push((h, w));
-            }
+            // Also without weight (§13.3): the last resort.
+            self.candidates.push((h, w));
         }
         // The NPC's preferred outpost modules draw it across the outpost,
         // also to other floors.

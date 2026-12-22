@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use abyssal_content::outposts::OutpostContent;
+use abyssal_content::outposts::modules::Sides;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_core::random::MtRandom;
 use abyssal_platform::{CaseInsensitiveResolver, GameInstall};
@@ -241,6 +242,36 @@ fn vanilla_outposts_generate() {
                             out.modules
                         );
                     }
+                }
+            }
+            // A corridor that leads up has a ladder all the way (§12.8).
+            for (k, m) in out.modules.iter().enumerate() {
+                let vertical = m.own_side == Sides::TOP || m.own_side == Sides::BOTTOM;
+                if !vertical || params == "city" {
+                    continue;
+                }
+                let corridor = hulls.iter().filter(|h| {
+                    out.record_entities[k]
+                        .iter()
+                        .rev()
+                        .take(m.hallway)
+                        .any(|i| *i == h.id)
+                });
+                for h in corridor {
+                    let climbed = sub.entities.iter().any(|e| {
+                        !e.disabled
+                            && matches!(&e.kind, EntityKind::Item(i) if prefabs.items.get(i.prefab)
+                                .is_some_and(|p| p.identifier.contains("ladder")))
+                            && e.rect.x < h.rect.x + h.rect.w
+                            && e.rect.x + e.rect.w > h.rect.x
+                            && e.rect.bottom() <= h.rect.bottom()
+                            && e.rect.y + 100 >= h.rect.y
+                    });
+                    assert!(
+                        climbed,
+                        "{params} seed {seed}: {} has no ladder: {:?}",
+                        m.file, h.rect
+                    );
                 }
             }
             // Ids are unique.

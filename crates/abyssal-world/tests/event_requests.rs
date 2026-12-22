@@ -151,6 +151,43 @@ fn a_mission_with_its_notification() {
     assert_eq!(saved.attr("WorldStepsUntilExpiry"), Some("3"));
 }
 
+/// `event-actions.md` §9.15: the starting outpost's task "buy supplies" asks
+/// again and again until something with the tag was bought in some store.
+#[test]
+fn buying_supplies_is_noticed() {
+    use abyssal_world::store::PurchasedLine;
+    let (mut round, c) = build(
+        r#"<Label name="again"/>
+        <CheckPurchasedItemsAction itemtag="identitycard" mincount="2">
+          <Success><MissionAction missiontag="cargo"/></Success>
+          <Failure><WaitAction time="0.1"/><GoTo name="again"/></Failure>
+        </CheckPurchasedItemsAction>"#,
+    );
+    let buy = |round: &mut BuiltRound, item: &str| {
+        let trade = &mut round.session.as_mut().unwrap().trade;
+        let line = PurchasedLine {
+            item: item.to_owned(),
+            quantity: 1,
+            immediate: true,
+            delivered: true,
+            buyer: 0,
+            saved: None,
+        };
+        trade.purchased.push((format!("store{item}"), vec![line]));
+    };
+    let offered = |round: &BuiltRound| {
+        let map = &round.session.as_ref().unwrap().map;
+        map.locations[0].missions.available().count()
+    };
+    buy(&mut round, "cap");
+    buy(&mut round, "idcard");
+    run(&mut round, &c, 60);
+    assert_eq!(offered(&round), 0, "one of two");
+    buy(&mut round, "idcard");
+    run(&mut round, &c, 60);
+    assert_eq!(offered(&round), 1);
+}
+
 #[test]
 fn a_silent_mission() {
     let (mut round, c) =

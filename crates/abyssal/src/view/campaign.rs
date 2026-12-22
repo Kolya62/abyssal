@@ -15,6 +15,7 @@ use std::sync::Arc;
 use abyssal_config::Settings;
 use abyssal_l10n::TextStore;
 use abyssal_sim::EntityId;
+use abyssal_ui::hud::character::floating::Notice;
 use abyssal_ui::hud::character::give_in::GiveInUi;
 use abyssal_ui::screens::campaign_map::{CampaignMapScreen, MapAction, MapModel};
 use abyssal_ui::screens::round_summary::EndRoundUi;
@@ -50,8 +51,9 @@ const REFRESH: f32 = 1.0;
 /// What the campaign tells the player this frame.
 #[derive(Debug, Default)]
 pub struct Notices {
-    /// HUD messages with their colours.
-    pub messages: Vec<(String, abyssal_ui::Color)>,
+    /// Messages floating above characters (`character-hud.md` §10.7);
+    /// `None`: above the controlled one.
+    pub messages: Vec<(Option<EntityId>, Notice)>,
     /// In-game message boxes.
     pub boxes: Vec<NoticeBox>,
 }
@@ -621,11 +623,16 @@ impl CampaignHud {
         use abyssal_ui::Color;
         let [green, red, orange, yellow] = self.notice_colors;
         let mut boxes = Vec::new();
-        let mut out: Vec<(String, Color)> = view
-            .campaign
-            .take_notices()
-            .into_iter()
-            .filter_map(|n| {
+        let plain = |text: String, color: Color| Notice {
+            text,
+            color,
+            kind: None,
+            lifetime: 3.0,
+        };
+        let crew = view.info.crew.clone();
+        let mut out: Vec<(Option<EntityId>, Notice)> = Vec::new();
+        for n in view.campaign.take_notices() {
+            let message = (|| {
                 Some(match n {
                     RoundNotice::Message(m) => {
                         let ok = text(&self.texts, "OK");
@@ -636,50 +643,71 @@ impl CampaignHud {
                         boxes.push(b);
                         return None;
                     }
-                    RoundNotice::Experience { amount, .. } => (
-                        format!("+{amount} {}", text(&self.texts, "experienceshort")),
-                        self.blue,
+                    RoundNotice::Experience { character, amount } => (
+                        Some(character),
+                        Notice {
+                            kind: Some(("exp".to_owned(), amount)),
+                            ..plain(
+                                format!("+[value] {}", text(&self.texts, "experienceshort")),
+                                self.blue,
+                            )
+                        },
                     ),
                     // Always this key; without a text the message is
                     // empty (`talents/06-ui.md` §6.1).
-                    RoundNotice::Talent { talent, .. } => {
+                    RoundNotice::Talent { character, talent } => {
                         let name = self.texts.get(&format!("talentname.{talent}"));
                         let name = name.map(abyssal_l10n::unescape);
-                        (name.unwrap_or_default(), yellow)
+                        (Some(character), plain(name.unwrap_or_default(), yellow))
                     }
                     RoundNotice::Recipe { item } => {
                         let name = self.texts.get(&format!("entityname.{item}"));
                         let name = name.map_or(item, abyssal_l10n::unescape);
                         let line = text(&self.texts, "recipeunlockednotification");
-                        (line.replace("[name]", &name), yellow)
+                        let notice = plain(line.replace("[name]", &name), yellow);
+                        out.extend(crew.iter().map(|&c| (Some(c), notice.clone())));
+                        return None;
                     }
                     // The reset popup tells of it.
                     RoundNotice::RefundPoint { .. } => return None,
                     RoundNotice::Skill {
-                        skill, level, big, ..
-                    } => (
-                        format!(
-                            "+{} {}",
-                            level.floor() as i32,
-                            text(&self.texts, &format!("SkillName.{skill}"))
-                        ),
-                        if big { orange } else { green },
-                    ),
+                        character,
+                        skill,
+                        change,
+                        increase,
+                        big,
+                    } => {
+                        let name = text(&self.texts, &format!("SkillName.{skill}"));
+                        let color = if big { orange } else { green };
+                        let notice = if increase > 0 {
+                            Notice {
+                                kind: Some((skill, increase)),
+                                ..plain(format!("+[value] {name}"), color)
+                            }
+                        } else {
+                            let change = (change * 100.0).round() / 100.0;
+                            plain(format!("{change:+} {name}"), color)
+                        };
+                        (Some(character), notice)
+                    }
                     RoundNotice::Reputation(c) => {
                         let name = text(&self.texts, &format!("faction.{}", c.faction));
+                        let line = text(&self.texts, "reputationgainnotification")
+                            .replace("[reputationname]", &name);
+                        let color = if c.increase() > 0 { green } else { red };
                         (
-                            format!(
-                                "{} {:+}",
-                                text(&self.texts, "reputationgainnotification")
-                                    .replace("[reputationname]", &name),
-                                c.increase()
-                            ),
-                            if c.increase() > 0 { green } else { red },
+                            None,
+                            Notice {
+                                kind: Some((format!("faction.{}", c.faction), c.increase())),
+                                lifetime: 5.0,
+                                ..plain(line, color)
+                            },
                         )
                     }
                 })
-            })
-            .collect();
+            })();
+            out.extend(message);
+        }
         let balance = view
             .session
             .as_deref()
@@ -695,7 +723,17 @@ impl CampaignHud {
             } else {
                 ("moneyloseformat", red)
             };
-            out.push((text(&self.texts, key).replace("[money]", &money), color));
+            let line = text(&self.texts, key).replace("[money]", &money);
+            // Matches original behaviour: the number adds up, the text keeps
+            // the first amount.
+            let kind = Some(("money".to_owned(), new - old));
+            out.push((
+                None,
+                Notice {
+                    kind,
+                    ..plain(line, color)
+                },
+            ));
         }
         self.balance = balance;
         Notices {

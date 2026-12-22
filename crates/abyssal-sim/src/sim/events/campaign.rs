@@ -104,6 +104,17 @@ pub struct MissionFact {
     pub state: i32,
 }
 
+/// A purchased or sold item as `CheckPurchasedItemsAction` (§9.15) sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TradeFact {
+    /// Prefab identifier.
+    pub identifier: String,
+    /// Prefab tags.
+    pub tags: Vec<String>,
+    /// How many.
+    pub quantity: i32,
+}
+
 /// What event checks read from the campaign. `None` lists: there is no
 /// campaign (§9.11 "the set is null").
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -118,9 +129,42 @@ pub struct CampaignFacts {
     pub selected: Option<Vec<MissionFact>>,
     /// The missions the current location offers.
     pub available: Option<Vec<MissionFact>>,
+    /// What was bought this round, by store.
+    pub purchased: Vec<Vec<TradeFact>>,
+    /// What was sold this round, by store.
+    pub sold: Vec<Vec<TradeFact>>,
 }
 
 impl CampaignFacts {
+    /// `CheckPurchasedItemsAction` (§9.15): by identifier, else by tag.
+    pub(super) fn check_trade(&self, sold: bool, identifier: &str, tag: &str, count: i32) -> bool {
+        if identifier.is_empty() && tag.is_empty() {
+            return false;
+        }
+        let stores = if sold { &self.sold } else { &self.purchased };
+        let mut total = 0i64;
+        stores.iter().any(|lines| {
+            let named = lines
+                .iter()
+                .filter(|l| l.identifier.eq_ignore_ascii_case(identifier));
+            total += if identifier.is_empty() {
+                lines
+                    .iter()
+                    .filter(|l| l.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
+                    .map(|l| i64::from(l.quantity))
+                    .sum::<i64>()
+            } else {
+                // Matches original behaviour: only the first purchased line
+                // of a store counts, but every sold item.
+                named
+                    .take(if sold { usize::MAX } else { 1 })
+                    .map(|l| i64::from(l.quantity))
+                    .sum()
+            };
+            total >= i64::from(count)
+        })
+    }
+
     /// `CheckMissionAction` (§9.11); `kind` 0 Current, 1 Selected,
     /// 2 Available.
     pub(super) fn check_mission(

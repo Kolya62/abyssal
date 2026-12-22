@@ -34,7 +34,9 @@ use crate::ui::{TooltipPlacement, Ui, UiEvent, UiSound};
 
 pub use bubbles::Bubbles;
 pub use chat::{ChatBox, ChatLine};
-pub use command::{CategoryDef, CommandWheel, OptionDef, OrderDef, WheelData, WheelTexts};
+pub use command::{
+    CategoryDef, CommandWheel, OptionDef, OrderDef, OrderHighlight, WheelData, WheelTexts,
+};
 pub use layout::{ChannelLayout, ChatLayout, CrewListLayout, RowLayout};
 pub use list::{CrewList, Row};
 pub use objectives::ObjectiveList;
@@ -465,6 +467,12 @@ pub struct CrewHud {
 }
 
 impl CrewHud {
+    /// Flashes the order an event points at while the command interface
+    /// shows it.
+    pub fn highlight_order(&mut self, h: &OrderHighlight) {
+        self.command.highlight(&self.data, h);
+    }
+
     /// A HUD for a `w`×`h` screen with the open preferences.
     pub fn new(
         w: u32,
