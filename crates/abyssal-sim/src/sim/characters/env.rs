@@ -200,8 +200,9 @@ pub struct Env {
 }
 
 impl Env {
-    /// Copies what the pass needs from the ECS world.
-    pub fn capture(world: &bevy_ecs::world::World, physics: &Physics) -> Self {
+    /// Only where the submarines are ([`Self::sub_position`]): what a
+    /// snapshot needs, without the rooms and gaps.
+    pub fn submarines(world: &bevy_ecs::world::World, physics: &Physics) -> Self {
         let frames = world
             .get_resource::<SubFrames>()
             .cloned()
@@ -223,12 +224,18 @@ impl Env {
             })
             .collect();
         let sub_bodies = (0..count).map(|i| physics.0.submarine_body(i)).collect();
+        Self {
+            subs,
+            sub_bodies,
+            ..Self::default()
+        }
+    }
+
+    /// Copies what the pass needs from the ECS world.
+    pub fn capture(world: &bevy_ecs::world::World, physics: &Physics) -> Self {
+        let places = Self::submarines(world, physics);
         let Some(order) = world.get_resource::<EntityOrder>() else {
-            return Self {
-                subs,
-                sub_bodies,
-                ..Self::default()
-            };
+            return places;
         };
         let mut hull_index = EntityHashMap::default();
         let mut hull_entities = Vec::new();
@@ -293,9 +300,8 @@ impl Env {
         Self {
             hulls,
             gaps,
-            subs,
-            sub_bodies,
             hull_index,
+            ..places
         }
     }
 

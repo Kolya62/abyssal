@@ -374,6 +374,11 @@ No clamping on load or save (§2). Behaviour of notable cases:
   Windowed. Below 1024×540 → used as is.
 - `display` out of range → display 0 used; file keeps the value.
 - `framelimit` ≤ 0 → unlimited.
+- **Abyssal deviation** (user decision 2026-12-22): without vsync there is no limit by default (0
+  instead of 300), and a 300 read from the original's settings counts as "not chosen". Without a
+  limit the game view and the renderer both run as fast as they can; the renderer draws a frame
+  only once, so every counted frame shows something new. Menus and loading screens keep to the
+  display's refresh rate.
 - `particlelimit` < 4 → ignored by the particle system.
 - `visiblelightlimit`: any non-negative value works; > 500 shows "Unlimited" in the
   menu.

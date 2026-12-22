@@ -1969,8 +1969,7 @@ fn picking_text(p: &ItemPrefab, sim: &Simulation, item: EntityId) -> String {
     }
     if p.door.is_some() {
         let open = sim
-            .snapshot()
-            .doors
+            .doors()
             .iter()
             .find(|d| d.id == item)
             .is_some_and(|d| d.open);

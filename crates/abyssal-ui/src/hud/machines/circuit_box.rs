@@ -36,6 +36,8 @@ const DRAG_THRESHOLD: f32 = 16.0;
 const RECT_MIN: f32 = 12.0;
 const RESIZE_BORDER: f32 = 32.0;
 const ZOOM: [f32; 2] = [0.25, 2.0];
+/// Camera speed with the movement keys (px/s at zoom 1).
+const KEY_SPEED: f32 = 1200.0;
 const MENU_SPEED: f32 = 5.0;
 const NODE_ALPHA: f32 = 0.8;
 const GHOST_ALPHA: f32 = 0.5;
@@ -418,6 +420,8 @@ pub struct CircuitBoxUi {
     world_mouse: [f32; 2],
     prev_primary: bool,
     prev_middle: [f32; 2],
+    /// Camera speed from the movement keys, −1…1 per axis.
+    drift: [f32; 2],
     context: Option<(NodeId, Vec<ContextChoice>)>,
     text_lens: std::collections::HashMap<String, f32>,
     tile_scroll: f32,
@@ -527,6 +531,7 @@ impl CircuitBoxUi {
             world_mouse: [0.0; 2],
             prev_primary: false,
             prev_middle: [0.0; 2],
+            drift: [0.0; 2],
             context: None,
             text_lens: std::collections::HashMap::new(),
             tile_scroll: 0.0,
@@ -795,6 +800,20 @@ impl CircuitBoxUi {
             self.camera.position[1] += d[1] / self.camera.zoom;
         }
         self.prev_middle = mouse;
+        // Matches original behaviour: the free camera follows the movement
+        // keys, twice as fast with Shift, half as fast with Control.
+        let k = input.keys;
+        let free = on_area && ui.keyboard_focus().is_none();
+        let axis = |plus: bool, minus: bool| f32::from(plus && free) - f32::from(minus && free);
+        let wanted = [axis(k.right, k.left), axis(k.up, k.down)];
+        let [shift, ctrl, _] = input.modifiers;
+        let faster = if shift { 2.0 } else { 1.0 };
+        let pace = faster * if ctrl { 0.5 } else { 1.0 };
+        let step = KEY_SPEED * pace / self.camera.zoom * input.dt;
+        for (i, target) in wanted.into_iter().enumerate() {
+            self.drift[i] += (target - self.drift[i]) * (input.dt * 10.0).min(1.0);
+            self.camera.position[i] += self.drift[i] * step;
+        }
         self.camera.position = [
             self.camera.position[0].clamp(-HALF_AREA, HALF_AREA),
             self.camera.position[1].clamp(-HALF_AREA, HALF_AREA),

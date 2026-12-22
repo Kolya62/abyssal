@@ -128,8 +128,7 @@ impl MachineParticles {
         rng: &mut fastrand::Rng,
         dt: f32,
     ) {
-        let machines = sim.snapshot();
-        for e in &machines.engines {
+        for e in &sim.engine_snapshots() {
             self.engine(
                 sim,
                 prefabs,
@@ -140,7 +139,7 @@ impl MachineParticles {
                 dt,
             );
         }
-        for p in &machines.pumps {
+        for p in &sim.pump_snapshots() {
             if p.active && p.current_flow != 0.0 {
                 self.pump(sim, prefabs, (p.id, p.current_flow), particles, env, dt);
             }

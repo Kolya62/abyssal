@@ -381,7 +381,7 @@ impl CasterView {
     /// repaired or a lock changed.
     pub fn update(&mut self, sim: &Simulation) -> Option<Arc<Casters>> {
         let mut holes = Vec::new();
-        for w in sim.snapshot().walls {
+        for w in sim.wall_snapshots() {
             if w.sections.iter().any(|(_, ratio)| *ratio >= 1.0)
                 && self.source.walls.iter().any(|s| s.id == w.id)
             {
@@ -417,7 +417,7 @@ pub fn tunnels(sim: &Simulation, origin: &dyn Fn(usize) -> [f32; 2]) -> Vec<(Hul
     if rooms.is_empty() {
         return Vec::new();
     }
-    let hulls = sim.snapshot().hulls;
+    let hulls = sim.hull_snapshots();
     rooms
         .iter()
         .map(|h| {

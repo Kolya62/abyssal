@@ -90,7 +90,7 @@ fn the_last_level_falls_into_its_boss() {
     let characters = views.frame(
         &content.characters,
         &FrameInputs {
-            characters: &shifted_characters(&sim.snapshot().characters, drift),
+            characters: &shifted_characters(sim.drawn_characters(), drift),
             alpha: 1.0,
             skin: &|_| None,
             invisible: &|_| false,

@@ -335,6 +335,8 @@ pub struct CrewView {
     inventory_scale: f32,
     speech_bubbles: bool,
     sorted: bool,
+    /// The mouse is on an inventory this frame.
+    on_inventory: bool,
     time: f32,
     escape_used: bool,
     /// The settings file and the open states read from it
@@ -435,6 +437,7 @@ impl CrewView {
             inventory_scale: g.inventory_scale,
             speech_bubbles: settings.gameplay.chat_speech_bubbles,
             sorted: false,
+            on_inventory: false,
             time: 0.0,
             escape_used: false,
             settings_path,
@@ -965,8 +968,7 @@ impl CrewView {
     /// One simulation tick of the speech bubbles (§10.3).
     pub fn tick(&mut self, sim: &Simulation, dt: f32) {
         let anchors: HashMap<u16, [f32; 2]> = sim
-            .snapshot()
-            .characters
+            .drawn_characters()
             .iter()
             .map(|c| {
                 (
@@ -1486,6 +1488,10 @@ impl CrewView {
             });
         }
         let can_issue = cs.as_ref().is_some_and(|s| s.speech_impediment < 100.0);
+        // `crew-and-orders.md` §7.1.
+        let selected = c.and_then(|c| sim.hud_conditions(c).selected);
+        let command_key_off =
+            self.on_inventory || selected.is_some_and(|i| keeps_the_command_key(sim, prefabs, i));
         // Report buttons (§8.2): C in a hull of a submarine of C's team,
         // speech impediment < 100, a usable radio; hidden while the HUD is
         // locked (`turret-hud.md` §2.2). Wrecks are not flagged yet.
@@ -1508,7 +1514,7 @@ impl CrewView {
                 "reportfire" => hull.is_some_and(|h| fires.iter().any(|f| f.hull == h)),
                 "reportbreach" => hull.is_some_and(|h| hull_breached(sim, h)),
                 "reportintruders" => hull.is_some_and(|h| {
-                    sim.snapshot().characters.iter().any(|o| {
+                    sim.drawn_characters().iter().any(|o| {
                         o.alive
                             && o.hull == Some(h)
                             && Some(o.id) != c
@@ -1518,17 +1524,25 @@ impl CrewView {
                 _ => false,
             })
             .collect();
-        // Matching targets: the wheel reads them at opening (§7.4.2, §7.5).
+        // Matching targets: only the wheel reads them (§7.4.2, §7.5). They
+        // are looked for among all items, so not while it can neither be
+        // open nor open in this frame (its key, or a click).
         let sub = cs.as_ref().and_then(|s| s.sub).unwrap_or(0);
+        let i = &self.input;
+        let clicks = i.primary || i.primary_down || i.primary_clicked || i.secondary_clicked;
+        let needed = wheel || clicks || self.binding_held("Command");
         let targets: Vec<(String, Vec<u16>)> = self
             .prefabs
             .orders
             .iter()
-            .filter(|o| o.must_set_target)
+            .filter(|o| needed && o.must_set_target)
             .map(|o| (o.identifier.clone(), matching_items(sim, prefabs, o, sub)))
             .collect();
-        let _ = wheel;
-        let (shortcut_reactor, shortcut_steer) = machine_shortcuts(sim, prefabs, sub);
+        let (shortcut_reactor, shortcut_steer) = if needed {
+            machine_shortcuts(sim, prefabs, sub)
+        } else {
+            (None, None)
+        };
         let active_reports = sim
             .active_orders()
             .iter()
@@ -1545,6 +1559,7 @@ impl CrewView {
         self.model = CrewModel {
             controlled: c.map(|c| c.0),
             can_issue,
+            command_key_off,
             switch_allowed: sim.crew_switch_allowed(),
             list_shown: !members.is_empty() && !health_window,
             members,
@@ -1724,6 +1739,11 @@ impl CrewView {
         self.hud.draw_tooltip(&mut self.ui, list);
     }
 
+    /// The mouse is on an inventory: its slots take the command key.
+    pub fn set_on_inventory(&mut self, on: bool) {
+        self.on_inventory = on;
+    }
+
     /// An event points at an order in the command interface.
     pub fn highlight_order(&mut self, h: &abyssal_ui::hud::crew::OrderHighlight) {
         self.hud.highlight_order(h);
@@ -1832,6 +1852,22 @@ fn item_prefab_on<'a>(
     prefabs.items.get(r.prefab)
 }
 
+/// The item's prefab has `disablecommandmenuwhenselected` (the circuit box).
+fn keeps_the_command_key(sim: &Simulation, prefabs: &MapPrefabs, id: EntityId) -> bool {
+    let world = sim.world();
+    let prefab = world
+        .get_resource::<abyssal_sim::sim::EntityIndex>()
+        .and_then(|x| x.get(id))
+        .and_then(|e| world.get::<abyssal_sim::sim::ItemRef>(e))
+        .and_then(|r| prefabs.items.get(r.prefab));
+    prefab.is_some_and(|p| {
+        p.attributes.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("disablecommandmenuwhenselected")
+                && value.trim().eq_ignore_ascii_case("true")
+        })
+    })
+}
+
 /// The reactor and steering shortcut targets (CO §7.4.2 steps 1–2): a
 /// reactor tagged `reactor` that produces nothing, and a powered nav
 /// terminal tagged `navterminal`, each not selected by any crew member.
@@ -1849,20 +1885,19 @@ fn machine_shortcuts(
         item_prefab_on(sim, prefabs, id, sub)
             .is_some_and(|p| p.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
     };
-    let snap = sim.snapshot();
-    let reactor = snap
-        .reactors
+    let reactor = sim
+        .reactor_snapshots()
         .iter()
         .find(|r| tagged(r.id, "reactor") && r.output <= 0.0 && !selected.contains(&r.id))
         .map(|r| r.id.0);
-    let steer = snap
-        .steering
+    let powered = sim.power().snapshot();
+    let steer = sim
+        .steering_snapshots()
         .iter()
         .find(|s| {
             tagged(s.id, "navterminal")
                 && !selected.contains(&s.id)
-                && snap
-                    .powered
+                && powered
                     .iter()
                     .any(|p| p.id == s.id && p.voltage > 0.0 && p.voltage >= p.min_voltage)
         })
@@ -1876,8 +1911,7 @@ fn color(c: [u8; 4]) -> Color {
 
 /// Where a character's bubble wants to be: position + (0, 100).
 fn bubble_anchor(sim: &Simulation, id: EntityId) -> Option<[f32; 2]> {
-    sim.snapshot()
-        .characters
+    sim.drawn_characters()
         .iter()
         .find(|c| c.id == id)
         .map(|c| [c.collider.position[0], c.collider.position[1] + 100.0])

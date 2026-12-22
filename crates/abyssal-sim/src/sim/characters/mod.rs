@@ -1095,7 +1095,7 @@ pub fn snapshot(world: &World) -> Vec<CharacterSnapshot> {
     let Some(physics) = world.get_resource::<Physics>() else {
         return Vec::new();
     };
-    let env = Env::capture(world, physics);
+    let env = Env::submarines(world, physics);
     let solver = physics.0.solver();
     control::order(world)
         .into_iter()

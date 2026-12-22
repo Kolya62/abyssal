@@ -85,6 +85,9 @@ fn set<T>(e: &Element, attr: &str, parse: impl Fn(&str) -> Option<T>, target: &m
     }
 }
 
+/// The default frame limit of the original.
+const ORIGINAL_FRAME_LIMIT: i32 = 300;
+
 /// Reads `<graphicssettings>` (or `<graphicsmode>`) into `g`.
 pub fn read_graphics(e: &Element, g: &mut GraphicsSettings) {
     let modes = DisplayMode::ALL.map(|m| (m, m.name()));
@@ -101,6 +104,11 @@ pub fn read_graphics(e: &Element, g: &mut GraphicsSettings) {
     set(e, "vsync", parse_bool, &mut g.vsync);
     set(e, "compresstextures", parse_bool, &mut g.compress_textures);
     set(e, "framelimit", parse_int, &mut g.frame_limit);
+    // The original always writes its default, which its menu does not show:
+    // nobody chose it, so ours (no limit) applies.
+    if g.frame_limit == ORIGINAL_FRAME_LIMIT {
+        g.frame_limit = GraphicsSettings::default().frame_limit;
+    }
     set(e, "particlelimit", parse_int, &mut g.particle_limit);
     set(e, "specularity", parse_bool, &mut g.specularity);
     set(
@@ -325,6 +333,10 @@ mod tests {
         assert_eq!(g.display_mode, DisplayMode::Fullscreen);
         assert!(!g.vsync);
         assert_eq!(g.frame_limit, 144);
+        // The original's own default is nobody's choice.
+        let doc = Document::parse(r#"<graphicssettings framelimit="300"/>"#).unwrap();
+        read_graphics(&doc.root, &mut g);
+        assert_eq!(g.frame_limit, 0);
         assert_eq!(g.particle_limit, 99999, "not clamped on load");
         assert_eq!(g.los_mode, LosMode::Opaque);
         assert_eq!(g.visible_light_limit, i32::MAX);

@@ -193,7 +193,7 @@ pub fn dangers(round: &RoundView<'_>, content: &RoundContent) -> Dangers {
         return Dangers::default();
     }
     let subs = player_subs(round);
-    let water = round.sim.snapshot().hulls;
+    let water = round.sim.hull_snapshots();
     let (mut volume, mut wet) = (0.0, 0.0);
     for &s in &subs {
         let Some(sub) = round.records.submarines.get(s) else {

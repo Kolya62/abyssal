@@ -14,7 +14,7 @@ use super::components::NO_SUB;
 use super::doors::DoorState;
 use super::machines::{EngineState, OxygenGeneratorState, PumpState, ReactorState, VentState};
 use super::power::{PowerNet, Role};
-use super::{EntityIndex, GameId, ItemCondition, LocalRect, Simulation, SubIndex};
+use super::{EntityIndex, GameId, ItemCondition, Simulation, SubIndex};
 use crate::EntityId;
 
 /// Where an item is and how damaged it is.
@@ -88,15 +88,27 @@ impl Simulation {
         let r = self.world.get_entity(e).ok()?;
         let condition = r.get::<ItemCondition>()?;
         let sub = r.get::<SubIndex>().map_or(NO_SUB, |s| s.0);
-        let physics = self.physics();
-        let origin = physics.submarine_world_position(sub).unwrap_or([0.0; 2]);
-        let local = match physics.item_transform(id) {
-            Some(t) => t.position,
-            None => r.get::<LocalRect>()?.0.center(),
+        // A held item is where its holder is, also out in the water.
+        let held = r.get::<super::weapons::Weapon>().and_then(|w| w.hold.pose);
+        let sub = held.map_or(sub, |p| p.space.unwrap_or(NO_SUB));
+        // Not where its free body is: that one stays, switched off, where
+        // the item was picked up.
+        let carried = self
+            .physics()
+            .body(id)
+            .and_then(|b| self.physics().solver().body(b))
+            .is_some_and(|b| !b.is_enabled());
+        let position = match self.physics().item_transform(id).filter(|_| !carried) {
+            Some(t) if held.is_none() => {
+                let origin = self.physics().submarine_world_position(sub);
+                let o = origin.unwrap_or([0.0; 2]);
+                [o[0] + t.position[0], o[1] + t.position[1]]
+            }
+            _ => super::weapons::item_world_position(&self.world, e),
         };
         Some(ItemAudio {
             sub,
-            position: [origin[0] + local[0], origin[1] + local[1]],
+            position,
             condition: (condition.value, condition.max),
         })
     }

@@ -299,6 +299,7 @@ fn vines(content: &Content, loaded: &mut Loaded) {
             turrets: &Default::default(),
             projectiles: &Default::default(),
             debug_wiring: false,
+            fresh: true,
             view_centre: camera.position,
             focus: &[],
             pull: None,

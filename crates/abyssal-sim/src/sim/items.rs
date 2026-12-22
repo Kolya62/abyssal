@@ -419,10 +419,11 @@ pub struct ActiveConditionals(pub Vec<(usize, Vec<conditional::Comparison>, cond
 /// updates (the original evaluates each right before its own update; no
 /// vanilla conditional reads a sibling that changes in between).
 fn apply_active_conditionals(world: &mut World, e: Entity) {
-    let Some(list) = world.get::<ActiveConditionals>(e).cloned() else {
+    let Some(list) = world.get::<ActiveConditionals>(e) else {
         return;
     };
     let results: Vec<(usize, bool)> = {
+        let world = &*world;
         let env = effects::WorldEnv { world };
         list.0
             .iter()

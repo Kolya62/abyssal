@@ -722,10 +722,10 @@ impl Simulation {
             .collect()
     }
 
-    /// Extracts what the client draws.
-    pub fn snapshot(&self) -> SimSnapshot {
+    /// The hulls, in list order ([`SimSnapshot::hulls`]).
+    pub fn hull_snapshots(&self) -> Vec<HullSnapshot> {
         let order = self.world.resource::<EntityOrder>();
-        let hulls = order
+        order
             .hulls
             .iter()
             .filter_map(|&e| {
@@ -750,21 +750,56 @@ impl Simulation {
                     },
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    /// The damaged walls ([`SimSnapshot::walls`]).
+    pub fn wall_snapshots(&self) -> Vec<WallSnapshot> {
+        walls::snapshot(&self.world)
+    }
+
+    /// The characters as they are drawn ([`SimSnapshot::characters`]).
+    pub fn drawn_characters(&self) -> Vec<CharacterSnapshot> {
+        characters::drawn(&self.world)
+    }
+
+    /// The pumps ([`SimSnapshot::pumps`]).
+    pub fn pump_snapshots(&self) -> Vec<PumpSnapshot> {
+        machines::pump_snapshots(&self.world)
+    }
+
+    /// The engines ([`SimSnapshot::engines`]).
+    pub fn engine_snapshots(&self) -> Vec<EngineSnapshot> {
+        machines::devices::engine_snapshots(&self.world)
+    }
+
+    /// The reactors ([`SimSnapshot::reactors`]).
+    pub fn reactor_snapshots(&self) -> Vec<ReactorSnapshot> {
+        machines::devices::reactor_snapshots(&self.world)
+    }
+
+    /// The steering components ([`SimSnapshot::steering`]).
+    pub fn steering_snapshots(&self) -> Vec<SteeringSnapshot> {
+        machines::devices::steering_snapshots(&self.world)
+    }
+
+    /// Extracts everything the client draws. It copies the whole list of
+    /// each kind: who needs one list asks for that one.
+    pub fn snapshot(&self) -> SimSnapshot {
         SimSnapshot {
             tick: self.ticks(),
-            hulls,
+            hulls: self.hull_snapshots(),
             doors: self.doors(),
             powered: self.power().snapshot(),
-            pumps: machines::pump_snapshots(&self.world),
+            pumps: self.pump_snapshots(),
             oxygen_generators: machines::generator_snapshots(&self.world),
-            walls: walls::snapshot(&self.world),
+            walls: self.wall_snapshots(),
             fires: fire::snapshot(&self.world),
-            characters: characters::drawn(&self.world),
+            characters: self.drawn_characters(),
             gaps: water::flow_view(&self.world).gaps,
-            reactors: machines::devices::reactor_snapshots(&self.world),
-            engines: machines::devices::engine_snapshots(&self.world),
-            steering: machines::devices::steering_snapshots(&self.world),
+            reactors: self.reactor_snapshots(),
+            engines: self.engine_snapshots(),
+            steering: self.steering_snapshots(),
             inventories: inventory::ecs_snapshot(&self.world),
             repairs: repair::snapshot(&self.world),
         }

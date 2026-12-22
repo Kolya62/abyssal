@@ -915,13 +915,14 @@ impl WorldAudio {
                         rng,
                     );
                 }
-                // `repair-tool.md` §11: a repair tool's loop plays while
-                // its uses succeed and stops on the first update without.
+                // §6.6: every use that succeeds (tools, sprayers, scooters,
+                // instruments, buttons and levers). A loop plays while the
+                // uses go on and stops on the first update without.
                 if used.contains(&(id, k))
-                    && prefab.components.get(k).is_some_and(|d| {
-                        d.name.eq_ignore_ascii_case("holdable")
-                            || d.name.eq_ignore_ascii_case("repairtool")
-                    })
+                    && prefab
+                        .components
+                        .get(k)
+                        .is_some_and(|d| sounds_on_use(&d.name))
                 {
                     c.used = true;
                     c.play(ActionType::OnUse, None, &env, &cx, &mut out, decoder, rng);
@@ -1729,6 +1730,22 @@ fn linked_rooms(flow: &abyssal_sim::sim::FlowView, links: &[usize]) -> bool {
     })
 }
 
+/// The component plays `OnUse` for a use event; the others have events of
+/// their own (shots, swings, door states, pings, discharges).
+fn sounds_on_use(component: &str) -> bool {
+    const OWN_EVENTS: [&str; 8] = [
+        "rangedweapon",
+        "meleeweapon",
+        "throwable",
+        "projectile",
+        "turret",
+        "door",
+        "sonar",
+        "dockingport",
+    ];
+    !OWN_EVENTS.iter().any(|n| component.eq_ignore_ascii_case(n))
+}
+
 /// Effective gain of an item sound (§5.4).
 fn effective_gain(
     sim: &Simulation,
@@ -1974,5 +1991,29 @@ mod install_tests {
             .collect();
         assert!(failed.is_empty(), "{failed:#?}");
         println!("{} sound files decoded", round.len());
+    }
+}
+
+#[cfg(test)]
+mod use_sound_tests {
+    use super::sounds_on_use;
+
+    /// `world-audio.md` §6.6–§6.7: a successful use is heard, whatever the
+    /// component; weapons, doors and sonars report theirs themselves.
+    #[test]
+    fn every_used_component_is_heard_once() {
+        for c in [
+            "RepairTool",
+            "Sprayer",
+            "Propulsion",
+            "Holdable",
+            "Controller",
+            "Pump",
+        ] {
+            assert!(sounds_on_use(c), "{c}");
+        }
+        for c in ["RangedWeapon", "MeleeWeapon", "Turret", "Door", "Sonar"] {
+            assert!(!sounds_on_use(c), "{c}");
+        }
     }
 }

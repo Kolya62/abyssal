@@ -20,6 +20,7 @@
 //! highlight map (§10.3).
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -558,7 +559,9 @@ pub type ResolvePath = Box<dyn Fn(&str) -> Option<PathBuf> + Send>;
 pub struct CharacterViews {
     resolve: ResolvePath,
     textures: Vec<Arc<Path>>,
-    texture_ids: HashMap<PathBuf, u32>,
+    /// By the path as text: hashing a `Path` walks its parts, and every
+    /// sprite of every frame asks.
+    texture_ids: HashMap<OsString, u32>,
     dims: HashMap<u32, Option<[f32; 2]>>,
     art: HashMap<(String, Vec<String>), Option<Arc<Art>>>,
     visuals: HashMap<EntityId, Visual>,
@@ -658,7 +661,7 @@ impl CharacterViews {
     /// Registers a texture file of this frame's list (items drawn per
     /// frame share it, `view/items`): its frame texture id.
     pub fn register_texture(&mut self, path: &Path) -> u32 {
-        self.texture_id(path.to_path_buf())
+        self.texture_id(path)
     }
 
     /// The frame texture list so far.
@@ -666,13 +669,13 @@ impl CharacterViews {
         &self.textures
     }
 
-    fn texture_id(&mut self, path: PathBuf) -> u32 {
-        if let Some(&id) = self.texture_ids.get(&path) {
+    fn texture_id(&mut self, path: &Path) -> u32 {
+        if let Some(&id) = self.texture_ids.get(path.as_os_str()) {
             return id;
         }
         let id = FRAME_TEXTURE_BASE + self.textures.len() as u32;
-        self.textures.push(Arc::from(path.as_path()));
-        self.texture_ids.insert(path, id);
+        self.textures.push(Arc::from(path));
+        self.texture_ids.insert(path.as_os_str().to_owned(), id);
         id
     }
 
@@ -699,7 +702,7 @@ impl CharacterViews {
         };
         let (mask, cut) = (path(mask)?, path(cut)?);
         let key = PathBuf::from(format!("cut:{}:{}", mask.display(), cut.display()));
-        if !self.texture_ids.contains_key(&key) {
+        if !self.texture_ids.contains_key(key.as_os_str()) {
             let read = |p: &Path| {
                 image::open(p)
                     .map_err(|e| tracing::warn!("{}: {e}", p.display()))
@@ -719,7 +722,7 @@ impl CharacterViews {
                 version: 1,
             });
         }
-        Some(self.texture_id(key))
+        Some(self.texture_id(&key))
     }
 
     /// Resolves a content path; `None` (logged once) when missing.
@@ -739,7 +742,7 @@ impl CharacterViews {
             }
         }
         match path {
-            Some(p) => Some(self.texture_id(p)),
+            Some(p) => Some(self.texture_id(&p)),
             None => {
                 if self.warned.insert(raw.to_owned()) {
                     tracing::warn!("character texture not found: {raw}");
@@ -781,7 +784,7 @@ impl CharacterViews {
             let Some(path) = &sprite.texture else {
                 continue;
             };
-            let texture = self.texture_id(path.to_path_buf());
+            let texture = self.texture_id(path);
             let mut src = sprite.source;
             if sprite.uses_whole_texture()
                 && let Some([w, h]) = self.texture_dims(texture)
@@ -832,7 +835,7 @@ impl CharacterViews {
                 if limb >= out.limbs.len() || worn::hidden_by_item(s, k, &list) {
                     continue;
                 }
-                let texture = s.texture.as_ref().map(|p| self.texture_id(p.to_path_buf()));
+                let texture = s.texture.as_ref().map(|p| self.texture_id(p));
                 let mut src = s.sprite.source;
                 if src[2] == 0.0
                     && src[3] == 0.0
@@ -860,7 +863,7 @@ impl CharacterViews {
             let Some(path) = &sprite.texture else {
                 continue;
             };
-            let texture = self.texture_id(path.to_path_buf());
+            let texture = self.texture_id(path);
             let mut src = sprite.source;
             if sprite.uses_whole_texture()
                 && let Some(d) = self.texture_dims(texture)

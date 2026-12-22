@@ -420,7 +420,8 @@ pub struct GraphicsSettings {
     pub vsync: bool,
     /// Compress textures in GPU memory.
     pub compress_textures: bool,
-    /// Frame limit when vsync is off; ≤ 0 = unlimited.
+    /// Frame limit when vsync is off; ≤ 0 = unlimited (the default; the
+    /// original's is 300).
     pub frame_limit: i32,
     /// Maximum live particles.
     pub particle_limit: i32,
@@ -463,7 +464,7 @@ impl Default for GraphicsSettings {
             display_mode: DisplayMode::default(),
             vsync: true,
             compress_textures: true,
-            frame_limit: 300,
+            frame_limit: 0,
             particle_limit: 1500,
             specularity: true,
             chromatic_aberration: true,

@@ -1221,7 +1221,7 @@ fn outpost_crew_points(
         .filter(|e| matches!(e.kind, EntityKind::Hull(_)))
         .map(|e| (e.id, e.rect))
         .collect();
-    let water = sim.snapshot().hulls;
+    let water = sim.hull_snapshots();
     let hull_of = |p: [f32; 2]| {
         hulls.iter().find(|(_, r)| {
             p[0] >= r.x as f32

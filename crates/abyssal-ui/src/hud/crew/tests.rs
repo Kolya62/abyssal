@@ -4,6 +4,8 @@
 //! Tests of the crew HUD rules (geometry, switching, order icons, chat,
 //! objectives).
 
+use std::sync::Arc;
+
 use super::chat::{self, History, Popup};
 use super::layout::*;
 use super::list::{self, Row};
@@ -526,4 +528,43 @@ fn an_event_points_at_an_order() {
     // Closed: nothing.
     w.open = false;
     assert!(!w.highlight(&data, &any));
+}
+
+fn ui() -> Ui {
+    let res = crate::ui::UiResources {
+        styles: Arc::new(crate::style::StyleRegistry::default()),
+        fonts: Arc::new(std::collections::HashMap::new()),
+        install_root: Arc::from(std::path::Path::new("/nonexistent")),
+        language: "English".into(),
+        hud_scale: 1.0,
+        inventory_scale: 1.0,
+        text_scale: 1.0,
+    };
+    Ui::new(res, (1920, 1080)).expect("ui")
+}
+
+/// §7.1: the key opens the command interface, but not while the selected
+/// item (the circuit box, which pans with the same button) or an inventory
+/// under the mouse keeps it.
+#[test]
+fn the_command_key_can_be_kept_by_an_item() {
+    let input = CrewInput {
+        keys: CrewKeys {
+            command_held: true,
+            ..CrewKeys::default()
+        },
+        ..CrewInput::default()
+    };
+    for off in [true, false] {
+        let mut ui = ui();
+        let mut hud = CrewHud::new(1920, 1080, 1.0, 1.0, true, true);
+        let model = CrewModel {
+            can_issue: true,
+            hud_shown: true,
+            command_key_off: off,
+            ..CrewModel::default()
+        };
+        hud.update(&mut ui, &model, &input, &[]);
+        assert_eq!(hud.command.open, !off);
+    }
 }

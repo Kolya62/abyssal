@@ -132,6 +132,9 @@ pub struct FrameInputs<'a> {
     /// The debug wiring view is on (`wiring.md` §5.9: console toggle or
     /// an equipped status HUD).
     pub debug_wiring: bool,
+    /// The simulation may have changed since the last frame: read the
+    /// items again. Else the frame is drawn from what was read then.
+    pub fresh: bool,
     /// The camera's view centre (drawn frame).
     pub view_centre: [f32; 2],
     /// The focused character's sprites, highlighted like an item (§17.3).
@@ -194,6 +197,10 @@ pub struct ItemViews {
     /// The last frame's item states and contents.
     draws: Vec<ItemDrawState>,
     by_id: HashMap<EntityId, usize>,
+    /// The wires as last read, and those installed: they are drawn as
+    /// sections, not as items.
+    wires: Vec<abyssal_sim::sim::wiring::WireView>,
+    installed: HashSet<EntityId>,
     contents: Arc<InventorySnapshot>,
     /// Battery charge and effective capacity by item.
     charges: HashMap<EntityId, (f32, f32)>,
@@ -272,6 +279,8 @@ impl ItemViews {
             world_origin: [0.0; 2],
             draws: Vec::new(),
             by_id: HashMap::new(),
+            wires: Vec::new(),
+            installed: HashSet::new(),
             contents: Arc::default(),
             charges: HashMap::new(),
             visible: HashSet::new(),
@@ -544,6 +553,14 @@ impl ItemViews {
             .enumerate()
             .map(|(i, s)| (s.id, i))
             .collect();
+        self.wires = sim.wire_views();
+        self.installed = self
+            .wires
+            .iter()
+            .filter(|w| !w.nodes.is_empty() || w.ends.iter().any(Option::is_some))
+            .map(|w| w.item)
+            .collect();
+        self.refresh_lights(sim);
         self.contents = sim.inventory_snapshot();
         self.charges = sim
             .power()
@@ -576,25 +593,22 @@ impl ItemViews {
         inputs: &FrameInputs<'_>,
         register: &mut dyn FnMut(&Path) -> u32,
     ) -> ItemFrame {
-        self.refresh(sim);
-        self.refresh_lights(sim);
+        if inputs.fresh || self.draws.is_empty() {
+            self.refresh(sim);
+        }
         self.turret_poses.clone_from(inputs.turrets);
         self.projectile_poses.clone_from(inputs.projectiles);
         let mut per_item: Vec<(EntityId, f32, Vec<Part>)> = Vec::new();
-        // Installed wires are drawn as sections, not as items.
-        let wire_views = sim.wire_views();
-        let installed: HashSet<EntityId> = wire_views
-            .iter()
-            .filter(|w| !w.nodes.is_empty() || w.ends.iter().any(Option::is_some))
-            .map(|w| w.item)
-            .collect();
+        let wire_views = std::mem::take(&mut self.wires);
         let mut garden: HashMap<EntityId, Vec<_>> = HashMap::new();
         for p in sim.plants() {
             garden.entry(p.planter).or_default().push(p);
         }
         for k in 0..self.draws.len() {
             let st = self.draws[k].clone();
-            if st.place != ItemPlace::Free || !self.drawn_here(st.id) || installed.contains(&st.id)
+            if st.place != ItemPlace::Free
+                || !self.drawn_here(st.id)
+                || self.installed.contains(&st.id)
             {
                 continue;
             }
@@ -618,9 +632,18 @@ impl ItemViews {
             }
         }
         let mut out = ItemFrame::default();
+        // The parts of a wire, and many others in a row, share one file.
+        let mut last: Option<(Arc<Path>, u32)> = None;
         let mut sprite_of = |p: &Part| CharacterSprite {
             texture: match &p.tex {
-                Tex::File(path) => register(path),
+                Tex::File(path) => match &last {
+                    Some((known, id)) if Arc::ptr_eq(known, path) => *id,
+                    _ => {
+                        let id = register(path);
+                        last = Some((Arc::clone(path), id));
+                        id
+                    }
+                },
                 Tex::White => WHITE_TEXTURE,
             },
             mask: None,
@@ -771,6 +794,7 @@ impl ItemViews {
             }
             out.highlight = Some(hl);
         }
+        self.wires = wire_views;
         out
     }
 
@@ -1458,6 +1482,7 @@ mod install_tests {
                 turrets: turrets.poses(),
                 projectiles: &projectiles,
                 debug_wiring: false,
+                fresh: true,
                 view_centre: [0.0; 2],
                 focus: &[],
                 pull: None,
@@ -1532,6 +1557,7 @@ mod install_tests {
                 turrets: turrets.poses(),
                 projectiles: &projectiles,
                 debug_wiring: false,
+                fresh: true,
                 view_centre: [0.0; 2],
                 focus: &[],
                 pull: None,

@@ -19,6 +19,9 @@ use winit::window::Window;
 
 use super::UserEvent;
 
+/// Without a frame limit an unchanged frame is drawn again only after this.
+const IDLE_REDRAW: Duration = Duration::from_millis(50);
+
 /// One frame for the render thread: the world (if any) and the GUI on top.
 #[derive(Debug, Clone, Default)]
 pub struct Frame {
@@ -193,7 +196,14 @@ fn render_loop(
             budget_us
         )
         .entered();
-        frames.update();
+        let fresh = frames.update();
+        // Without a limit nobody waits: only frames that show something new
+        // are drawn, except now and then for a window that wants one.
+        let unlimited = !setup.vsync && setup.frame_limit == 0;
+        if unlimited && !fresh && last_frame.elapsed() < IDLE_REDRAW {
+            std::thread::sleep(Duration::from_micros(50));
+            continue;
+        }
         let frame_data = frames.output_buffer();
         let list = &frame_data.ui;
         let (width, height) = surface.size();

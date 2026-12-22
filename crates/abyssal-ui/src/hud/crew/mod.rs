@@ -152,6 +152,10 @@ pub struct CrewModel {
     pub controlled: Option<u16>,
     /// Orders can be issued (C with info, impediment < 100).
     pub can_issue: bool,
+    /// The key does not open the command interface now (§7.1): the selected
+    /// item keeps it for itself (the circuit box pans with the same button)
+    /// or the mouse is on an inventory.
+    pub command_key_off: bool,
     /// Switching allowed.
     pub switch_allowed: bool,
     /// Crew members.
@@ -639,6 +643,7 @@ impl CrewHud {
             && !self.command.open
             && !self.command.clickless
             && model.can_issue
+            && !model.command_key_off
         {
             let context = if model.mouse_on_portrait {
                 model.controlled

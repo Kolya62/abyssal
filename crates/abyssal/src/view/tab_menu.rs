@@ -28,6 +28,9 @@ use abyssal_xml::Element;
 
 use super::sub_preview::{PreviewSource, SubPreview};
 
+/// How often the closed menu reads the crew (s).
+const CLOSED_INTERVAL: f32 = 0.25;
+
 /// Game texts of the active language.
 pub(super) struct Texts(TextStore);
 
@@ -73,6 +76,8 @@ pub struct TabMenuView {
     binding: String,
     hits: Vec<String>,
     escape: bool,
+    /// Seconds since the model was built.
+    age: f32,
     model: TabMenuModel,
     trees: Vec<TalentTreeView>,
     talents: Arc<TalentContent>,
@@ -128,6 +133,7 @@ impl TabMenuView {
             binding: settings.controls.binding("InfoTab"),
             hits: Vec::new(),
             escape: false,
+            age: CLOSED_INTERVAL,
             model: TabMenuModel::default(),
             trees: Vec::new(),
             talents: Arc::clone(&content.talents),
@@ -400,7 +406,13 @@ impl TabMenuView {
     ) -> TabFrame {
         let mut sounds = self.update_preview(dt);
         let shown = self.is_open() || button || self.hit(&self.binding);
-        self.build_model(sim, heads, shown);
+        // Closed, it is only read for the talent dot on its button.
+        self.age += dt;
+        let c = sim.controlled().map(|c| c.0);
+        if shown || self.age >= CLOSED_INTERVAL || self.model.controlled != c {
+            self.age = 0.0;
+            self.build_model(sim, heads, shown);
+        }
         let input = TabMenuInput {
             info_tab: self.hit(&self.binding),
             escape: self.escape,

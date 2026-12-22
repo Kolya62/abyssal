@@ -980,15 +980,15 @@ pub(crate) fn classify_in(
 
 /// The update of an active projectile (§7, §10).
 pub(crate) fn update(world: &mut World, e: Entity) {
-    let Some(def) = world
+    let Some(w) = world
         .get::<Weapon>(e)
-        .and_then(|w| w.defs.defs.projectile.clone())
+        .filter(|w| w.defs.defs.projectile.is_some())
     else {
         return;
     };
-    if world
-        .get::<Weapon>(e)
-        .and_then(|w| w.projectile.as_ref())
+    // Most rounds just lie there: ask that before copying anything.
+    if w.projectile
+        .as_ref()
         .is_none_or(|s| !s.active && s.impacts.is_empty())
     {
         // A projectile at rest becomes an ordinary item that can be picked
@@ -998,6 +998,9 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         }
         return;
     }
+    let Some(def) = w.defs.defs.projectile.clone() else {
+        return;
+    };
     // Deactivation timer.
     let expired = with_state(world, e, |s| match s.deactivation.as_mut() {
         Some(t) => {

@@ -917,6 +917,8 @@ pub fn run(
         let mut explosions: Vec<(String, [f32; 2])> = Vec::new();
         // Ticks for the bot trace (`RUST_LOG=info,ai_trace=debug`).
         let mut ai_trace_tick: u64 = 0;
+        let mut items_read = Instant::now();
+        let mut pace = (0_u32, Instant::now());
         let mut visitors = super::npcs::Visitors::default();
         // Ticks per second for the FPS counter's physics line.
         let mut physics_ticks: u32 = 0;
@@ -1665,13 +1667,8 @@ pub fn run(
             // inventory at all past 0.1 s of stun, and no inventory input
             // while stunned (`character-hud.md` §4 table, IH §2.12).
             let (stun, alive) = controlled
-                .and_then(|id| {
-                    sim.snapshot()
-                        .characters
-                        .into_iter()
-                        .find(|c| c.id == id)
-                        .map(|c| (c.stun, c.alive))
-                })
+                .and_then(|id| sim.character(id))
+                .map(|(c, _)| (c.stun_value(), c.alive))
                 .unwrap_or((0.0, true));
             inventory.set_hud_hiding(
                 hud_conditions.hide_hud || stun > 0.1 || !alive,
@@ -1750,6 +1747,7 @@ pub fn run(
             }
             let fires_now = sim.fires();
             crew_view.set_under_map(campaign_hud.map_open());
+            crew_view.set_on_inventory(hud.mouse_on_inventory);
             let crew_out = crew_view.update(
                 &mut sim,
                 &content.prefabs,
@@ -1917,6 +1915,12 @@ pub fn run(
                 now.duration_since(last).as_secs_f64()
             };
             let ticks = clock.advance(elapsed);
+            // Items change with the ticks, and by the player's hand between
+            // them: what is moved shows one tick later at most.
+            let reread_items = ticks > 0 || items_read.elapsed().as_secs_f32() >= step;
+            if reread_items {
+                items_read = Instant::now();
+            }
             // The next hint, or the end of the open one.
             let mut hint_sounds = Vec::new();
             let helped = campaign.helped.take().map(|f| {
@@ -2542,11 +2546,10 @@ pub fn run(
             // game is paused (`world-rendering.md` §4.2).
             let light_time = (sim.ticks() as f64 * f64::from(step) % 100_000.0) as f32;
             let mut held_prefabs: Vec<usize> = Vec::new();
+            // The characters as this frame draws them.
+            let drawn = shifted_characters(sim.drawn_characters(), drift);
             let mut characters = {
-                let snapshot = sim.snapshot();
-                if let Some(c) =
-                    controlled.and_then(|id| snapshot.characters.iter().find(|c| c.id == id))
-                {
+                if let Some(c) = controlled.and_then(|id| drawn.iter().find(|c| c.id == id)) {
                     held_prefabs = c
                         .held
                         .iter()
@@ -2581,13 +2584,13 @@ pub fn run(
                     &content.prefabs,
                     &records,
                 ));
-                let held = snapshot.characters.iter().flat_map(|c| &c.held);
+                let held = drawn.iter().flat_map(|c| &c.held);
                 let held: Vec<EntityId> = held.map(|h| h.id).collect();
                 character_views.set_held_lights(sim.lights_of(&held));
                 character_views.frame(
                     &content.characters,
                     &FrameInputs {
-                        characters: &shifted_characters(&snapshot.characters, drift),
+                        characters: &drawn,
                         alpha: clock.alpha(),
                         skin: &|id| sim.skin_look(id),
                         invisible: &|id| sim.invisible(id),
@@ -2667,6 +2670,7 @@ pub fn run(
                     &sim,
                     &content.prefabs,
                     &super::items::FrameInputs {
+                        fresh: reread_items,
                         bodies: &bodies,
                         doors: &doors_now,
                         controlled,
@@ -2715,7 +2719,7 @@ pub fn run(
             // Section damage for the damage shader (§8.1).
             let mut wall_damage = vec![0.0f32; scene.wall_sections.len()];
             let mut damaged_walls: Vec<EntityId> = Vec::new();
-            for w in sim.snapshot().walls {
+            for w in sim.wall_snapshots() {
                 damaged_walls.push(w.id);
                 if let Some(&(base, count)) = walls.get(&w.id) {
                     for (section, ratio) in w.sections {
@@ -2787,7 +2791,7 @@ pub fn run(
                 &sim,
                 &content.prefabs,
                 &super::items::lights::LightInputs {
-                    characters: &shifted_characters(&sim.snapshot().characters, drift),
+                    characters: &drawn,
                     alpha: clock.alpha(),
                     time: light_time,
                     tick: sim.ticks(),
@@ -3176,7 +3180,15 @@ pub fn run(
                 videos: Vec::new(),
             });
             drop(hitch_frame);
-            next += rate.tick();
+            // How many new frames there are, for measurements
+            // (`RUST_LOG=abyssal::pace=debug`).
+            pace.0 += 1;
+            if pace.1.elapsed().as_secs() >= 5 {
+                let per_second = f64::from(pace.0) / pace.1.elapsed().as_secs_f64();
+                tracing::debug!(target: "abyssal::pace", "game view: {per_second:.1} frames/s");
+                pace = (0, Instant::now());
+            }
+            next += rate.game_tick();
             let now = Instant::now();
             match next.checked_duration_since(now) {
                 Some(wait) => std::thread::sleep(wait),
@@ -3287,9 +3299,9 @@ fn hull_water(
     hull_ids: &[EntityId],
     sub_positions: &[[f32; 2]],
 ) -> Vec<HullWater> {
-    let snapshot = sim.snapshot();
+    let hulls = sim.hull_snapshots();
     let by_id: std::collections::HashMap<EntityId, &abyssal_sim::sim::HullSnapshot> =
-        snapshot.hulls.iter().map(|h| (h.id, h)).collect();
+        hulls.iter().map(|h| (h.id, h)).collect();
     hull_ids
         .iter()
         .map(|id| match by_id.get(id) {
@@ -3355,30 +3367,26 @@ fn sim_rect(r: [f32; 4], drift: [f32; 2]) -> [f32; 4] {
 
 /// Character snapshots moved into the drawn frame.
 fn shifted_characters(
-    characters: &[abyssal_sim::sim::CharacterSnapshot],
+    mut characters: Vec<abyssal_sim::sim::CharacterSnapshot>,
     drift: [f32; 2],
 ) -> Vec<abyssal_sim::sim::CharacterSnapshot> {
     let shift = |b: &mut abyssal_sim::sim::BodySnapshot| {
         b.position = draw_point(b.position, drift);
         b.prev_position = draw_point(b.prev_position, drift);
     };
+    for c in &mut characters {
+        shift(&mut c.collider);
+        for l in &mut c.limbs {
+            shift(&mut l.body);
+        }
+        for h in &mut c.held {
+            if let Some(p) = &mut h.pose {
+                p.position = draw_point(p.position, drift);
+                p.prev_position = draw_point(p.prev_position, drift);
+            }
+        }
+    }
     characters
-        .iter()
-        .cloned()
-        .map(|mut c| {
-            shift(&mut c.collider);
-            for l in &mut c.limbs {
-                shift(&mut l.body);
-            }
-            for h in &mut c.held {
-                if let Some(p) = &mut h.pose {
-                    p.position = draw_point(p.position, drift);
-                    p.prev_position = draw_point(p.prev_position, drift);
-                }
-            }
-            c
-        })
-        .collect()
 }
 
 /// Particle quads moved into the drawn frame.
@@ -3407,7 +3415,7 @@ fn shift_particles(lists: &mut abyssal_render::world::ParticleLists, drift: [f32
 /// `ai_trace`, debug level): a record of what the crew did, for bugs seen
 /// while playing.
 fn trace_bots(sim: &Simulation, controlled: Option<EntityId>, second: u64) {
-    for c in sim.snapshot().characters {
+    for c in sim.drawn_characters() {
         if Some(c.id) == controlled || !c.alive {
             continue;
         }

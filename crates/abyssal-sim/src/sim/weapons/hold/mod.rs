@@ -194,9 +194,15 @@ fn wearer_of(world: &World, item: Entity) -> Option<(Entity, LimbType)> {
 
 /// The item's holdable (`holdable.md` §2.2).
 pub(crate) fn holdable_def(world: &World, item: Entity) -> Option<HoldableDef> {
+    holdable_ref(world, item).cloned()
+}
+
+/// [`holdable_def`] without a copy, for what is asked of every item in
+/// every tick.
+fn holdable_ref(world: &World, item: Entity) -> Option<&HoldableDef> {
     world
         .get::<Weapon>(item)
-        .and_then(|w| w.defs.defs.holdable().cloned())
+        .and_then(|w| w.defs.defs.holdable())
 }
 
 /// Updates who holds the item; equipping clamps the reload timers
@@ -265,7 +271,7 @@ pub(crate) fn sync_holder(world: &mut World, e: Entity) {
 /// it is in, and the prefab has a body. Melee weapons and throwables
 /// count only their hand slots (`handheld-weapons.md` §4, §5).
 pub(crate) fn equipped_in_own_slots(world: &World, e: Entity) -> bool {
-    let Some(def) = holdable_def(world, e) else {
+    let Some(def) = holdable_ref(world, e) else {
         return false;
     };
     let Some(w) = world.get::<Weapon>(e) else {
@@ -324,7 +330,7 @@ pub(crate) fn equipped_in_own_slots(world: &World, e: Entity) -> bool {
 /// components that inherit it (`misc-item-components.md` §1.3,
 /// `light-component.md` §4.2). Inactive → the worn pose is dropped.
 pub(crate) fn sync_active(world: &mut World, e: Entity) {
-    let Some(def) = holdable_def(world, e) else {
+    let Some(component) = holdable_ref(world, e).map(|d| d.component) else {
         return;
     };
     let now = equipped_in_own_slots(world, e);
@@ -338,8 +344,8 @@ pub(crate) fn sync_active(world: &mut World, e: Entity) {
             w.hold.pose = None;
         }
     }
-    crate::sim::lights::parent_changed(world, e, def.component, now);
-    crate::sim::misc_items::children_follow(world, e, def.component, now);
+    crate::sim::lights::parent_changed(world, e, component, now);
+    crate::sim::misc_items::children_follow(world, e, component, now);
 }
 
 /// The holdable component's active flag of `item`, when `k` is its
@@ -515,9 +521,9 @@ pub(crate) fn swing(world: &mut World, item: Entity, holder: Entity, def: &Holda
 /// the hold request of plain holdables (melee weapons and throwables queue
 /// their own), worn placement in head and clothes slots.
 pub(crate) fn update(world: &mut World, e: Entity) {
-    let Some(def) = holdable_def(world, e) else {
+    if holdable_ref(world, e).is_none() {
         return;
-    };
+    }
     let Some(holder) = world.get::<Weapon>(e).and_then(|w| w.hold.holder) else {
         // `ropes.md` §7.2: equipped outside the hands, or dropped, snaps
         // the last projectile's rope; a plain inventory slot does not.
@@ -532,10 +538,15 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         // §5.1 gate: only an active holdable updates (worn in one of its
         // own head or clothes slots, §5.3).
         if world.get::<Weapon>(e).is_some_and(|w| w.hold.active) {
-            place_worn(world, e, &def);
+            if let Some(def) = holdable_def(world, e) {
+                place_worn(world, e, &def);
+            }
         } else if let Some(mut w) = world.get_mut::<Weapon>(e) {
             w.hold.pose = None;
         }
+        return;
+    };
+    let Some(def) = holdable_def(world, e) else {
         return;
     };
     // `ropes.md` §7.2: not aiming snaps the last projectile's rope.

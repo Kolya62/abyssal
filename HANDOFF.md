@@ -838,6 +838,20 @@ Phase 2 so far:
       `creature_light_stays_behind_the_hull`.
    Where the crew starts (user's question, 2026-12-22): as in the original the whole crew starts in the outpost if the submarine
       is docked to it, it is not hostile and its parameters allow it; else in the submarine (abandoned outposts, the last ones).
+   16. The plasma cutter's working sound is not heard in water (user, 2026-12-22 21:4x). By the game's data it has one, in air
+      and water alike; with the head under water every sound is muffled (600 Hz low-pass, same as the original), the cutter
+      from -16 to -25 dB, so quieter but audible. Found by reading and fixed, not listened to in
+      the game yet:
+      - `sim/audio.rs` `item_audio` took the place of an item that was once picked up from the floor from its switched-off
+        body, which stays where the item lay: its loop is out of range as soon as the holder is 7.5 m away. Whether this is
+        the user's case depends on where the cutter came from. Test `a_tools_sound_goes_with_its_holder`.
+      - `audio/mod.rs`: only `Holdable` and `RepairTool` played `OnUse` for a use; underwater scooters, the sprayer, buttons,
+        levers and switches were silent (`sounds_on_use`, `world-audio.md` §6.6-§6.7).
+   17. Circuit box window: only zooming works (user, 2026-12-22 22:0x). The middle button pans, but it is also the default key
+      of the command interface, which opened over the box: the item flag `disablecommandmenuwhenselected` was not read. Alt +
+      left button pans too; the movement keys of the original were missing. Fixed, not tried in the game yet: the flag and
+      "mouse on an inventory" (`CrewModel::command_key_off`, `crew-and-orders.md` §7.1), the keys (`circuit_box.rs`,
+      `circuit-box.md` §8.1).
 0-w. **Final gate of phase 5, passed 2026-12-22 19:19**: fmt, clippy `-D warnings`, i18n-check, license-check; all ordinary tests
    (2864); every ignored install and graphics card test of the workspace in release, except
    `mods_hash_to_their_expected_hash` (needs a folder of mods, `ABYSSAL_TEST_MODS_DIR`). Parts that later edits did not touch
@@ -852,6 +866,28 @@ Phase 2 so far:
    99 % of a core (simulation and interface share it, so a long tick also holds up the interface: check whether it is
    saturated or waits actively), `render` 59 %, everything else below 6 %; graphics card 98 % at its 60 W limit, 2.1 GB of
    its memory; 2.1 GB of memory, 2.5 GB at most.
+   **Started 2026-12-22 (user: "do the optimization, the DLC, small fixes", in this order).** Measured again in an outpost,
+   21 minutes in: `client` 99 %, `render` 68 %, card 64-87 %, 2.4 GB. The client thread does not spin: it sleeps when a frame
+   is done early (`viewer.rs`, end of the loop). The user's settings (no vsync, limit 300) ask it for 300 interface updates
+   a second, and `sim.snapshot()`, which copies the whole drawn world, is called several times in each for one list.
+   **How to measure**: CPU per cent at a frame limit is worthless (the processor changes its clock with the load). Count new
+   frames at full speed: `RUST_LOG=abyssal::pace=debug` logs them every 5 s; vsync off, limit 2000, Dugong at a generated
+   outpost (`play --sub Dugong --reactor-on --outpost 7 --seed 1 --supplies-seed 1 --biome coldcavernsoutpost`). `samply` needs
+   `perf_event_paranoid` 1 (the user's password); without it: `gdb` starts the game and samples the thread `client`.
+   Results (same build flags): commit `564c346` **98 frames/s**; steps 1 to 3 **216 frames/s**:
+   1. Precise queries instead of whole snapshots (`Simulation::hull_snapshots`, `wall_snapshots`, `drawn_characters`, ...);
+      a snapshot of the characters no longer gathers all rooms and gaps (`Env::submarines`).
+   2. `crew.rs`: order targets are looked for only when the command interface is or can be opened. `items/mod.rs`: item
+      states, wires and lights are read once per tick, not per frame (`FrameInputs::fresh`).
+   3. Tick: no copies of the holdable, projectile and conditional definitions of every item in every tick.
+   4. Texture lookup without allocation (`texture_ids`, `sprite_of`), closed tab menu reads the crew four times a second:
+      **250 to 300 frames/s** (2872 ordinary tests pass; the picture is the same but for the walking bot).
+   The biome is drawn at random in this mode and changes the speed: give the run `--biome coldcavernsoutpost`.
+   **Not finished**: the simulation's tests with the game's files on this state (`cargo test --release -p abyssal-sim --
+   --ignored`): 29 passed, none failed, when the user asked to stop them (2026-12-22 22:56). Run them again.
+   Next by the profile: `sim.tick` (a quarter; `update_items`, signals), `world_audio.tick`, `item_lights`, HUD models.
+   Frame limit (user, 2026-12-22): without vsync there is none by default (`settings.md`); game view and renderer run freely,
+   a frame is drawn once (`GuiRate::game_tick`, `render.rs` `IDLE_REDRAW`).
    Nothing here may change results (RNG order, item order, floats: no FMA) or pixels (render check "identical").
    1. Simulation: a span per tick stage and per component type, then the hot spots; path searches (cache, search budget,
       off-thread only if the answer arrives at a fixed tick); spatial grid for entity lookups; skip idle items without
@@ -882,6 +918,22 @@ Phase 2 so far:
    reactor, rocket launch, map shortcuts; 14 item components and about 20 event actions are only recognised and reported.
    So its story cannot be played to its end. The plugin's source is public in the reference repo (164 files, `DLC/`),
    nothing needs decompiling. Steam ownership (`checksteamappownership`) is read but not checked yet (no Steam layer).
+   **Plan (2026-12-22)**, sized by the public source (`DLC/Home & Harbor/`: 164 files, 38,400 lines; the largest are the
+   outpost builder, resources and their generators, dwellers, workstations, the management windows). Each step: spec
+   (`docs/specs/home-harbor/NN-*.md`), code, sounds, layout tests in en/ru/de, saves both ways.
+   1. Content files of its own (resources, technologies, purchasable modules) and the campaign data it saves
+      (`PersistentOutpostData`, `CampaignSaveLoadHooks`): read, keep, write back unchanged first.
+   2. Resources and economy: kinds, generators, limits, the daily step, log; its event actions (`ModifyResourceAction`,
+      `CheckResourceAction`, `TryTriggerResourceMissionAction`, ...).
+   3. The player's outpost: founding or taking it over, building and removing modules, item swap; crew start inside the
+      submarine for its missions (below).
+   4. Dwellers, workstations, facilities, creatures and ranching.
+   5. Technologies and research.
+   6. Windows: management, overview, resources, builder, dwellers, technologies, item swap, map tooltip and shortcuts.
+   7. Item components: singularity reactor, item catalog and blueprints, link tool, turret control panel, infestable vent,
+      launch button; the ending.
+   Not read yet by the round builder: `forceteam1spawninsidesub` (11 missions, all of the DLC: the crew starts in the
+   submarine also at a friendly outpost).
    **User decision 2026-12-22: after phase 5 and the optimization pass (0-v), before multiplayer** (`docs/ARCHITECTURE.md`,
    phase 5b).
 0-e. **Cursor audit (user request 2026-12-22)**: `play/input_queue.rs` remembers the pointer, so every new screen

@@ -1059,3 +1059,36 @@ fn a_wrong_tank_explodes_in_the_holders_hand() {
         "the holder was not hurt"
     );
 }
+
+/// `world-audio.md` §6.4: the sound of a tool is where the tool is. One that
+/// was picked up from the floor keeps a body there, switched off; its loop
+/// must not stay behind when its holder swims away (reported from play
+/// 2026-12-22: no cutter to be heard in the water).
+#[test]
+fn a_tools_sound_goes_with_its_holder() {
+    let chars = characters();
+    let mut sim = build("", "wall");
+    let ch = walker(&mut sim, &chars, 0.0, 100.0);
+    let (tool, _) = equip(&mut sim, ch, "welder", true);
+    let distance = |sim: &Simulation| {
+        let a = sim.item_audio(tool).expect("a tool").position;
+        let c = sim.npc_position(ch).expect("a holder");
+        (a[0] - c[0]).hypot(a[1] - c[1])
+    };
+    assert!(sim.drop_item(tool, Some(ch)));
+    for _ in 0..60 {
+        sim.tick();
+    }
+    assert!(sim.pick_item(ch, tool) || sim.equip_item(ch, tool));
+    sim.equip_item(ch, tool);
+    for _ in 0..30 {
+        sim.tick();
+    }
+    assert!(distance(&sim) < 200.0, "{} in the room", distance(&sim));
+    // Out into the open water.
+    assert!(sim.teleport_character(ch, [3000.0, 1500.0]));
+    for _ in 0..30 {
+        step(&mut sim, ch, [3200.0, 1500.0], true);
+    }
+    assert!(distance(&sim) < 200.0, "{} in the water", distance(&sim));
+}

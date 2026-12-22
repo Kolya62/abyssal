@@ -401,7 +401,9 @@ shows the new names. Server: no lock check on the client side, but the server re
   starting at zoom 1 centred on (0, 0). Generic free-camera movement and wheel zoom are
   enabled only while the mouse is on the circuit area (camera spec hook); there, the
   character's controls are disabled. Middle button held, or Alt + primary held, pans by
-  mouse speed / zoom (x inverted). A target position (from §8.7) is approached and
+  mouse speed / zoom (x inverted). The movement keys (left, right, up, down bindings) pan too,
+  unless a text box has the focus: the speed follows the keys with factor 10 × dt and is
+  1200 px/s / zoom, × 2 with left Shift, × 0.5 with left Control. A target position (from §8.7) is approached and
   cleared when reached (within 0.01). The camera position is clamped to ±4096.
 
 ### 8.2 Background

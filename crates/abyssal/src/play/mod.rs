@@ -1136,29 +1136,53 @@ pub enum UserEvent {
 /// The GUI update rate shared by every client loop (menu, loading
 /// screens, game view): the loops read it each update, so a vsync or frame
 /// limit change from the settings applies at once (`settings.md` §7.3).
+///
+/// Without vsync and without a frame limit the game view does not wait at
+/// all ([`Self::game_tick`]); menus and loading screens keep to the display.
 #[derive(Debug, Clone)]
-pub struct GuiRate(Arc<std::sync::atomic::AtomicU32>);
+pub struct GuiRate {
+    hz: Arc<std::sync::atomic::AtomicU32>,
+    unlimited: Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl GuiRate {
     /// A rate of `hz` updates per second (at least 1).
     pub fn new(hz: u32) -> Self {
-        Self(Arc::new(std::sync::atomic::AtomicU32::new(hz.max(1))))
+        Self {
+            hz: Arc::new(std::sync::atomic::AtomicU32::new(hz.max(1))),
+            unlimited: Arc::default(),
+        }
     }
 
     /// Changes the rate.
     pub fn set(&self, hz: u32) {
-        self.0
+        self.hz
             .store(hz.max(1), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Updates per second.
     pub fn hz(&self) -> u32 {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+        self.hz.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The time between two updates.
     pub fn tick(&self) -> std::time::Duration {
         std::time::Duration::from_secs_f64(1.0 / f64::from(self.hz()))
+    }
+
+    /// The game view runs as fast as it can.
+    pub fn set_unlimited(&self, on: bool) {
+        self.unlimited
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The time between two updates of the game view.
+    pub fn game_tick(&self) -> std::time::Duration {
+        if self.unlimited.load(std::sync::atomic::Ordering::Relaxed) {
+            std::time::Duration::ZERO
+        } else {
+            self.tick()
+        }
     }
 
     /// The rate for the given pacing settings: the display's refresh rate
@@ -1275,6 +1299,7 @@ impl App {
         // A frame limit of 0 or less means unlimited (docs/specs/settings.md).
         let frame_limit = u32::try_from(g.frame_limit).unwrap_or(0);
         let rate = GuiRate::new(GuiRate::for_settings(g.vsync, frame_limit, refresh));
+        rate.set_unlimited(!g.vsync && frame_limit == 0);
         tracing::info!("display {refresh} Hz, GUI updates at {} Hz", rate.hz());
         let shared_rate = rate.clone();
 
@@ -1475,6 +1500,7 @@ impl App {
         // nothing).
         let hz = GuiRate::for_settings(g.vsync, frame_limit, running.refresh);
         running.rate.set(hz);
+        running.rate.set_unlimited(!g.vsync && frame_limit == 0);
         tracing::info!("GUI updates at {hz} Hz");
         let _ = running.render.send(render::RenderMsg::Textures {
             compress: g.compress_textures,
@@ -1777,5 +1803,10 @@ mod gui_rate_tests {
         assert!((loop_copy.tick().as_secs_f64() - 1.0 / 300.0).abs() < 1e-9);
         rate.set(0);
         assert_eq!(loop_copy.hz(), 1, "never zero");
+        // Unlimited: the game view does not wait, the menus still do.
+        rate.set(60);
+        assert_eq!(loop_copy.game_tick(), loop_copy.tick());
+        rate.set_unlimited(true);
+        assert!(loop_copy.game_tick().is_zero() && !loop_copy.tick().is_zero());
     }
 }
