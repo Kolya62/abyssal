@@ -852,6 +852,10 @@ Phase 2 so far:
       left button pans too; the movement keys of the original were missing. Fixed, not tried in the game yet: the flag and
       "mouse on an inventory" (`CrewModel::command_key_off`, `crew-and-orders.md` §7.1), the keys (`circuit_box.rs`,
       `circuit-box.md` §8.1).
+   18. The arrows of the markers at the edge of the screen are wrong (picture: the red medical cross has its arrow above it,
+      pointing left; user, 2026-12-22 23:0x). The arrow's picture points up and the original turns it a quarter further; ours
+      did not (`indicators.rs` `place`, used by every such marker: orders, broken items, events, crew). Fixed; test
+      `the_arrow_points_at_its_target`.
 0-w. **Final gate of phase 5, passed 2026-12-22 19:19**: fmt, clippy `-D warnings`, i18n-check, license-check; all ordinary tests
    (2864); every ignored install and graphics card test of the workspace in release, except
    `mods_hash_to_their_expected_hash` (needs a folder of mods, `ABYSSAL_TEST_MODS_DIR`). Parts that later edits did not touch
@@ -883,8 +887,8 @@ Phase 2 so far:
    4. Texture lookup without allocation (`texture_ids`, `sprite_of`), closed tab menu reads the crew four times a second:
       **250 to 300 frames/s** (2872 ordinary tests pass; the picture is the same but for the walking bot).
    The biome is drawn at random in this mode and changes the speed: give the run `--biome coldcavernsoutpost`.
-   **Not finished**: the simulation's tests with the game's files on this state (`cargo test --release -p abyssal-sim --
-   --ignored`): 29 passed, none failed, when the user asked to stop them (2026-12-22 22:56). Run them again.
+   The simulation's tests with the game's files pass on this state (161, 2026-12-22 23:15). In the user's own game: 129 to
+   328 new frames per second, median 170.
    Next by the profile: `sim.tick` (a quarter; `update_items`, signals), `world_audio.tick`, `item_lights`, HUD models.
    Frame limit (user, 2026-12-22): without vsync there is none by default (`settings.md`); game view and renderer run freely,
    a frame is drawn once (`GuiRate::game_tick`, `render.rs` `IDLE_REDRAW`).

@@ -6,7 +6,7 @@
 //! and its users here, the icons of broken items and of orders.
 //! Rules: `docs/specs/character-hud.md` §11.1, §11.3, §11.4.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use super::model::HudCamera;
@@ -154,7 +154,8 @@ impl Indicators {
             let size = sprite_width * scale * ARROW_DISTANCE;
             (
                 [icon[0] + to[0] / l * size, icon[1] + to[1] / l * size],
-                to[1].atan2(to[0]),
+                // Matches original behaviour: the sprite points up.
+                to[1].atan2(to[0]) + FRAC_PI_2,
             )
         });
         Some(Placed {
@@ -400,5 +401,30 @@ mod tests {
             b.centre[1] < a.centre[1],
             "the second one is pushed to 0.05 rad"
         );
+    }
+
+    /// The arrow's picture points up: it is not turned for a target above
+    /// and lies on its side for one to the right (reported from play
+    /// 2026-12-22: it pointed left with the target above).
+    #[test]
+    fn the_arrow_points_at_its_target() {
+        let c = camera();
+        // World y goes up, screen angles go clockwise.
+        for (target, wanted, offset) in [
+            ([0.0, 2000.0], 0.0, [0.0, -1.0]),
+            ([3000.0, 0.0], FRAC_PI_2, [1.0, 0.0]),
+            ([0.0, -2000.0], PI, [0.0, 1.0]),
+        ] {
+            let p = Indicators::default()
+                .place(target, &c, BROKEN_RANGE, 64.0, 1.0, 1.0, Some(1.0))
+                .expect("placed");
+            let (at, turn) = p.arrow.expect("an arrow");
+            assert!((turn - wanted).abs() < 1e-3, "{target:?}: {turn}");
+            for k in 0..2 {
+                let d = at[k] - p.centre[k];
+                let sign = if d.abs() < 1.0 { 0.0 } else { d.signum() };
+                assert_eq!(sign, offset[k], "{target:?}");
+            }
+        }
     }
 }
