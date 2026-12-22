@@ -23,7 +23,7 @@ mod tests;
 #[cfg(test)]
 mod tooltip_install_tests;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use crate::color::Color;
 use crate::draw::UiDrawList;
@@ -173,7 +173,7 @@ impl TabMenu {
             resized: false,
             pointer_used: false,
             actions: Vec::new(),
-            declined: HashMap::new(),
+            declined: HashMap::default(),
             preview_wanted: false,
         })
     }

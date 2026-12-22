@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/world-audio.md` §2.1–§2.4, §4.7 (still decoding),
 //! §5.2 (one decode per file), §13 (splash).
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,9 +40,9 @@ impl Default for Decoder {
     fn default() -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
         Self {
-            ready: HashMap::new(),
-            pending: HashSet::new(),
-            failed: HashSet::new(),
+            ready: HashMap::default(),
+            pending: HashSet::default(),
+            failed: HashSet::default(),
             tx,
             rx,
         }
@@ -115,7 +115,7 @@ pub struct WorldSounds {
 impl WorldSounds {
     /// Indexes the entries (given in package-then-document order).
     pub fn new(entries: Vec<WorldEntry>) -> Self {
-        let mut by_kind: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_kind: HashMap<String, Vec<usize>> = HashMap::default();
         for (i, e) in entries.iter().enumerate() {
             by_kind.entry(e.sound.kind.clone()).or_default().push(i);
         }
@@ -286,7 +286,7 @@ mod tests {
         assert!(set.damage("structureblunt", 2.0, None, &mut rng).is_none());
         // A glass wall: the glass impacts qualify.
         let glass = ["glass".to_owned()];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for _ in 0..500 {
             if let Some(e) = set.damage("StructureBlunt", 2.0, Some(&glass), &mut rng) {
                 seen.insert(e.sound.file.clone());

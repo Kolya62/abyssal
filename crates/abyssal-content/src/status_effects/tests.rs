@@ -4,7 +4,7 @@
 //! Hand-written fixtures for `status-effects.md` §18 tests 1–2 and
 //! `conditionals.md` §12 tests 1–12.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::{Document, Element};
 

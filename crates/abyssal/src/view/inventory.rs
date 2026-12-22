@@ -6,7 +6,7 @@
 //! the simulation's inventory operations, and the input bookkeeping.
 //! Rules: `docs/specs/inventory-hud.md` (§10 for the calls).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -392,7 +392,7 @@ pub struct TreatTarget {
 struct SimBackend<'a> {
     sim: &'a mut Simulation,
     controlled: EntityId,
-    names: &'a HashMap<ItemId, String>,
+    items: &'a HashMap<ItemId, HudItem>,
     prefabs: &'a MapPrefabs,
     treat: Option<TreatTarget>,
     treated: &'a mut bool,
@@ -532,9 +532,9 @@ impl InventoryBackend for SimBackend<'_> {
     }
 
     fn sort(&mut self, container: ItemId) {
-        let names = self.names;
+        let items = self.items;
         self.sim.sort_container(EntityId(container), &|id| {
-            names.get(&id.0).cloned().unwrap_or_default()
+            items.get(&id.0).map(|i| i.name.clone()).unwrap_or_default()
         });
     }
 
@@ -644,6 +644,9 @@ pub struct InventoryView {
     /// Containers drawn inside machine interfaces and the interfaces'
     /// frames (`machine-interfaces.md` §2.6, §5.2).
     machine_embedded: Vec<(InvKey, abyssal_ui::Rect)>,
+    /// The tick the model's items were described in; `None` when the player
+    /// did something with them since.
+    described: Option<u64>,
     machine_frames: Vec<abyssal_ui::Rect>,
     /// Container tag prefabs (`inventory-hud.md` §4.5).
     container_tags: Vec<abyssal_content::container_tags::ContainerTag>,
@@ -736,7 +739,7 @@ impl InventoryView {
                 .styles
                 .color("Red")
                 .unwrap_or(Color::rgba(245, 105, 105, 255)),
-            sizes: HashMap::new(),
+            sizes: HashMap::default(),
             inventory_keys,
             take_one,
             take_half,
@@ -749,6 +752,7 @@ impl InventoryView {
             hud_scale: g.hud_scale,
             inventory_scale: g.inventory_scale,
             machine_embedded: Vec::new(),
+            described: None,
             machine_frames: Vec::new(),
             container_tags: content.container_tags.clone(),
             health_window_open: false,
@@ -913,7 +917,22 @@ impl InventoryView {
         self.input.primary_clicked = false;
         self.input.secondary_clicked = false;
         self.input.hits.clear();
-        self.model = self.build_model(sim, controlled, prefabs);
+        // The items are described once per tick, and again after everything
+        // the player does with them.
+        let acts = input.primary_held
+            || input.primary_down
+            || input.primary_clicked
+            || input.secondary_held
+            || input.secondary_clicked
+            || input.hotkeys.contains(&true);
+        let now = (!acts).then(|| sim.ticks());
+        let known = if now.is_some() && self.described == now {
+            std::mem::take(&mut self.model.items)
+        } else {
+            HashMap::default()
+        };
+        self.described = now;
+        self.model = self.build_model(sim, controlled, prefabs, known);
         self.model.own_hidden = self.hud_hidden;
         if self.hud_locked {
             return HudOutput::default();
@@ -921,17 +940,11 @@ impl InventoryView {
         let Some(controlled) = controlled.filter(|_| self.model.own.is_some()) else {
             return HudOutput::default();
         };
-        let names: HashMap<ItemId, String> = self
-            .model
-            .items
-            .iter()
-            .map(|(k, v)| (*k, v.name.clone()))
-            .collect();
         let mut treated = false;
         let mut backend = SimBackend {
             sim,
             controlled,
-            names: &names,
+            items: &self.model.items,
             prefabs,
             treat: self.treat_target,
             treated: &mut treated,
@@ -1030,6 +1043,11 @@ impl InventoryView {
         self.machine_frames = frames;
     }
 
+    /// Is the mouse on a slot (or does it drag an item)?
+    pub fn mouse_on_slot(&self) -> bool {
+        self.hud.mouse_on_slot(&self.model, self.input.mouse)
+    }
+
     /// Draw order step 1 (`inventory-hud.md` §7): character inventories.
     pub fn draw_characters(&mut self, list: &mut UiDrawList) {
         self.hud
@@ -1070,7 +1088,7 @@ impl InventoryView {
             self.turret = None;
             return;
         };
-        let mut items = HashMap::new();
+        let mut items = HashMap::default();
         if let Some(store) = sim.inventories() {
             for id in d.entries.iter().flatten() {
                 if let Some(x) = self.hud_item(sim, store, prefabs, *id) {
@@ -1160,7 +1178,7 @@ impl InventoryView {
         let root = &self.install_root;
         let resolver = &self.resolver;
         let resolve = |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
-        let mut sizes = HashMap::new();
+        let mut sizes = HashMap::default();
         let red = self.red;
         let marks = [("ignorethis", None), ("deconstructthis", Some(red))].map(|(id, color)| {
             let p = orders.get(id)?;
@@ -1178,6 +1196,7 @@ impl InventoryView {
         sim: &Simulation,
         controlled: Option<EntityId>,
         prefabs: &MapPrefabs,
+        mut known: HashMap<ItemId, HudItem>,
     ) -> HudModel {
         let mut model = HudModel {
             health_window_open: self.health_window_open,
@@ -1298,12 +1317,13 @@ impl InventoryView {
             });
             todo.push((sel, 0));
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = abyssal_core::collections::HashSet::default();
         while let Some((id, depth)) = todo.pop() {
             if !seen.insert(id) {
                 continue;
             }
-            let Some(item) = self.hud_item(sim, store, prefabs, id) else {
+            let item = known.remove(&id.0);
+            let Some(item) = item.or_else(|| self.hud_item(sim, store, prefabs, id)) else {
                 continue;
             };
             if let Some(c) = &item.container
@@ -1553,7 +1573,7 @@ mod tests {
 
     #[test]
     fn a_card_says_whose_it_is() {
-        let texts = Keys(HashMap::from([
+        let texts = Keys(HashMap::from_iter([
             ("EntityDescription.t", "A card."),
             ("IDCardName", "Card of [name]."),
             ("IDCardNameJob", "Card of [name], [job]."),
@@ -1611,7 +1631,7 @@ mod tests {
             quick_use(QuickAction::PutToEquippedItem).tag(),
             "PutToEquippedItem"
         );
-        let _ = Keys(HashMap::new());
+        let _ = Keys(HashMap::default());
     }
 }
 
@@ -1647,7 +1667,7 @@ mod install_tests {
         let problems: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
         let quirks: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
         let sizes: std::cell::RefCell<HashMap<PathBuf, [i32; 2]>> =
-            std::cell::RefCell::new(HashMap::new());
+            std::cell::RefCell::new(HashMap::default());
         let check = |what: &str, path: Option<&Path>, src: Option<[i32; 4]>| {
             let Some(path) = path else {
                 problems.borrow_mut().push(format!("{what}: no texture"));

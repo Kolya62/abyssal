@@ -26,7 +26,7 @@ mod save;
 mod state;
 mod targets;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::ballast_flora::{

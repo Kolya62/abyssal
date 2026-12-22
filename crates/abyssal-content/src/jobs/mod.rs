@@ -25,7 +25,7 @@ pub mod traits;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_core::random::{GameRng, range_i32};
@@ -51,7 +51,7 @@ pub fn numeric_id(identifier: &str) -> u32 {
 /// Assigns numeric ids in load order: an id already taken by another
 /// identifier is incremented until free (with a warning, §4.8).
 pub(crate) fn assign_numeric_ids<'a>(identifiers: impl Iterator<Item = &'a str>) -> Vec<u32> {
-    let mut taken: HashMap<u32, String> = HashMap::new();
+    let mut taken: HashMap<u32, String> = HashMap::default();
     let mut out = Vec::new();
     for id in identifiers {
         let mut n = numeric_id(id);
@@ -701,8 +701,9 @@ impl JobPrefabs {
         }
         // Active candidate per identifier (content-packages.md §5.2).
         let mut order: Vec<String> = Vec::new();
-        let mut chosen: HashMap<String, (String, usize, bool, Element)> = HashMap::new();
-        let mut bases: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut chosen: HashMap<String, (String, usize, bool, Element)> = HashMap::default();
+        let mut bases: abyssal_core::collections::HashSet<String> =
+            abyssal_core::collections::HashSet::default();
         for c in candidates {
             if clear_floor.is_some_and(|floor| c.1 < floor) {
                 continue;

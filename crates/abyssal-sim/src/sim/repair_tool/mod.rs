@@ -36,7 +36,7 @@ pub mod ray;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::MapPrefabs;
@@ -246,6 +246,11 @@ pub struct ActiveRepairTool {
     pub position: [f32; 2],
     /// Body rotation (rad).
     pub rotation: f32,
+    /// World position at the previous placement (px): a held tool is drawn
+    /// between the two.
+    pub prev_position: [f32; 2],
+    /// Body rotation at the previous placement (rad).
+    pub prev_rotation: f32,
     /// Facing (±1).
     pub dir: f32,
 }
@@ -504,12 +509,22 @@ impl Simulation {
                     Some(h) => ray::tool_frame(world, e, Some(h)),
                     None => frame,
                 };
+                let position = frame.world_position(world);
+                let rotation = frame.rotation.unwrap_or(0.0);
+                let before = world
+                    .get::<super::weapons::Weapon>(e)
+                    .filter(|_| holder.is_some())
+                    .and_then(|w| w.hold.prev_pose);
                 out.push(ActiveRepairTool {
                     item: id,
                     prefab,
                     component: s.component,
-                    position: frame.world_position(world),
-                    rotation: frame.rotation.unwrap_or(0.0),
+                    position,
+                    rotation,
+                    prev_position: before.map_or(position, |p| {
+                        super::weapons::to_world(world, p.space, p.position)
+                    }),
+                    prev_rotation: before.map_or(rotation, |p| p.angle),
                     dir: frame.dir,
                 });
             }

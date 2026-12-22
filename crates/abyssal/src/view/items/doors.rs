@@ -7,7 +7,7 @@
 //!
 //! Rules: `docs/specs/doors.md` §11.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_content::prefabs::item::DoorDef;
 use abyssal_content::prefabs::{MapPrefabs, SpriteDef};

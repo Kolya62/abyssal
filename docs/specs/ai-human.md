@@ -624,6 +624,12 @@ Every attack result on the character is passed to its controller (players includ
   have no running AI, so this is how NPCs notice attacks on players).
 - Otherwise accumulate into the active pool; it is answered once per second (§3 step 2).
 
+An attack result comes from **every** hit on a limb with a source: weapons, bites and the
+afflictions of status effects (`status-effects.md` §7.2–§7.3), which is how welding tools
+and plasma cutters hurt, a little every tick. What a character does to itself is no attack.
+After the controller was told, the attacker's **memory** grows by the damage; it fades by 1
+per second, by 0.5 per second below 2 (so that rapid small damage adds up).
+
 Heals: each heal from a healer adds to that healer's heal memory; heal memory is
 subtracted from damage when responding, so healing someone with a slightly harmful
 treatment does not count as an attack.
@@ -646,7 +652,8 @@ Let `heal` = the attacker's heal memory, `real = damage − heal` (vitality dama
    and 40.
 8. **Friendly attacker** (§6.1):
    - attacker is doing CPR on this character → ignore;
-   - damage to react to = real + all damage this attacker did before; for other-team
+   - damage to react to = real + the attacker's memory (§6.4); an attack answered from the
+     active pool is in the memory already, so it counts about twice; for other-team
      attackers raised to at least `real + min(total − real, major / 2)`;
    - **accidental** (attacker is a bot, neither is mentally unstable, attacker has no
      event combat behaviour): unless the bot is forced offensive, if the attacker is in

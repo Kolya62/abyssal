@@ -63,6 +63,7 @@ pub struct ConsoleLog {
 pub fn init_with_console(default_filter: &str) -> Option<ConsoleLog> {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
+    let wanted = filter.max_level_hint().unwrap_or(LevelFilter::TRACE);
     let (tx, rx) = std::sync::mpsc::sync_channel(CONSOLE_CHANNEL);
     let verbose = Arc::new(AtomicBool::new(false));
     let stderr = tracing_subscriber::fmt::layer()
@@ -79,6 +80,14 @@ pub fn init_with_console(default_filter: &str) -> Option<ConsoleLog> {
         .with(profiler())
         .try_init()
         .ok()?;
+    // The console may ask for the details of our own crates, which speak
+    // `tracing`. The `log` records of others (the graphics library writes
+    // thousands of trace lines per frame) stop at what is shown at all.
+    log::set_max_level(match wanted {
+        LevelFilter::TRACE => log::LevelFilter::Trace,
+        LevelFilter::DEBUG => log::LevelFilter::Debug,
+        _ => log::LevelFilter::Info,
+    });
     Some(ConsoleLog {
         records: rx,
         verbose,

@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/store.md` §2.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::outposts::OutpostContent;
 use abyssal_content::outposts::npcs::HumanPrefab;

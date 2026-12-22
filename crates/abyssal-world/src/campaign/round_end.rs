@@ -9,7 +9,7 @@
 //! §9.1, §10, §12, §13.1, §14.1; `docs/specs/campaign-map.md` §10.3–§10.5;
 //! `docs/specs/reputation.md` §4.4.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::talents::program::Trigger;
 use abyssal_sim::EntityId;
@@ -409,7 +409,7 @@ pub fn capture_round(content: &RoundContent, round: &mut BuiltRound) {
     // The submarine document (§6.3).
     let mut sources: HashMap<EntityId, abyssal_xml::RawElement> =
         round.campaign.item_sources.clone();
-    let mut ids = HashMap::new();
+    let mut ids = HashMap::default();
     if let Some(entry) = session.current_sub().cloned() {
         // Exchanges ordered this round (`upgrades.md` §13.4).
         let marks = swaps::marks(&session.services.refit, &entry.name);

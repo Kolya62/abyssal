@@ -984,7 +984,7 @@ fn a_circling_attacker_swims_round_its_target() {
     let mut last = angle(&sim);
     let mut turned = 0.0f32;
     let mut nearest = f32::MAX;
-    let mut phases = std::collections::HashSet::new();
+    let mut phases = abyssal_core::collections::HashSet::default();
     for _ in 0..3600 {
         in_view(&mut sim, human);
         let now = angle(&sim);

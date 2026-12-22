@@ -10,7 +10,7 @@
 //! The light is kept in world coordinates; the original parents it to the
 //! submarine, which only differs while the submarine moves.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_core::random;
 use abyssal_sim::sim::FireSnapshot;

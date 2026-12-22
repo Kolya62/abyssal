@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/repair.md` §5.6, `docs/specs/physics.md` §6.9.4 (what
 //! is queued, when it is processed), §6.7.7 step 5 (submarine impacts).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::status_effects::ActionType;
 use abyssal_core::random::range_f32;

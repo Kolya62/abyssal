@@ -22,7 +22,7 @@ pub mod slots;
 mod solve;
 mod update;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use bevy_ecs::prelude::{Entity, IntoScheduleConfigs, Query, ResMut, Resource};
 use bevy_ecs::schedule::Schedule;

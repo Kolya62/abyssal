@@ -9,7 +9,7 @@
 //! Rules: `docs/specs/round-flow.md` §7.2–§7.8; `docs/specs/reputation.md`
 //! §4.1, §4.3, §6.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_content::jobs::Team;
 use abyssal_sim::sim::campaign::CampaignEvent;

@@ -10,7 +10,8 @@
 
 pub mod fluent;
 
-use std::collections::{BTreeMap, HashMap};
+use abyssal_core::collections::HashMap;
+use std::collections::BTreeMap;
 
 use abyssal_xml::{Element, values};
 
@@ -108,9 +109,9 @@ pub struct LanguageInfo {
 pub fn languages<'a>(
     files: impl IntoIterator<Item = &'a TextFile>,
 ) -> BTreeMap<String, LanguageInfo> {
-    let mut infos: BTreeMap<String, (LanguageInfo, std::collections::HashSet<String>)> =
+    let mut infos: BTreeMap<String, (LanguageInfo, abyssal_core::collections::HashSet<String>)> =
         BTreeMap::new();
-    let mut ids: HashMap<String, String> = HashMap::new();
+    let mut ids: HashMap<String, String> = HashMap::default();
     for file in files {
         let id = ids
             .entry(file.language.to_lowercase())
@@ -122,7 +123,7 @@ pub fn languages<'a>(
                     translated_name: file.translated_name.clone(),
                     ..LanguageInfo::default()
                 },
-                std::collections::HashSet::new(),
+                abyssal_core::collections::HashSet::default(),
             )
         });
         info.files += 1;

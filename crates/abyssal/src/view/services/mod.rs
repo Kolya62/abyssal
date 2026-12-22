@@ -15,7 +15,7 @@ mod shipyard;
 mod tests;
 mod upgrades;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_config::Settings;
@@ -146,8 +146,8 @@ impl Services {
                 resolve: Box::new(move |raw: &str| {
                     resolver.resolve(&root.join(raw)).map(|r| r.path)
                 }),
-                sizes: HashMap::new(),
-                icons: HashMap::new(),
+                sizes: HashMap::default(),
+                icons: HashMap::default(),
             },
         })
     }

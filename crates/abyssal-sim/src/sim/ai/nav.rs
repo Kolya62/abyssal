@@ -13,8 +13,8 @@
 //! The links docked submarines obstruct (§2.8) are kept in
 //! [`super::docking`], open floor gaps (§2.2) in [`super::graph`].
 
+use abyssal_core::collections::HashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::{Entity, World};

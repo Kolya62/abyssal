@@ -5,7 +5,7 @@
 //! the species' name tables) from loaded packages.
 //! Rules: docs/specs/character-info.md §3.1, §4.4, §5.3, §5.5.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use abyssal_xml::{Document, Element};
@@ -100,7 +100,7 @@ impl CrewContent {
             jobs,
             skill_settings,
             traits,
-            names: HashMap::new(),
+            names: HashMap::default(),
             talents: Default::default(),
             errors,
         }

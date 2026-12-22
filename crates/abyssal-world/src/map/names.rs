@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/campaign-map.md` §3.5.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_core::random::MtRandom;
 use abyssal_l10n::TextStore;

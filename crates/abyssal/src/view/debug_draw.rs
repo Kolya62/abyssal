@@ -9,7 +9,7 @@
 //! in world space; texts go to the GUI list. Debug only: the original's
 //! exact look is not reproduced (`physics-body-net.md` §9).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 

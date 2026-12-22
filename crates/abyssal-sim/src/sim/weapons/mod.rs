@@ -38,7 +38,7 @@ pub mod spawn;
 pub mod throwable;
 pub mod turret;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::repairable::ItemDurabilityDef;
@@ -420,7 +420,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
     let mut lib = WeaponLibrary {
         prefabs: Vec::with_capacity(prefabs.items.len()),
         facts: Vec::with_capacity(prefabs.items.len()),
-        by_identifier: HashMap::new(),
+        by_identifier: HashMap::default(),
         spread_pool: spread_pool(),
     };
     for (index, p) in prefabs.items.iter().enumerate() {

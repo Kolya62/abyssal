@@ -40,7 +40,7 @@ pub mod triggers;
 pub mod walls;
 mod weapon;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::characters::ai::{
@@ -858,7 +858,7 @@ pub fn vitality(world: &World, e: Entity) -> Option<f32> {
 /// `ai-enemy.md` §15.8).
 fn refresh_limb_masses(world: &mut World) {
     let chars = world.resource::<EntityOrder>().characters.clone();
-    let mut map = HashMap::new();
+    let mut map = HashMap::default();
     for e in chars {
         if let Some(rd) = world.get::<Ragdoll>(e) {
             for l in &rd.limbs {

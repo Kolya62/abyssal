@@ -9,7 +9,7 @@
 //! in-game pause menu. Package data comes from the client; this module only
 //! shows it and reports what the user asks for.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::color::Color;
@@ -383,7 +383,7 @@ impl ModsPage {
             disabled,
             swap_right,
             swap_left,
-            entries: HashMap::new(),
+            entries: HashMap::default(),
             edit_buttons: Vec::new(),
             refresh,
             auto_order,

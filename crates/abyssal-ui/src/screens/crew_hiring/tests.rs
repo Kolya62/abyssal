@@ -38,7 +38,7 @@ fn screen(size: (u32, u32)) -> HiringScreen {
     }]);
     let res = UiResources {
         styles: Arc::new(styles),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,
@@ -221,7 +221,7 @@ fn money_dims_a_row_only_after_the_reputation_changed() {
     assert!(s.dimmed.is_empty());
     m.reputation_changes = 1;
     frame(&mut s, &m);
-    assert_eq!(s.dimmed, HashSet::from([2]));
+    assert_eq!(s.dimmed, HashSet::from_iter([2]));
     // It can be hired all the same.
     let (_, add) = s.row(List::Candidates, 2).expect("row");
     assert_eq!(click(&mut s, &m, add).0, [HiringAction::Add(2)]);

@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/level-objects.md` §6.2 step 6,
 //! `docs/specs/level-rendering.md` §10.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use abyssal_audio::VoiceId;

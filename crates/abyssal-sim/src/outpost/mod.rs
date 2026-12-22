@@ -16,7 +16,7 @@ mod hallway;
 pub mod npcs;
 pub mod select;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::outposts::OutpostContent;
@@ -556,15 +556,15 @@ fn build_outpost(
         ids,
         entities: Vec::new(),
         meta: Vec::new(),
-        by_id: HashMap::new(),
+        by_id: HashMap::default(),
         mods: Vec::new(),
         issues: Vec::new(),
         hull_decals: Vec::new(),
         module_tags: Vec::new(),
-        gap_hulls: HashMap::new(),
-        module_index: HashMap::new(),
+        gap_hulls: HashMap::default(),
+        module_index: HashMap::default(),
         max_moves: 2000,
-        door_map: HashMap::new(),
+        door_map: HashMap::default(),
     };
     let mut running = offset;
     for k in 0..layout.placed.len() {

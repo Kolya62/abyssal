@@ -22,7 +22,7 @@ pub mod repair;
 pub mod ropes;
 pub mod weapons;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -304,7 +304,7 @@ impl WorldAudio {
         }
         let mut items = Vec::new();
         let mut doors = Vec::new();
-        let mut reported = std::collections::HashSet::new();
+        let mut reported = abyssal_core::collections::HashSet::default();
         let world = sim.world();
         let order = world.resource::<abyssal_sim::sim::EntityOrder>();
         for &e in &order.items {
@@ -372,8 +372,8 @@ impl WorldAudio {
             listener: Listener::default(),
             items,
             doors,
-            characters: HashMap::new(),
-            species: HashMap::new(),
+            characters: HashMap::default(),
+            species: HashMap::default(),
             resolve,
             water: WaterAmbience::default(),
             random: RandomAmbience::default(),
@@ -420,7 +420,7 @@ impl WorldAudio {
                 height: r.h as f32,
             }
         };
-        let mut door_of_gap: HashMap<EntityId, GapDoor> = HashMap::new();
+        let mut door_of_gap: HashMap<EntityId, GapDoor> = HashMap::default();
         for &d in &self.doors {
             if let Some(a) = sim.door_audio(d)
                 && let Some(gap) = a.gap

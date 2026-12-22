@@ -4,7 +4,7 @@
 //! Drawing UI sprites into draw lists: tiled, aspect-kept, stretched and
 //! nine-slice. Rules: `docs/specs/gui-layout.md` §1, §9.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 

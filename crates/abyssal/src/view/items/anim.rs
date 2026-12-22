@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/item-sprites.md` §3 (state), §4.2 (update steps), §5
 //! (animated values, the formulas of `character-rendering.md` §5.8).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::f32::consts::TAU;
 
 use abyssal_content::prefabs::{AnimKind, ContainedSprite, DecorativeSprite, candidates};
@@ -322,7 +322,7 @@ mod tests {
         let decs = [fan];
         let mut st = [DecoState::new(542, 0)];
         let noise = abyssal_core::perlin::noise_map();
-        let mut blink = BlinkTimers::new();
+        let mut blink = BlinkTimers::default();
         let flowing = |_: &[Comparison]| true;
         for _ in 0..15 {
             update(&decs, &mut st, &inputs(&flowing, 1.0 / 60.0), &mut blink);
@@ -346,7 +346,7 @@ mod tests {
         d.active_conditionals = vec![cmp("Condition")];
         let decs = [d];
         let mut st = [DecoState::new(1, 0)];
-        let mut blink = BlinkTimers::new();
+        let mut blink = BlinkTimers::default();
         let broken = |list: &[Comparison]| list.is_empty();
         update(&decs, &mut st, &inputs(&broken, 1.0 / 60.0), &mut blink);
         assert!(!st[0].active);
@@ -369,7 +369,7 @@ mod tests {
         let mut b = deco();
         b.random_group = 1;
         let decs = [a, empty, b, deco()];
-        let mut blink = BlinkTimers::new();
+        let mut blink = BlinkTimers::default();
         let ok = |_: &[Comparison]| true;
         for (id, want) in [
             (3u16, [true, false, false]),
@@ -391,7 +391,7 @@ mod tests {
         d.blink_frequency = 1.0;
         let decs = [d];
         let ok = |_: &[Comparison]| true;
-        let mut blink = BlinkTimers::new();
+        let mut blink = BlinkTimers::default();
         let mut one = [DecoState::new(1, 0)];
         // One instance: off after half a second.
         for _ in 0..31 {
@@ -399,7 +399,7 @@ mod tests {
         }
         assert!(!one[0].active);
         // Two instances advance the same timer twice per tick.
-        let mut blink = BlinkTimers::new();
+        let mut blink = BlinkTimers::default();
         let mut two = [DecoState::new(2, 0)];
         for _ in 0..16 {
             update(&decs, &mut one, &inputs(&ok, 1.0 / 60.0), &mut blink);

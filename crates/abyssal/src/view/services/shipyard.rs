@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/campaign-ui/03-upgrades-shipyard.md` §8.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,8 +50,8 @@ impl ShipyardView {
             installed,
             looks,
             terminal: None,
-            depths: HashMap::new(),
-            previews: HashMap::new(),
+            depths: HashMap::default(),
+            previews: HashMap::default(),
         }
     }
 

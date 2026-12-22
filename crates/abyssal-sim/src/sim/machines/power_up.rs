@@ -7,7 +7,7 @@
 //! the round lit, powered and with its reactor warmed up.
 //! Rules: `docs/specs/outpost-generation.md` §17.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use bevy_ecs::prelude::{Entity, IntoScheduleConfigs, Resource, World};
 use bevy_ecs::schedule::Schedule;

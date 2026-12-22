@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/repair-tool.md` §10.1 (barrel emitters), §10.2 (hit
 //! emitters), §10.3 (light while active), `particles.md` §3 (emitters).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::MapPrefabs;
@@ -71,6 +71,21 @@ fn list(value: Option<&str>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Where a tool is drawn `alpha` of the way from its placement before to the
+/// last one (`item-sprites.md` §6.10 step 3): position and rotation.
+fn drawn_pose(a: &ActiveRepairTool, alpha: f32) -> ([f32; 2], f32) {
+    use std::f32::consts::{PI, TAU};
+    let mix = |from: f32, to: f32| from + (to - from) * alpha;
+    let turn = (a.rotation - a.prev_rotation + PI).rem_euclid(TAU) - PI;
+    (
+        [
+            mix(a.prev_position[0], a.position[0]),
+            mix(a.prev_position[1], a.position[1]),
+        ],
+        a.prev_rotation + turn * alpha,
+    )
 }
 
 impl RepairToolVisuals {
@@ -281,12 +296,14 @@ impl RepairToolVisuals {
     }
 
     /// The light child of every active tool (§10.3), flickering with the
-    /// light's own animation at time `t` (s).
+    /// light's own animation at time `t` (s). It moves with the drawn tool:
+    /// `alpha` between its last two placements.
     pub fn lights(
         &mut self,
         active: &[ActiveRepairTool],
         prefabs: &MapPrefabs,
         t: f32,
+        alpha: f32,
     ) -> Vec<ToolLight> {
         let mut out = Vec::new();
         for a in active {
@@ -299,7 +316,8 @@ impl RepairToolVisuals {
             let scale = prefabs.items.get(a.prefab).map_or(1.0, |p| p.scale);
             let ox = light.offset[0] * scale * a.dir;
             let oy = light.offset[1] * scale;
-            let (s, c) = a.rotation.sin_cos();
+            let (at, rotation) = drawn_pose(a, alpha);
+            let (s, c) = rotation.sin_cos();
             let anim = abyssal_render::world::LightAnim {
                 flicker: light.flicker,
                 flicker_speed: light.flicker_speed,
@@ -308,10 +326,7 @@ impl RepairToolVisuals {
             let b = super::scene::light_brightness(&anim, t);
             let col = light.color.map(|v| f32::from(v) / 255.0);
             out.push(ToolLight {
-                position: [
-                    a.position[0] + ox * c - oy * s,
-                    a.position[1] + ox * s + oy * c,
-                ],
+                position: [at[0] + ox * c - oy * s, at[1] + ox * s + oy * c],
                 range: light.range,
                 color: [col[0], col[1], col[2], col[3] * b],
                 cast_shadows: light.cast_shadows,

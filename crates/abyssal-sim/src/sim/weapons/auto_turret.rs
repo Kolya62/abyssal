@@ -7,7 +7,7 @@
 //!
 //! Rules: `docs/specs/turrets.md` §12.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::jobs::Team;

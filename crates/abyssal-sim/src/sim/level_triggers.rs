@@ -1100,8 +1100,8 @@ impl Simulation {
     ) {
         let world = self.world_mut();
         let library = world.get_resource::<WeaponLibrary>();
-        let mut params: std::collections::HashMap<usize, Vec<Arc<TriggerParams>>> =
-            std::collections::HashMap::new();
+        let mut params: abyssal_core::collections::HashMap<usize, Vec<Arc<TriggerParams>>> =
+            abyssal_core::collections::HashMap::default();
         for r in records {
             let Some(p) = prefabs.prefabs.get(r.prefab) else {
                 continue;

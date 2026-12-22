@@ -12,7 +12,7 @@
 //! ([`apply`]): queued impacts, grown hit sets, collisions to switch off,
 //! dynamics to reset, severed limbs to push.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::weapons::ProjectileDef;
 use abyssal_physics::{
@@ -94,7 +94,7 @@ pub(crate) struct WeaponContacts<'w> {
 impl<'w> WeaponContacts<'w> {
     /// Copies the state of every enabled weapon body.
     pub(crate) fn new(world: &'w World, scene: &crate::PhysicsScene) -> Self {
-        let mut watched = HashMap::new();
+        let mut watched = HashMap::default();
         let sub_bodies: HashMap<BodyHandle, usize> = (0..scene.submarine_count())
             .filter_map(|i| scene.submarine_body(i).map(|b| (b, i)))
             .collect();

@@ -33,7 +33,7 @@ pub(crate) mod triggers;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use abyssal_content::prefabs::MapPrefabs;
@@ -682,6 +682,14 @@ pub(crate) fn connection_effects(
         ) else {
             return;
         };
+        // Asked at both ends of every signal; hardly any item has some.
+        let none = world.get::<ItemFx>(i.entity).is_none_or(|f| {
+            let mut components = f.effects.components.iter();
+            components.all(|c| c.connections.is_empty())
+        });
+        if none {
+            return;
+        }
         (i.entity, c.name.to_lowercase())
     };
     let Some(fx) = world.get::<ItemFx>(e).map(|f| f.effects.clone()) else {

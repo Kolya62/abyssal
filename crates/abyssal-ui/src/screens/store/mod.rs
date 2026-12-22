@@ -17,7 +17,7 @@ mod tests;
 
 pub use model::{CrateRow, StoreAction, StoreModel, StoreRow, StoreTab, TabModel};
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use crate::UiDrawList;
 use crate::color::Color;

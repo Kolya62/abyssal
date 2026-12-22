@@ -43,7 +43,7 @@ fn screen(size: (u32, u32)) -> ClinicScreen {
     }]);
     let res = UiResources {
         styles: Arc::new(styles),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,
@@ -257,7 +257,7 @@ fn a_refreshed_row_shows_the_strength() {
     assert!(s.old_rows.is_empty());
     let m = with(&m, &["a", "b"]);
     frame(&mut s, &m);
-    assert_eq!(s.old_rows, HashSet::from([(7, "a".to_owned())]));
+    assert_eq!(s.old_rows, HashSet::from_iter([(7, "a".to_owned())]));
     // A new layout starts over.
     s.event(&InputEvent::Resized(1280, 720));
     frame(&mut s, &m);

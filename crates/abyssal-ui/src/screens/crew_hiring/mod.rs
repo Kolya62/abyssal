@@ -14,7 +14,7 @@ mod tests;
 
 pub use model::{HiringAction, HiringModel, List, Person, SkillLine};
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use abyssal_core::dotnet_sort::introsort_by;
@@ -170,7 +170,7 @@ impl HiringScreen {
             preview: None,
             question: None,
             dialog: None,
-            dimmed: HashSet::new(),
+            dimmed: HashSet::default(),
             reputation_changes: 0,
         })
     }

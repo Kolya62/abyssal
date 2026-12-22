@@ -295,12 +295,24 @@ fn create(
 /// Creates an item and places it; the item is removed again when the place
 /// cannot take it (except world places).
 pub fn spawn_item(world: &mut World, prefab: usize, place: Place) -> Option<Entity> {
+    spawn_prepared(world, prefab, place, |_, _| {})
+}
+
+/// [`spawn_item`] whose `prepare` gives the item its condition and quality
+/// before it is placed: they decide which stacks take it.
+pub fn spawn_prepared(
+    world: &mut World,
+    prefab: usize,
+    place: Place,
+    prepare: impl FnOnce(&mut World, Entity),
+) -> Option<Entity> {
     let (sub, position) = match place {
         Place::World { position, sub } => (sub, position),
         _ => (None, [0.0; 2]),
     };
     let e = create_item(world, prefab, sub, position)?;
     let id = gid(world, e)?;
+    prepare(world, e);
     let placed = match place {
         Place::World { .. } => true,
         Place::Character(c) => with_world_inventories(world, |s, f| {

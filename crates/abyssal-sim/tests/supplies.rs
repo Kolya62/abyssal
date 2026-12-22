@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use abyssal_content::crew::parse_start_item_sets;
 use abyssal_content::prefabs::{MapPrefabs, PrefabFile, PrefabKind};
+use abyssal_core::collections::HashMap;
 use abyssal_core::random::{GameRng, MtRandom, value};
 use abyssal_sim::sim::info::SyncedRng;
 use abyssal_sim::sim::supplies::{
@@ -420,7 +421,7 @@ fn supplies_of_an_outpost_belong_to_its_modules() {
         sub: 0,
         allow_stealing: true,
         // cab1 is of module 0, cab2 of module 3.
-        modules: [(EntityId(2), 0), (EntityId(4), 3)].into(),
+        modules: HashMap::from_iter([(EntityId(2), 0), (EntityId(4), 3)]),
     }]);
     sim.reseed_synced(123);
     let level = SupplyLevel {

@@ -6,7 +6,7 @@
 //!
 //! Rules: docs/specs/ai-pathfinding.md §2.8, §3.2.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::{Entity, Resource, World};

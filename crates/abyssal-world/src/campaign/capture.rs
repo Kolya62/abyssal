@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/submarine-format.md` §4.9; `docs/specs/save-format.md`
 //! §5.9, §6.3, §8.2, §12.7–§12.8; `docs/specs/round-flow.md` §10.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_formats::save::archive::SubEntry;
@@ -463,7 +463,7 @@ impl Regeneration<'_> {
         // Sub-local → file offset from any entity with a rect.
         let mut offset: Option<[i32; 2]> = None;
         let mut ids = IdMap::default();
-        let mut own_items: HashSet<EntityId> = HashSet::new();
+        let mut own_items: HashSet<EntityId> = HashSet::default();
         for (_, el) in root.elements() {
             let Some(f) = element_file_id(el).filter(|f| *f > 0) else {
                 continue;
@@ -707,8 +707,8 @@ pub fn regenerate_sub(
         items,
         prefab_tags,
         sources,
-        ids: HashMap::new(),
-        elements: HashMap::new(),
+        ids: HashMap::default(),
+        elements: HashMap::default(),
     };
     let mut problem = None;
     visit_docs(&mut doc.root, subs, main, &mut |root, sub| {
@@ -767,7 +767,7 @@ pub fn inventory_record(
 /// The items of an inventory, in the order of their first slot.
 fn slots_record(slots: &[Vec<EntityId>], records: &Records<'_>, depth: usize) -> saved::Inventory {
     let mut order: Vec<EntityId> = Vec::new();
-    let mut at: HashMap<EntityId, Vec<i32>> = HashMap::new();
+    let mut at: HashMap<EntityId, Vec<i32>> = HashMap::default();
     for (i, stack) in slots.iter().enumerate() {
         for &id in stack {
             if !order.contains(&id) {

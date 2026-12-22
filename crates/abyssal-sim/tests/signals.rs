@@ -5,7 +5,7 @@
 //! (`docs/specs/signals.md` §17, §18; `docs/specs/signal-components.md`
 //! §26, §27).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 
 use abyssal_content::prefabs::{MapPrefabs, PrefabFile, PrefabKind};
@@ -140,7 +140,7 @@ impl Fixture {
     fn new() -> Self {
         Self {
             items: Vec::new(),
-            links: HashMap::new(),
+            links: HashMap::default(),
             wires: 0,
             extra: String::new(),
         }

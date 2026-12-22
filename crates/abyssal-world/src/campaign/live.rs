@@ -9,7 +9,8 @@
 //!
 //! Rules: `docs/specs/submarine-format.md` §4.9 steps 3b and 3c.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use abyssal_core::collections::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_sim::sim::live_save::{LiveComponent, LiveHull};
@@ -182,7 +183,7 @@ impl<'a> Live<'a> {
             .and_then(|i| self.prefabs.items.get(i));
         // Elements belong to the first free component of exactly their name
         // (§3.3.2).
-        let mut free: HashMap<&str, VecDeque<&LiveComponent>> = HashMap::new();
+        let mut free: HashMap<&str, VecDeque<&LiveComponent>> = HashMap::default();
         for c in &components {
             free.entry(&c.name).or_default().push_back(c);
         }

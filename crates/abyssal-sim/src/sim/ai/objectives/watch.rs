@@ -10,7 +10,7 @@
 //! Not modelled: "in a conversation" is known for the player's talks with
 //! outpost people only, not for every open event conversation.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, Resource, World};

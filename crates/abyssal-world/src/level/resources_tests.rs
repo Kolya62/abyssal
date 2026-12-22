@@ -160,7 +160,7 @@ fn clusters_keep_to_their_places() {
     let (level, _, _) = build(&prefabs, "testseed", |_| {});
     let c = &level.contents;
     let geo = &level.geometry;
-    let mut edges = std::collections::HashSet::new();
+    let mut edges = abyssal_core::collections::HashSet::default();
     let mut filled = 0;
     for p in &c.path_points {
         assert!(p.has_resources || p.clusters.is_empty());

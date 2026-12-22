@@ -9,7 +9,7 @@
 
 #![allow(clippy::unwrap_used, clippy::print_stderr)]
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 
 use abyssal_formats::save::archive::SubEntry;
@@ -65,7 +65,7 @@ fn write(content: &RoundContent, l: &Loaded) -> Vec<u8> {
         &l.world.submarines,
         0,
         &items,
-        &HashMap::new(),
+        &HashMap::default(),
         Some(&content.prefabs),
         &tags,
         &mut |mut doc| live.write(&mut doc),

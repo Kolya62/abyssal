@@ -123,7 +123,7 @@ struct Loaded {
     door_ids: Vec<EntityId>,
     /// Damageable walls by game id: first section and count in
     /// `WorldScene::wall_sections`.
-    walls: std::collections::HashMap<EntityId, (usize, usize)>,
+    walls: abyssal_core::collections::HashMap<EntityId, (usize, usize)>,
     /// Items with moving bodies, in `WorldFrame::bodies` order.
     dynamic: Vec<EntityId>,
     /// World position of each submarine.
@@ -157,7 +157,7 @@ struct Loaded {
     electricity: Option<u32>,
     /// Scene textures of the lights of level objects, limbs and worn items,
     /// by file (`level-objects.md` §6.1, `character-rendering.md` §7).
-    light_files: std::collections::HashMap<Arc<Path>, u32>,
+    light_files: abyssal_core::collections::HashMap<Arc<Path>, u32>,
     /// What blocks light and sight now (`world-rendering.md` §4.7).
     casters: super::casters::CasterView,
     /// Obstructed vision (`world-rendering.md` §5.2).
@@ -268,7 +268,7 @@ fn load_scene(
     // the scene; ambient and clear colour replace the defaults.
     let backdrop =
         biome.map(|b| super::biome::Backdrop::new(b, &mut |s| builder.sprite_texture(s)));
-    let mut light_files: std::collections::HashMap<Arc<Path>, u32> = level
+    let mut light_files: abyssal_core::collections::HashMap<Arc<Path>, u32> = level
         .iter()
         .flat_map(|l| &l.objects)
         .filter_map(|o| content.level_objects.prefabs.get(o.prefab))
@@ -918,6 +918,9 @@ pub fn run(
         // Ticks for the bot trace (`RUST_LOG=info,ai_trace=debug`).
         let mut ai_trace_tick: u64 = 0;
         let mut items_read = Instant::now();
+        // Read with the items, once per tick.
+        let mut doors_read = Vec::new();
+        let mut projectiles_read = Vec::new();
         let mut pace = (0_u32, Instant::now());
         let mut visitors = super::npcs::Visitors::default();
         // Ticks per second for the FPS counter's physics line.
@@ -993,7 +996,7 @@ pub fn run(
         let mut console_settings = setup.settings.clone();
         // The character `freecam` left, to return to (§10.5).
         let mut freecam_from: Option<EntityId> = None;
-        let hull_index: std::collections::HashMap<EntityId, usize> = hull_ids
+        let hull_index: abyssal_core::collections::HashMap<EntityId, usize> = hull_ids
             .iter()
             .enumerate()
             .map(|(i, id)| (*id, i))
@@ -1632,6 +1635,7 @@ pub fn run(
                 && controlled
                     .and_then(|id| sim.interaction(id))
                     .is_some_and(|v| v.selected.is_none());
+            machines.set_on_inventory(inventory.mouse_on_slot());
             let machine_out = machines.update(
                 &mut sim,
                 controlled,
@@ -2345,7 +2349,13 @@ pub fn run(
                     },
                     sound.engine(),
                 );
-                env = particle_env(&sim, sim_rect(view_rect(&camera.camera, size), drift));
+                // Shots and tools report where they were before the
+                // submarines moved in this tick: their particles are placed
+                // with the submarines of then.
+                let before = std::mem::replace(
+                    &mut env,
+                    particle_env(&sim, sim_rect(view_rect(&camera.camera, size), drift)),
+                );
                 if let Some(o) = &mut level_objects {
                     o.tick(step, &mut particles, &env, level_noise);
                     let thunder = round_level
@@ -2361,7 +2371,7 @@ pub fn run(
                     &sim,
                     &content.prefabs,
                     &mut particles,
-                    &env,
+                    [&before, &env],
                     step,
                 );
                 super::wall_effects::wall_particles(
@@ -2424,7 +2434,13 @@ pub fn run(
                         repairs: &failed_repairs,
                     },
                 );
-                repair_fx.tick(&repair_events, &content.prefabs, &mut particles, &env, step);
+                repair_fx.tick(
+                    &repair_events,
+                    &content.prefabs,
+                    &mut particles,
+                    &before,
+                    step,
+                );
                 repair_visuals.tick(
                     &sim,
                     &content.prefabs,
@@ -2515,7 +2531,7 @@ pub fn run(
                     noise: &noise,
                 })
             });
-            let shades: std::collections::HashMap<EntityId, f32> = sim
+            let shades: abyssal_core::collections::HashMap<EntityId, f32> = sim
                 .thalami()
                 .into_iter()
                 .filter(|t| t.color < 1.0)
@@ -2645,9 +2661,13 @@ pub fn run(
                 .map(|id| body_transform(sim.physics(), &sub_positions, *id))
                 .collect();
             // Door leaves after the moving items (`SceneBuilder::set_doors`).
-            let snapshot_doors = sim.doors();
+            if reread_items {
+                doors_read = sim.doors();
+                projectiles_read = sim.projectiles();
+            }
+            let snapshot_doors = &doors_read;
             // A broken door blocks neither light nor sight (§4.7).
-            let open_by_id: std::collections::HashMap<EntityId, f32> = snapshot_doors
+            let open_by_id: abyssal_core::collections::HashMap<EntityId, f32> = snapshot_doors
                 .iter()
                 .map(|d| (d.id, if d.broken { 1.0 } else { d.amount }))
                 .collect();
@@ -2678,10 +2698,9 @@ pub fn run(
                         time: sim.ticks() as f64 * f64::from(step),
                         held: &held_prefabs,
                         turrets: turret_views.poses(),
-                        projectiles: &sim
-                            .projectiles()
-                            .into_iter()
-                            .map(|(id, _, p, angle)| (id, (draw_point(p, drift), angle)))
+                        projectiles: &projectiles_read
+                            .iter()
+                            .map(|&(id, _, p, angle)| (id, (draw_point(p, drift), angle)))
                             .collect(),
                         debug_wiring: console.debug_wiring() || char_hud.debug_wiring(),
                         view_centre: camera.camera.position,
@@ -2695,7 +2714,7 @@ pub fn run(
                 });
                 // Label texts with their items (`misc-item-components.md`
                 // §6.4).
-                let pages = label_views.draw(&sim, &mut frame, &mut |p| {
+                let pages = label_views.draw(&sim, &mut frame, reread_items, &mut |p| {
                     character_views.register_texture(p)
                 });
                 characters.generated.extend(pages);
@@ -2762,9 +2781,7 @@ pub fn run(
             // Obstructed vision counts only while the character looks through
             // its own eyes.
             let obstructed = controlled.filter(|_| turret_eye.is_none()).and_then(|id| {
-                let c = abyssal_sim::sim::characters::snapshot(sim.world())
-                    .into_iter()
-                    .find(|c| c.id == id)?;
+                let c = abyssal_sim::sim::characters::snapshot_one(sim.world(), id)?;
                 let at = drawn_body(main_body(&c), clock.alpha(), drift);
                 vision.sprite(&sim, id, at, camera.camera.screen_to_world(cursor, size))
             });
@@ -2827,7 +2844,12 @@ pub fn run(
                     // §10.3).
                     .chain(
                         repair_fx
-                            .lights(&sim.active_repair_tools(), &content.prefabs, light_time)
+                            .lights(
+                                &sim.active_repair_tools(),
+                                &content.prefabs,
+                                light_time,
+                                clock.alpha(),
+                            )
                             .into_iter()
                             .map(|l| abyssal_render::world::WorldLight {
                                 position: draw_point(l.position, drift),
@@ -2991,9 +3013,7 @@ pub fn run(
                 if let Some(c) = controlled
                     && !repair_visuals.broken_items().is_empty()
                 {
-                    let me = abyssal_sim::sim::characters::snapshot(sim.world())
-                        .into_iter()
-                        .find(|s| s.id == c)
+                    let me = abyssal_sim::sim::characters::snapshot_one(sim.world(), c)
                         .map(|s| draw_point(s.collider.position, drift));
                     let broken: Vec<_> = repair_visuals
                         .broken_items()
@@ -3188,6 +3208,11 @@ pub fn run(
                 tracing::debug!(target: "abyssal::pace", "game view: {per_second:.1} frames/s");
                 pace = (0, Instant::now());
             }
+            if rate.is_unlimited() {
+                super::pacing::until_taken(&|| frames.consumed());
+                next = Instant::now();
+                continue;
+            }
             next += rate.game_tick();
             let now = Instant::now();
             match next.checked_duration_since(now) {
@@ -3235,9 +3260,7 @@ fn view_point(
     drift: [f32; 2],
     segments: &[[f32; 4]],
 ) -> Option<[f32; 2]> {
-    let c = abyssal_sim::sim::characters::snapshot(sim.world())
-        .into_iter()
-        .find(|c| c.id == id)?;
+    let c = abyssal_sim::sim::characters::snapshot_one(sim.world(), id)?;
     let body = drawn_body(main_body(&c), alpha, drift);
     let head = c
         .limbs
@@ -3300,7 +3323,7 @@ fn hull_water(
     sub_positions: &[[f32; 2]],
 ) -> Vec<HullWater> {
     let hulls = sim.hull_snapshots();
-    let by_id: std::collections::HashMap<EntityId, &abyssal_sim::sim::HullSnapshot> =
+    let by_id: abyssal_core::collections::HashMap<EntityId, &abyssal_sim::sim::HullSnapshot> =
         hulls.iter().map(|h| (h.id, h)).collect();
     hull_ids
         .iter()

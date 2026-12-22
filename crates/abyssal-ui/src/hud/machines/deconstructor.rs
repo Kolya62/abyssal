@@ -34,6 +34,8 @@ pub struct DeconstructorUi {
     input: Option<InvKey>,
     output: Option<InvKey>,
     cancel_text: String,
+    /// The words of an entry's count, with `[amount]`.
+    quantity_text: String,
     highlights: Vec<(InvKey, usize, Color)>,
 }
 
@@ -190,9 +192,8 @@ impl DeconstructorUi {
             );
             text_setup(ui, h, "SubHeadingFont", false, false, false);
             let lg = ui.group(Some(pg), rel(0.975, 0.8), true, Anchor::CenterLeft);
-            let list = ui.list_box(Some(lg), rel(1.0, 1.0), StyleRef::None);
-            ui.set_list_selectable(list, false);
-            list
+            // The entries stand side by side (§9.3).
+            ui.group(Some(lg), rel(1.0, 1.0), true, Anchor::CenterLeft)
         });
         Self {
             input_holder,
@@ -205,6 +206,9 @@ impl DeconstructorUi {
             input: m.input,
             output: m.output,
             cancel_text: t("DeconstructorCancel"),
+            quantity_text: texts
+                .text("campaignstore.quantity")
+                .unwrap_or_else(|| "[amount]".to_owned()),
             highlights: Vec::new(),
         }
     }
@@ -219,6 +223,12 @@ impl DeconstructorUi {
     pub(crate) fn texts(&self) -> Vec<(&'static str, NodeId)> {
         let info = self.info.map(|i| ("info", i));
         [("button", self.button)].into_iter().chain(info).collect()
+    }
+
+    /// Where the entries of the preview are (layout tests).
+    #[cfg(test)]
+    pub(crate) fn entry_rects(&self, ui: &Ui) -> Vec<Rect> {
+        self.entries.iter().map(|e| ui.rect(e.1)).collect()
     }
 
     /// The input and output holders.
@@ -240,7 +250,7 @@ impl DeconstructorUi {
 
     /// Rebuilds the preview entries that changed (§9.3).
     fn update_preview(&mut self, ui: &mut Ui, m: &DeconstructorModel) {
-        let Some(list) = self.preview else { return };
+        let Some(row) = self.preview else { return };
         let wanted: Vec<String> = m
             .preview
             .iter()
@@ -253,12 +263,11 @@ impl DeconstructorUi {
         for (_, f, _) in self.entries.drain(..) {
             ui.remove(f);
         }
-        let content = ui.list_content(list);
-        ui.recompute();
-        let h = ui.rect(list).h.max(1);
+        // Abyssal: more than ten kinds share the row, where the original
+        // scrolls.
+        let width = 0.1f32.min(1.0 / m.preview.len().max(1) as f32);
         for e in &m.preview {
-            let f = ui.frame(Some(content), Layout::abs(h, h), StyleRef::None);
-            ui.set_fixed_size(f, true);
+            let f = ui.frame(Some(row), rel(width, 1.0), StyleRef::None);
             ui.set_rich_tooltip(f, Some(e.tooltip.clone()));
             let icon = ui.custom(
                 Some(f),
@@ -275,11 +284,13 @@ impl DeconstructorUi {
                     StyleRef::Named("GUITextBlock"),
                 );
                 ui.set_text_options(q, Some("LargeFont"), false, None);
-            } else if e.amount > 1 {
+            } else {
                 let c = ui.text(
-                    Some(f),
+                    Some(icon),
                     rel(0.5, 0.5).anchor(Anchor::BottomRight),
-                    &e.amount.to_string(),
+                    &self
+                        .quantity_text
+                        .replace("[amount]", &e.amount.to_string()),
                     Alignment::BOTTOM_RIGHT,
                     StyleRef::Named("GUITextBlock"),
                 );
@@ -288,6 +299,7 @@ impl DeconstructorUi {
             self.entries
                 .push((format!("{}#{}", e.identifier, e.amount), f, icon));
         }
+        ui.recompute();
     }
 
     /// One frame (§9.4).

@@ -3,7 +3,7 @@
 
 //! Pause menu tests with hand-written fixtures (pause-menu.md §14).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ const TEST_MODE: MenuContext = MenuContext {
 fn menu(w: u32, h: u32, context: MenuContext) -> PauseMenu {
     let res = UiResources {
         styles: Arc::new(styles()),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,

@@ -16,7 +16,7 @@
 //! take with its user ([`crate::sim::inventory::InventoryEvent::Taken`]),
 //! queued here and answered in the AI stage, where the controllers are.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, Resource, World};

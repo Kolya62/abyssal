@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/item-containers.md` §10.2, `docs/specs/inventory.md`
 //! §4.4, `docs/specs/submarine-format.md` §6.3.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::prefabs::inventory::{ContainerUpgrade, InventoryDef, ItemContainerDef};

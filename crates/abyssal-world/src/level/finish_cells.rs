@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/level-generation.md` §13–§16 (§21.3 for the
 //! intermediate waypoints of the cave passages).
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 use std::sync::Arc;
 
 use super::generate::{Gen, LevelGenError};

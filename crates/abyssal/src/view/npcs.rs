@@ -18,8 +18,8 @@ use abyssal_ui::hud::inventory::HudTexts;
 /// business there, so the log should say why they came.
 #[derive(Debug, Default)]
 pub struct Visitors {
-    aboard: std::collections::HashSet<EntityId>,
-    held: std::collections::HashMap<EntityId, Vec<EntityId>>,
+    aboard: abyssal_core::collections::HashSet<EntityId>,
+    held: abyssal_core::collections::HashMap<EntityId, Vec<EntityId>>,
 }
 
 impl Visitors {

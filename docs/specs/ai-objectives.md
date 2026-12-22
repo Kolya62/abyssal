@@ -915,8 +915,9 @@ target ratio and completion "`|target − ratio| < 0.05`".
   3. `VF(t) <` the threshold (75 / 90) **and** `t` has a treatable affliction with
      thresholds checked. Otherwise invalid; when it is only because the wounds are minor
      (treatable afflictions exist or `VF < 100`), a player-team bot that is not treating
-     anyone says `dialogignoreminorinjuries` once per target (1 s delay, keyed per name,
-     10 s), but only after the first 5 s of the round.
+     anyone says `dialogignoreminorinjuries` once per target `t ≠ b` (1 s delay, keyed per
+     name, 10 s): it remembers for whom. In the first 5 s of the round it remembers without
+     speaking.
 - **Target value** (before inversion): no targets → 100; not ordered, `b` not a medic and
   another active medic in connected subs → 100 (leave it to the medic — this applies to
   `b` itself too); else `w` = min `VF` over targets; if `b` itself is a target: `w := 0`

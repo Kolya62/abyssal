@@ -195,7 +195,7 @@ pub struct ReactorState {
     pub contents: Vec<FuelItem>,
     /// Fuel facts of every loaded item the containables accept or that is
     /// tagged `reactorfuel`, by game id.
-    pub catalog: std::collections::HashMap<EntityId, FuelItem>,
+    pub catalog: abyssal_core::collections::HashMap<EntityId, FuelItem>,
     /// Sum of the condition percentages of the contained `reactorfuel`
     /// items in the last update.
     pub fuel_left: f32,
@@ -237,7 +237,7 @@ impl ReactorState {
             ranges: Ranges::default(),
             melted_down: false,
             contents: Vec::new(),
-            catalog: std::collections::HashMap::new(),
+            catalog: abyssal_core::collections::HashMap::default(),
             fuel_left: 0.0,
         }
     }

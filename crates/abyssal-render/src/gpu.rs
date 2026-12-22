@@ -191,9 +191,12 @@ impl GpuContext {
 }
 
 /// The device with the optional features Abyssal uses when the adapter
-/// has them (BC texture formats).
+/// has them (BC texture formats; time marks while they are measured).
 fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
-    let optional = wgpu::Features::TEXTURE_COMPRESSION_BC;
+    let mut optional = wgpu::Features::TEXTURE_COMPRESSION_BC;
+    if tracing::enabled!(target: "abyssal::gpu_times", tracing::Level::DEBUG) {
+        optional |= crate::gpu_times::FEATURES;
+    }
     Ok(pollster::block_on(adapter.request_device(
         &wgpu::DeviceDescriptor {
             label: Some("Abyssal device"),

@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/level-generation.md` §12.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use super::generate::{Gen, LevelGenError};
 use super::graph::{CellId, CellType};
@@ -23,7 +23,7 @@ pub(super) fn generate_path(level: &mut Level, targets: &[CellId]) -> Vec<CellId
     geo.cells[current].cell_type = CellType::Path;
     let mut path = vec![current];
     let mut budget = level.grid.cell_count() / 2;
-    let mut visits: HashMap<CellId, u32> = HashMap::new();
+    let mut visits: HashMap<CellId, u32> = HashMap::default();
     visits.insert(current, 1);
     let mut t = 0usize;
     let last = *targets.last().unwrap_or(&current);
@@ -119,7 +119,7 @@ impl Gen<'_, '_> {
         let excluded = [special.start_path, special.end_path, special.end_hole].contains(&Some(t));
         if let Some(position_type) = poi_type.filter(|_| !excluded) {
             let mut distinct: Vec<CellId> = Vec::new();
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             for &c in &lvl.tunnels[t].cells {
                 if seen.insert(c) {
                     distinct.push(c);

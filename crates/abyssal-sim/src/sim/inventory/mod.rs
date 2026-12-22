@@ -24,7 +24,7 @@ mod probes;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::inventory::{
     ContainableDef, InventoryDef, ItemContainerDef, MAX_POSSIBLE_STACK_SIZE, PickableKind, slot,

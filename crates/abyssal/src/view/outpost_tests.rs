@@ -6,7 +6,7 @@
 //! Run with `ABYSSAL_GAME_DIR=<install> cargo test -p abyssal --bin abyssal
 //! outpost_tests -- --ignored --nocapture`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 
 use abyssal_config::Settings;
@@ -112,7 +112,7 @@ fn an_outpost_burns() {
     };
     let view = [under[0] - 1000.0, under[1] + 1000.0, 2000.0, 2000.0];
     let (mut most, mut widest, mut brightest) = (0usize, 0.0f32, 0.0f32);
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut seen: HashMap<String, usize> = HashMap::default();
     for _ in 0..1200 {
         round.sim.tick();
         let fires = round.sim.fires();
@@ -153,7 +153,7 @@ fn an_outpost_burns() {
 fn mean_voltage(round: &BuiltRound, sub: usize) -> f32 {
     let world = round.sim.world();
     let items = &world.resource::<EntityOrder>().items;
-    let own: std::collections::HashSet<EntityId> = items
+    let own: abyssal_core::collections::HashSet<EntityId> = items
         .iter()
         .filter(|&&e| world.get::<SubIndex>(e).is_some_and(|s| s.0 == sub))
         .filter_map(|&e| Some(world.get::<GameId>(e)?.0))
@@ -178,7 +178,7 @@ fn an_outpost_powers_the_docked_submarine() {
         let mut round = round(&content, docked);
         let main = round.info.main_sub;
         // No help from the submarine's own batteries.
-        let own: std::collections::HashSet<EntityId> = round.records.submarines[main]
+        let own: abyssal_core::collections::HashSet<EntityId> = round.records.submarines[main]
             .entities
             .iter()
             .map(|e| e.id)

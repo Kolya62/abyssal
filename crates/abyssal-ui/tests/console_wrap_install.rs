@@ -7,7 +7,7 @@
 //! Russian and German (`docs/specs/debug-console.md` §2.2, AGENTS.md §5).
 //! Needs `ABYSSAL_GAME_DIR`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

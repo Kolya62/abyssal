@@ -10,7 +10,7 @@
 //! `docs/specs/character-hud.md` §8. The values come computed in
 //! [`ScreenEffects`]; this module only draws them.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -265,7 +265,7 @@ impl ScreenFx {
             overlay,
             flat_normals,
             loader,
-            textures: HashMap::new(),
+            textures: HashMap::default(),
             instances: None,
             capacity: 0,
             overlays: Vec::new(),

@@ -18,7 +18,7 @@
 //! holder's controller ([`Held`]), and [`finish`] applies the releases the
 //! drag step asked for afterwards.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::characters::LimbType;
 use abyssal_content::talents::program::Trigger;
@@ -577,7 +577,7 @@ pub(crate) fn prepare(world: &mut World, entities: &[Entity]) -> HashMap<Entity,
             rd.anim.hand = hand;
         }
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for &e in entities {
         let Some(t) = selected(world, e) else {
             continue;

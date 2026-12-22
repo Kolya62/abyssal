@@ -77,6 +77,9 @@ pub struct Brain {
     pub pause: f32,
     /// Attack and heal memory (`ai-human.md` §6.4).
     pub attacks: super::reactions::AttackMemory,
+    /// Whose small wounds the bot has already spoken about
+    /// (`ai-objectives.md` §8.1).
+    pub minor_wounds: Vec<Entity>,
     /// Intruders spotted by this tick's report (§5.1 step 1).
     pub spotted: Vec<Entity>,
     /// Somebody seen with the body of a fellow they killed (§5.1 step 5).
@@ -152,6 +155,7 @@ impl Brain {
             fearless: false,
             pause: 0.0,
             attacks: super::reactions::AttackMemory::default(),
+            minor_wounds: Vec::new(),
             spotted: Vec::new(),
             body_dragger: None,
             follow_ups: Vec::new(),

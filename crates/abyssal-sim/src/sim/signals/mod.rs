@@ -172,11 +172,11 @@ pub struct SignalBus {
     pub wifi: Vec<(Entity, usize, usize)>,
     /// The last signal each wire carried, for the client's debug wiring
     /// view (`wiring.md` §5.9, §7.10): wire item → signal.
-    pub wire_signals: std::collections::HashMap<EntityId, WireSignal>,
+    pub wire_signals: abyssal_core::collections::HashMap<EntityId, WireSignal>,
 }
 
 /// The last signal a wire carried (`wiring.md` §7.10 signal dots).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct WireSignal {
     /// Game time it was sent (s).
     pub time: f64,
@@ -347,14 +347,11 @@ fn walk(world: &mut World, conn: ConnId, signal: &Signal, deferred: bool) {
             let mut bus = world.resource_mut::<SignalBus>();
             let time = bus.time;
             for (wire, from_first_end) in wires {
-                bus.wire_signals.insert(
-                    wire,
-                    WireSignal {
-                        time,
-                        value: signal.value.clone(),
-                        from_first_end,
-                    },
-                );
+                let last = bus.wire_signals.entry(wire).or_default();
+                last.time = time;
+                // Keeps its buffer: wires carry signals every tick.
+                last.value.clone_from(&signal.value);
+                last.from_first_end = from_first_end;
             }
         }
         items::deliver(world, r_item, r, signal, false);

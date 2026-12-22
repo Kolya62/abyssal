@@ -17,7 +17,7 @@
 //! weapons glow at the muzzle ([`WeaponVisuals::charge`]), and turret
 //! ammunition recolours its turret's particles.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::MapPrefabs;
@@ -209,13 +209,15 @@ impl WeaponVisuals {
     }
 
     /// One tick: particles of this tick's weapon events and effect hooks.
+    /// `envs`: the submarines before this tick moved them, where shots and
+    /// effects report from, and after it, where the turrets' barrels are.
     pub fn tick(
         &mut self,
         events: &[WeaponEvent],
         sim: &Simulation,
         prefabs: &MapPrefabs,
         particles: &mut ParticleSystem,
-        env: &Env,
+        [before, env]: [&Env; 2],
         dt: f32,
     ) {
         for e in events {
@@ -239,6 +241,7 @@ impl WeaponVisuals {
                             color_multiplier: color_of(&colors, em),
                             ..EmitCall::new(dt, *position)
                         };
+                        let env = if attach.is_some() { env } else { before };
                         emit(particles, env, em, &mut EmitterState::default(), &call);
                     }
                 }
@@ -259,10 +262,10 @@ impl WeaponVisuals {
                             tracer: Some([*start, *end]),
                             ..EmitCall::new(dt, *start)
                         };
-                        emit(particles, env, em, &mut EmitterState::default(), &call);
+                        emit(particles, before, em, &mut EmitterState::default(), &call);
                     }
                 }
-                WeaponEvent::Exploded(x) => self.explosion(x, particles, env),
+                WeaponEvent::Exploded(x) => self.explosion(x, particles, before),
                 _ => {}
             }
         }
@@ -294,7 +297,7 @@ impl WeaponVisuals {
             for em in list.iter() {
                 emit(
                     particles,
-                    env,
+                    before,
                     em,
                     &mut EmitterState::default(),
                     &EmitCall::new(edt.max(dt), hook.position),

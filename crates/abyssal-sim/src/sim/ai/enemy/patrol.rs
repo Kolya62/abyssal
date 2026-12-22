@@ -177,13 +177,13 @@ pub(super) fn update(world: &mut World, body: &Body, en: &mut Enemy) -> bool {
     true
 }
 
-type NodeFilter = std::collections::HashMap<crate::EntityId, bool>;
+type NodeFilter = abyssal_core::collections::HashMap<crate::EntityId, bool>;
 
 /// Which nodes the patrol may use now.
 fn node_filter(world: &World, body: &Body, en: &Enemy, graph: &Graph) -> NodeFilter {
     // Only a new path asks; most ticks follow the old one.
     if en.steering.path_timer >= 0.0 {
-        return NodeFilter::new();
+        return NodeFilter::default();
     }
     let inside = body.hull.is_some();
     graph

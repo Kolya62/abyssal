@@ -9,7 +9,7 @@
 //!
 //! Rules: `docs/specs/camera.md` §2, §4, §5, §8, §9.1, §11.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::{EntityId, EntityKind, Simulation, World};

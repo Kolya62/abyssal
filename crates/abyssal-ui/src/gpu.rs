@@ -3,7 +3,7 @@
 
 //! Render-thread side: turns a [`UiDrawList`] into GPU draws.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 
@@ -93,7 +93,7 @@ impl UiRenderer {
         let mut sprites = SpriteRenderer::new(gpu, format, BlendMode::Alpha);
         let white = Texture::from_rgba(gpu, 1, 1, &[255; 4], "white");
         let white = sprites.add_texture(gpu, white);
-        let mut textures = HashMap::new();
+        let mut textures = HashMap::default();
         textures.insert(TextureKey::White, Some((white, [1.0, 1.0])));
         Ok(Self {
             sprites,

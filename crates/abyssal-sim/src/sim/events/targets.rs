@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/events.md` §9.4.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use bevy_ecs::prelude::{Entity, World};
 

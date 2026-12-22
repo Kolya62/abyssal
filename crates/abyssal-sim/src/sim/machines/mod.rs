@@ -28,7 +28,7 @@ pub mod reactor;
 pub mod sonar;
 pub mod steering;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_core::random::range_f32;

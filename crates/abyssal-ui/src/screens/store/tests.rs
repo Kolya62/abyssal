@@ -3,7 +3,7 @@
 
 //! Store screen tests with hand-written fixtures (`store.md` §9, §10).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,7 +40,7 @@ fn screen(w: u32, h: u32) -> StoreScreen {
     }]);
     let res = UiResources {
         styles: Arc::new(styles),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,

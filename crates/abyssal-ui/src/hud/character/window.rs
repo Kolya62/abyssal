@@ -1091,7 +1091,7 @@ impl HealthWindow {
     }
 }
 
-type Icons = std::collections::HashMap<usize, Icon>;
+type Icons = abyssal_core::collections::HashMap<usize, Icon>;
 
 /// Truncates a text with an ellipsis to `width` px.
 fn ellipsize(ui: &mut Ui, s: &str, width: i32) -> String {

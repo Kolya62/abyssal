@@ -9,7 +9,7 @@
 //! `docs/specs/xml-reading.md` §2, §4; prefab overrides
 //! `docs/specs/content-packages.md` §5.2.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use abyssal_xml::{Element, values};
@@ -64,7 +64,7 @@ pub fn identifier_hash(identifier: &str) -> u32 {
 
 /// Numeric ids in load order with the collision bump.
 pub fn assign_numeric_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<u32> {
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     ids.map(|id| {
         let mut n = identifier_hash(id);
         while !used.insert(n) {
@@ -832,7 +832,7 @@ fn resolve<'a>(
     errors: &mut Vec<(usize, String)>,
 ) -> Vec<(&'a Element, usize)> {
     let mut order: Vec<String> = Vec::new();
-    let mut chosen: HashMap<String, Candidate<'a>> = HashMap::new();
+    let mut chosen: HashMap<String, Candidate<'a>> = HashMap::default();
     for c in candidates {
         if floor.is_some_and(|f| c.priority < f) {
             continue;

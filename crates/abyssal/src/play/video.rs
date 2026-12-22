@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/video-playback.md` §3 (open), §6.2 (sound), §11
 //! (errors); design: `docs/adr/0022-video-playback.md`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;

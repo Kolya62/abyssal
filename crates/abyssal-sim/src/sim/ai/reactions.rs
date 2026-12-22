@@ -57,8 +57,6 @@ pub struct AttackMemory {
     pub incapacitated: Vec<Hit>,
     /// Recent heals per healer.
     pub heal: Vec<(Entity, f32)>,
-    /// All damage each attacker did so far.
-    pub dealt: Vec<(Entity, f32)>,
     /// What each attacker did lately; fades with time.
     pub grudges: Vec<(Entity, f32)>,
     /// Respond timer.
@@ -366,8 +364,23 @@ fn fights_intruders(c: &Controller) -> bool {
     c.brain.fearless || c.manager.has_tag(Tag::Loop(LoopTag::FightIntruders))
 }
 
-/// §6.4: an attack result reaches the victim's controller.
+/// §6.4: an attack result reaches the victim's controller, which remembers
+/// the attacker afterwards.
 pub fn on_attacked(
+    world: &mut World,
+    victim: Entity,
+    c: &mut Controller,
+    attacker: Option<Entity>,
+    damage: f32,
+) {
+    answer(world, victim, c, attacker, damage);
+    if let Some(a) = attacker {
+        c.brain.attacks.resent(a, damage);
+    }
+}
+
+/// Answers an attack at once or puts it into its pool.
+fn answer(
     world: &mut World,
     victim: Entity,
     c: &mut Controller,
@@ -389,7 +402,6 @@ pub fn on_attacked(
             Some(l) => l.1 = damage,
             None => m.latest.push((a, damage)),
         }
-        m.resent(a, damage);
     }
     let player = is_player(world, victim);
     if ch.incapacitated || ch.stun > 0.0 {
@@ -496,20 +508,11 @@ pub fn respond(
     };
     if friendly {
         // 8. CPR exemption: a hook (no CPR yet).
-        let before = c
-            .brain
-            .attacks
-            .dealt
-            .iter()
-            .find(|d| d.0 == attacker)
-            .map_or(0.0, |d| d.1);
-        let mut dmg = real + before;
+        // Matches original behaviour: an attack answered from the pool is
+        // in the memory already and counts twice.
+        let mut dmg = real + c.brain.attacks.grudge(attacker);
         if !same_team {
             dmg = dmg.max(real + (total - real).min(major / 2.0));
-        }
-        match c.brain.attacks.dealt.iter_mut().find(|d| d.0 == attacker) {
-            Some(d) => d.1 += real,
-            None => c.brain.attacks.dealt.push((attacker, real)),
         }
         // Accidental: a bot hit, unless an event makes the bot fight or one
         // of the two is out of its mind.

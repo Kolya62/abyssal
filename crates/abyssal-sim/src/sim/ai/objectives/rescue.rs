@@ -112,7 +112,10 @@ pub fn valid(cx: &mut Cx<'_>, t: Entity) -> bool {
         Verdict::Treat => true,
         Verdict::Minor => {
             let started = cx.world.resource::<crate::sim::TickCount>().0 as f64 * crate::sim::STEP;
-            if cx.on_player_team() && started > 5.0 && !cx.brain.treating {
+            if !first_word(cx, t) {
+                return false;
+            }
+            if started > 5.0 {
                 let name = name_of(cx.world, t);
                 let key = format!("notreatableafflictions{name}");
                 cx.say_line(&Line {
@@ -128,6 +131,20 @@ pub fn valid(cx: &mut Cx<'_>, t: Entity) -> bool {
         }
         Verdict::No => false,
     }
+}
+
+/// The bot would speak of `t`'s small wounds now, and has not yet: once for
+/// each character, never of itself. Who was seen in the first seconds of a
+/// round counts as spoken of (§8.1).
+fn first_word(cx: &mut Cx<'_>, t: Entity) -> bool {
+    let first = t != cx.me()
+        && cx.on_player_team()
+        && !cx.brain.treating
+        && !cx.brain.minor_wounds.contains(&t);
+    if first {
+        cx.brain.minor_wounds.push(t);
+    }
+    first
 }
 
 /// A wounded character the bot tells the crew about.

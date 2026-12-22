@@ -547,7 +547,7 @@ fn limb_lights_and_the_focused_character() {
         .insert(("human".to_owned(), Vec::new()), Some(Arc::clone(&art)));
     let chars = [snapshot(1, &art, 1.0, Some(EntityId(7)))];
     let prefabs = CharacterPrefabs::default();
-    let textures = HashMap::new();
+    let textures = HashMap::default();
     let mut frame = |focused: Option<EntityId>, severed: bool| {
         let mut chars = chars.clone();
         chars[0].limbs[0].severed = severed;

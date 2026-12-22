@@ -26,7 +26,7 @@ pub(crate) mod start_items;
 pub(crate) mod suitable;
 mod transfer;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::crew::StartItemSet;

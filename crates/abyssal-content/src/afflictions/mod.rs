@@ -17,7 +17,7 @@ mod attrs;
 pub mod effect;
 pub mod prefab;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::Element;
 use md5::{Digest, Md5};
@@ -400,7 +400,7 @@ fn collect_items<'a>(el: &'a Element, out: &mut Vec<(&'a str, &'a Element)>) {
 pub fn build_from_reports(reports: &[crate::PackageLoadReport]) -> AfflictionPrefabs {
     let mut files = Vec::new();
     let mut items: Vec<ItemTreatments> = Vec::new();
-    let mut item_index: HashMap<String, usize> = HashMap::new();
+    let mut item_index: HashMap<String, usize> = HashMap::default();
     let mut item_errors = Vec::new();
     for report in reports {
         for (entry, result) in &report.files {

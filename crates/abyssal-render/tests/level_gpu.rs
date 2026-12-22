@@ -431,3 +431,89 @@ fn the_camera_rotation_turns_level_and_sprites_alike() {
     assert_near(image.at(0, 50), through_water([200.0, 0.0, 0.0]), "sprite");
     assert_eq!(image.at(50, 0), [0, 0, 0]);
 }
+
+/// Leaving out what the camera cannot see (`scene_list.rs`) changes no
+/// pixel: the same scene once with sprites that may be left out, once
+/// with sprites that a body at rest holds and that are always drawn.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn leaving_out_unseen_sprites_changes_no_pixel() {
+    use abyssal_render::world::{BodyTransform, WHITE_TEXTURE, render_offscreen_sequence};
+    let gpu = GpuContext::headless().expect("a graphics card");
+    let mut seed = 7_u32;
+    let mut random = move |a: f32, b: f32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        a + (b - a) * (seed >> 8) as f32 / (1_u32 << 24) as f32
+    };
+    let mut list = |n: usize| -> Vec<SceneSprite> {
+        (0..n)
+            .map(|_| SceneSprite {
+                texture: WHITE_TEXTURE,
+                sprite: WorldSprite {
+                    pivot: [random(-3000.0, 3000.0), random(-2000.0, 2000.0)],
+                    offset: [random(-90.0, 20.0), random(-90.0, 20.0)],
+                    size: [random(5.0, 200.0), random(5.0, 200.0)],
+                    rotation: random(-3.2, 3.2),
+                    light: 0.0,
+                    src: [0.0, 0.0, 1.0, 1.0],
+                    color: [
+                        random(0.0, 1.0),
+                        random(0.0, 1.0),
+                        random(0.0, 1.0),
+                        random(0.2, 1.0),
+                    ],
+                    body: 0.0,
+                    pad: [0.0, random(0.0, 3.0).floor(), 0.0],
+                },
+            })
+            .collect()
+    };
+    let mut scene = WorldScene::clone(&frame(None).scene);
+    scene.lists.back_structures = list(500);
+    scene.lists.back = list(1500);
+    scene.lists.back_depths = (0..1500).map(|k| 0.9 - k as f32 * 1e-4).collect();
+    scene.lists.front = list(400);
+    scene.lists.front_depths = (0..400).map(|k| 0.4 - k as f32 * 1e-4).collect();
+    let mut held = scene.clone();
+    for l in [
+        &mut held.lists.back_structures,
+        &mut held.lists.back,
+        &mut held.lists.front,
+    ] {
+        for s in l {
+            s.sprite.body = 1.0;
+        }
+    }
+    let shots = |scene: WorldScene| -> Vec<WorldFrame> {
+        let scene = Arc::new(scene);
+        (0..24)
+            .map(|k| {
+                let k = k as f32;
+                WorldFrame {
+                    scene: Arc::clone(&scene),
+                    camera: Camera {
+                        position: [k * 60.0 - 700.0, k * 25.0 - 300.0],
+                        zoom: 0.4 + k * 0.07,
+                        rotation: if k > 18.0 { 0.03 * k } else { 0.0 },
+                    },
+                    bodies: vec![BodyTransform::default()],
+                    sub_offsets: vec![[k * 3.0, 0.0], [0.0, -k * 40.0]],
+                    ..frame(None)
+                }
+            })
+            .collect()
+    };
+    let draw = |frames: &[WorldFrame]| {
+        let frames: Vec<&WorldFrame> = frames.iter().collect();
+        render_offscreen_sequence(&gpu, FORMAT, TextureOptions::default(), &frames, (640, 360))
+            .expect("images")
+    };
+    let (seen, all) = (draw(&shots(scene)), draw(&shots(held)));
+    for (k, (a, b)) in seen.iter().zip(&all).enumerate() {
+        assert!(a == b, "picture {k} differs");
+        let colours: std::collections::BTreeSet<_> = a.as_chunks::<4>().0.iter().collect();
+        assert!(colours.len() > 20, "picture {k} shows next to nothing");
+    }
+}

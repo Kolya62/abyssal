@@ -20,7 +20,7 @@
 mod barriers;
 mod scene;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -352,7 +352,7 @@ impl LevelPass {
             camera_group,
             white,
             _white_texture: white_texture,
-            textures: HashMap::new(),
+            textures: HashMap::default(),
             uploaded: None,
             pieces: None,
             active: false,

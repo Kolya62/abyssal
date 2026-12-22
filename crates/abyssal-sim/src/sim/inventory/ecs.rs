@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/item-containers.md` §7–§9, `docs/specs/inventory.md`
 //! §6.9, §8.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use crate::sim::talents::item_stats;
@@ -274,7 +274,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
     world.insert_resource(InventoryDefs(
         prefabs.items.iter().map(|p| p.inventory.clone()).collect(),
     ));
-    let mut placements = HashMap::new();
+    let mut placements = HashMap::default();
     for sub in &records.submarines {
         for e in &sub.entities {
             if let EntityKind::Item(i) = &e.kind {

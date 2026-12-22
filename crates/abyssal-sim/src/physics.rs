@@ -26,7 +26,7 @@
 //! through gaps, impacts on the sub), the out-of-bounds
 //! forces of §6.4.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::{
     BodyDef as ItemBodySpec, DoorDef, ItemBodyType, ItemPrefab, MapPrefabs, StairDirection,
@@ -630,17 +630,17 @@ impl PhysicsScene {
             // continuous collision, sleeping allowed (§1.2, §1.3).
             solver: Solver::new(WorldDef::default()),
             subs: Vec::new(),
-            items: HashMap::new(),
+            items: HashMap::default(),
             dynamic: Vec::new(),
-            bodies: HashMap::new(),
-            door_outside: HashMap::new(),
-            wall_bodies: HashMap::new(),
+            bodies: HashMap::default(),
+            door_outside: HashMap::default(),
+            wall_bodies: HashMap::default(),
             options,
             ticks: 0,
             issues: Vec::new(),
             connected: Vec::new(),
             sides: Vec::new(),
-            limb_masses: HashMap::new(),
+            limb_masses: HashMap::default(),
             level: None,
         };
         let hidden = hidden_positions(world, options.level_height);

@@ -64,7 +64,7 @@ pub mod theft;
 pub mod unequip;
 pub(crate) mod vandalism;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::structure::StairDirection;
 use bevy_ecs::prelude::{Entity, IntoScheduleConfigs, Resource, Schedule, World};
@@ -236,8 +236,8 @@ pub(crate) fn build(
     arms::build(world, prefabs);
     enemy::insert_resources(world);
     enemy::build_subs(world, records);
-    let mut tags = HashMap::new();
-    let mut stairs = HashMap::new();
+    let mut tags = HashMap::default();
+    let mut stairs = HashMap::default();
     {
         let index = world.resource::<crate::sim::EntityIndex>();
         for s in &records.submarines {
@@ -263,7 +263,7 @@ pub(crate) fn build(
     }
     world.insert_resource(graph::StairsIndex(stairs));
     world.insert_resource(enemy::perception::WallTags(tags));
-    let mut names = HashMap::new();
+    let mut names = HashMap::default();
     let index = world.resource::<crate::sim::EntityIndex>();
     for s in &records.submarines {
         for e in &s.entities {

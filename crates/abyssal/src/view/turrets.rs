@@ -10,7 +10,7 @@
 //! shadows at their texture origin, rotated).
 
 use crate::view::scene::{light_anim, light_brightness};
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::{MapPrefabs, SpriteDef};
 use abyssal_render::world::{LightAnim, WorldLight};

@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/world-audio.md` §6.8, `docs/specs/particles.md` §9.2.
 //! The items' motion itself is in [`super::item_bodies`].
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_physics::{
     BodyHandle, ContactHandle, ContactImpulse, ContactListener, FixtureHandle, JointHandle,
@@ -82,7 +82,7 @@ pub(crate) fn watched(world: &World, scene: &crate::PhysicsScene) -> HashMap<Bod
         .get_resource::<TickCount>()
         .is_none_or(|t| t.0 < SETTLE_TICKS)
     {
-        return HashMap::new();
+        return HashMap::default();
     }
     let mut out: HashMap<BodyHandle, Watched> = scene
         .dynamic_items()

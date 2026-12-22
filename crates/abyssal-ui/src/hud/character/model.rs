@@ -6,7 +6,7 @@
 //! them into screen pixels with the frame's camera.
 //! Rules: `docs/specs/character-hud.md`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::afflictions::AfflictionPrefabs;

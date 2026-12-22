@@ -8,7 +8,7 @@
 //! `docs/specs/machine-interfaces.md` §14; `docs/specs/interaction.md`
 //! §14.2 (hudpriority).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::ItemPrefab;
 use abyssal_sim::sim::repair::{QuickTime, RepairAction, RepairInterfaceView};

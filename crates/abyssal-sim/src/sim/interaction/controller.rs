@@ -958,7 +958,7 @@ pub(crate) fn focus_target(world: &World, item: Entity) -> Option<Entity> {
         return Some(e);
     }
     // Forward search through connection panels.
-    let mut seen = std::collections::HashSet::from([p]);
+    let mut seen = abyssal_core::collections::HashSet::from_iter([p]);
     let mut queue: std::collections::VecDeque<usize> = ends.iter().map(|&(_, o)| o).collect();
     while let Some(other) = queue.pop_front() {
         if !seen.insert(other) || seen.len() > 256 {

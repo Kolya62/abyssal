@@ -5,7 +5,7 @@
 //! and incremental rebuilds, change flagging and wiring changes.
 //! Rules: `docs/specs/power.md` §2.4–§2.5, §3.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use super::slots::SlotList;
 use super::{ConnId, GridIdx, PowerError, PowerNet, WireId};

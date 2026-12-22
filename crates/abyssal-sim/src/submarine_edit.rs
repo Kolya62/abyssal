@@ -9,7 +9,7 @@
 //! Rules: `docs/specs/level-ruins-wrecks.md` §2.2, §5.1, §5.2;
 //! `docs/specs/submarine-format.md` §7.2.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_content::prefabs::MapPrefabs;
 

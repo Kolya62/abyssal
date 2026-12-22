@@ -6,7 +6,7 @@
 //!
 //! Rules: docs/specs/ai-human.md §7.6.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, Resource, World};

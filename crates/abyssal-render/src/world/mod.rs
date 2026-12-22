@@ -15,6 +15,7 @@ mod light_volume;
 mod overlay;
 mod placement;
 mod renderer;
+mod scene_list;
 mod screen_fx;
 mod smoothing;
 mod texture_slots;

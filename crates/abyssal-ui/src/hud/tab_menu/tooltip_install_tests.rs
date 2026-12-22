@@ -9,7 +9,7 @@
 //! Also the Mission tab's entries (§6.5) with long texts.
 //! Needs `ABYSSAL_GAME_DIR`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -72,7 +72,7 @@ fn resources(root: &Path, language: &str) -> UiResources {
 
 /// The language's texts (lower-case keys), English filling the gaps.
 fn texts(root: &Path, language: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for lang in ["English", language] {
         let dir = root.join("Content/Texts").join(lang);
         let Ok(entries) = std::fs::read_dir(&dir) else {

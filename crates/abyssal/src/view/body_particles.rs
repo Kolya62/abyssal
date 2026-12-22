@@ -9,7 +9,7 @@
 //! drips); the hits are `docs/specs/character-health.md` §5.5 step 4 and
 //! §8.3, severing `docs/specs/ragdoll.md` §9.5 step 6.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::characters::{CharacterPrefab, CharacterPrefabs};
 use abyssal_content::prefabs::particles::{DrawTarget, EmitterPrefab};

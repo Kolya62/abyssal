@@ -9,7 +9,7 @@
 //! max level, modifiers), §10 (decorative sprites), §13.1–§13.2 (prices
 //! and resource costs, phase-5 data).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::{Element, values};
 
@@ -594,7 +594,7 @@ impl UpgradePrefabs {
             }
         }
         let mut order: Vec<String> = Vec::new();
-        let mut chosen: HashMap<String, Candidate<'_>> = HashMap::new();
+        let mut chosen: HashMap<String, Candidate<'_>> = HashMap::default();
         for c in candidates {
             let priority = files[c.file].priority;
             if clear_floor.is_some_and(|floor| priority < floor) {

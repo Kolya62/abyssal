@@ -18,7 +18,7 @@
 //! skipped), status-effect volume properties (the round sound's volume is
 //! used).
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -147,11 +147,11 @@ impl WeaponAudio {
     pub fn new(resolve: Box<PathResolve>) -> Self {
         Self {
             resolve,
-            effects: HashMap::new(),
+            effects: HashMap::default(),
             waiting: Vec::new(),
-            known: HashSet::new(),
-            turrets: HashMap::new(),
-            charges: HashMap::new(),
+            known: HashSet::default(),
+            turrets: HashMap::default(),
+            charges: HashMap::default(),
         }
     }
 
@@ -607,7 +607,7 @@ fn turret_move(
 ) {
     let world = sim.world();
     let order = world.resource::<abyssal_sim::sim::EntityOrder>();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for &e in &order.items {
         let Some(w) = world.get::<abyssal_sim::sim::weapons::Weapon>(e) else {
             continue;

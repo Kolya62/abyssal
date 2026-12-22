@@ -13,7 +13,7 @@
 //! tint) is applied to the result. The per-mode tint alpha is applied when
 //! the image is drawn.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 

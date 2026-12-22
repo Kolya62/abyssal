@@ -6,7 +6,7 @@
 //! Rules: `docs/specs/level-generation.md` §17, §20 (§16.2 and §24.2 for
 //! the destructible walls they become).
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use super::abyss::random_chunk;
 use super::generate::{Gen, LevelGenError};
@@ -77,7 +77,7 @@ impl Gen<'_, '_> {
     /// `Check(IceSpires)`.
     pub(super) fn ice_spires(&mut self) -> Result<(), LevelGenError> {
         self.reset()?;
-        let mut used: HashSet<EdgeId> = HashSet::new();
+        let mut used: HashSet<EdgeId> = HashSet::default();
         for _ in 0..self.level.params.ice_spire_count {
             let main: Vec<Vec2> = self
                 .level

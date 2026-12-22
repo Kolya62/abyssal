@@ -11,7 +11,7 @@
 //! (propulsion particle). Sounds come from the simulation's use events and
 //! status-effect hooks (`view/audio`).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_render::world::{SceneSprite, WorldSprite};

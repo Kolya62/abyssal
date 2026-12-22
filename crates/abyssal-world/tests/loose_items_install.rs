@@ -10,7 +10,8 @@
 
 #![allow(clippy::unwrap_used, clippy::print_stderr)]
 
-use std::collections::{BTreeMap, HashMap};
+use abyssal_core::collections::HashMap;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use abyssal_formats::save::archive::SubEntry;
@@ -301,7 +302,7 @@ fn write(content: &RoundContent, world: &World, sim: &Simulation, text: &[u8]) -
         &world.submarines,
         0,
         &items,
-        &HashMap::new(),
+        &HashMap::default(),
         Some(&content.prefabs),
         &tags,
         &mut |mut doc| live.write(&mut doc),

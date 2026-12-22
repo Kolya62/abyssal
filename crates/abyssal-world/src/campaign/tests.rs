@@ -8,7 +8,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_core::random::MtRandom;
 use abyssal_formats::save::archive::SubEntry;
@@ -465,7 +465,7 @@ fn an_unchanged_submarine_regenerates_byte_for_byte() {
         &[record_sub()],
         0,
         &items,
-        &HashMap::new(),
+        &HashMap::default(),
         None,
         &|_| Vec::new(),
         &mut |_| {},
@@ -518,7 +518,7 @@ fn regeneration_updates_drops_and_adds_items() {
         &[record_sub()],
         0,
         &items,
-        &HashMap::new(),
+        &HashMap::default(),
         None,
         &|_| Vec::new(),
         &mut |_| {},

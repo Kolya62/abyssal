@@ -25,7 +25,7 @@ pub mod skills;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::characters::appearance::HeadChoice;

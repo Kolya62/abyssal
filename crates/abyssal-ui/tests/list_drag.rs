@@ -5,7 +5,7 @@
 //! (`docs/specs/gui-layout.md` §6, §10.7.1, §10.7.2), with style-less
 //! frames as items (no install needed).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use abyssal_ui::{InputEvent, Modifiers, MouseButton};
 fn ui() -> Ui {
     let resources = UiResources {
         styles: Arc::new(StyleRegistry::build(&[])),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,

@@ -6,7 +6,7 @@
 //! console lines, and argument completion lists.
 //! Rules: docs/specs/debug-console.md §4.8, §10, §13, §18 decisions 1–2.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 use std::sync::Arc;
 
 use abyssal_l10n::TextStore;
@@ -510,8 +510,8 @@ impl ViewConsole {
                 ..Toggles::default()
             },
             hud_hidden: false,
-            ragdolled: HashSet::new(),
-            frozen: HashSet::new(),
+            ragdolled: HashSet::default(),
+            frozen: HashSet::default(),
             affliction_names,
             talent_names,
             job_names,

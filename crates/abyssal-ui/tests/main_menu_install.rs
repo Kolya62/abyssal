@@ -4,7 +4,7 @@
 //! Main menu geometry with the install's styles against the derived tables
 //! of `docs/specs/main-menu.md` §4.6 and §5.3. Needs `ABYSSAL_GAME_DIR`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

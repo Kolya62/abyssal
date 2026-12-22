@@ -5,7 +5,7 @@
 //! Rules: `docs/specs/ui-style.md` §1.1–1.4, §5.1;
 //! `docs/specs/gui-layout.md` §4.2, §9.1–9.2.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -413,7 +413,7 @@ impl ComponentStyle {
             sprites: Vec::new(),
             widths: parse_size_entries(element, "width"),
             heights: parse_size_entries(element, "height"),
-            children: HashMap::new(),
+            children: HashMap::default(),
         };
         for child in &element.children {
             if child.is("sprite") {
@@ -582,8 +582,8 @@ struct Ranked<'a> {
 impl<'a> Ranked<'a> {
     fn new() -> Self {
         Self {
-            bases: HashMap::new(),
-            overrides: HashMap::new(),
+            bases: HashMap::default(),
+            overrides: HashMap::default(),
         }
     }
 
@@ -732,7 +732,7 @@ impl StyleRegistry {
                 Some((key, Arc::new(style)))
             })
             .collect();
-        let mut cursor_map = HashMap::new();
+        let mut cursor_map = HashMap::default();
         for (_, (file, element)) in cursors.winners() {
             let Some(source) = files.get(file) else {
                 continue;

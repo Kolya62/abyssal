@@ -15,7 +15,7 @@
 //! ends (§5.3). Debug: the console command `abyssal.store [store key]`
 //! opens a store of the current location without a merchant.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -151,8 +151,8 @@ impl StoreView {
             content: StoreContent::build(&content.prefabs, &content.outposts, &content.map),
             resolver: CaseInsensitiveResolver::new(),
             install_root: Arc::from(content.install_root.as_path()),
-            sizes: HashMap::new(),
-            icons: HashMap::new(),
+            sizes: HashMap::default(),
+            icons: HashMap::default(),
             key: None,
             outpost_items,
             items: Vec::new(),
@@ -640,7 +640,7 @@ impl StoreView {
     /// Owned counts per prefab (lower-case identifier): the player subs'
     /// loose and contained items and the crew's inventories (§9.4).
     fn owned(&self, crew: &[EntityId]) -> HashMap<String, Owned> {
-        let mut out: HashMap<String, Owned> = HashMap::new();
+        let mut out: HashMap<String, Owned> = HashMap::default();
         for t in &self.items {
             let counts = match t.character {
                 Some(c) => crew.contains(&c),
@@ -722,7 +722,7 @@ impl StoreView {
         prefabs: &MapPrefabs,
         sim: &Simulation,
     ) -> HashMap<String, Described> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         for id in ids {
             let key = id.to_ascii_lowercase();
             if out.contains_key(&key) {

@@ -144,7 +144,9 @@ pub struct MemberState {
 /// Chat-linked wifi components of item prefabs, for items without built
 /// signal components (items spawned at runtime, e.g. job headsets).
 #[derive(Resource, Debug, Default)]
-pub struct RadioLibrary(pub std::collections::HashMap<usize, crate::sim::signals::wifi::Wifi>);
+pub struct RadioLibrary(
+    pub abyssal_core::collections::HashMap<usize, crate::sim::signals::wifi::Wifi>,
+);
 
 pub(crate) fn insert_resources(world: &mut World, prefabs: &abyssal_content::prefabs::MapPrefabs) {
     world.insert_resource(CrewState::default());

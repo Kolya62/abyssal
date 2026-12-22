@@ -624,7 +624,7 @@ fn wall_has_tag(world: &World, t: Entity, tag: &str) -> bool {
 
 /// Prefab tags of every wall.
 #[derive(bevy_ecs::prelude::Resource, Debug, Default)]
-pub struct WallTags(pub std::collections::HashMap<Entity, Vec<String>>);
+pub struct WallTags(pub abyssal_core::collections::HashMap<Entity, Vec<String>>);
 
 /// A character a player controls (`debug-console.md` §10.12.6).
 fn player_character(world: &World, c: Entity) -> bool {

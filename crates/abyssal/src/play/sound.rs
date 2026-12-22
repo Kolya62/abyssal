@@ -8,7 +8,7 @@
 //! type and the noise loop chosen by `view/music.rs`, `default` memory,
 //! intensity layers in slots 3–5, muting by world sounds, overrides).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 

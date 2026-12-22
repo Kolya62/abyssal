@@ -12,7 +12,7 @@
 
 #![allow(clippy::print_stderr, clippy::unwrap_used)]
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -165,7 +165,7 @@ fn attr(sim: &Simulation, id: EntityId, component: &str, name: &str) -> String {
 /// How many of each kind lie in a submarine, by the kind of what holds them.
 fn census(sim: &Simulation, sub: usize) -> HashMap<(String, String), usize> {
     let all = sim.item_saves();
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for i in all.iter().filter(|i| i.sub == sub) {
         let holder = match i.place {
             ItemPlace::Free => String::new(),

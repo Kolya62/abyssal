@@ -8,7 +8,7 @@
 //! §4.3 (caches keyed by species and file key) and the ragdoll lookup of the
 //! husk step (§4.4 step 4).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -34,7 +34,7 @@ impl<'a> Cx<'a> {
     pub(super) fn new(fs: &'a dyn CharacterFs, species: usize) -> Self {
         Self {
             fs,
-            docs: HashMap::new(),
+            docs: HashMap::default(),
             default_ragdoll: vec![None; species],
         }
     }

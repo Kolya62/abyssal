@@ -11,7 +11,7 @@
 //! text and colour follow the simulation's label, changed by signals),
 //! §6.3 (displayed text), §6.4 (layout and drawing), §6.5 (scrolling).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -325,6 +325,16 @@ struct Page {
     rgba: Arc<Vec<u8>>,
 }
 
+/// The labels' sprites as last drawn.
+#[derive(Debug)]
+struct DrawnLabels {
+    back: Vec<CharacterSprite>,
+    front: Vec<CharacterSprite>,
+    textures: Vec<GeneratedTexture>,
+    /// Where the submarines were then.
+    sub_offsets: Vec<[f32; 2]>,
+}
+
 /// The labels of the view.
 pub struct LabelViews {
     labels: Vec<Label>,
@@ -335,6 +345,8 @@ pub struct LabelViews {
     sub_positions: Vec<[f32; 2]>,
     /// This frame's submarine offsets (`WorldFrame::sub_offsets`).
     sub_offsets: Vec<[f32; 2]>,
+    /// The labels as last drawn, for the other frames of the tick.
+    drawn: Option<DrawnLabels>,
     /// Submarine names (`[CurrentSubName]`).
     sub_names: Vec<String>,
     /// The game texts, for texts set at runtime (§6.3).
@@ -423,9 +435,10 @@ impl LabelViews {
             labels,
             font,
             text,
-            pages: HashMap::new(),
+            pages: HashMap::default(),
             sub_positions: world.submarines.iter().map(|s| s.position).collect(),
             sub_offsets: Vec::new(),
+            drawn: None,
             sub_names: world.submarines.iter().map(|s| s.name.clone()).collect(),
             texts: None,
         }
@@ -527,6 +540,42 @@ impl LabelViews {
     /// gives frame texture ids) and returns the generated atlas textures
     /// they use.
     pub fn draw(
+        &mut self,
+        sim: &Simulation,
+        frame: &mut ItemFrame,
+        fresh: bool,
+        register: &mut dyn FnMut(&Path) -> u32,
+    ) -> Vec<GeneratedTexture> {
+        // The labels change with the ticks and move with the submarines.
+        let last = self.drawn.take();
+        let drawn = match last {
+            Some(d) if !fresh && d.sub_offsets == self.sub_offsets => d,
+            _ => {
+                let mut own = ItemFrame::default();
+                let textures = self.draw_all(sim, &mut own, register);
+                DrawnLabels {
+                    back: own.back,
+                    front: own.front,
+                    textures,
+                    sub_offsets: self.sub_offsets.clone(),
+                }
+            }
+        };
+        for (list, own) in [
+            (&mut frame.back, &drawn.back),
+            (&mut frame.front, &drawn.front),
+        ] {
+            if !own.is_empty() {
+                list.extend_from_slice(own);
+                list.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+            }
+        }
+        let textures = drawn.textures.clone();
+        self.drawn = Some(drawn);
+        textures
+    }
+
+    fn draw_all(
         &mut self,
         sim: &Simulation,
         frame: &mut ItemFrame,
@@ -643,8 +692,6 @@ impl LabelViews {
                 });
             }
         }
-        frame.back.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-        frame.front.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         self.sync_pages(&used)
     }
 

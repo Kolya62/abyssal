@@ -1007,10 +1007,10 @@ fn item_origins(
     sim: &Simulation,
     world: &World,
     round_level: &RoundLevel,
-) -> std::collections::HashMap<EntityId, crate::campaign::round_state::ItemOrigin> {
+) -> abyssal_core::collections::HashMap<EntityId, crate::campaign::round_state::ItemOrigin> {
     use crate::campaign::capture::ItemIndex;
     use crate::campaign::round_state::ItemOrigin;
-    let mut out = std::collections::HashMap::new();
+    let mut out = abyssal_core::collections::HashMap::default();
     if round_level.generated_outposts.is_empty() {
         return out;
     }
@@ -1312,7 +1312,7 @@ fn spawn_crew(
         version: session.saved_version(),
     };
     let mut mapping = Vec::new();
-    let mut sources = std::collections::HashMap::new();
+    let mut sources = abyssal_core::collections::HashMap::default();
     // Crew members join team 1, and so do the main sub and its linked subs
     // (§5.1 step 5).
     {
@@ -1476,7 +1476,7 @@ struct SpawnedCrew {
     /// (record index in the campaign's crew list, character).
     records: Vec<(usize, EntityId)>,
     /// Source elements of the restored inventory items.
-    sources: std::collections::HashMap<EntityId, abyssal_xml::RawElement>,
+    sources: abyssal_core::collections::HashMap<EntityId, abyssal_xml::RawElement>,
 }
 
 /// The event manager of a campaign round: content, texts, spawn content and

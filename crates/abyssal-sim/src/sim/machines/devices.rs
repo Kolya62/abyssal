@@ -13,7 +13,7 @@
 //! any handler, including its own), and continues, so signal order and
 //! re-entrancy follow the specs' step order.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_physics::Vec2;
@@ -1727,7 +1727,7 @@ pub(crate) fn connected_items(
         if conn(start).is_none_or(|c| c.is_power) {
             continue;
         }
-        let mut seen = std::collections::HashSet::from([start]);
+        let mut seen = abyssal_core::collections::HashSet::from_iter([start]);
         let mut found: Vec<Entity> = Vec::new();
         let mut stack = vec![start];
         while let Some(c) = stack.pop() {

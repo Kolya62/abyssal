@@ -19,7 +19,7 @@ mod tests;
 mod tooltip;
 pub mod turret;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::inventory::slot;
 
@@ -409,10 +409,10 @@ impl InventoryHud {
             dragging_slot: None,
             double_clicked: Vec::new(),
             double_actor: None,
-            flashes: HashMap::new(),
+            flashes: HashMap::default(),
             hovered: Vec::new(),
-            equip_states: HashMap::new(),
-            equip_tooltips: HashMap::new(),
+            equip_states: HashMap::default(),
+            equip_tooltips: HashMap::default(),
             hovered_equip: None,
             mouse_on_inventory: false,
             mouse: [0.0; 2],
@@ -422,7 +422,7 @@ impl InventoryHud {
             },
             time: 0.0,
             window_drag: None,
-            frame_offsets: HashMap::new(),
+            frame_offsets: HashMap::default(),
             sub_drag: None,
             button_hover: None,
             contextual: false,
@@ -858,6 +858,11 @@ impl InventoryHud {
     }
 
     // ---- §8.2 mouse on inventory ----
+
+    /// Is `mouse` on a slot of any shown inventory, or is an item dragged?
+    pub fn mouse_on_slot(&self, model: &HudModel, mouse: [f32; 2]) -> bool {
+        self.compute_mouse_on(model, mouse).0
+    }
 
     fn compute_mouse_on(&self, model: &HudModel, mouse: [f32; 2]) -> (bool, bool) {
         if model.own.is_none() {

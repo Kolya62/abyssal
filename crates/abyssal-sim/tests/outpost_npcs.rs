@@ -669,13 +669,14 @@ fn a_minor_attack_gets_the_attacker_arrested() {
     assert!(!sim.ai_criminal(me));
 }
 
-/// §6.5: a hit at or below the minor threshold (5) gets no reaction, and
+/// §6.5: a hit that stays below the minor threshold (5) with the memory of
+/// it (step 8: it counts twice) gets no reaction, and
 /// a crew bot's hit is accidental: only the NPC itself steps away.
 #[test]
 fn small_and_accidental_hits_are_tolerated() {
     let chars = characters();
     let (mut sim, me, merchant, guard) = outpost(&chars);
-    sim.ai_report_attack(merchant, Some(me), 4.0);
+    sim.ai_report_attack(merchant, Some(me), 2.0);
     ticks(&mut sim, 90);
     assert_eq!(sim.ai_combat(merchant), None);
     assert_eq!(sim.ai_combat(guard), None);
@@ -1146,7 +1147,7 @@ fn combat(
 
 /// Shots (launched pellets) seen while running `n` ticks.
 fn shots(sim: &mut Simulation, n: u32) -> usize {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = abyssal_core::collections::HashSet::default();
     for _ in 0..n {
         sim.tick();
         let world = sim.world();

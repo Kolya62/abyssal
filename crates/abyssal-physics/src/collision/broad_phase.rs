@@ -29,7 +29,7 @@
 //! sorted), D4 (16-bit packed duplicate key), D7 (owner-tag skip, in the tree)
 //! and D8 (the caller's body-level pre-filter).
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 
 use super::dynamic_tree::DynamicTree;
 use super::{Aabb, RayCastInput, test_overlap_aabb};
@@ -148,7 +148,7 @@ impl<T: Copy + Default> BroadPhase<T> {
     /// 65 536 and then silently drops a real pair, as in the original.
     pub fn update_pairs(&mut self, mut prefilter: impl FnMut(T, T) -> bool) -> Vec<(T, T)> {
         let mut pairs = Vec::new();
-        let mut seen: HashSet<u64> = HashSet::new();
+        let mut seen: FxHashSet<u64> = FxHashSet::default();
         for i in 0..self.move_buffer.len() {
             let query_proxy_id = self.move_buffer[i];
             if query_proxy_id == NULL_PROXY {

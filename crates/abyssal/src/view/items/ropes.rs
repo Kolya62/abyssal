@@ -9,7 +9,7 @@
 //! starts at the barrel pivot), the end offset's mirror for a target
 //! facing left (the body angle is used as is).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -70,7 +70,7 @@ impl RopeViews {
     pub fn new(resolve: Box<Resolve>) -> Self {
         Self {
             resolve,
-            sprites: HashMap::new(),
+            sprites: HashMap::default(),
         }
     }
 

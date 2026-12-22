@@ -20,7 +20,7 @@
 //! whose bodies the weapons own; [`follow_flights`] keeps the rectangles of
 //! those at their bodies.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::item::BodyDef;
 use abyssal_physics::{BodyHandle, BodyType, Vec2};
@@ -267,7 +267,7 @@ impl Rooms {
         let subs = world
             .get_resource::<Physics>()
             .map_or(0, |p| p.0.submarine_count());
-        let mut currents: HashMap<Entity, Vec<Current>> = HashMap::new();
+        let mut currents: HashMap<Entity, Vec<Current>> = HashMap::default();
         let gaps = world.get_resource::<EntityOrder>().map(|o| &o.gaps[..]);
         for g in gaps
             .unwrap_or_default()

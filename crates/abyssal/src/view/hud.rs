@@ -7,7 +7,7 @@
 //! interaction update, messages and progress bars from simulation events.
 //! Rules: `docs/specs/character-hud.md`.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -464,8 +464,8 @@ impl HudView {
         let resolve: Box<super::screen_effects::ContentResolve> =
             Box::new(move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path));
         let reg = Arc::clone(&content.characters.afflictions);
-        let mut sizes = HashMap::new();
-        let mut icons = HashMap::new();
+        let mut sizes = HashMap::default();
+        let mut icons = HashMap::default();
         for (k, p) in reg.prefabs.iter().enumerate() {
             if let Some(el) = &p.icon
                 && let Some(icon) = sprite_icon(el, &*resolve, &mut sizes)
@@ -474,7 +474,7 @@ impl HudView {
             }
         }
         // Treatment candidates: every item a suitable treatment names.
-        let mut treatment_items = HashMap::new();
+        let mut treatment_items = HashMap::default();
         for p in &reg.prefabs {
             for (item, _) in &p.treatments {
                 let key = item.to_ascii_lowercase();
@@ -493,7 +493,7 @@ impl HudView {
             }
         }
         let controls = &settings.controls;
-        let mut bindings = HashMap::new();
+        let mut bindings = HashMap::default();
         for (name, _, _) in abyssal_config::keys::INPUT_TYPES {
             bindings.insert(
                 name.to_ascii_lowercase(),
@@ -532,9 +532,9 @@ impl HudView {
             sizes,
             reg,
             icons: Arc::new(icons),
-            species: HashMap::new(),
-            jobs: HashMap::new(),
-            crosshairs: HashMap::new(),
+            species: HashMap::default(),
+            jobs: HashMap::default(),
+            crosshairs: HashMap::default(),
             turret_aim: None,
             floating: Floating::default(),
             treatment_items,
@@ -1651,7 +1651,7 @@ impl HudView {
             && let Some(inv) = store.character_inventory(c)
         {
             let mut todo: Vec<EntityId> = store.get(inv).map(|i| i.all_items()).unwrap_or_default();
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             while let Some(id) = todo.pop() {
                 if !seen.insert(id) {
                     continue;
@@ -2323,7 +2323,7 @@ mod crosshair_install_tests {
         let root = install.root.clone();
         let resolver = CaseInsensitiveResolver::new();
         let resolve = |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
-        let mut sizes = HashMap::new();
+        let mut sizes = HashMap::default();
         let camera = HudCamera {
             position: [0.0, 0.0],
             zoom: 1.3,

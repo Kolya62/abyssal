@@ -3,7 +3,7 @@
 
 //! Components and resources shared by the tick systems (ADR 0013).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_core::random::MtRandom;
 use bevy_ecs::prelude::{Component, Entity, Resource};

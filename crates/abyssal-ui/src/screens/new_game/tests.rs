@@ -42,7 +42,7 @@ fn seed_and_numbers() {
 
 // ---- crew page (§6) --------------------------------------------------------
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::characters::appearance::{AttachmentKind, LimbSprite};
 use abyssal_content::crew::{JobInfo, NamesFile};
@@ -299,7 +299,7 @@ fn fixture(w: u32, h: u32) -> Fixture {
     }]);
     let res = UiResources {
         styles: Arc::new(styles),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,

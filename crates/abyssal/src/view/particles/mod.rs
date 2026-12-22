@@ -20,7 +20,7 @@ pub mod emitter;
 pub mod fire;
 pub mod gaps;
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_content::prefabs::particles::{DrawOrder, ParticlePrefab, ParticlePrefabs};
 use abyssal_core::random::{self, MtRandom};
@@ -451,8 +451,8 @@ impl ParticleSystem {
             limit: 0,
             next_serial: 0,
             rng: MtRandom::from_u32(seed),
-            reported: HashSet::new(),
-            anchors: HashMap::new(),
+            reported: HashSet::default(),
+            anchors: HashMap::default(),
         };
         system.set_limit(limit);
         system

@@ -11,7 +11,7 @@
 //! faces), `docs/specs/character-health.md` §8.3 (blood particles). The
 //! obstructed vision is in [`super::lights`].
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use bevy_ecs::prelude::{Entity, Res, ResMut, Resource, World};
 

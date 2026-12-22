@@ -6,7 +6,7 @@
 //! and the readout strings arrive through a channel.
 //! Rules: docs/specs/loading-screen.md §1–§3, §7, §9, §12–§13.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -230,7 +230,7 @@ pub fn startup(
     let mut content: Option<Content> = None;
     let mut error: Option<String> = None;
     let mut sound: Option<SoundSystem> = None;
-    let mut held: HashSet<String> = HashSet::new();
+    let mut held: HashSet<String> = HashSet::default();
     let mut clicked = false;
     let mut mouse = [0.0f32; 2];
     let mut focused = true;
@@ -599,7 +599,7 @@ pub fn round(
         screen.repick_tip(&tips(&TextStore::build(&content.text_files, &language)));
     }
     let rate = screens.rate_hz.clone();
-    let mut held: HashSet<String> = HashSet::new();
+    let mut held: HashSet<String> = HashSet::default();
     let mut clicked = false;
     let mut focused = true;
     let mut mouse = [0.0f32; 2];

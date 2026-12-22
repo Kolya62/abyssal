@@ -6,7 +6,7 @@
 //! the per-character splash interval.
 //! Rules: `docs/specs/world-audio.md` §8.2–§8.5.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_audio::VoiceId;
 use abyssal_content::round_sound::{CharacterSoundState, CharacterSounds};

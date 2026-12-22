@@ -3,7 +3,7 @@
 
 //! Layout and binding tests of the machine interfaces without install data.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use crate::style::StyleRegistry;
 fn hud() -> MachineHud {
     let res = UiResources {
         styles: Arc::new(StyleRegistry::build(&[])),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,
@@ -234,6 +234,102 @@ fn dragging_moves_the_frame_and_keeps_the_offset() {
     h.update(&MachineInput::default(), None, &NoTexts);
     h.update(&MachineInput::default(), Some(&m), &NoTexts);
     assert_eq!(rects(&h)["frame"].x, 1020);
+}
+
+/// A press on a slot belongs to the inventory: the window stays (reported
+/// from play 2026-12-22: it followed the mouse, so the item always fell back
+/// into its own slot).
+#[test]
+fn a_press_on_a_slot_does_not_drag_the_window() {
+    let mut h = hud();
+    let m = model(
+        PanelKind::Pump(PumpModel::default()),
+        r#"<GuiFrame relativesize="0.25,0.2" minsize="420,220" anchor="Center" style="ItemUI"/>"#,
+        HudProps::default(),
+    );
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let before = rects(&h)["frame"];
+    for (mouse, held, down) in [
+        ([730.0, 640.0], true, true),
+        ([1030.0, 640.0], true, false),
+        ([1030.0, 640.0], false, false),
+    ] {
+        h.event(&InputEvent::PointerMoved(mouse));
+        let input = MachineInput {
+            mouse,
+            primary_held: held,
+            primary_down: down,
+            on_inventory: true,
+            ..MachineInput::default()
+        };
+        h.update(&input, Some(&m), &NoTexts);
+    }
+    assert_eq!(rects(&h)["frame"], before);
+}
+
+/// The expected results stand side by side inside the window, also after
+/// more was put in (reported from play 2026-12-22: only the first one was
+/// seen, the others were below the edge).
+#[test]
+fn deconstruction_results_stand_in_a_row() {
+    let entry = |id: &str, amount| PreviewEntry {
+        identifier: id.into(),
+        amount,
+        icon: None,
+        color: Color::WHITE,
+        tooltip: String::new(),
+    };
+    let mut d = DeconstructorModel {
+        button_text: "Deconstruct".into(),
+        info_text: String::new(),
+        info_area_width: 0.0,
+        simultaneous: false,
+        active: false,
+        progress: 0.0,
+        powered: true,
+        input: None,
+        output: None,
+        input_empty: false,
+        non_deconstructable_slot: None,
+        occupied: Vec::new(),
+        button_enabled: true,
+        show_output: true,
+        preview: Vec::new(),
+    };
+    let mut h = hud();
+    for n in [1, 3, 14] {
+        d.preview = (0..n).map(|k| entry(&format!("m{k}"), 12)).collect();
+        let m = model(
+            PanelKind::Deconstructor(Box::new(d.clone())),
+            r#"<GuiFrame relativesize="0.25,0.37" anchor="Center" style="ItemUI"/>"#,
+            HudProps::default(),
+        );
+        for _ in 0..3 {
+            h.update(&MachineInput::default(), Some(&m), &NoTexts);
+        }
+        let frame = rects(&h)["frame"];
+        let Panel::Deconstructor(p) = &h.open[0].panel else {
+            panic!("another panel");
+        };
+        let shown: Vec<Rect> = p.entry_rects(&h.ui);
+        assert_eq!(shown.len(), n);
+        for r in &shown {
+            assert!(r.w > 0 && r.h > 0, "{r:?}");
+            assert!(
+                r.x >= frame.x && r.right() <= frame.right(),
+                "{r:?} {frame:?}"
+            );
+            assert!(
+                r.y >= frame.y && r.bottom() <= frame.bottom(),
+                "{r:?} {frame:?}"
+            );
+            assert_eq!(r.y, shown[0].y);
+        }
+        assert!(
+            shown.windows(2).all(|w| w[0].right() <= w[1].x + 1),
+            "{shown:?}"
+        );
+    }
 }
 
 #[test]
@@ -1157,7 +1253,7 @@ fn autopilot_texts_fit_in_every_language() {
     let fonts = Arc::new(fonts);
     let mut problems = Vec::new();
     for language in ["English", "Russian", "German"] {
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         let dir = root.join("Content/Texts").join(language);
         for f in std::fs::read_dir(&dir).expect("texts").flatten() {
             let Ok(d) = abyssal_xml::Document::parse_bytes(&std::fs::read(f.path()).expect("file"))
@@ -1358,7 +1454,7 @@ impl Install {
     }
 
     fn texts(&self, language: &str) -> InstallTexts {
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         let dir = self.root.join("Content/Texts").join(language);
         for f in std::fs::read_dir(&dir).expect("texts").flatten() {
             let bytes = std::fs::read(f.path()).expect("file");

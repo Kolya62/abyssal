@@ -11,7 +11,7 @@
 
 #![allow(clippy::print_stderr)]
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -84,7 +84,7 @@ fn content() -> Content {
 }
 
 fn reachable(level: &Level, from: usize) -> HashSet<usize> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut stack = vec![from];
     while let Some(w) = stack.pop() {
         if seen.insert(w) {

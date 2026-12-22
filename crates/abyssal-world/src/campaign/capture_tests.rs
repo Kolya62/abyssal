@@ -7,7 +7,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_formats::save::archive::SubEntry;
 use abyssal_formats::save::write::gzip;
@@ -135,7 +135,7 @@ fn regenerate(subs: &[Submarine], items: &ItemIndex) -> RegeneratedSub {
         subs,
         0,
         items,
-        &HashMap::new(),
+        &HashMap::default(),
         None,
         &|_| Vec::new(),
         &mut |doc: Doc<'_>| {
@@ -240,7 +240,7 @@ fn a_dropped_item_keeps_its_settings() {
         </Item>"#,
     )
     .unwrap();
-    let sources: HashMap<EntityId, RawElement> = HashMap::from([(EntityId(6), pocket.root)]);
+    let sources: HashMap<EntityId, RawElement> = HashMap::from_iter([(EntityId(6), pocket.root)]);
     let mut lamp = item(6, "lamp", 0, None);
     lamp.body = Some([50.0, 60.0]);
     let entry = SubEntry {

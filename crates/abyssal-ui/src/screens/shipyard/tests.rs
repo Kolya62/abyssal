@@ -39,7 +39,7 @@ fn screen(size: (u32, u32), m: &ShipyardModel) -> ShipyardScreen {
     }]);
     let res = UiResources {
         styles: Arc::new(styles),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,

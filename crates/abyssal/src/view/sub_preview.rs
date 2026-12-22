@@ -5,7 +5,7 @@
 //!
 //! Rules: `docs/specs/tab-menu.md` §5.1a.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -133,7 +133,7 @@ impl ScreenPreview {
         let movement = ["Left", "Right", "Up", "Down"];
         Self {
             preview,
-            held: HashSet::new(),
+            held: HashSet::default(),
             movement: movement.map(|k| controls.binding(k).to_lowercase()),
             escape: false,
             pointer: None,
@@ -275,7 +275,7 @@ fn rooms(world: &World) -> Vec<PreviewRoom> {
     };
     let mut rooms: Vec<PreviewRoom> = Vec::new();
     // Hull → room; joining moves every hull of the later room.
-    let mut of: HashMap<EntityId, usize> = HashMap::new();
+    let mut of: HashMap<EntityId, usize> = HashMap::default();
     let mut hulls = Vec::new();
     for e in &sub.entities {
         if let EntityKind::Hull(h) = &e.kind
@@ -299,7 +299,7 @@ fn rooms(world: &World) -> Vec<PreviewRoom> {
             }
         }
     }
-    let mut place: HashMap<usize, usize> = HashMap::new();
+    let mut place: HashMap<usize, usize> = HashMap::default();
     for (e, name, rect) in hulls {
         let Some(&room) = of.get(&e.id) else { continue };
         let at = *place.entry(room).or_insert_with(|| {

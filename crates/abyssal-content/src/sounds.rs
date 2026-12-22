@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/audio.md` §2, `docs/specs/world-audio.md` §2,
 //! `docs/specs/content-packages.md` §5.2.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::{Element, values};
 
@@ -331,8 +331,8 @@ impl SoundSet {
     /// A `<Clear>` hides everything from packages with a lower index than the
     /// highest-index clearing package.
     pub fn build(files: &[(usize, SoundFile)], errors: &mut Vec<SoundError>) -> Self {
-        let mut bases: HashMap<String, (usize, SoundEntry)> = HashMap::new();
-        let mut overrides: HashMap<String, (usize, SoundEntry)> = HashMap::new();
+        let mut bases: HashMap<String, (usize, SoundEntry)> = HashMap::default();
+        let mut overrides: HashMap<String, (usize, SoundEntry)> = HashMap::default();
         let mut order: Vec<String> = Vec::new();
         let cleared_below = files
             .iter()

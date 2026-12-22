@@ -12,7 +12,7 @@
 //! ([`LevelObjectViews::set_states`]). Nothing pushes the positional
 //! deformations yet (§6.3).
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 use std::sync::Arc;
 
 use abyssal_content::level_objects::{LevelObjectPrefab, LevelObjectPrefabs, TriggerDef};
@@ -327,7 +327,7 @@ impl LevelObjectViews {
             prefabs: Arc::clone(&prefabs),
         };
         out.grid = vec![Vec::new(); (out.size[0] * out.size[1]) as usize];
-        let mut registered = HashSet::new();
+        let mut registered = HashSet::default();
         for placed in &level.objects {
             let Some(prefab) = prefabs.prefabs.get(placed.prefab) else {
                 continue;
@@ -551,7 +551,7 @@ impl LevelObjectViews {
             return;
         }
         let mut lists: [Vec<u32>; 3] = Default::default();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let [x0, y0, x1, y1] = covered;
         let middle = [(x0 + x1) / 2, (y0 + y1) / 2];
         let others = (x0..=x1)

@@ -533,7 +533,7 @@ fn an_event_points_at_an_order() {
 fn ui() -> Ui {
     let res = crate::ui::UiResources {
         styles: Arc::new(crate::style::StyleRegistry::default()),
-        fonts: Arc::new(std::collections::HashMap::new()),
+        fonts: Arc::new(abyssal_core::collections::HashMap::default()),
         install_root: Arc::from(std::path::Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,

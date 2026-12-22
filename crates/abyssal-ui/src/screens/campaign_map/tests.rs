@@ -6,7 +6,7 @@
 //! questions, hovering and the cursor. Texts are checked on the install
 //! (`crates/abyssal/src/view/campaign_map_tests.rs`).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use abyssal_content::campaign_map::MapLook;
@@ -44,7 +44,7 @@ fn screen_of(size: (u32, u32)) -> CampaignMapScreen {
     }]);
     let res = UiResources {
         styles: Arc::new(styles),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,

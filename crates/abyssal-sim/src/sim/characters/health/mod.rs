@@ -33,7 +33,7 @@ pub mod saved;
 pub mod tick;
 pub mod treatment;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::afflictions::AfflictionPrefabs;
@@ -536,7 +536,7 @@ impl Pass {
                     .is_some_and(|e| world.get::<Character>(e).is_some())
             });
         }
-        let mut air = HashMap::new();
+        let mut air = HashMap::default();
         if !healths.is_empty()
             && let Some(order) = world.get_resource::<EntityOrder>()
         {
@@ -786,9 +786,11 @@ pub(crate) struct Blow<'a> {
     pub hit: LimbHit,
 }
 
-/// Deals a blow without a stun of its own.
-pub(crate) fn deal(world: &mut World, target: Entity, blow: &Blow<'_>) {
-    deal_with(world, target, blow, 0.0, |_, _, _| {});
+/// Deals a blow without a stun of its own; returns the damage.
+pub(crate) fn deal(world: &mut World, target: Entity, blow: &Blow<'_>) -> f32 {
+    let mut damage = 0.0;
+    deal_with(world, target, blow, 0.0, |_, r, _| damage = r.damage);
+    damage
 }
 
 /// Deals a blow with the attack's stun; `then` sees the result and whether

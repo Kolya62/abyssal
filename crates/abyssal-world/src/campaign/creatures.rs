@@ -11,7 +11,7 @@
 //! creature whose species is not there (a mod is off) stays in the save; the
 //! original drops it. The seat of a creature in a machine is not kept.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::jobs::Team;
 use abyssal_core::random::range_i32;

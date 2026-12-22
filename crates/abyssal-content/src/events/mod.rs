@@ -19,7 +19,7 @@ pub mod set;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_xml::Element;
@@ -237,7 +237,7 @@ fn resolve<'a>(
     errors: &mut Vec<(usize, String)>,
 ) -> Vec<Candidate<'a>> {
     let mut order: Vec<String> = Vec::new();
-    let mut chosen: HashMap<String, Candidate<'a>> = HashMap::new();
+    let mut chosen: HashMap<String, Candidate<'a>> = HashMap::default();
     for c in candidates {
         if floor.is_some_and(|f| c.priority < f) {
             continue;
@@ -366,7 +366,7 @@ impl EventContent {
     /// inline prefabs of every root set depth-first; the first prefab with
     /// an identifier wins.
     fn rebuild_registry(&mut self) {
-        let mut all: HashMap<String, Arc<EventPrefab>> = HashMap::new();
+        let mut all: HashMap<String, Arc<EventPrefab>> = HashMap::default();
         let mut order = Vec::new();
         let mut add = |p: &Arc<EventPrefab>| {
             let key = p.identifier.to_lowercase();

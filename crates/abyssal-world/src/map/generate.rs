@@ -9,7 +9,7 @@
 //! (§17 decision 1 (a)). Crack-line draws are made only in client mode
 //! (§6.2, §17 decision 2).
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_core::random::{GameRng, MtRandom, random_index, range_f32, shuffle, string_to_int};
 use abyssal_core::voronoi::{Bounds, Point, Voronoi};
@@ -568,7 +568,7 @@ impl Gen<'_> {
 
     /// §4.10.
     fn sort_connection_lists(&mut self) {
-        let index: std::collections::HashMap<usize, i64> = self
+        let index: abyssal_core::collections::HashMap<usize, i64> = self
             .clist
             .iter()
             .enumerate()
@@ -1425,9 +1425,9 @@ impl Gen<'_> {
 
     /// The final index-based model.
     fn into_model(mut self, ends: EndResult) -> Result<(CampaignMap, MtRandom), MapError> {
-        let loc_index: std::collections::HashMap<usize, usize> =
+        let loc_index: abyssal_core::collections::HashMap<usize, usize> =
             self.list.iter().enumerate().map(|(i, l)| (*l, i)).collect();
-        let conn_index: std::collections::HashMap<usize, usize> = self
+        let conn_index: abyssal_core::collections::HashMap<usize, usize> = self
             .clist
             .iter()
             .enumerate()

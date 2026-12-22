@@ -15,7 +15,7 @@
 //! brightness, animation), §9.1 (culling and priority), §9.3–§9.4 (glow
 //! sprites); `docs/specs/world-rendering.md` §4.4 (cone textures).
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, SpriteDef};
 use abyssal_render::world::{LightAnim, SceneSprite, WorldLight};
@@ -47,6 +47,8 @@ pub(super) struct LightViews {
     glows: HashMap<(usize, usize), (u32, [f32; 4])>,
     /// The simulation's lights this frame, by item.
     now: HashMap<EntityId, Vec<LightView>>,
+    /// The same in item order.
+    all: Vec<LightView>,
     /// The item light behind each static scene light.
     scene: Vec<SceneLightItem>,
     /// Lights baked into the static scene: (item, component).
@@ -211,8 +213,9 @@ impl ItemViews {
     /// Reads the simulation's lights for this frame.
     pub(super) fn refresh_lights(&mut self, sim: &Simulation) {
         self.lights.now.clear();
-        for v in sim.item_lights() {
-            self.lights.now.entry(v.item).or_default().push(v);
+        self.lights.all = sim.item_lights();
+        for v in &self.lights.all {
+            self.lights.now.entry(v.item).or_default().push(*v);
         }
     }
 
@@ -279,7 +282,11 @@ impl ItemViews {
         prefabs: &MapPrefabs,
         inputs: &LightInputs<'_>,
     ) -> ItemLightFrame {
-        let views = sim.item_lights();
+        // As read for this tick's items.
+        let views = match std::mem::take(&mut self.lights.all) {
+            v if v.is_empty() => sim.item_lights(),
+            v => v,
+        };
         let by_key: HashMap<(EntityId, usize), &LightView> =
             views.iter().map(|v| ((v.item, v.component), v)).collect();
         // Static scene lamps follow the simulation (§4, §5): off → 0, and
@@ -453,6 +460,7 @@ impl ItemViews {
             .filter(|(_, a)| a.body.is_some())
             .map(|(id, a)| (*id, a.angle()))
             .collect();
+        self.lights.all = views;
         out.sort_by(|a, b| b.0.total_cmp(&a.0));
         ItemLightFrame {
             lights: out.into_iter().map(|(_, l)| l).collect(),
@@ -464,7 +472,7 @@ impl ItemViews {
 
     /// Held and worn items: the drawn (interpolated) pose of their body.
     fn anchors(&self, inputs: &LightInputs<'_>) -> HashMap<EntityId, Anchor> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         for c in inputs.characters {
             for h in &c.held {
                 let Some(p) = h.pose else { continue };
@@ -512,7 +520,7 @@ fn worn_anchors(
     prefabs: &MapPrefabs,
     inputs: &LightInputs<'_>,
 ) -> HashMap<(EntityId, usize), (usize, Anchor)> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for c in inputs.characters {
         for w in &c.worn {
             let Some(prefab) = prefabs.items.get(w.prefab) else {

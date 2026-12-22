@@ -7,7 +7,7 @@
 //!
 //! Rules: `docs/specs/level-ruins-wrecks.md` §2.2, §3.6, §4, §7.1.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_content::level_subs::{LevelSubFile, is_thalamus};
 use abyssal_content::outposts::modules::id_eq;

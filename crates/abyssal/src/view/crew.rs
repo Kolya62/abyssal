@@ -9,7 +9,7 @@
 //! Rules: docs/specs/crew-and-orders.md, docs/specs/chat.md,
 //! docs/specs/objectives-hud.md.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -347,6 +347,8 @@ pub struct CrewView {
     /// simulation knew and had killed when they were last compared.
     creatures: (abyssal_config::creatures::CreatureMetrics, Option<PathBuf>),
     creatures_seen: (usize, usize),
+    /// Who hears the controlled character, as asked in this tick.
+    hearing: ((u64, Option<EntityId>), HashMap<EntityId, bool>),
     /// Auto-hide events of the crew list and chat (`turret-hud.md` §2.2).
     hiding: abyssal_ui::hud::crew::hiding::Hiding,
     /// The campaign map is open: whether the chat was open before it.
@@ -395,7 +397,7 @@ impl CrewView {
         let resolve: Box<super::screen_effects::ContentResolve> =
             Box::new(move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path));
         let controls = &settings.controls;
-        let mut bindings = HashMap::new();
+        let mut bindings = HashMap::default();
         for name in [
             "CrewOrders",
             "Command",
@@ -428,8 +430,8 @@ impl CrewView {
             prefabs,
             crew: Arc::clone(&content.crew),
             resolve,
-            sizes: HashMap::new(),
-            job_icons: HashMap::new(),
+            sizes: HashMap::default(),
+            job_icons: HashMap::default(),
             bindings,
             input: InputState::default(),
             model: CrewModel::default(),
@@ -442,6 +444,7 @@ impl CrewView {
             escape_used: false,
             settings_path,
             creatures_seen: (creatures.0.encountered.len(), 0),
+            hearing: Default::default(),
             creatures,
             loaded_prefs: prefs,
             hiding: Default::default(),
@@ -1423,6 +1426,10 @@ impl CrewView {
             .map(|s| s.team)
             .filter(|t| *t != abyssal_content::jobs::Team::None)
             .unwrap_or(abyssal_content::jobs::Team::Team1);
+        let now = (sim.ticks(), c);
+        if self.hearing.0 != now {
+            self.hearing = (now, HashMap::default());
+        }
         let mut members = Vec::new();
         for id in ids {
             let Some(s) = sim.member_state(id) else {
@@ -1437,11 +1444,14 @@ impl CrewView {
             };
             let job_color = prefab.as_ref().map_or(Color::WHITE, |p| color(p.ui_color));
             // Hearing is needed when the wheel opens (node blocking,
-            // shortcuts), so it is kept current every frame.
-            let hears = match c {
-                Some(c) => sim.can_hear(id, c),
-                None => true,
+            // shortcuts), so it is kept current every tick.
+            let known = self.hearing.1.get(&id).copied();
+            let hears = match (c, known) {
+                (_, Some(h)) => h,
+                (Some(c), None) => sim.can_hear(id, c),
+                (None, None) => true,
             };
+            self.hearing.1.insert(id, hears);
             let orders: Vec<OrderIcon> = sim
                 .character_orders(id)
                 .iter()
@@ -1513,14 +1523,7 @@ impl CrewView {
             .map(|(id, _, _)| match id.as_str() {
                 "reportfire" => hull.is_some_and(|h| fires.iter().any(|f| f.hull == h)),
                 "reportbreach" => hull.is_some_and(|h| hull_breached(sim, h)),
-                "reportintruders" => hull.is_some_and(|h| {
-                    sim.drawn_characters().iter().any(|o| {
-                        o.alive
-                            && o.hull == Some(h)
-                            && Some(o.id) != c
-                            && o.info.as_ref().is_none_or(|i| i.team != player_team)
-                    })
-                }),
+                "reportintruders" => hull.is_some_and(|h| sim.intruders_in(h, player_team, c)),
                 _ => false,
             })
             .collect();

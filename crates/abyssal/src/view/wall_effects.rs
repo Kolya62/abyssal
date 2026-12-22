@@ -7,7 +7,7 @@
 //! (breaches). The blast itself runs in the simulation; its sound is in
 //! [`super::audio`].
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_sim::EntityId;

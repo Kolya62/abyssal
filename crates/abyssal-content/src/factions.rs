@@ -5,7 +5,7 @@
 //! menu shows: the campaign data contract of the Reputation tab.
 //! Rules: docs/specs/tab-menu.md §7.1–§7.3, §12.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_xml::{Element, color, values};
@@ -354,7 +354,7 @@ impl CampaignReputation {
                     prefab: Arc::clone(p),
                 })
                 .collect(),
-            round_start: HashMap::new(),
+            round_start: HashMap::default(),
         }
     }
 

@@ -4,7 +4,7 @@
 //! Input → simulation call mapping (`docs/specs/inventory-hud.md` §15.1):
 //! a mock backend records what the interface asks for.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::inventory::slot;
 
@@ -166,7 +166,7 @@ fn item(id: ItemId, identifier: &str, slots: &[u32]) -> HudItem {
 
 /// Scenario A of §15.2: ID card, toolbelt, wrench, 12 rounds.
 fn model() -> HudModel {
-    let mut items = HashMap::new();
+    let mut items = HashMap::default();
     items.insert(CARD, item(CARD, "idcard", &[slot::CARD, slot::ANY]));
     let mut belt = item(BELT, "toolbelt", &[slot::BAG, slot::HANDS]);
     belt.container = Some(HudContainer {

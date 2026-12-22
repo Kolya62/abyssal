@@ -9,7 +9,7 @@
 //! Rules: `docs/specs/turret-hud.md` §3 (order), §5 (tint), §6 (bar), §7
 //! (slots and flash outline), §10 (no interaction), §16 (quirks).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use super::InventoryHud;
 use super::draw::{SLOT_SOURCE, icon_at, named_color, nine_slice, quad, style_sprite};

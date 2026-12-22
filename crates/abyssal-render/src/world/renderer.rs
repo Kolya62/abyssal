@@ -12,11 +12,13 @@ use wgpu::util::DeviceExt;
 use super::characters::LevelLayer;
 use super::light_volume::{self, VolumeVertex};
 use super::placement;
+use super::scene_list::{SceneList, View, runs_between, texture_runs};
 use super::smoothing::{AntiAliasing, ImageQuality, Smoothing};
 use super::{
     BandPhase, Casters, HullView, SceneSprite, WHITE_TEXTURE, WaterColumn, WorldFrame, WorldScene,
     WorldSprite, water_columns,
 };
+use crate::gpu_times::GpuTimes;
 use crate::{GpuContext, Texture};
 
 pub(crate) const WORLD_SHADER: &str = include_str!("../../shaders/world.wgsl");
@@ -148,26 +150,6 @@ fn light_polygons(
         .collect()
 }
 
-/// An uploaded sprite list: one buffer, one draw per texture run.
-#[derive(Debug)]
-struct SpriteList {
-    buffer: Option<wgpu::Buffer>,
-    runs: Vec<(u32, Range<u32>)>,
-}
-
-/// Texture runs of consecutive sprites, as instance ranges from `base`.
-fn texture_runs(sprites: &[SceneSprite], base: u32) -> Vec<(u32, Range<u32>)> {
-    let mut runs: Vec<(u32, Range<u32>)> = Vec::new();
-    for (i, s) in sprites.iter().enumerate() {
-        let i = base + i as u32;
-        match runs.last_mut() {
-            Some((t, r)) if *t == s.texture => r.end = i + 1,
-            _ => runs.push((s.texture, i..i + 1)),
-        }
-    }
-    runs
-}
-
 /// Particle quads of the current frame: one growable buffer and the
 /// texture runs of each [`super::ParticleLists`] list.
 #[derive(Debug, Default)]
@@ -193,7 +175,7 @@ impl ParticleBuffer {
         }
         let mut data: Vec<WorldSprite> = Vec::with_capacity(total);
         for (slot, list) in all.iter().enumerate() {
-            self.runs[slot] = texture_runs(list, data.len() as u32);
+            self.runs[slot] = texture_runs(list.iter().map(|s| s.texture), data.len() as u32);
             data.extend(list.iter().map(|s| s.sprite));
         }
         if let Some(buffer) = &self.buffer
@@ -219,29 +201,6 @@ struct SpriteListRef<'a> {
     runs: &'a [(u32, Range<u32>)],
 }
 
-impl SpriteList {
-    fn as_ref(&self) -> SpriteListRef<'_> {
-        SpriteListRef {
-            buffer: self.buffer.as_ref(),
-            runs: &self.runs,
-        }
-    }
-
-    fn upload(gpu: &GpuContext, label: &str, sprites: &[SceneSprite]) -> Self {
-        let runs = texture_runs(sprites, 0);
-        let data: Vec<WorldSprite> = sprites.iter().map(|s| s.sprite).collect();
-        let buffer = (!data.is_empty()).then(|| {
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytemuck::cast_slice(&data),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
-        Self { buffer, runs }
-    }
-}
-
 /// Does `scene` need a new upload? A different scene object always does,
 /// whatever its generation: every round's scene is built with generation 1,
 /// and the render thread keeps its renderer across rounds, so comparing
@@ -257,8 +216,8 @@ pub(crate) fn scene_changed(uploaded: (u64, &Arc<WorldScene>), scene: &Arc<World
 struct Uploaded {
     generation: u64,
     scene: Arc<WorldScene>,
-    lists: [SpriteList; 5],
-    hull_fill: SpriteList,
+    lists: [SceneList; 5],
+    hull_fill: SceneList,
     /// Water columns (vertex instances), how many fit and how many are
     /// drawn.
     hulls: wgpu::Buffer,
@@ -456,6 +415,8 @@ pub struct WorldRenderer {
     targets: Option<Targets>,
     /// Anti-aliasing and the size of the world image.
     quality: ImageQuality,
+    /// How long each pass takes (measurements).
+    times: GpuTimes,
     fxaa: wgpu::RenderPipeline,
     smoothing: Option<Smoothing>,
     /// This frame's particles (`particles.md` §8.4).
@@ -653,6 +614,7 @@ fn color(c: [f32; 4]) -> wgpu::Color {
 }
 
 fn begin<'e>(
+    times: &'e GpuTimes,
     encoder: &'e mut wgpu::CommandEncoder,
     label: &str,
     view: &'e wgpu::TextureView,
@@ -670,7 +632,7 @@ fn begin<'e>(
             },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: times.pass(label),
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -1220,6 +1182,7 @@ impl WorldRenderer {
             uploaded: None,
             targets: None,
             quality: ImageQuality::default(),
+            times: GpuTimes::new(gpu),
             fxaa,
             smoothing: None,
             particles: ParticleBuffer::default(),
@@ -1285,11 +1248,11 @@ impl WorldRenderer {
             texture_start.elapsed().as_secs_f64() * 1000.0,
         );
         let lists = [
-            SpriteList::upload(gpu, "back structures", &scene.lists.back_structures),
-            SpriteList::upload(gpu, "back", &scene.lists.back),
-            SpriteList::upload(gpu, "walls", &scene.lists.walls),
-            SpriteList::upload(gpu, "front", &scene.lists.front),
-            SpriteList::upload(gpu, "light sprites", &scene.lists.light_sprites),
+            SceneList::new(gpu, "back structures", &scene.lists.back_structures, &[]),
+            SceneList::new(gpu, "back", &scene.lists.back, &scene.lists.back_depths),
+            SceneList::new(gpu, "walls", &scene.lists.walls, &[]),
+            SceneList::new(gpu, "front", &scene.lists.front, &scene.lists.front_depths),
+            SceneList::new(gpu, "light sprites", &scene.lists.light_sprites, &[]),
         ];
         // The fill moves with the hull's sub.
         let fill: Vec<SceneSprite> = scene
@@ -1298,7 +1261,7 @@ impl WorldRenderer {
             .enumerate()
             .map(|(i, h)| hull_fill(h, scene.subs.hull(i)))
             .collect();
-        let hull_fill = SpriteList::upload(gpu, "hull fill", &fill);
+        let hull_fill = SceneList::new(gpu, "hull fill", &fill, &[]);
         let columns: Vec<WaterColumn> = scene
             .hulls
             .iter()
@@ -1333,14 +1296,13 @@ impl WorldRenderer {
         let vertices: usize = volumes.draws.iter().map(|d| d.1.len()).sum();
         let (los_segments, los_ends) = los_buffers(gpu, &casters, &door_applied, &[]);
         tracing::info!(
-            "world scene: {} textures, {} sprites in {} texture runs, {} lights ({} light \
+            "world scene: {} textures, {} sprites, {} lights ({} light \
              volumes, {} vertices, built in {:.1} ms)",
             scene.textures.len(),
             scene.lists.back_structures.len()
                 + scene.lists.back.len()
                 + scene.lists.walls.len()
                 + scene.lists.front.len(),
-            lists.iter().map(|l| l.runs.len()).sum::<usize>(),
             scene.lights.len(),
             volumes.draws.len(),
             vertices,
@@ -1873,11 +1835,12 @@ impl WorldRenderer {
     fn draw_list(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        list: &SpriteList,
+        list: &SceneList,
         pipeline: &wgpu::RenderPipeline,
         camera: &wgpu::BindGroup,
     ) {
-        self.draw_runs(pass, list.as_ref(), pipeline, camera);
+        let (buffer, runs) = list.drawn();
+        self.draw_runs(pass, SpriteListRef { buffer, runs }, pipeline, camera);
     }
 
     /// The below-water list with this frame's sorted character sprites
@@ -1889,29 +1852,21 @@ impl WorldRenderer {
         frame: &WorldFrame,
     ) {
         let list = &up.lists[1];
-        let total = list.runs.last().map_or(0, |(_, r)| r.end) as usize;
-        let depths = &up.scene.lists.back_depths;
+        let total = list.len();
         let sorted = &frame.characters.sorted;
-        let parts = if depths.len() == total {
-            super::characters::interleave(depths, sorted)
-        } else {
-            vec![(total, 0..sorted.len())]
+        let parts = match list.depths() {
+            Some(depths) => super::characters::interleave(depths, sorted),
+            None => vec![(total, 0..sorted.len())],
         };
-        let draw_static = |pass: &mut wgpu::RenderPass<'_>, from: usize, to: usize| {
+        let (buffer, all) = list.drawn();
+        let mut cursor = 0;
+        let mut draw_static = |pass: &mut wgpu::RenderPass<'_>, from: usize, to: usize| {
             if to <= from {
                 return;
             }
-            let (from, to) = (from as u32, to as u32);
-            let runs: Vec<(u32, Range<u32>)> = list
-                .runs
-                .iter()
-                .filter_map(|(t, r)| {
-                    let (a, b) = (r.start.max(from), r.end.min(to));
-                    (a < b).then_some((*t, a..b))
-                })
-                .collect();
+            let runs = runs_between(all, &mut cursor, from, to);
             let clipped = SpriteListRef {
-                buffer: list.buffer.as_ref(),
+                buffer,
                 runs: &runs,
             };
             self.draw_runs(pass, clipped, &self.sprite_alpha, &self.camera_group);
@@ -1934,29 +1889,21 @@ impl WorldRenderer {
         frame: &WorldFrame,
     ) {
         let list = &up.lists[3];
-        let total = list.runs.last().map_or(0, |(_, r)| r.end) as usize;
-        let depths = &up.scene.lists.front_depths;
+        let total = list.len();
         let items = &frame.characters.front;
-        let parts = if depths.len() == total {
-            super::characters::interleave(depths, items)
-        } else {
-            vec![(total, 0..items.len())]
+        let parts = match list.depths() {
+            Some(depths) => super::characters::interleave(depths, items),
+            None => vec![(total, 0..items.len())],
         };
-        let draw_static = |pass: &mut wgpu::RenderPass<'_>, from: usize, to: usize| {
+        let (buffer, all) = list.drawn();
+        let mut cursor = 0;
+        let mut draw_static = |pass: &mut wgpu::RenderPass<'_>, from: usize, to: usize| {
             if to <= from {
                 return;
             }
-            let (from, to) = (from as u32, to as u32);
-            let runs: Vec<(u32, Range<u32>)> = list
-                .runs
-                .iter()
-                .filter_map(|(t, r)| {
-                    let (a, b) = (r.start.max(from), r.end.min(to));
-                    (a < b).then_some((*t, a..b))
-                })
-                .collect();
+            let runs = runs_between(all, &mut cursor, from, to);
             let clipped = SpriteListRef {
-                buffer: list.buffer.as_ref(),
+                buffer,
                 runs: &runs,
             };
             self.draw_runs(pass, clipped, &self.sprite_alpha, &self.camera_group);
@@ -2229,12 +2176,12 @@ impl WorldRenderer {
             AntiAliasing::Off => {}
             AntiAliasing::Fxaa => {
                 let black = Some([0.0, 0.0, 0.0, 1.0]);
-                let mut pass = begin(encoder, "fxaa", &smoothing.image.view, black);
+                let mut pass = begin(&self.times, encoder, "fxaa", &smoothing.image.view, black);
                 self.screen_pass(&mut pass, &self.fxaa, &t.final_group);
             }
             AntiAliasing::Smaa => smoothing.smaa(gpu, encoder, |encoder, input| {
                 let black = Some([0.0, 0.0, 0.0, 1.0]);
-                let mut pass = begin(encoder, "smaa input", input, black);
+                let mut pass = begin(&self.times, encoder, "smaa input", input, black);
                 self.screen_pass(&mut pass, &self.copy_replace, &t.final_group);
             }),
         }
@@ -2256,6 +2203,19 @@ impl WorldRenderer {
     /// Records the world frame into `encoder`, ending with the composed image
     /// in `surface` (cleared first). `size` is the surface size.
     pub fn render(
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &WorldFrame,
+        surface: &wgpu::TextureView,
+        size: (u32, u32),
+    ) {
+        self.times.begin_frame();
+        self.record(gpu, encoder, frame, surface, size);
+        self.times.end_frame(encoder);
+    }
+
+    fn record(
         &mut self,
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
@@ -2303,6 +2263,12 @@ impl WorldRenderer {
                 ..camera
             }),
         );
+        if let Some(up) = &mut self.uploaded {
+            let view = View::of(&frame.camera, size);
+            for list in up.lists.iter_mut().chain([&mut up.hull_fill]) {
+                list.choose(gpu, &view, &frame.sub_offsets);
+            }
+        }
         let indoor = if frame.camera.zoom > 0.6 { 1.0 } else { 0.0 };
         let (outdoor, indoors, wave_pos) = frame.water.uniform(size);
         gpu.queue.write_buffer(
@@ -2504,7 +2470,13 @@ impl WorldRenderer {
         let scene = &up.scene;
         // 2. Back structures → map.
         {
-            let mut pass = begin(encoder, "back structures", &t.map.view, Some([0.0; 4]));
+            let mut pass = begin(
+                &self.times,
+                encoder,
+                "back structures",
+                &t.map.view,
+                Some([0.0; 4]),
+            );
             self.draw_list(
                 &mut pass,
                 &up.lists[0],
@@ -2514,7 +2486,13 @@ impl WorldRenderer {
         }
         // 3. Damageable walls.
         {
-            let mut pass = begin(encoder, "walls", &t.damageable.view, Some([0.0; 4]));
+            let mut pass = begin(
+                &self.times,
+                encoder,
+                "walls",
+                &t.damageable.view,
+                Some([0.0; 4]),
+            );
             pass.set_bind_group(3, &up.wall_group, &[]);
             self.draw_list(
                 &mut pass,
@@ -2528,6 +2506,7 @@ impl WorldRenderer {
         let highlight = frame.lighting && self.characters.has_highlight();
         if highlight {
             let mut pass = begin(
+                &self.times,
                 encoder,
                 "highlight map",
                 &t.highlight.view,
@@ -2540,6 +2519,7 @@ impl WorldRenderer {
         let limb_lights = frame.lighting && self.characters.has_limb_lights();
         if limb_lights {
             let mut pass = begin(
+                &self.times,
                 encoder,
                 "limb light map",
                 &t.limb_lights.view,
@@ -2554,7 +2534,13 @@ impl WorldRenderer {
                 .level
                 .as_ref()
                 .map_or(scene.ambient, |l| l.light_ambient);
-            let mut pass = begin(encoder, "light map", &t.lightmap.view, Some(ambient));
+            let mut pass = begin(
+                &self.times,
+                encoder,
+                "light map",
+                &t.lightmap.view,
+                Some(ambient),
+            );
             self.characters
                 .draw_background_lights(&mut pass, &self.light_camera_group);
             self.draw_lights(&mut pass, up, up.behind.clone());
@@ -2621,7 +2607,7 @@ impl WorldRenderer {
             // Everything is visible, or only the area of obstructed vision.
             let clear = if vision.is_some() { 0.0 } else { 1.0 };
             let clear = Some([clear, clear, clear, 1.0]);
-            let mut pass = begin(encoder, "los", &t.los.view, clear);
+            let mut pass = begin(&self.times, encoder, "los", &t.los.view, clear);
             self.draw_frame_list(&mut pass, 5, &self.sprite_alpha);
             if let Some((buffer, count)) = &up.los_segments {
                 pass.set_pipeline(&self.los_shadow);
@@ -2642,6 +2628,7 @@ impl WorldRenderer {
         // 5. Background, with the back structures on top.
         {
             let mut pass = begin(
+                &self.times,
                 encoder,
                 "background",
                 &t.background.view,
@@ -2666,7 +2653,7 @@ impl WorldRenderer {
         }
         // 6. Main scene below water.
         {
-            let mut pass = begin(encoder, "scene", &t.map.view, Some([0.0; 4]));
+            let mut pass = begin(&self.times, encoder, "scene", &t.map.view, Some([0.0; 4]));
             self.screen_pass(&mut pass, &self.copy_replace, &t.background_group);
             // Hull decals lie behind everything else of the batch
             // (`decals.md` §9.1).
@@ -2691,18 +2678,30 @@ impl WorldRenderer {
         );
         // 7 (cont.). Alpha water particles in hulls into the water copy.
         if !self.particles.runs[2].is_empty() {
-            let mut pass = begin(encoder, "water particles", &t.water_copy.view, None);
+            let mut pass = begin(
+                &self.times,
+                encoder,
+                "water particles",
+                &t.water_copy.view,
+                None,
+            );
             self.draw_particles(&mut pass, 2, &self.sprite_alpha, &self.camera_group);
         }
         // 8. Air particles into the scene (seen only through the air pass).
         if !self.particles.runs[3].is_empty() || !self.particles.runs[4].is_empty() {
-            let mut pass = begin(encoder, "air particles", &t.map.view, None);
+            let mut pass = begin(&self.times, encoder, "air particles", &t.map.view, None);
             self.draw_particles(&mut pass, 3, &self.sprite_alpha, &self.camera_group);
             self.draw_particles(&mut pass, 4, &self.sprite_additive, &self.camera_group);
         }
         // 9–13. Water and air, walls, front entities, lighting.
         {
-            let mut pass = begin(encoder, "final", &t.final_.view, Some([0.0, 0.0, 0.0, 1.0]));
+            let mut pass = begin(
+                &self.times,
+                encoder,
+                "final",
+                &t.final_.view,
+                Some([0.0, 0.0, 0.0, 1.0]),
+            );
             if let Some(water) = &t.water_group {
                 pass.set_pipeline(&self.water_full);
                 pass.set_bind_group(0, &self.water_uniform_group, &[]);
@@ -2746,7 +2745,13 @@ impl WorldRenderer {
         // 17. Post-process into the surface: blur / aberration /
         // distortion combined, aberration alone, or a plain copy.
         {
-            let mut pass = begin(encoder, "post", surface, Some([0.0, 0.0, 0.0, 1.0]));
+            let mut pass = begin(
+                &self.times,
+                encoder,
+                "post",
+                surface,
+                Some([0.0, 0.0, 0.0, 1.0]),
+            );
             if !self.screen_fx.draw_post(&mut pass, image) {
                 let pipeline = if aberration[..3].iter().any(|&k| k != 0.0) {
                     &self.aberration
@@ -2761,7 +2766,7 @@ impl WorldRenderer {
         }
         // Debug drawing over the world image, under the GUI.
         if self.debug.has_lines() {
-            let mut pass = begin(encoder, "debug lines", surface, None);
+            let mut pass = begin(&self.times, encoder, "debug lines", surface, None);
             self.debug.draw(&mut pass);
         }
     }

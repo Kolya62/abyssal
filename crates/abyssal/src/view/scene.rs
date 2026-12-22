@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/map-entity-prefabs.md` §2–§5, `world-rendering.md`
 //! §4; design: `docs/adr/0010-submarine-view-and-world-renderer.md`.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -160,25 +160,25 @@ impl<'a> SceneBuilder<'a> {
             prefabs,
             resolve_install,
             textures: Vec::new(),
-            index: HashMap::new(),
-            dims: HashMap::new(),
+            index: HashMap::default(),
+            dims: HashMap::default(),
             lists: Default::default(),
             lights: Vec::new(),
             casters: CasterSource::default(),
             hulls: Vec::new(),
             hull_ids: Vec::new(),
             default_light: None,
-            dynamic: HashMap::new(),
+            dynamic: HashMap::default(),
             current_body: 0.0,
-            door_tags: HashMap::new(),
+            door_tags: HashMap::default(),
             door_ids: Vec::new(),
             walls: Vec::new(),
             wall_ids: Vec::new(),
             wall_sections: Vec::new(),
             current_wall: 0.0,
-            item_views: HashSet::new(),
+            item_views: HashSet::default(),
             current_item: None,
-            item_parts: HashMap::new(),
+            item_parts: HashMap::default(),
             current_sub: 0,
             loose: Loose::default(),
             current_tag: 0,

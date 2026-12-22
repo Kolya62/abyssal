@@ -18,7 +18,7 @@ pub mod hooks;
 pub mod item_stats;
 mod run;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::afflictions::AfflictionPrefabs;

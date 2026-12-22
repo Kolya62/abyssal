@@ -10,7 +10,7 @@
 //! member); `docs/specs/save-format.md` §5.9.4 (inventories), §5.9.5
 //! (health); `docs/specs/character-health.md` §17.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::characters::CharacterPrefabs;

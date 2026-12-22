@@ -11,7 +11,7 @@
 //! screen shows the summary until the player closes it (round-flow §11
 //! step 3).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,7 +73,7 @@ fn model(s: &RoundSummary, t: &Texts, content: &super::Content, language: &str) 
             resolver.resolve(&root.join(raw)).map(|r| r.path)
         }
     };
-    let mut sizes = HashMap::new();
+    let mut sizes = HashMap::default();
     let header = t
         .game(s.header.key)
         .replace("[sub]", &s.header.sub)

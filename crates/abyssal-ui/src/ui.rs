@@ -17,7 +17,7 @@ pub use context_menu::MenuOption;
 pub use list_box::{DragMode, SelectMode};
 pub use text_box::{Clipboard, MemoryClipboard};
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_font::{FontDef, GuiScale, ResolvedFont, TextRenderer};
@@ -503,7 +503,7 @@ pub struct Ui {
     /// The open context menu (`gui-layout.md` §10.12).
     context_menu: Option<context_menu::Menu>,
     /// Components drawn by the owner (machine meters, graphs).
-    custom: std::collections::HashSet<NodeId>,
+    custom: abyssal_core::collections::HashSet<NodeId>,
 }
 
 impl std::fmt::Debug for Ui {
@@ -525,7 +525,7 @@ impl Ui {
             res,
             screen,
             scale,
-            fonts: HashMap::new(),
+            fonts: HashMap::default(),
             text: TextRenderer::measuring()?,
             textures: TextureSizes::default(),
             mouse: Mouse::default(),
@@ -540,7 +540,7 @@ impl Ui {
             clipboard: Box::new(MemoryClipboard::default()),
             time: 0.0,
             context_menu: None,
-            custom: std::collections::HashSet::new(),
+            custom: abyssal_core::collections::HashSet::default(),
         })
     }
 

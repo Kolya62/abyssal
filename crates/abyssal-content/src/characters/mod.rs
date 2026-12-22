@@ -32,7 +32,7 @@ pub mod pet;
 pub mod ragdoll;
 pub(crate) mod read;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -294,7 +294,7 @@ fn merge_character(parent: &Element, own: &Element, pin: Option<&str>) -> Elemen
     let own_ai = own.child("ai").filter(|a| !a.children.is_empty());
     if let (Some(pa), Some(va)) = (parent_ai, own_ai) {
         let mut list = pa.children.clone();
-        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut seen: HashMap<String, usize> = HashMap::default();
         for child in &va.children {
             let tag = child.attr("tag").unwrap_or("").to_lowercase();
             let k = seen.entry(tag.clone()).or_insert(0);
@@ -491,7 +491,7 @@ impl CharacterPrefabs {
     fn collect_active<'a>(&mut self, files: &[CharacterFile<'a>]) -> Vec<Candidate<'a>> {
         let mut seen_paths: Vec<&Path> = Vec::new();
         let mut order: Vec<String> = Vec::new();
-        let mut chosen: HashMap<String, Candidate<'a>> = HashMap::new();
+        let mut chosen: HashMap<String, Candidate<'a>> = HashMap::default();
         for (i, f) in files.iter().enumerate() {
             if seen_paths.contains(&f.path.as_path()) {
                 self.errors.push((
@@ -809,7 +809,7 @@ impl CharacterPrefabs {
     /// never reads files for them. A name a species does not have is left
     /// out (its lookup would fall back to another file).
     pub fn preload_animations(&mut self, fs: &dyn CharacterFs, requests: &[AnimationRequest]) {
-        let mut found: HashMap<String, AnimationVariants> = HashMap::new();
+        let mut found: HashMap<String, AnimationVariants> = HashMap::default();
         for r in requests {
             let human = ["human".to_owned()];
             let species: &[String] = if r.species.is_empty() {

@@ -14,7 +14,7 @@ pub mod texts;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -154,7 +154,7 @@ impl MissionContent {
         // The active prefab per identifier (`content-packages.md` §5.2): the
         // override of the lowest priority index, else the first base.
         let mut order: Vec<String> = Vec::new();
-        let mut active: HashMap<String, Candidate<'_>> = HashMap::new();
+        let mut active: HashMap<String, Candidate<'_>> = HashMap::default();
         for c in candidates {
             let priority = files[c.source].priority;
             if floor.is_some_and(|f| priority < f) {

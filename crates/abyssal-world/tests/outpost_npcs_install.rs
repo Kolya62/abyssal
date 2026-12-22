@@ -402,7 +402,7 @@ fn outpost_is_powered_from_the_first_tick() {
     let mut ids = world
         .try_query::<(&abyssal_sim::sim::GameId, &abyssal_sim::sim::SubIndex)>()
         .expect("ids");
-    let sub_of: std::collections::HashMap<_, _> =
+    let sub_of: abyssal_core::collections::HashMap<_, _> =
         ids.iter(world).map(|(id, s)| (id.0, s.0)).collect();
     for l in round.sim.item_lights() {
         let Some(&s) = sub_of.get(&l.item) else {

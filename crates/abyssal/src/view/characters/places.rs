@@ -5,7 +5,7 @@
 //!
 //! Rules: docs/specs/character-rendering.md §4.3.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_sim::sim::interaction::Holding;

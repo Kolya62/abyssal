@@ -9,7 +9,7 @@
 //! Unknown attributes and children are kept and written back (AGENTS.md
 //! §5.1); a flora of an unknown prefab is kept verbatim.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::ballast_flora::FloraProperties;
 use abyssal_xml::{Element, format, values};

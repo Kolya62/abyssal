@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn pick_is_uniform_over_non_end_zone_entries() {
         let set = set();
-        let mut counts = std::collections::HashMap::new();
+        let mut counts = abyssal_core::collections::HashMap::default();
         let mut rng = fastrand::Rng::with_seed(7);
         for _ in 0..3000 {
             let e = pick(&set, None, &mut |n| rng.usize(..n)).unwrap().unwrap();

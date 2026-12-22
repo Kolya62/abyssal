@@ -9,7 +9,7 @@
 //! Not modelled (no system yet): quality and talent multipliers (§9.2:
 //! the factors are 1), tinnitus. The hull decal follows `decals.md` §7.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::characters::LimbType;

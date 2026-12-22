@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/repair.md` §2.2 (emitter ranges), §9 (client visuals
 //! and sounds); `docs/specs/character-hud.md` §11.4 (icons).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::MapPrefabs;

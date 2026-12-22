@@ -7,7 +7,7 @@
 //! Message texts are composed by the client (game texts live there); the
 //! simulation decides who hears what and when a queued line is sent.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use bevy_ecs::prelude::{Component, Entity, World};
 

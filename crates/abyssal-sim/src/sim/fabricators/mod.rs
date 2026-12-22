@@ -15,7 +15,7 @@
 pub mod logic;
 pub(crate) mod run;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::MapPrefabs;
@@ -301,7 +301,7 @@ pub fn recipe_table(
     errors: &mut Vec<String>,
 ) -> (Vec<TableEntry>, HashMap<u32, i32>, Vec<u32>) {
     let mut table: Vec<TableEntry> = Vec::new();
-    let mut limits = HashMap::new();
+    let mut limits = HashMap::default();
     let mut order = Vec::new();
     for (p, facts) in lib.prefabs.iter().enumerate() {
         for (k, r) in facts.recipes.iter().enumerate() {
@@ -365,7 +365,7 @@ pub(crate) fn build(
     let lib = FabricationLibrary::build(prefabs);
     world.insert_resource(FabricationEvents::default());
     let index: HashMap<EntityId, Entity> = world.resource::<EntityIndex>().0.clone();
-    let mut tables: HashMap<String, Arc<Vec<TableEntry>>> = HashMap::new();
+    let mut tables: HashMap<String, Arc<Vec<TableEntry>>> = HashMap::default();
     for sub in &records.submarines {
         for e in &sub.entities {
             let EntityKind::Item(item) = &e.kind else {

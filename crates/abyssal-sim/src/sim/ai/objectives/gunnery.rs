@@ -7,7 +7,7 @@
 //! Rules: docs/specs/ai-objectives.md §5.5. What the turret sees and whether
 //! a shot is safe: `crate::sim::weapons::gunner`.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, Resource, World};

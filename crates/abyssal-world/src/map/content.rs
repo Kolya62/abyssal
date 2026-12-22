@@ -7,8 +7,8 @@
 //!
 //! Rules: `docs/specs/campaign-map.md` §2.
 
+use abyssal_core::collections::HashMap;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::factions::FactionPrefabs;
@@ -25,7 +25,7 @@ pub fn numeric_id(identifier: &str) -> u32 {
 
 /// Numeric ids in prefab order with the collision bump (`xml-reading.md` §4.8).
 fn assign_numeric_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<u32> {
-    let mut taken: HashMap<u32, String> = HashMap::new();
+    let mut taken: HashMap<u32, String> = HashMap::default();
     ids.map(|id| {
         let mut n = numeric_id(id);
         while let Some(other) = taken.get(&n) {

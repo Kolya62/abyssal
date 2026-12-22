@@ -7,7 +7,7 @@
 //!
 //! Rules: `docs/specs/store.md` §6.1–§6.3.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_sim::EntityId;
 

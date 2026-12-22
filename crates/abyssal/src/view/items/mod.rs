@@ -24,8 +24,8 @@ pub mod ropes;
 pub mod turret;
 pub mod wires;
 
+use abyssal_core::collections::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -158,6 +158,47 @@ fn pulled(inputs: &FrameInputs<'_>, id: EntityId, sub: usize, parts: &mut [Part]
     }
 }
 
+/// The items as last drawn.
+#[derive(Debug)]
+struct Drawn {
+    back: Vec<CharacterSprite>,
+    front: Vec<CharacterSprite>,
+    /// The parts of each loose item, for its highlight.
+    per_item: Vec<(EntityId, f32, Vec<Part>)>,
+    from: DrawnFrom,
+}
+
+/// What the items were drawn from besides the state read once per tick.
+#[derive(Debug)]
+struct DrawnFrom {
+    sub_positions: Vec<[f32; 2]>,
+    world_origin: [f32; 2],
+    shades: HashMap<EntityId, f32>,
+    turrets: HashMap<EntityId, turret::TurretPose>,
+    projectiles: HashMap<EntityId, ([f32; 2], f32)>,
+    doors: Vec<(DoorSnapshot, [f32; 2])>,
+    controlled: Option<EntityId>,
+    /// Something in it moves with every frame.
+    moving: bool,
+}
+
+impl Drawn {
+    /// Would drawing the items again give the same?
+    fn still_right(&self, views: &ItemViews, inputs: &FrameInputs<'_>) -> bool {
+        let f = &self.from;
+        !f.moving
+            && !inputs.debug_wiring
+            && inputs.pull.is_none()
+            && f.controlled == inputs.controlled
+            && f.world_origin == views.world_origin
+            && f.sub_positions == views.sub_positions
+            && f.doors == inputs.doors
+            && f.turrets == *inputs.turrets
+            && f.projectiles == *inputs.projectiles
+            && f.shades == views.shades
+    }
+}
+
 /// Item drawing state of the view.
 #[derive(Debug)]
 pub struct ItemViews {
@@ -183,6 +224,8 @@ pub struct ItemViews {
     dims: RefCell<HashMap<Arc<Path>, Option<[f32; 2]>>>,
     indicators: HashMap<usize, Option<Indicator>>,
     raster: Option<PathBuf>,
+    /// The items as last drawn, for the other frames of the tick.
+    drawn: Option<Drawn>,
     /// Submarine origins in the drawn frame this frame: the positions at
     /// load moved by [`Self::set_sub_offsets`].
     sub_positions: Vec<[f32; 2]>,
@@ -221,9 +264,9 @@ impl ItemViews {
     /// The view of the loaded world. `raster` is the resolved scanline
     /// texture (`None`: no scanlines).
     pub fn new(world: &World, prefabs: &MapPrefabs, raster: Option<PathBuf>) -> Self {
-        let mut dynamic = HashSet::new();
-        let mut scene_skip = HashSet::new();
-        let mut loaded = HashMap::new();
+        let mut dynamic = HashSet::default();
+        let mut scene_skip = HashSet::default();
+        let mut loaded = HashMap::default();
         for sub in &world.submarines {
             for e in &sub.entities {
                 let EntityKind::Item(item) = &e.kind else {
@@ -264,30 +307,31 @@ impl ItemViews {
             scene_skip,
             wire_sprite: None,
             loaded,
-            states: HashMap::new(),
-            blink: BlinkTimers::new(),
+            states: HashMap::default(),
+            blink: BlinkTimers::default(),
             external: Vec::new(),
-            static_parts: HashMap::new(),
+            static_parts: HashMap::default(),
             scene_textures: Vec::new(),
-            dims: RefCell::new(HashMap::new()),
-            indicators: HashMap::new(),
+            dims: RefCell::new(HashMap::default()),
+            drawn: None,
+            indicators: HashMap::default(),
             raster,
             sub_positions: world.submarines.iter().map(|s| s.position).collect(),
             loaded_subs: world.submarines.iter().map(|s| s.position).collect(),
             sub_offsets: Vec::new(),
-            shades: HashMap::new(),
+            shades: HashMap::default(),
             world_origin: [0.0; 2],
             draws: Vec::new(),
-            by_id: HashMap::new(),
+            by_id: HashMap::default(),
             wires: Vec::new(),
-            installed: HashSet::new(),
+            installed: HashSet::default(),
             contents: Arc::default(),
-            charges: HashMap::new(),
-            visible: HashSet::new(),
+            charges: HashMap::default(),
+            visible: HashSet::default(),
             cull_view: None,
             cull_timer: 0.0,
-            turret_poses: HashMap::new(),
-            projectile_poses: HashMap::new(),
+            turret_poses: HashMap::default(),
+            projectile_poses: HashMap::default(),
             lights: lights::LightViews::default(),
             debug_light: Vec::new(),
         }
@@ -463,7 +507,7 @@ impl ItemViews {
             t + CULL_MARGIN,
             t - h - CULL_MARGIN,
         );
-        let mut visible = HashSet::new();
+        let mut visible = HashSet::default();
         for st in &self.draws {
             let Some(root) = self.root_free(st) else {
                 continue;
@@ -598,9 +642,105 @@ impl ItemViews {
         }
         self.turret_poses.clone_from(inputs.turrets);
         self.projectile_poses.clone_from(inputs.projectiles);
+        // Several frames are drawn from one tick: the items then look the
+        // same, unless something that moves with the frame has.
+        let drawn = match self.drawn.take() {
+            Some(d) if !inputs.fresh && d.still_right(self, inputs) => d,
+            _ => self.draw_all(sim, prefabs, inputs, register),
+        };
+        let mut out = ItemFrame {
+            back: drawn.back.clone(),
+            front: drawn.front.clone(),
+            highlight: None,
+        };
+        let per_item = &drawn.per_item;
+        // The highlight map (§17.2–§17.3).
+        let allowed = highlights_allowed(sim, prefabs, inputs.controlled, inputs.held);
+        let mut entries = highlight::entries(allowed, inputs.interaction);
+        if allowed {
+            for id in &self.external {
+                if !entries.contains(id) {
+                    entries.push(*id);
+                }
+            }
+        }
+        let focus = if allowed { inputs.focus } else { &[] };
+        if !entries.is_empty() || !focus.is_empty() {
+            let k = highlight::pulse(inputs.time);
+            let mut hl = HighlightFrame {
+                raster: self.raster.as_deref().map(&mut *register),
+                ..HighlightFrame::default()
+            };
+            for part in focus {
+                let mut part = *part;
+                part.mask = None;
+                // Not blurred: its inside is evenly darkened.
+                part.sprite.pad = [0.0, SpriteMode::Solid.value(), 0.0];
+                part.sprite.color = highlight::LIGHT_BLUE;
+                hl.silhouettes.push(part);
+                part.sprite.color = [0.0, 0.0, 0.0, k];
+                hl.blurred.push(part);
+            }
+            for id in entries {
+                let mut parts: Vec<Part> = per_item
+                    .iter()
+                    .find(|(i, _, _)| *i == id)
+                    .map(|(_, _, p)| p.clone())
+                    .unwrap_or_default();
+                for s in self.static_parts.get(&id).into_iter().flatten() {
+                    let Some(path) = self.scene_textures.get(s.texture as usize) else {
+                        continue;
+                    };
+                    parts.push(Part {
+                        tex: Tex::File(Arc::clone(path)),
+                        sprite: abyssal_render::world::place_sprite(
+                            apply_body(s.sprite, inputs.bodies),
+                            &self.sub_offsets,
+                        ),
+                        depth: 0.0,
+                        decorative: false,
+                    });
+                }
+                for p in &parts {
+                    let Tex::File(path) = &p.tex else { continue };
+                    let texture = register(path);
+                    let mut sprite = p.sprite;
+                    sprite.pad = [0.0, SpriteMode::Solid.value(), 0.0];
+                    sprite.color = highlight::LIGHT_BLUE;
+                    hl.silhouettes.push(CharacterSprite {
+                        texture,
+                        mask: None,
+                        depth: 0.0,
+                        sprite,
+                    });
+                    let dims = self.texture_dims(path);
+                    sprite.color = [0.0, 0.0, 0.0, k];
+                    sprite.pad[2] = highlight::blur_distance(p.decorative, p.sprite.src, dims);
+                    hl.blurred.push(CharacterSprite {
+                        texture,
+                        mask: None,
+                        depth: 0.0,
+                        sprite,
+                    });
+                }
+            }
+            out.highlight = Some(hl);
+        }
+        self.drawn = Some(drawn);
+        out
+    }
+
+    /// The sprites of every item, door and wire in drawing order.
+    fn draw_all(
+        &mut self,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        inputs: &FrameInputs<'_>,
+        register: &mut dyn FnMut(&Path) -> u32,
+    ) -> Drawn {
         let mut per_item: Vec<(EntityId, f32, Vec<Part>)> = Vec::new();
         let wire_views = std::mem::take(&mut self.wires);
-        let mut garden: HashMap<EntityId, Vec<_>> = HashMap::new();
+        let mut garden: HashMap<EntityId, Vec<_>> = HashMap::default();
         for p in sim.plants() {
             garden.entry(p.planter).or_default().push(p);
         }
@@ -722,80 +862,22 @@ impl ItemViews {
         }
         out.back.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         out.front.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-        // The highlight map (§17.2–§17.3).
-        let allowed = highlights_allowed(sim, prefabs, inputs.controlled, inputs.held);
-        let mut entries = highlight::entries(allowed, inputs.interaction);
-        if allowed {
-            for id in &self.external {
-                if !entries.contains(id) {
-                    entries.push(*id);
-                }
-            }
-        }
-        let focus = if allowed { inputs.focus } else { &[] };
-        if !entries.is_empty() || !focus.is_empty() {
-            let k = highlight::pulse(inputs.time);
-            let mut hl = HighlightFrame {
-                raster: self.raster.as_deref().map(&mut *register),
-                ..HighlightFrame::default()
-            };
-            for part in focus {
-                let mut part = *part;
-                part.mask = None;
-                // Not blurred: its inside is evenly darkened.
-                part.sprite.pad = [0.0, SpriteMode::Solid.value(), 0.0];
-                part.sprite.color = highlight::LIGHT_BLUE;
-                hl.silhouettes.push(part);
-                part.sprite.color = [0.0, 0.0, 0.0, k];
-                hl.blurred.push(part);
-            }
-            for id in entries {
-                let mut parts: Vec<Part> = per_item
-                    .iter()
-                    .find(|(i, _, _)| *i == id)
-                    .map(|(_, _, p)| p.clone())
-                    .unwrap_or_default();
-                for s in self.static_parts.get(&id).into_iter().flatten() {
-                    let Some(path) = self.scene_textures.get(s.texture as usize) else {
-                        continue;
-                    };
-                    parts.push(Part {
-                        tex: Tex::File(Arc::clone(path)),
-                        sprite: abyssal_render::world::place_sprite(
-                            apply_body(s.sprite, inputs.bodies),
-                            &self.sub_offsets,
-                        ),
-                        depth: 0.0,
-                        decorative: false,
-                    });
-                }
-                for p in &parts {
-                    let Tex::File(path) = &p.tex else { continue };
-                    let texture = register(path);
-                    let mut sprite = p.sprite;
-                    sprite.pad = [0.0, SpriteMode::Solid.value(), 0.0];
-                    sprite.color = highlight::LIGHT_BLUE;
-                    hl.silhouettes.push(CharacterSprite {
-                        texture,
-                        mask: None,
-                        depth: 0.0,
-                        sprite,
-                    });
-                    let dims = self.texture_dims(path);
-                    sprite.color = [0.0, 0.0, 0.0, k];
-                    sprite.pad[2] = highlight::blur_distance(p.decorative, p.sprite.src, dims);
-                    hl.blurred.push(CharacterSprite {
-                        texture,
-                        mask: None,
-                        depth: 0.0,
-                        sprite,
-                    });
-                }
-            }
-            out.highlight = Some(hl);
-        }
         self.wires = wire_views;
-        out
+        Drawn {
+            back: out.back,
+            front: out.front,
+            per_item,
+            from: DrawnFrom {
+                sub_positions: self.sub_positions.clone(),
+                world_origin: self.world_origin,
+                shades: self.shades.clone(),
+                turrets: inputs.turrets.clone(),
+                projectiles: inputs.projectiles.clone(),
+                doors: inputs.doors.to_vec(),
+                controlled: inputs.controlled,
+                moving: inputs.debug_wiring || inputs.pull.is_some(),
+            },
+        }
     }
 
     fn texture_dims(&self, path: &Arc<Path>) -> Option<[f32; 2]> {
@@ -1467,7 +1549,7 @@ mod install_tests {
         assert!(lights.iter().filter(|l| l.origin == [0.0, 0.5]).count() >= 2);
         let mut views = ItemViews::new(&world, &prefabs, None);
         let no_bodies = Vec::new();
-        let projectiles = HashMap::new();
+        let projectiles = HashMap::default();
         let mut registered = Vec::new();
         let frame = views.frame(
             &sim,
@@ -1543,7 +1625,7 @@ mod install_tests {
             .as_ref()
             .and_then(|s| s.texture.clone())
             .expect("spear sprite");
-        let projectiles = HashMap::from([(spear, ([640.0, -30.0], 0.5))]);
+        let projectiles = HashMap::from_iter([(spear, ([640.0, -30.0], 0.5))]);
         let frame = views.frame(
             &sim,
             &prefabs,

@@ -5,7 +5,7 @@
 //! runtime state of controllers.
 //! Rules: `docs/specs/interaction.md` §1.2, §1.3, §8.1, §9.1.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::MapPrefabs;
@@ -164,7 +164,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         .iter()
         .map(|p| Arc::new(p.interaction.clone()))
         .collect();
-    let mut reported = HashSet::new();
+    let mut reported = HashSet::default();
     let mut ladders = Vec::new();
     for sub in &records.submarines {
         for e in &sub.entities {

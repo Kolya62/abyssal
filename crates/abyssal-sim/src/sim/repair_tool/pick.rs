@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/repair-tool.md` §5.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_physics::{Aabb, BodyHandle, FixtureHandle, Vec2, World as Solver};
 use bevy_ecs::prelude::{Resource, World};

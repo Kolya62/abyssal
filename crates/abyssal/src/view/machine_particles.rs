@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/engine-steering.md` §4.7, `docs/specs/pumps-vents-oxygen.md`
 //! §3.3 step 14.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::prefabs::MapPrefabs;

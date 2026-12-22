@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/holdable.md` §6.5.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_physics::{BodyDef, BodyHandle, BodyType, Filter, FixtureDef, NoListener, Vec2};
 use bevy_ecs::prelude::{Entity, Resource, World};

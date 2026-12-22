@@ -11,7 +11,7 @@
 //!
 //! Fires (§3 step 4) live in [`super::fire`] and run from the hull update.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_core::random;
 use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Query, Res, ResMut, Resource};
@@ -1158,7 +1158,7 @@ fn propagate(
     let Ok(o) = hulls.get(origin) else { return };
     let origin_lethal = o.lethal;
     let list = o.gaps.clone();
-    let mut visited = HashSet::from([origin]);
+    let mut visited = HashSet::from_iter([origin]);
     for g in list {
         if g == outside_gap {
             continue;
@@ -1381,14 +1381,14 @@ pub fn flow_view(world: &bevy_ecs::world::World) -> FlowView {
     let order = world.resource::<EntityOrder>();
     let frames = world.resource::<SubFrames>();
     let id_of = |e: Entity| world.get::<super::GameId>(e).map(|g| g.0);
-    let hull_index: std::collections::HashMap<Entity, usize> = order
+    let hull_index: abyssal_core::collections::HashMap<Entity, usize> = order
         .hulls
         .iter()
         .filter(|&&e| world.get::<HullState>(e).is_some())
         .enumerate()
         .map(|(i, &e)| (e, i))
         .collect();
-    let gap_index: std::collections::HashMap<Entity, usize> = order
+    let gap_index: abyssal_core::collections::HashMap<Entity, usize> = order
         .gaps
         .iter()
         .filter(|&&e| world.get::<GapState>(e).is_some())

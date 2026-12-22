@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+abyssal-core = { version = "0.1.0", path = "../abyssal-core" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
 fastrand = "2.5.0"
 fluent-bundle = "0.16.0"

@@ -3,7 +3,7 @@
 
 //! Tab menu tests with hand-written fixtures (tab-menu.md §14).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ impl MenuTexts for Keys {
 pub(super) fn menu(w: u32, h: u32) -> TabMenu {
     let res = UiResources {
         styles: Arc::new(StyleRegistry::build(&[])),
-        fonts: Arc::new(HashMap::new()),
+        fonts: Arc::new(HashMap::default()),
         install_root: Arc::from(Path::new("/nonexistent")),
         language: "English".into(),
         hud_scale: 1.0,

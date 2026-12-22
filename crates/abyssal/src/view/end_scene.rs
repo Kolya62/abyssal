@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/missions.md` §7.14, `docs/specs/camera.md` §10.1,
 //! §11, `docs/specs/level-rendering.md` §11.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_sim::{EntityId, World};
 use abyssal_world::missions::end::{EndScene, Phase};
@@ -565,8 +565,8 @@ mod tests {
         for id in [5, 6, 7] {
             loose.add(EntityId(id), 1, [0.0; 2], false);
         }
-        assert!(loose.shades(2, &HashMap::new()).is_empty());
-        let shades = [(EntityId(5), 0.25), (EntityId(6), 0.5)].into();
+        assert!(loose.shades(2, &HashMap::default()).is_empty());
+        let shades = HashMap::from_iter([(EntityId(5), 0.25), (EntityId(6), 0.5)]);
         assert_eq!(loose.shades(2, &shades), [0.0, 0.0, 0.25, 0.5, 0.0]);
         assert_eq!(loose.table(&[[0.0; 2]; 2], None, &|_| false).len(), 5);
     }
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn only_loose_things_get_entries() {
         let loose = Loose {
-            subs: [1].into(),
+            subs: HashSet::from_iter([1]),
             things: vec![(EntityId(1000), 1, [100.0, 0.0])],
             ..Loose::default()
         };

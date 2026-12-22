@@ -6,7 +6,7 @@
 //! with integrated buttons, ladders (grab, climb, let go), a controller
 //! (select, walk to the user position, deselect), containers and picking.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use abyssal_content::characters::{CharacterFile, CharacterFs, CharacterPrefabs};
@@ -293,7 +293,7 @@ impl Fixture {
     fn new() -> Self {
         Self {
             items: Vec::new(),
-            links: HashMap::new(),
+            links: HashMap::default(),
             wires: 0,
         }
     }

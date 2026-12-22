@@ -14,7 +14,7 @@
 //! what the file decodes to. Both paths keep straight alpha: the shaders
 //! premultiply after sampling.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, mpsc};
 
@@ -507,7 +507,7 @@ impl Bc7Cache {
         let started = std::thread::Builder::new()
             .name("texture encoder".into())
             .spawn(move || {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 let mut encoded = 0_usize;
                 let mut busy = std::time::Duration::ZERO;
                 while let Ok(job) = receive.recv() {

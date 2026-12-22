@@ -10,7 +10,8 @@
 //! The crew is the campaign's list of records; a record without a character
 //! in the running round is a new hire, and spawns with the next round.
 
-use std::collections::{BTreeMap, HashSet};
+use abyssal_core::collections::HashSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use abyssal_content::jobs::{CharacterInfo, JobPrefab};

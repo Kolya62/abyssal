@@ -1055,8 +1055,8 @@ pub(super) fn check_invariants(level: &Level) {
     assert_eq!(in_grid, solid);
 }
 
-fn reachable(level: &Level, from: WaypointId) -> std::collections::HashSet<WaypointId> {
-    let mut seen = std::collections::HashSet::new();
+fn reachable(level: &Level, from: WaypointId) -> abyssal_core::collections::HashSet<WaypointId> {
+    let mut seen = abyssal_core::collections::HashSet::default();
     let mut stack = vec![from];
     while let Some(w) = stack.pop() {
         if seen.insert(w) {

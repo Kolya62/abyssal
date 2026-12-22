@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/save-format.md` §5.9.6, §12.8.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_formats::save::session as saved;
 use abyssal_sim::sim::crew::saved::{SavedOrder, SavedTarget};
@@ -186,7 +186,7 @@ pub struct OrderReader {
 impl OrderReader {
     /// `root` is the document `main` was loaded from.
     pub fn new(root: &Element, subs: &[Submarine], main: usize) -> Self {
-        let mut remaps = HashMap::new();
+        let mut remaps = HashMap::default();
         documents(root, subs, main, &mut |doc, sub| {
             let ids = doc.children.iter().map(file_id);
             if let Some(s) = subs.get(sub)
@@ -227,7 +227,7 @@ impl OrderReader {
     /// crew, character).
     pub fn restore(&self, sim: &mut Simulation, session: &GameSession, crew: &[(usize, EntityId)]) {
         let Some(c) = session.campaign() else { return };
-        let mut givers: HashMap<i32, EntityId> = HashMap::new();
+        let mut givers: HashMap<i32, EntityId> = HashMap::default();
         for (_, id) in crew {
             if let Some(info) = sim.character_info(*id) {
                 givers.entry(info.identity_hash()).or_insert(*id);

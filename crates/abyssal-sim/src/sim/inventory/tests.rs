@@ -4,7 +4,7 @@
 //! Inventory rules on hand-written prefabs (`inventory.md` §18,
 //! `item-containers.md` §17).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::ComponentDef;
 use abyssal_content::prefabs::inventory::{InventoryDef, parse_inventory, slot};
@@ -85,7 +85,7 @@ struct Mock {
 impl Mock {
     fn new() -> Self {
         let doc = Document::parse(PREFABS).unwrap();
-        let mut defs = HashMap::new();
+        let mut defs = HashMap::default();
         for el in &doc.root.children {
             let id = el.attr("identifier").unwrap().to_owned();
             let tags: Vec<String> = el
@@ -108,7 +108,7 @@ impl Mock {
         }
         Self {
             defs,
-            items: HashMap::new(),
+            items: HashMap::default(),
             right_hand: true,
         }
     }

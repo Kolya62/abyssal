@@ -6,7 +6,7 @@
 //! types reported, depths clamped. Ignored by default; run with
 //! `ABYSSAL_GAME_DIR=<install> cargo test -p abyssal-content -- --ignored`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use abyssal_content::characters::RagdollParams;
@@ -40,7 +40,7 @@ fn vanilla_ragdoll_looks() {
     ragdoll_files(&install.root.join("Content/Characters"), &mut files);
     assert!(!files.is_empty());
     let character = abyssal_xml::Document::parse("<Character/>").unwrap().root;
-    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    let mut counts: HashMap<&'static str, usize> = HashMap::default();
     let mut bezier = 0;
     for path in &files {
         let doc = match abyssal_xml::Document::parse_bytes(&std::fs::read(path).unwrap()) {

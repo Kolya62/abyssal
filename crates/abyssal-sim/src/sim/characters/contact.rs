@@ -16,7 +16,7 @@
 //! needs, taken right before the step, and its results (queued impacts,
 //! stairs) are written back right after.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_physics::{
     BodyHandle, BodyType, ContactHandle, ContactListener, FixtureHandle, Manifold, Vec2,

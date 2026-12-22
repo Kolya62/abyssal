@@ -50,6 +50,7 @@ pub mod music;
 pub mod npcs;
 #[cfg(test)]
 mod outpost_tests;
+pub mod pacing;
 pub mod particles;
 pub mod pause;
 #[cfg(test)]

@@ -5,7 +5,7 @@
 //! dependency rows, built from the content crate's rules.
 //! Rules: `docs/specs/workshop-menu.md` §4.5, §5.1, §5.2, §8, §9.5, §12.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use abyssal_content::mod_list::{FileTypeFilter, core_order, disabled_order};

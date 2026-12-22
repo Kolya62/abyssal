@@ -768,6 +768,11 @@ Steps 1–8 as above, then:
   output slots. So non-deconstructable items and items with no output for this
   deconstructor go to the output unchanged (after `time` 1 s ÷ speed, resp. 1 s flat).
 
+**No room**: nothing checks the output before or while deconstructing. A product that fits no
+slot lies on the floor at the machine, and the queue goes on (only the fabricator refuses to
+start, §3.9). Condition and quality are set before a new item is placed, because they decide
+which stack takes it.
+
 **Output slots** placement of an item: for each output slot in order, if the slot's
 first item has an own inventory and no `GeneticMaterial` and accepts the item (put, no
 user) → done; else put it into the output inventory (no user); failing that, drop it.
@@ -1172,7 +1177,9 @@ description), icon (square, smallest basis, centred,
 inventory icon or sprite with its colour) and a count text (0.5×0.5 bottom-right, normal
 font, shadow, white) showing `campaignstore.quantity` with `[amount]`; the "?" entry is a
 `GUIFrameListBox` square with "?" in the large font and tooltip
-`deconstructor.unknownitemsoutput`. (Talent multipliers are not reflected.)
+`deconstructor.unknownitemsoutput`. (Talent multipliers are not reflected.) The list is
+horizontal; Abyssal narrows the entries when there are more than ten instead of scrolling.
+A press on a slot is the inventory's: it takes the item and never moves the window.
 
 ### 9.4 Button and info text (each frame the button is in the update list)
 

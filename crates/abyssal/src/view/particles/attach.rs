@@ -13,7 +13,7 @@
 //! emission to its current pose, so nothing the pool decides (culling,
 //! collision, slots) depends on the attachment.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_sim::EntityId;
 

@@ -160,7 +160,7 @@ pub fn gui_textures(content: &Content, language: &str, items: Option<&[usize]>) 
 /// repeated. Independent of the order files were found in.
 fn load_order(groups: Vec<Vec<Arc<Path>>>) -> Vec<Arc<Path>> {
     let mut out: Vec<Arc<Path>> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = abyssal_core::collections::HashSet::default();
     for mut group in groups {
         group.sort();
         group.dedup();

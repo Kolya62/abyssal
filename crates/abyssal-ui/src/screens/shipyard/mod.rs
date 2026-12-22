@@ -13,7 +13,7 @@ mod tests;
 
 pub use model::{Kind, Ship, ShipyardAction, ShipyardModel, SubLabel};
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 

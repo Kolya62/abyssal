@@ -35,7 +35,7 @@ mod terminal;
 mod tests;
 mod widgets;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 pub use circuit_box::{
     BoxAction, BoxConnectorModel, BoxEnd, BoxLabelModel, BoxNodeModel, BoxTexts, BoxTileModel,
@@ -86,6 +86,9 @@ pub struct MachineInput {
     pub middle_held: bool,
     /// Delete (or Ctrl + D) hit this frame (circuit box removal).
     pub delete: bool,
+    /// The mouse is on an inventory slot or drags an item: the press is the
+    /// inventory's and does not move the window.
+    pub on_inventory: bool,
 }
 
 /// Movement bindings held this frame.
@@ -204,8 +207,8 @@ impl MachineHud {
             key: None,
             screen,
             time: 0.0,
-            offsets: HashMap::new(),
-            locks: HashMap::new(),
+            offsets: HashMap::default(),
+            locks: HashMap::default(),
             rng: fastrand::Rng::with_seed(0x6d61_6368),
             settings_menu: None,
         })
@@ -741,10 +744,11 @@ impl MachineHud {
             .map(|o| (o.frame, self.ui.rect(o.frame), self.ui.is_visible(o.frame)))
             .collect();
         for i in 0..self.open.len() {
-            let interactive_on = self.ui.mouse_on().is_some_and(|m| {
-                self.open[i].panel_interactive(&self.ui, m)
-                    || Some(m) == self.open[i].handle.settings
-            });
+            let interactive_on = input.on_inventory
+                || self.ui.mouse_on().is_some_and(|m| {
+                    self.open[i].panel_interactive(&self.ui, m)
+                        || Some(m) == self.open[i].handle.settings
+                });
             let o = &mut self.open[i];
             let frame_rect = self.ui.rect(o.frame);
             let r = o.handle.update(

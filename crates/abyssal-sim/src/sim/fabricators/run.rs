@@ -27,7 +27,7 @@ use crate::sim::occupant;
 use crate::sim::power::PowerNet;
 use crate::sim::repair::{ItemRepair, RepairStats};
 use crate::sim::talents::{self, AbilityObject, SkillGain, item_stats};
-use crate::sim::weapons::spawn::{Place, remove_item, spawn_item};
+use crate::sim::weapons::spawn::{Place, remove_item, spawn_prepared};
 use crate::sim::{
     EntityIndex, EntityOrder, GameId, ItemCondition, ItemRef, Simulation, SubIndex, TickCount,
     Unsynced,
@@ -743,23 +743,16 @@ fn complete(world: &mut World, e: Entity) {
         }
         _ => 0,
     };
-    for i in 0..amount.max(0) as usize {
-        let place = if i < fitting {
-            Place::Container(id, 1)
-        } else {
-            Place::World { position, sub }
-        };
-        let spawned = spawn_item(world, entry.prefab, place)
-            .or_else(|| spawn_item(world, entry.prefab, Place::World { position, sub }));
-        let Some(ne) = spawned else { continue };
-        // §3.11 step 9: condition := max condition × outcondition, the max
-        // including the quality bonus (`repair.md` §1.1: × (1 + q(Condition)),
-        // q = the Condition stat × the quality level).
-        let quality = if target.has_quality {
-            quality.clamp(0, 3)
-        } else {
-            0
-        };
+    // §3.11 step 9: condition := max condition × outcondition, the max
+    // including the quality bonus (`repair.md` §1.1: × (1 + q(Condition)),
+    // q = the Condition stat × the quality level). Before it is placed:
+    // both decide which stacks take the item.
+    let quality = if target.has_quality {
+        quality.clamp(0, 3)
+    } else {
+        0
+    };
+    let prepare = |world: &mut World, ne: Entity| {
         let bonus = target.quality_condition * quality as f32;
         if let Some(mut c) = world.get_mut::<ItemCondition>(ne) {
             c.max *= 1.0 + bonus;
@@ -768,6 +761,17 @@ fn complete(world: &mut World, e: Entity) {
         if target.has_quality {
             world.entity_mut(ne).insert(ItemQuality(quality));
         }
+    };
+    for i in 0..amount.max(0) as usize {
+        let floor = Place::World { position, sub };
+        let place = if i < fitting {
+            Place::Container(id, 1)
+        } else {
+            floor
+        };
+        let spawned = spawn_prepared(world, entry.prefab, place, prepare)
+            .or_else(|| spawn_prepared(world, entry.prefab, floor, prepare));
+        let Some(ne) = spawned else { continue };
         if let Some(nid) = gid(world, ne) {
             world
                 .resource_mut::<FabricationEvents>()
@@ -1256,9 +1260,15 @@ fn process(
                 };
                 talents::raise(world, u, Trigger::OnItemDeconstructedInventory, &mut about);
             }
+            // Before it is placed: it decides which stacks take the item.
+            let prepare = |world: &mut World, ne: Entity| {
+                if let Some(mut c) = world.get_mut::<ItemCondition>(ne) {
+                    c.value = condition_value.min(c.max);
+                }
+            };
             for _ in 0..(multiplier * o.amount as f32) as i32 {
                 let spawned = output
-                    .and_then(|_| spawn_item(world, p, Place::Container(id, 1)))
+                    .and_then(|_| spawn_prepared(world, p, Place::Container(id, 1), prepare))
                     .or_else(|| {
                         let sub = world.get::<SubIndex>(e).map(|s| s.0);
                         let at = world
@@ -1267,19 +1277,17 @@ fn process(
                             .unwrap_or([0.0; 2]);
                         let origin =
                             sub.map_or([0.0; 2], |s| crate::sim::weapons::sub_origin(world, s));
-                        spawn_item(
+                        spawn_prepared(
                             world,
                             p,
                             Place::World {
                                 position: [origin[0] + at[0], origin[1] + at[1]],
                                 sub,
                             },
+                            prepare,
                         )
                     });
                 if let Some(ne) = spawned {
-                    if let Some(mut c) = world.get_mut::<ItemCondition>(ne) {
-                        c.value = condition_value.min(c.max);
-                    }
                     if let Some(ie) = entity(world, item) {
                         crate::sim::ai::theft::same_owner(world, ie, ne);
                     }

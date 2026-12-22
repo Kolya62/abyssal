@@ -9,7 +9,7 @@
 //! Rules: `docs/specs/events.md` §9.4; `docs/specs/event-actions.md`
 //! §9.25 (shared filters), §6.4 (spawn point data).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use bevy_ecs::prelude::{Entity, Resource, World};
 

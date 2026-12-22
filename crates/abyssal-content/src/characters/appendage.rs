@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/afflictions.md` §7.2.1.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::{Element, values};
 
@@ -81,7 +81,7 @@ impl HuskAppendage {
     ) -> FittedAppendage {
         let mut out = FittedAppendage::default();
         // Ids of the file → limbs of the grown body.
-        let mut grown: HashMap<i32, usize> = HashMap::new();
+        let mut grown: HashMap<i32, usize> = HashMap::default();
         let find =
             |f: &dyn Fn(&LimbParams) -> bool| (0..host.len()).find(|&i| !severed(i) && f(&host[i]));
         let wanted = attach.and_then(|a| {

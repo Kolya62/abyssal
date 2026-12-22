@@ -13,7 +13,7 @@
 //! controller, because friendliness (§6.1) is asked about bots whose
 //! controller is taken out of [`super::HumanAis`] while they decide.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, Resource, World};

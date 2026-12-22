@@ -8,7 +8,7 @@
 //! (`docs/specs/item-sprites.md` §8, §17.3), which use the same frame
 //! textures.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -306,8 +306,8 @@ impl CharacterPass {
             wrap,
             white,
             loader,
-            loaded: HashMap::new(),
-            generated: HashMap::new(),
+            loaded: HashMap::default(),
+            generated: HashMap::default(),
             current: Vec::new(),
             frame: FrameBuffers::default(),
         }

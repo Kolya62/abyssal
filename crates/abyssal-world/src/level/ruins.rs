@@ -9,7 +9,7 @@
 //! `abyssal_sim::outpost`); `docs/specs/submarine-format.md` §7.2 (the
 //! horizontal flip, on the records).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::outposts::params::{LocationType, OutpostGenerationParams};
@@ -64,7 +64,7 @@ pub(super) fn gap_hulls(sub: &Submarine) -> HashMap<EntityId, Vec<EntityId>> {
         .iter()
         .filter(|e| matches!(e.kind, EntityKind::Hull(_)))
         .collect();
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for e in &sub.entities {
         let EntityKind::Gap(gap) = &e.kind else {
             continue;

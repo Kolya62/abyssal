@@ -332,7 +332,7 @@ pub(crate) fn reconcile(world: &mut World) {
 
 /// Characters whose prostheses were looked at before.
 #[derive(Resource, Debug, Default)]
-pub(crate) struct Known(std::collections::HashSet<EntityId>);
+pub(crate) struct Known(abyssal_core::collections::HashSet<EntityId>);
 
 fn reconcile_character(world: &mut World, e: Entity, id: EntityId, effects: bool) {
     let now = worn_prostheses(world, id);

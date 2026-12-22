@@ -8,7 +8,7 @@
 //! connecting to it belong to the networking work; Start ends in
 //! [`HostAction::Start`].
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -250,7 +250,7 @@ impl ForbiddenWords {
     /// One entry per line, lower-cased; duplicates collapse, empty lines
     /// are ignored (Abyssal, §9).
     pub fn parse(text: &str) -> Self {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let entries = text
             .lines()
             .map(|l| l.trim_end_matches('\r').to_lowercase())
@@ -263,7 +263,7 @@ impl ForbiddenWords {
     /// The first entry the name contains, trimmed.
     pub fn check(&self, name: &str) -> Option<String> {
         let lower = name.to_lowercase();
-        let mut words = HashSet::new();
+        let mut words = HashSet::default();
         for delim in [' ', '-', '.', '_', ':', ';', '\''] {
             for piece in name.split(delim) {
                 words.insert(piece.to_lowercase());

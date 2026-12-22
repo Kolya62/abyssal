@@ -19,7 +19,7 @@
 //! none of these is reported as missing (the original knows every
 //! serializable property; Abyssal knows the ones data names).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::upgrades::{
     ModifierResult, PropValue, SubClass, UpgradeCategory, UpgradeModule, UpgradePrefabs,
@@ -871,7 +871,7 @@ pub fn load_item(
         el,
         components,
         loaded: vec![false; prefab.components.len()],
-        written: HashMap::new(),
+        written: HashMap::default(),
     };
     let mut entries = Vec::new();
     // The component matching of the item loader (`submarine-format.md`
@@ -980,7 +980,7 @@ pub fn load_structure(
     }
     let mut host = StructureHost {
         el,
-        written: HashMap::new(),
+        written: HashMap::default(),
     };
     let mut entries = Vec::new();
     for child in el.children.iter().filter(|c| c.is("upgrade")) {

@@ -12,7 +12,7 @@
 //! cells; [`follow`] reads the world and changes only the autopilot's own
 //! state ([`Navigation`]), so the caller can hold it outside the world.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Resource, World};
@@ -256,7 +256,7 @@ fn ids_of(all: &Graph, l: &[usize]) -> Vec<EntityId> {
 
 /// Takes the obstructed links over from the shared graph.
 fn copy_obstructed(all: &Graph, graph: &mut Graph) {
-    let index: std::collections::HashMap<EntityId, usize> = graph
+    let index: abyssal_core::collections::HashMap<EntityId, usize> = graph
         .nodes
         .iter()
         .enumerate()
@@ -349,7 +349,7 @@ pub fn plan(
     to: [f32; 2],
     penalties: bool,
 ) -> SteeringPath {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let env = SubmarineEnv {
         side: if penalties { &g.side } else { &none },
         origins,

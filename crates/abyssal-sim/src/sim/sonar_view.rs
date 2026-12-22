@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/machine-interfaces.md` §7.4.1, §7.5, §7.6,
 //! `docs/specs/sonar-level-content.md` §3.7, §3.8, §5.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::prefabs::MapPrefabs;

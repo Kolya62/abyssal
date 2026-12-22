@@ -24,7 +24,7 @@ pub(crate) mod warm;
 
 pub use video_test::VideoTest;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1176,9 +1176,14 @@ impl GuiRate {
             .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Does the game view run as fast as the renderer takes its frames?
+    pub fn is_unlimited(&self) -> bool {
+        self.unlimited.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The time between two updates of the game view.
     pub fn game_tick(&self) -> std::time::Duration {
-        if self.unlimited.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.is_unlimited() {
             std::time::Duration::ZERO
         } else {
             self.tick()

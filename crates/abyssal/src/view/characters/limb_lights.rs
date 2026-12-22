@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/character-rendering.md` §7 (state, glow sprites and
 //! their map), `docs/specs/world-rendering.md` §4.2 (animation).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::f32::consts::PI;
 use std::path::Path;
 use std::sync::Arc;

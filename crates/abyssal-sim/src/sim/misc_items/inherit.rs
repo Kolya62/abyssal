@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/misc-item-components.md` §4.4.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use bevy_ecs::prelude::{Entity, Resource, World};
 
@@ -30,9 +30,9 @@ pub struct WallListeners(pub HashMap<Entity, Vec<Entity>>);
 /// linked walls with a body (links in both directions) and listens to
 /// them. Without any, a warning is logged.
 pub(crate) fn subscribe_all(world: &mut World, records: &crate::World) {
-    let mut listeners: HashMap<Entity, Vec<Entity>> = HashMap::new();
+    let mut listeners: HashMap<Entity, Vec<Entity>> = HashMap::default();
     // Links as saved, and the reverse direction of structure links.
-    let mut linked: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+    let mut linked: HashMap<EntityId, Vec<EntityId>> = HashMap::default();
     for sub in &records.submarines {
         for e in &sub.entities {
             linked

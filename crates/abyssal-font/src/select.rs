@@ -246,7 +246,7 @@ mod tests {
       </LargeFont>
     </style>"#;
 
-    fn fonts() -> std::collections::HashMap<&'static str, FontDef> {
+    fn fonts() -> abyssal_core::collections::HashMap<&'static str, FontDef> {
         let doc = Document::parse(STYLE).unwrap();
         let resolve = |p: &str| Some(PathBuf::from(p));
         collect_fonts(&[StyleFile {

@@ -763,6 +763,29 @@ impl Simulation {
         characters::drawn(&self.world)
     }
 
+    /// Is a living character of another team than `team` in a hull, besides
+    /// `besides`? Characters without a team of their own count.
+    pub fn intruders_in(
+        &self,
+        hull: EntityId,
+        team: abyssal_content::jobs::Team,
+        besides: Option<EntityId>,
+    ) -> bool {
+        let world = &self.world;
+        let Some(hull) = world.resource::<EntityIndex>().get(hull) else {
+            return false;
+        };
+        characters::control::order(world).into_iter().any(|e| {
+            let here = world
+                .get::<Ragdoll>(e)
+                .is_some_and(|r| r.hull == Some(hull));
+            here && world
+                .get::<Character>(e)
+                .is_some_and(|c| c.alive && Some(c.id) != besides)
+                && info::info_of(world, e).is_none_or(|i| i.team != team)
+        })
+    }
+
     /// The pumps ([`SimSnapshot::pumps`]).
     pub fn pump_snapshots(&self) -> Vec<PumpSnapshot> {
         machines::pump_snapshots(&self.world)

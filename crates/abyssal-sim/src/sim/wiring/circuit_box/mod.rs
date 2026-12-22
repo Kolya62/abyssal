@@ -17,7 +17,7 @@ mod signals;
 mod spawn;
 mod view;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::Element;
 use bevy_ecs::prelude::{Component, Resource, World};

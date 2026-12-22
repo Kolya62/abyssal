@@ -6,7 +6,7 @@
 //! Rules: `docs/specs/interaction.md` §2.2, §5, §6, §7;
 //! `docs/specs/doors.md` §5.3; `docs/specs/item-containers.md` §11.2.
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_content::prefabs::interaction::{ComponentRole, InputKey};
 use abyssal_content::talents::program::Trigger;
@@ -579,7 +579,7 @@ pub(crate) fn connected_controllers(world: &World, item: Entity) -> Vec<(Entity,
     let Some(start) = net.item_index(id) else {
         return Vec::new();
     };
-    let mut seen = HashSet::from([start]);
+    let mut seen = HashSet::from_iter([start]);
     let mut queue = vec![start];
     let mut out = Vec::new();
     while let Some(p) = queue.pop() {

@@ -65,6 +65,19 @@ const ITEMS: &str = r#"<Items>
       <RequiredItem identifier="steel"/>
     </Fabricate>
   </Item>
+  <Item identifier="canfab">
+    <Sprite texture="f.png" sourcerect="0,0,8,8"/>
+    <Fabricator canbeselected="true" powerconsumption="0"/>
+    <ItemContainer capacity="2"/>
+    <ItemContainer capacity="1"/>
+  </Item>
+  <Item identifier="goodcan" health="100" maxstacksize="8">
+    <Sprite texture="t.png" sourcerect="0,0,8,8"/><Pickable slots="Any"/>
+    <Quality><QualityStat stattype="Condition" value="0.1"/></Quality>
+    <Fabricate suitablefabricators="canfab" requiredtime="1" quality="2">
+      <RequiredItem identifier="steel"/>
+    </Fabricate>
+  </Item>
   <Item identifier="crowbar" health="100">
     <Sprite texture="b.png" sourcerect="0,0,8,8"/><Pickable slots="Any"/>
     <Deconstruct time="10">
@@ -180,7 +193,7 @@ fn table_order_is_ascending_signed_hash_and_suitability_filters() {
         .flat_map(|p| p.recipes.iter().map(|r| r.hash as i32))
         .collect();
     hashes.sort_unstable();
-    assert_eq!(hashes.len(), 3);
+    assert_eq!(hashes.len(), 4);
 }
 
 #[test]
@@ -435,6 +448,29 @@ fn quality_raises_the_max_condition_of_the_output() {
         .expect("condition");
     assert!((c.max - 120.0).abs() < 1e-3, "{c:?}");
     assert!((c.value - 60.0).abs() < 1e-3, "{c:?}");
+}
+
+/// §3.11: what is made joins the stack of its quality in the output instead
+/// of lying on the floor (the quality is known before it is placed).
+#[test]
+fn good_items_stack_in_the_output() {
+    let mut sim = build(
+        r#"<Item ID="1" name="" identifier="canfab" rect="0,0,64,64">
+             <ItemContainer contained="2;3,"/><ItemContainer contained=""/>
+           </Item>
+           <Item ID="2" name="" identifier="steel" rect="0,0,8,8"/>
+           <Item ID="3" name="" identifier="steel" rect="0,0,8,8"/>"#,
+    );
+    let fab = EntityId(1);
+    let view = sim.fabricator_view(fab).expect("fabricator");
+    let (hash, output) = (view.table[0].2, view.output.expect("output"));
+    for _ in 0..2 {
+        assert!(sim.start_fabrication(fab, hash, None, 1));
+        for _ in 0..70 {
+            sim.tick();
+        }
+    }
+    assert_eq!(items_in(&sim, output), ["goodcan", "goodcan"]);
 }
 
 /// `game-loop.md` §3.3 step 5: the fabricator updates inside the item

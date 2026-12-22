@@ -8,7 +8,7 @@
 //! stay on screen at 1920 × 1080 and 1280 × 720 wherever the icon is.
 //! Needs `ABYSSAL_GAME_DIR`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

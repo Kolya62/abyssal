@@ -9,7 +9,7 @@
 //! report hits with [`report`]; [`process`] answers them before the crew
 //! decides.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, Resource, World};
@@ -158,7 +158,7 @@ fn answer(world: &mut World, v: &mut Vandalism, h: StructureHit) {
         if !minds(world, c, &h, outside) {
             continue;
         }
-        let (since, grudges) = v.memory.entry(c).or_insert((now, HashMap::new()));
+        let (since, grudges) = v.memory.entry(c).or_insert((now, HashMap::default()));
         if now > *since + 1.0 {
             *since = now;
             for g in grudges.values_mut() {

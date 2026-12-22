@@ -14,7 +14,7 @@
 //! the characters' sorted list). Missing sprites are skipped with one
 //! warning each instead of failing (§16.2).
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use abyssal_content::prefabs::MapPrefabs;
@@ -68,9 +68,9 @@ pub struct FloraVisuals {
 impl Default for FloraVisuals {
     fn default() -> Self {
         Self {
-            states: HashMap::new(),
+            states: HashMap::default(),
             rng: fastrand::Rng::with_seed(0x666c_6f72),
-            warned: HashSet::new(),
+            warned: HashSet::default(),
         }
     }
 }

@@ -136,7 +136,7 @@ pub fn visible(world: &World, hull: Option<Entity>, pos: [f32; 2]) -> Vec<Entity
 
 /// Hulls that count as airlocks (`ai-human.md` §14.4).
 #[derive(bevy_ecs::prelude::Resource, Debug, Default)]
-pub struct Airlocks(pub std::collections::HashSet<Entity>);
+pub struct Airlocks(pub abyssal_core::collections::HashSet<Entity>);
 
 /// Finds the airlocks: hulls named so, and (quirk) every hull when an item
 /// tagged `airlock` lies **outside** of it.

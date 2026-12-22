@@ -19,7 +19,7 @@
 //! (§5.8), the simple physics outline (§3.2), front overlays (§11) and the
 //! highlight map (§10.3).
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -634,15 +634,15 @@ impl CharacterViews {
         Self {
             resolve,
             textures: Vec::new(),
-            texture_ids: HashMap::new(),
-            dims: HashMap::new(),
-            art: HashMap::new(),
-            visuals: HashMap::new(),
-            warned: HashSet::new(),
+            texture_ids: HashMap::default(),
+            dims: HashMap::default(),
+            art: HashMap::default(),
+            visuals: HashMap::default(),
+            warned: HashSet::default(),
             generated: Vec::new(),
             lights: Vec::new(),
             focus: Vec::new(),
-            places: HashMap::new(),
+            places: HashMap::default(),
             held_lights: Vec::new(),
         }
     }
@@ -1052,7 +1052,7 @@ impl CharacterViews {
         // Deformation instances; `sync` ≥ 0 shares one per (type, sync).
         let noise = abyssal_core::perlin::noise_map();
         let mut deforms: Vec<Deformation> = Vec::new();
-        let mut shared: HashMap<(String, i32), usize> = HashMap::new();
+        let mut shared: HashMap<(String, i32), usize> = HashMap::default();
         let limb_deforms = art
             .looks
             .limbs
@@ -1313,7 +1313,7 @@ impl CharacterViews {
                 .map_or(0.0, |p| p.offset(&v.layers.depths));
         }
         // Worn and held items of the characters that draw (§4.4, §5.6).
-        let mut worn_by: HashMap<EntityId, Worn<'_>> = HashMap::new();
+        let mut worn_by: HashMap<EntityId, Worn<'_>> = HashMap::default();
         for c in inputs.characters {
             let Some(art) = self
                 .visuals

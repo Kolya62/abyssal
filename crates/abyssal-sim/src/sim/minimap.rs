@@ -9,7 +9,7 @@
 //! The records live on the item; the interface runs the HUD-update rules
 //! through [`Simulation::status_monitor_update`] while it is open.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_content::prefabs::MapPrefabs;
 use bevy_ecs::prelude::{Component, Entity, Resource, World};
@@ -146,7 +146,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                                 get("enableitemfinder", true),
                             ],
                             usable_outside: get("isusableoutsideplayersub", false),
-                            records: HashMap::new(),
+                            records: HashMap::default(),
                             next_stale: 0.0,
                         });
                         break;
@@ -494,7 +494,7 @@ impl Simulation {
             .filter_map(|&i| world.get::<DoorState>(i).and_then(|d| d.gap))
             .collect();
         let mut gaps = Vec::new();
-        let mut breach_of: HashMap<Entity, f32> = HashMap::new();
+        let mut breach_of: HashMap<Entity, f32> = HashMap::default();
         for &g in &world.resource::<EntityOrder>().gaps {
             let Some(s) = world.get::<GapState>(g) else {
                 continue;

@@ -11,7 +11,7 @@ pub mod modules;
 pub mod npcs;
 pub mod params;
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 use std::sync::Arc;
 
 use modules::SubFile;
@@ -51,7 +51,7 @@ pub struct OutpostContent {
 /// Numeric ids in prefab order with the collision bump (`xml-reading.md`
 /// §4.8).
 fn assign_ids(ids: impl Iterator<Item = String>) -> Vec<u32> {
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     ids.map(|id| {
         let mut n = identifier_hash(&id);
         while !used.insert(n) {
@@ -157,7 +157,7 @@ pub fn build_from_reports(reports: &[crate::PackageLoadReport]) -> OutpostConten
     out.level_subs = crate::level_subs::build_from_reports(reports);
     out.errors.append(&mut out.level_subs.errors);
     // Tutorial outposts (any `outpostpath` in a tutorials file).
-    let mut tutorial_paths = HashSet::new();
+    let mut tutorial_paths = HashSet::default();
     for s in sources(reports, "tutorials") {
         let mut stack = vec![s.root];
         while let Some(el) = stack.pop() {

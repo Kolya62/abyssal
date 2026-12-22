@@ -4,7 +4,7 @@
 //! FreeType rasterisation into glyph atlases with the original's metrics.
 //! Rules: `docs/specs/ui-style.md` §2.5.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use freetype::face::LoadFlag;
 
@@ -200,7 +200,7 @@ impl RasterFont {
         Ok(Self {
             face,
             spec: spec.clone(),
-            glyphs: HashMap::new(),
+            glyphs: HashMap::default(),
             pages: Vec::new(),
             base_height,
             line_height: 1.8 * base_height as f32,
@@ -220,7 +220,7 @@ impl RasterFont {
         let mut font = Self {
             face,
             spec: spec.clone(),
-            glyphs: HashMap::new(),
+            glyphs: HashMap::default(),
             pages: vec![AtlasPage::new()],
             base_height,
             line_height: 1.8 * base_height as f32,

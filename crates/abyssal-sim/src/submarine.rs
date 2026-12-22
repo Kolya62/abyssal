@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/submarine-format.md` §1–§8.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, StructurePrefab};
 use abyssal_xml::{Element, color, values};

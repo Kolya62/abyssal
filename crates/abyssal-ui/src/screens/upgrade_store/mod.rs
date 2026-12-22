@@ -17,7 +17,7 @@ pub use model::{
     RepairOffer, Slot, SlotState, SubLabel, Tab,
 };
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use crate::UiDrawList;
 use crate::color::Color;

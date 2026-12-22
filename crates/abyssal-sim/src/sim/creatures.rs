@@ -200,7 +200,7 @@ fn age_corpses(
     }
     let world = sim.world_mut();
     // Every corpse of a submarine counts, also those that stay.
-    let mut per_sub = std::collections::HashMap::<usize, usize>::new();
+    let mut per_sub = abyssal_core::collections::HashMap::<usize, usize>::default();
     for &e in &world.resource::<EntityOrder>().characters {
         if world.get::<Character>(e).is_some_and(|c| !c.alive)
             && let Some(s) = super::ai::conduct::sub_of(world, e)

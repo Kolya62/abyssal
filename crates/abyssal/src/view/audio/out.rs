@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/world-audio.md` §4.1 (start properties), §4.7 (a
 //! refused start is a channel that reports "not playing"), §4.9.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_audio::spatial::near_of;

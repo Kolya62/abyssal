@@ -7,7 +7,7 @@
 //!
 //! Rules: `docs/specs/campaign-ui/04-medical-clinic.md` §4.4, §6.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::afflictions::AfflictionPrefab;
@@ -39,7 +39,7 @@ impl ClinicView {
             screen,
             model: ClinicModel::default(),
             clock: INTERVAL,
-            prefabs: HashMap::new(),
+            prefabs: HashMap::default(),
         }
     }
 

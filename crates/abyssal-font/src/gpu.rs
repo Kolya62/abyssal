@@ -3,7 +3,7 @@
 
 //! Drawing text with the sprite renderer.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
@@ -60,8 +60,8 @@ impl TextRenderer {
     pub fn new() -> Result<Self, FontError> {
         Ok(Self {
             library: freetype::Library::init()?,
-            faces: HashMap::new(),
-            pages: HashMap::new(),
+            faces: HashMap::default(),
+            pages: HashMap::default(),
             warmup: None,
             measuring: false,
         })

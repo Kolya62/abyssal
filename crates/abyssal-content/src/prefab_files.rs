@@ -5,7 +5,7 @@
 //! definitions and the active prefab per identifier.
 //! Rules: docs/specs/content-packages.md §5.2, §6.3.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::Element;
 
@@ -109,7 +109,7 @@ pub(crate) fn active<'a>(
         }
     }
     let mut order: Vec<String> = Vec::new();
-    let mut chosen: HashMap<String, Candidate<'a>> = HashMap::new();
+    let mut chosen: HashMap<String, Candidate<'a>> = HashMap::default();
     for c in candidates {
         if floor.is_some_and(|f| c.priority < f) {
             continue;

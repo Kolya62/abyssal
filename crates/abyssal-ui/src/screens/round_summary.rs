@@ -11,7 +11,7 @@
 //!
 //! The faction elements are the tab menu's (`docs/specs/tab-menu.md` §7).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use crate::color::Color;
 use crate::hud::character::paint::{measure, named};
@@ -315,7 +315,7 @@ impl RoundSummaryUi {
             closable: true,
             appearing: Vec::new(),
             shown: 0.0,
-            custom: HashMap::new(),
+            custom: HashMap::default(),
         })
     }
 
@@ -473,7 +473,7 @@ impl RoundSummaryUi {
             ui.recompute();
         }
         let columns = columns.map(|c| ui.rect(c).w);
-        let mut custom: HashMap<NodeId, (Custom, f32)> = HashMap::new();
+        let mut custom: HashMap<NodeId, (Custom, f32)> = HashMap::default();
         for (i, r) in m.crew.iter().enumerate() {
             let after = APPEAR_STEP * (i + 1) as f32;
             let row = ui.frame(
@@ -1062,7 +1062,7 @@ impl EndRoundUi {
 
 #[cfg(test)]
 mod tests_support {
-    use std::collections::HashMap;
+    use abyssal_core::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -1088,7 +1088,7 @@ mod tests_support {
         }]);
         UiResources {
             styles: Arc::new(styles),
-            fonts: Arc::new(HashMap::new()),
+            fonts: Arc::new(HashMap::default()),
             install_root: Arc::from(Path::new("/nonexistent")),
             language: "English".into(),
             hud_scale: 1.0,
@@ -1100,7 +1100,7 @@ mod tests_support {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use abyssal_core::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -1137,7 +1137,7 @@ mod tests {
         }]);
         UiResources {
             styles: Arc::new(styles),
-            fonts: Arc::new(HashMap::new()),
+            fonts: Arc::new(HashMap::default()),
             install_root: Arc::from(Path::new("/nonexistent")),
             language: "English".into(),
             hud_scale: 1.0,
@@ -1333,7 +1333,7 @@ mod tests {
 
 #[cfg(test)]
 mod cursor_tests {
-    use std::collections::HashMap;
+    use abyssal_core::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -1389,7 +1389,7 @@ mod cursor_tests {
         assert!(!cursors.is_empty(), "the install has cursor sprites");
         let res = UiResources {
             styles: Arc::new(styles),
-            fonts: Arc::new(HashMap::new()),
+            fonts: Arc::new(HashMap::default()),
             install_root: Arc::from(Path::new(&root)),
             language: "English".into(),
             hud_scale: 1.0,

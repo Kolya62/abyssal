@@ -13,7 +13,8 @@
 //! same submarine and the same file. An upgrade without stored original
 //! values takes the item's own as the originals when it loads (§7.5).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use abyssal_content::prefabs::swap::SwappableItem;
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
@@ -263,10 +264,10 @@ struct Net {
 impl Net {
     fn read(root: &RawElement) -> Self {
         let mut net = Self {
-            items: HashMap::new(),
+            items: HashMap::default(),
             links: BTreeMap::new(),
             panels: BTreeMap::new(),
-            wires: HashMap::new(),
+            wires: HashMap::default(),
         };
         for (at, el) in root.elements() {
             let Some(id) = el.is("Item").then(|| int(el, "ID")).flatten() else {
@@ -684,7 +685,7 @@ fn swapped(
     let slot = |parts: &[Option<RawElement>], taken: &HashSet<usize>, name: &str| {
         (0..parts.len()).find(|i| !taken.contains(i) && new.components[*i].name == name)
     };
-    let mut taken = HashSet::new();
+    let mut taken = HashSet::default();
     for (_, c) in state.iter().flat_map(|s| s.elements()) {
         if let Some(i) = slot(&parts, &taken, c.name()) {
             taken.insert(i);
@@ -703,7 +704,7 @@ fn swapped(
             .filter(|(_, c)| c.name() == "LightComponent")
             .count(),
     );
-    let mut taken = HashSet::new();
+    let mut taken = HashSet::default();
     for (_, c) in el.elements().filter(|(_, c)| is_component(c)) {
         if c.name() == "LightComponent" && !same_lights {
             continue;

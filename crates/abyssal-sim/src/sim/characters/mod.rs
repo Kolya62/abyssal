@@ -49,7 +49,7 @@ pub mod sub_contact;
 pub mod update;
 pub mod use_item;
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use abyssal_content::characters::{CharacterPrefabs, LimbType, RagdollBuilds};
@@ -773,9 +773,9 @@ fn step_physics(world: &mut World) {
             );
             return weapons.finish();
         };
-        let mut parts = HashMap::new();
+        let mut parts = HashMap::default();
         let mut chars = Vec::new();
-        let mut skip = HashSet::new();
+        let mut skip = HashSet::default();
         let mut slots = Vec::new();
         {
             let solver = physics.0.solver();
@@ -850,7 +850,7 @@ fn step_physics(world: &mut World) {
                 })
                 .unwrap_or_default()
         } else {
-            HashSet::new()
+            HashSet::default()
         };
         let pushers = world
             .get_resource::<crate::sim::weapons::hold::pusher::Pushers>()
@@ -1092,12 +1092,22 @@ pub fn drawn(world: &World) -> Vec<CharacterSnapshot> {
 
 /// Characters where their bodies are, in list order.
 pub fn snapshot(world: &World) -> Vec<CharacterSnapshot> {
+    snapshot_of(world, control::order(world))
+}
+
+/// The drawing state of one character.
+pub fn snapshot_one(world: &World, id: EntityId) -> Option<CharacterSnapshot> {
+    let e = world.get_resource::<EntityIndex>()?.get(id)?;
+    snapshot_of(world, vec![e]).pop()
+}
+
+fn snapshot_of(world: &World, characters: Vec<Entity>) -> Vec<CharacterSnapshot> {
     let Some(physics) = world.get_resource::<Physics>() else {
         return Vec::new();
     };
     let env = Env::submarines(world, physics);
     let solver = physics.0.solver();
-    control::order(world)
+    characters
         .into_iter()
         .filter_map(|e| {
             let ch = world.get::<Character>(e)?;
@@ -1173,7 +1183,7 @@ pub(crate) fn teleport(world: &mut World, e: Entity, position: [f32; 2]) {
 }
 
 impl Simulation {
-    fn character_entity(&self, id: EntityId) -> Option<Entity> {
+    pub(crate) fn character_entity(&self, id: EntityId) -> Option<Entity> {
         let e = self.world.resource::<EntityIndex>().get(id)?;
         self.world.get::<Character>(e).is_some().then_some(e)
     }

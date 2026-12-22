@@ -6,6 +6,7 @@
 
 mod capture;
 mod gpu;
+mod gpu_times;
 pub mod level;
 mod mips;
 mod sprite;

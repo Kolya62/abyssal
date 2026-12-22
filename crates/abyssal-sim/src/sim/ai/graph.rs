@@ -8,7 +8,7 @@
 //! Rules: docs/specs/ai-pathfinding.md §2.1–§2.3 (data, run-time state,
 //! links), §3.1 (graph construction).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_physics::Vec2;

@@ -6,7 +6,7 @@
 //! Rules: `docs/specs/decals.md` §3 (file layout, attributes, edge cases,
 //! grime sprites, overrides).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::Element;
 
@@ -157,7 +157,7 @@ impl DecalPrefabs {
             collect(f.root, i, &mut entries);
         }
         let mut order: Vec<String> = Vec::new();
-        let mut chosen: HashMap<String, Entry<'_>> = HashMap::new();
+        let mut chosen: HashMap<String, Entry<'_>> = HashMap::default();
         for e in entries {
             let priority = files[e.file].priority;
             match chosen.get(&e.key) {
@@ -183,7 +183,7 @@ impl DecalPrefabs {
                 }
             }
         }
-        let mut taken = std::collections::HashSet::new();
+        let mut taken = abyssal_core::collections::HashSet::default();
         for key in order {
             let Some(e) = chosen.remove(&key) else {
                 continue;

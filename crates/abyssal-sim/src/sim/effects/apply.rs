@@ -1684,6 +1684,8 @@ fn afflictions_immediate(
         .map(|rd| rd.limbs.iter().map(|l| (l.limb_type, l.severed)).collect())
         .unwrap_or_default();
     let onsevered = def.action == ActionType::OnSevered;
+    let attacker = user.and_then(|u| world.resource::<crate::sim::EntityIndex>().get(u));
+    let mut hurt = 0.0;
     // The user's talents can change what each limb gets.
     if crate::sim::talents::change_damage_of(world, user) {
         for (template, limb_specific) in &templates {
@@ -1702,12 +1704,13 @@ fn afflictions_immediate(
                     recalc: allow_stacking,
                     hit: LimbHit::default(),
                 };
-                deal(world, ch, &blow);
+                hurt += deal(world, ch, &blow);
                 if !limb_specific {
                     break;
                 }
             }
         }
+        report_hurt(world, ch, attacker, hurt);
         return;
     }
     // Damage that is left after resistances, per hit, for limbs that can
@@ -1739,6 +1742,7 @@ fn afflictions_immediate(
                     user,
                     allow_stacking,
                 );
+                hurt += result.damage;
                 if cuts_limbs && result.damage > 0.0 {
                     let left = hc
                         .health
@@ -1751,7 +1755,7 @@ fn afflictions_immediate(
             }
         }
     });
-    let attacker = user.and_then(|u| world.resource::<crate::sim::EntityIndex>().get(u));
+    report_hurt(world, ch, attacker, hurt);
     // Damage of a tick counts as damage of a second.
     let per = if def.disable_delta_time || dt <= 0.0 {
         1.0
@@ -1768,6 +1772,14 @@ fn afflictions_immediate(
             attacker,
         };
         crate::sim::characters::sever::attempt(world, ch, &attempt);
+    }
+}
+
+/// Tells the AI that an effect hurt a character: tools do their damage this
+/// way (`ai-human.md` §6.4). What somebody does to themself is no attack.
+fn report_hurt(world: &mut World, victim: Entity, attacker: Option<Entity>, damage: f32) {
+    if damage > 0.0 && attacker != Some(victim) {
+        crate::sim::ai::enemy::report_attack(world, victim, attacker, damage);
     }
 }
 
@@ -1796,6 +1808,7 @@ pub(crate) fn afflictions_duration(
         _ => None,
     };
     let mut found = None;
+    let mut hurt = 0.0;
     let list: Vec<AttackAffliction> = templates.iter().map(|(t, _)| t.clone()).collect();
     let talents = crate::sim::talents::change_damage_of(world, entry_user);
     with_healths(world, &[ch], |hc, _, _, _, _| {
@@ -1810,9 +1823,10 @@ pub(crate) fn afflictions_duration(
         let Some(k) = k.filter(|_| !talents) else {
             return;
         };
-        hc.health.damage_limb(
+        let r = hc.health.damage_limb(
             hc.reg, hc.rng, hc.body, hc.out, k, &list, 0.0, 1.0, entry_user, true,
         );
+        hurt = r.damage;
     });
     if let Some(limb) = found.filter(|_| talents) {
         let blow = Blow {
@@ -1823,8 +1837,10 @@ pub(crate) fn afflictions_duration(
             recalc: true,
             hit: LimbHit::default(),
         };
-        deal(world, ch, &blow);
+        hurt = deal(world, ch, &blow);
     }
+    let attacker = entry_user.and_then(|u| world.resource::<crate::sim::EntityIndex>().get(u));
+    report_hurt(world, ch, attacker, hurt);
 }
 
 /// Reductions on one target (§7.4).

@@ -10,7 +10,7 @@
 //! Rules: `docs/specs/level-objects.md` §2 (data), §3.1 (trigger element
 //! attributes read here: position and body size).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -799,7 +799,7 @@ pub(crate) fn registry<'a>(
         }
     }
     let mut order: Vec<String> = Vec::new();
-    let mut chosen: HashMap<String, Candidate<'_>> = HashMap::new();
+    let mut chosen: HashMap<String, Candidate<'_>> = HashMap::default();
     for c in candidates {
         if floor.is_some_and(|f| c.priority < f) {
             continue;
@@ -880,7 +880,7 @@ impl LevelObjectPrefabs {
         let mut errors = Vec::new();
         let chosen = registry(files, LEVEL_OBJECTS, &mut errors);
         let mut prefabs = Vec::new();
-        let mut used = std::collections::HashSet::new();
+        let mut used = abyssal_core::collections::HashSet::default();
         for c in chosen {
             let f = &files[c.file];
             let mut walk = Walk {

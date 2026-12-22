@@ -19,6 +19,10 @@ use crate::prefabs::ItemPrefab;
 pub struct ComponentEffects {
     /// Element name as written.
     pub name: String,
+    /// It is a `Wearable` (asked for every component in every tick).
+    pub wearable: bool,
+    /// It is a `Controller`.
+    pub controller: bool,
     /// Effect indices in list order: inherited first, then its own.
     pub effects: Vec<u32>,
     /// It inherits another component's lists (left out of the item's
@@ -113,6 +117,8 @@ pub fn compile_item_effects(
         }
         let mut c = ComponentEffects {
             name: comp.name.clone(),
+            wearable: lower == "wearable",
+            controller: lower == "controller",
             active_comparison: LogicOp::parse(
                 el.attr("isactiveconditionalcomparison").unwrap_or(""),
                 LogicOp::And,

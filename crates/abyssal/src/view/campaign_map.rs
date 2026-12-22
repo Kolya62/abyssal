@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/campaign-ui/01-campaign-map.md` §5–§7;
 //! `docs/specs/missions.md` §3.6, §5.1, §9.1, §9.5.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -119,7 +119,7 @@ impl MapSource {
             styles: content.styles.clone(),
             language: language.to_owned(),
             shipyards,
-            sizes: HashMap::new(),
+            sizes: HashMap::default(),
         }
     }
 

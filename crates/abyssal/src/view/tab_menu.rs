@@ -6,7 +6,7 @@
 //! talent trees from the content, the `InfoTab` key and drawing.
 //! Rules: docs/specs/tab-menu.md.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -137,10 +137,10 @@ impl TabMenuView {
             model: TabMenuModel::default(),
             trees: Vec::new(),
             talents: Arc::clone(&content.talents),
-            extra: HashMap::new(),
+            extra: HashMap::default(),
             resolve,
-            sizes: HashMap::new(),
-            job_icons: HashMap::new(),
+            sizes: HashMap::default(),
+            job_icons: HashMap::default(),
             factions: Arc::clone(&content.factions),
             looks: Arc::clone(&content.campaign_map),
             preview: None,
@@ -150,7 +150,7 @@ impl TabMenuView {
             },
             resources,
             size,
-            held: HashSet::new(),
+            held: HashSet::default(),
             movement: ["Left", "Right", "Up", "Down"].map(|k| settings.controls.binding(k)),
         };
         view.trees = view.talent_trees(&content.talents);

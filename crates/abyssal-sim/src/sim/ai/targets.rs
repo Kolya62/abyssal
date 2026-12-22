@@ -16,7 +16,7 @@
 //! original keeps one list in creation order; only exact ties between
 //! candidates of different kinds can differ).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::prefabs::ai_target::AiTargetDef;
@@ -442,15 +442,15 @@ pub fn light_tick(world: &mut World, e: Entity) {
     let Some(parts) = world.get::<LogicParts>(e) else {
         return;
     };
-    let devices: Vec<(usize, Option<usize>)> = parts
+    let mut devices = parts
         .0
         .iter()
         .filter_map(|s| match &s.kind {
             Logic::Light(l) => Some((s.component, l.device)),
             _ => None,
         })
-        .collect();
-    if devices.is_empty() {
+        .peekable();
+    if devices.peek().is_none() {
         return;
     }
     let broken = world
@@ -458,8 +458,8 @@ pub fn light_tick(world: &mut World, e: Entity) {
         .is_some_and(|c| c.value <= 0.0);
     let prefab = world.get::<ItemRef>(e).map(|r| r.prefab);
     let ranges = prefab
-        .and_then(|p| world.resource::<AiTargetDefs>().lights.get(p).cloned())
-        .unwrap_or_default();
+        .and_then(|p| world.resource::<AiTargetDefs>().lights.get(p))
+        .map_or(&[][..], Vec::as_slice);
     let net = world.resource::<PowerNet>();
     let mut lit: Option<(f32, f32, bool)> = None;
     for (component, device) in devices {

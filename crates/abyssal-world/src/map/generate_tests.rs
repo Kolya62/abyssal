@@ -7,7 +7,7 @@
 use abyssal_xml::Document;
 
 use super::*;
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use crate::map::content::{MapContentFiles, MapGenerationParams};
 use crate::map::fixtures;
@@ -326,7 +326,7 @@ fn counted_types_have_an_exclusive_maximum() {
     });
     let t = SimpleTexts::default();
     let o = opts();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for seed in 0..40 {
         let mut u = MtRandom::from_u32(1);
         let mut g = new_gen(&c, &t, &o, &mut u);

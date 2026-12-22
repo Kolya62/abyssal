@@ -13,7 +13,7 @@ mod tests;
 
 pub use model::{ClinicAction, ClinicModel, Patient, Treatable};
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use abyssal_content::characters::appearance::HeadChoice;
@@ -131,8 +131,8 @@ impl ClinicScreen {
             popup: None,
             notice: None,
             updates: None,
-            rows: HashSet::new(),
-            old_rows: HashSet::new(),
+            rows: HashSet::default(),
+            old_rows: HashSet::default(),
         })
     }
 

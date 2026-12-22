@@ -4,7 +4,7 @@
 //! Doors that refuse to open: a rattle and a sound.
 //! Rules: `docs/specs/doors.md` §5.3 (failure).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_core::perlin::noise01;
 use abyssal_sim::EntityId;

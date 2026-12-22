@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/hints.md` §2–§4.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use abyssal_config::{ControlSettings, GameplaySettings, Settings};
@@ -318,7 +318,7 @@ impl HintView {
             open: None,
             texts,
             controls: settings.controls.clone(),
-            icons: HashMap::new(),
+            icons: HashMap::default(),
             wants: Vec::new(),
             started: false,
             look: 0.0,

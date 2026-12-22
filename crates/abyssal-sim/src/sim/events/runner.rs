@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/events.md` §9.1–§9.5; `docs/specs/event-actions.md`
 //! §2 (protocol), §3 (flow actions), §4 (frame timing).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::events::actions::{ActionDef, ActionKind, EventState, Group};
@@ -424,7 +424,7 @@ impl ScriptedEvent {
                 targets: Targets::default(),
                 state: EventState::Incomplete,
                 finished: false,
-                gotos: HashMap::new(),
+                gotos: HashMap::default(),
                 mission: None,
             },
             nodes,

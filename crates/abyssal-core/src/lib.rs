@@ -4,6 +4,7 @@
 //! Shared foundations for every Abyssal crate: version handling, logging setup
 //! and small utilities that have no better home.
 
+pub mod collections;
 pub mod dotnet_sort;
 pub mod hitch;
 pub mod logging;

@@ -7,7 +7,8 @@
 //!
 //! Rules: `docs/specs/submarine-format.md` §4.
 
-use std::collections::{BTreeSet, HashMap};
+use abyssal_core::collections::HashMap;
+use std::collections::BTreeSet;
 
 /// A 16-bit entity id. 0 means "no entity".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -187,7 +188,7 @@ impl IdRemap {
     /// outpost hallways).
     pub fn discarding() -> Self {
         Self {
-            map: HashMap::new(),
+            map: HashMap::default(),
             max: 0,
             discard: true,
         }

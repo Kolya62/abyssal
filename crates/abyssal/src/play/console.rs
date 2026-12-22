@@ -6,7 +6,8 @@
 //! time overlay, and the commands the main menu can run.
 //! Rules: docs/specs/debug-console.md §3, §6, §7, §10, §13.
 
-use std::collections::{HashMap, VecDeque};
+use abyssal_core::collections::HashMap;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

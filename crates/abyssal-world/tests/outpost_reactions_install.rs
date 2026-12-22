@@ -341,7 +341,7 @@ fn idle_npcs_use_the_ladders() {
             .get(id)
     };
     let mut climbed = std::collections::BTreeSet::new();
-    let mut rooms: std::collections::BTreeMap<u16, std::collections::HashSet<_>> =
+    let mut rooms: std::collections::BTreeMap<u16, abyssal_core::collections::HashSet<_>> =
         std::collections::BTreeMap::new();
     let minutes = 4;
     for t in 0..60 * 60 * minutes {

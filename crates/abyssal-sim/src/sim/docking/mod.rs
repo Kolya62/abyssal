@@ -25,7 +25,7 @@
 pub mod placement;
 pub mod rules;
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::status_effects::ActionType;
@@ -1687,7 +1687,7 @@ fn reachable_ports(world: &World, item: usize, connection: &str) -> Vec<Entity> 
         return Vec::new();
     };
     let mut out = Vec::new();
-    let mut seen: HashSet<ConnId> = HashSet::new();
+    let mut seen: HashSet<ConnId> = HashSet::default();
     let mut queue = vec![start];
     while let Some(c) = queue.pop() {
         if !seen.insert(c) {

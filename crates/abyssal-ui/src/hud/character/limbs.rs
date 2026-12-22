@@ -6,7 +6,7 @@
 //! Rules: `docs/specs/character-hud.md` §7.4, §7.5, §7.8;
 //! `docs/specs/character-health.md` §15.3.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::afflictions::AfflictionPrefabs;
 
@@ -316,7 +316,7 @@ pub fn treatment_row(
 
 /// Item counts by identifier (lower case).
 pub fn count_by_identifier<'a>(ids: impl Iterator<Item = &'a str>) -> HashMap<String, usize> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for i in ids {
         *out.entry(i.to_ascii_lowercase()).or_insert(0) += 1;
     }

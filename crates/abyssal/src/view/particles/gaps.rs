@@ -5,7 +5,7 @@
 //! Rules: `docs/specs/gap-particles.md` (§3 exits, §4 base position, §5
 //! density, §6 regimes and timer, §7–§9 emission, §10 spatter).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use abyssal_core::random;
@@ -142,7 +142,7 @@ impl GapEmitter {
         }
         // Gaps that no longer exist (repaired breaches) drop their timers.
         if self.timers.len() > env.gaps.len() {
-            let live: std::collections::HashSet<u32> =
+            let live: abyssal_core::collections::HashSet<u32> =
                 env.gaps.iter().map(|g| g.creation).collect();
             self.timers.retain(|id, _| live.contains(id));
         }

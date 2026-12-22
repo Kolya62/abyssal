@@ -199,12 +199,15 @@ impl Simulation {
         let Some(physics) = world.get_resource::<crate::sim::components::Physics>() else {
             return Vec::new();
         };
-        let env = crate::sim::characters::env::Env::capture(world, physics);
+        let env = crate::sim::characters::env::Env::submarines(world, physics);
         let solver = physics.0.solver();
         let reg = world.get_resource::<crate::sim::characters::health::AfflictionRegistry>();
         let healths = world.get_resource::<crate::sim::characters::health::Healths>();
-        crate::sim::characters::control::order(world)
-            .into_iter()
+        let who = match only {
+            Some(id) => self.character_entity(id).into_iter().collect(),
+            None => crate::sim::characters::control::order(world),
+        };
+        who.into_iter()
             .filter_map(|e| {
                 let ch = world.get::<Character>(e)?;
                 if only.is_some_and(|o| o != ch.id) {

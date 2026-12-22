@@ -11,7 +11,7 @@
 //! Rules: `docs/specs/status-effects.md` §3.2, §4.3–§4.6, §6.5;
 //! `docs/specs/game-loop.md` §3.3, §3.6; `docs/specs/afflictions.md` §5.4.
 
-use abyssal_content::status_effects::{ActionType, TargetFlags as F};
+use abyssal_content::status_effects::{ActionMask, ActionType, TargetFlags as F};
 use bevy_ecs::prelude::{Entity, Resource, World};
 
 use super::apply::{
@@ -43,6 +43,11 @@ fn fx(
     e: Entity,
 ) -> Option<std::sync::Arc<abyssal_content::status_effects::ItemEffects>> {
     world.get::<ItemFx>(e).map(|f| f.effects.clone())
+}
+
+/// The action types of an item's effects.
+fn mask_of(world: &World, e: Entity) -> Option<ActionMask> {
+    world.get::<ItemFx>(e).map(|f| f.effects.mask)
 }
 
 /// The character owning the inventory an item is directly in.
@@ -83,16 +88,19 @@ pub(crate) fn on_condition_changed(world: &mut World, e: Entity) {
 /// Item update step 4 (`game-loop.md` §3.3): Always, then OnContained or
 /// OnNotContained.
 pub(crate) fn item_pre_components(world: &mut World, e: Entity) {
-    let Some(fx) = fx(world, e) else {
+    let Some(mask) = mask_of(world, e) else {
         return;
     };
     on_condition_changed(world, e);
-    if fx.mask.contains(ActionType::Always) {
+    if mask.contains(ActionType::Always) {
         let args = ApplyArgs {
             character: parent_character(world, e),
             ..ApplyArgs::new(STEP)
         };
         apply_item_effects(world, e, ActionType::Always, &args);
+    }
+    if !mask.contains(ActionType::OnContained) && !mask.contains(ActionType::OnNotContained) {
+        return;
     }
     let contained = target::game_id(world, e)
         .and_then(|id| world.get_resource::<Inventories>()?.parent(id))
@@ -102,7 +110,7 @@ pub(crate) fn item_pre_components(world: &mut World, e: Entity) {
     } else {
         ActionType::OnNotContained
     };
-    if fx.mask.contains(kind) {
+    if mask.contains(kind) {
         let args = ApplyArgs {
             character: if contained {
                 parent_character(world, e)
@@ -118,18 +126,10 @@ pub(crate) fn item_pre_components(world: &mut World, e: Entity) {
 /// Whether the item's component `k` updated as active this tick (OnActive
 /// rules of `status-effects.md` §3.2).
 fn component_active(world: &World, e: Entity, k: usize) -> bool {
-    let parts: Vec<Part> = world
-        .get::<ItemParts>(e)
-        .map(|p| {
-            p.slots
-                .iter()
-                .filter(|s| s.component == k)
-                .map(|s| s.part)
-                .collect()
-        })
-        .unwrap_or_default();
-    for part in &parts {
-        match *part {
+    let slots = world.get::<ItemParts>(e).map_or(&[][..], |p| &p.slots);
+    let parts = || slots.iter().filter(|s| s.component == k).map(|s| s.part);
+    for part in parts() {
+        match part {
             Part::Device(d) => {
                 return world
                     .get_resource::<PowerNet>()
@@ -142,14 +142,14 @@ fn component_active(world: &World, e: Entity, k: usize) -> bool {
             _ => {}
         }
     }
-    for part in &parts {
-        if let Part::Logic(i) = *part {
+    for part in parts() {
+        if let Part::Logic(i) = part {
             return world
                 .get::<LogicParts>(e)
                 .and_then(|p| p.0.get(i))
                 .is_some_and(|s| s.active);
         }
-        if let Part::Container(_) = *part {
+        if let Part::Container(_) = part {
             return true;
         }
     }
@@ -163,22 +163,30 @@ fn component_active(world: &World, e: Entity, k: usize) -> bool {
 /// when it updated as active, and the OnWearing effects of a worn
 /// wearable (every component except other wearables).
 pub(crate) fn run_component_on_active(world: &mut World, e: Entity, k: usize) {
-    let Some(fx) = fx(world, e) else {
+    // Runs for every component of every item in every tick: most have
+    // nothing to do here.
+    let Some((wearable, controller, active)) = world
+        .get::<ItemFx>(e)
+        .and_then(|f| f.effects.components.get(k))
+        .map(|c| {
+            (
+                c.wearable,
+                c.controller,
+                c.mask.contains(ActionType::OnActive),
+            )
+        })
+    else {
         return;
     };
-    let Some(comp) = fx.components.get(k) else {
-        return;
-    };
-    let name = comp.name.to_ascii_lowercase();
-    if name == "wearable" {
+    if wearable && let Some(fx) = fx(world, e) {
         wearing(world, e, k, &fx);
     }
-    if !comp.mask.contains(ActionType::OnActive) {
+    if !active {
         return;
     }
     // A controller's effects need its user and run with its own update
     // (`interaction.md` §9.4 step 9).
-    if name == "controller" {
+    if controller {
         return;
     }
     // The holdable (`holdable.md` §4.1): while active and its body is
@@ -243,7 +251,7 @@ fn wearing(
     }
     let user = target::game_id(world, ch);
     for (j, c) in fx.components.iter().enumerate() {
-        if j != k && c.name.eq_ignore_ascii_case("wearable") {
+        if j != k && c.wearable {
             continue;
         }
         if !c.mask.contains(ActionType::OnWearing) {
@@ -301,11 +309,11 @@ pub(crate) fn item_in_water(world: &World, e: Entity) -> bool {
 /// Item update step 8: InWater / NotInWater while condition > 0, and the
 /// OnBroken check for condition writers outside effects.
 pub(crate) fn item_post_components(world: &mut World, e: Entity) {
-    let Some(fx) = fx(world, e) else {
+    let Some(mask) = mask_of(world, e) else {
         return;
     };
     on_condition_changed(world, e);
-    let water = fx.mask.contains(ActionType::InWater) || fx.mask.contains(ActionType::NotInWater);
+    let water = mask.contains(ActionType::InWater) || mask.contains(ActionType::NotInWater);
     if !water
         || world
             .get::<ItemCondition>(e)
@@ -315,7 +323,7 @@ pub(crate) fn item_post_components(world: &mut World, e: Entity) {
     }
     // In a waterproof container without NotInWater effects the check
     // stops (no InWater/NotInWater at all).
-    if !fx.mask.contains(ActionType::NotInWater) && in_waterproof_container(world, e) {
+    if !mask.contains(ActionType::NotInWater) && in_waterproof_container(world, e) {
         return;
     }
     let kind = if item_in_water(world, e) {

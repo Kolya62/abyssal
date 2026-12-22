@@ -121,13 +121,25 @@ pub(crate) fn refresh(world: &mut World) {
     }
 }
 
+/// What the armour of a character was last made from.
+#[derive(bevy_ecs::prelude::Component, Debug, Clone)]
+struct WornBefore {
+    limbs: usize,
+    /// The worn items' modifiers in equip order (outer slot, modifiers).
+    worn: Vec<(bool, Arc<Vec<WornModifiers>>)>,
+}
+
 fn refresh_one(world: &mut World, e: Entity) {
     let Some(rd) = world.get::<Ragdoll>(e) else {
         return;
     };
     if world.get::<OwnModifiers>(e).is_none() {
+        // New limbs (`limbs.rs` drops the old ones' modifiers).
         let own = own_modifiers(rd);
-        world.entity_mut(e).insert(OwnModifiers(own));
+        world
+            .entity_mut(e)
+            .insert(OwnModifiers(own))
+            .remove::<WornBefore>();
     }
     let (Some(rd), Some(own), Some(ch)) = (
         world.get::<Ragdoll>(e),
@@ -137,6 +149,16 @@ fn refresh_one(world: &mut World, e: Entity) {
         return;
     };
     let worn: Vec<(bool, Arc<Vec<WornModifiers>>)> = worn_items(world, ch.id);
+    // The same things worn as in the last tick give the same armour.
+    let same = world.get::<WornBefore>(e).is_some_and(|b| {
+        b.limbs == rd.limbs.len()
+            && b.worn.len() == worn.len()
+            && std::iter::zip(&b.worn, &worn).all(|(a, b)| a.0 == b.0 && Arc::ptr_eq(&a.1, &b.1))
+    });
+    if same {
+        return;
+    }
+    let limbs = rd.limbs.len();
     let refs: Vec<(bool, &[WornModifiers])> =
         worn.iter().map(|(o, w)| (*o, w.as_slice())).collect();
     let all = combine(rd, &own.0, &refs);
@@ -145,6 +167,7 @@ fn refresh_one(world: &mut World, e: Entity) {
     {
         ch.armour = Arc::new(all);
     }
+    world.entity_mut(e).insert(WornBefore { limbs, worn });
 }
 
 /// The worn items with modifiers of a character, in equip order.

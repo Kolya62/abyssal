@@ -6,7 +6,7 @@
 //! exists, steps at the original's fixed 60 Hz inside this loop
 //! (`docs/adr/0005-client-threads-and-ui-draw-lists.md`).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -1114,7 +1114,7 @@ pub fn run(
             new_game: None,
             preview: None,
             requests: Vec::new(),
-            attempts: HashMap::new(),
+            attempts: HashMap::default(),
             mods_page: None,
             capture: None,
             proxy: proxy.clone(),

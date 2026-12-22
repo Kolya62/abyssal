@@ -683,7 +683,9 @@ fn stairs_are_left_at_the_right_end() {
     let (low, high) = (EntityId(1), EntityId(2));
     let at = |right, y| Stairs { right, y };
     world.insert_resource(StairsIndex(
-        [(low, at(true, 0.0)), (high, at(false, 200.0))].into(),
+        [(low, at(true, 0.0)), (high, at(false, 200.0))]
+            .into_iter()
+            .collect(),
     ));
     // Up the right-hand stairs to the right; down the left-hand ones, which
     // rise to the left, to the right as well.

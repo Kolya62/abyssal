@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/level-generation.md` §10.3 (edge normal), §18.1,
 //! §18.2, §18.6 (counter-clockwise order).
 
-use std::collections::HashSet;
+use abyssal_core::collections::HashSet;
 
 use super::generate::Gen;
 use super::graph::{CellId, CellType, Edge, EdgeId, Geometry};

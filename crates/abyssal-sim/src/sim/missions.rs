@@ -110,7 +110,7 @@ struct MissionMarkers(Vec<MissionMarker>);
 
 /// Name colours missions gave to characters (`UniqueNameColor`).
 #[derive(Resource, Debug, Clone, Default)]
-struct NameColors(std::collections::HashMap<EntityId, [u8; 4]>);
+struct NameColors(abyssal_core::collections::HashMap<EntityId, [u8; 4]>);
 
 /// Items a mission waits for somebody to interact with (§7.1), and those
 /// somebody did.

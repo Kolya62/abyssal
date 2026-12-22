@@ -8,7 +8,7 @@
 //! §6.7 (Rope row). Single player only: the multiplayer client decisions
 //! (`ropes.md` "Decisions for the user") are not taken here.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_audio::VoiceId;
 use abyssal_content::prefabs::MapPrefabs;

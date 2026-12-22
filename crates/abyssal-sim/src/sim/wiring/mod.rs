@@ -203,9 +203,9 @@ pub struct WiringLibrary {
     /// Prefabs by index: wires, circuit-box components and every prefab
     /// with a wire or a connection panel (items created at runtime join
     /// the power net through them).
-    pub prefabs: std::collections::HashMap<usize, Arc<ItemPrefab>>,
+    pub prefabs: abyssal_core::collections::HashMap<usize, Arc<ItemPrefab>>,
     /// Lower-case identifier → prefab index (those above).
-    pub by_identifier: std::collections::HashMap<String, usize>,
+    pub by_identifier: abyssal_core::collections::HashMap<String, usize>,
     /// The wire picker list (`wiring.md` §9): wire prefabs in order.
     pub wire_list: Vec<usize>,
     /// Circuit-box component prefabs (`circuit-box.md` §8.4), by name.

@@ -9,7 +9,8 @@
 //! Ignored by default; run with `ABYSSAL_GAME_DIR=<install> cargo test
 //! --release -p abyssal-sim --test events_install -- --ignored --nocapture`.
 
-use std::collections::{BTreeMap, HashMap};
+use abyssal_core::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use abyssal_content::events::actions::{ActionKind, Check};
@@ -209,7 +210,7 @@ fn tutorial_events_report() {
             "Content/Tutorials/TutorialOutpost.sub",
         ],
     );
-    let mut readable: HashMap<String, bool> = HashMap::new();
+    let mut readable: HashMap<String, bool> = HashMap::default();
     let mut readable_on = |name: &str| -> bool {
         *readable.entry(name.to_owned()).or_insert_with(|| {
             l.afflictions.get(name).is_some()

@@ -8,7 +8,7 @@
 //!
 //! Rules: `docs/specs/outpost-generation.md` §10–§12, §14, §15.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_content::outposts::modules::{Sides, SubFile};
 use abyssal_content::outposts::params::OutpostGenerationParams;
@@ -753,7 +753,7 @@ impl<'a> Builder<'a> {
         let hulls: Vec<usize> = (0..self.entities.len())
             .filter(|&i| self.alive(i) && matches!(self.entities[i].kind, EntityKind::Hull(_)))
             .collect();
-        let mut links = HashMap::new();
+        let mut links = HashMap::default();
         for g in 0..self.entities.len() {
             let EntityKind::Gap(gap) = &self.entities[g].kind else {
                 continue;

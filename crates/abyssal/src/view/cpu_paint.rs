@@ -7,7 +7,7 @@
 //! renderer, on a GPU without a window). Roughly what the renderer draws (nearest texels, no additive or
 //! multiply blending).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ impl Painter {
     pub fn from_env() -> Option<Self> {
         Some(Self {
             folder: PathBuf::from(std::env::var_os("ABYSSAL_SHOTS")?),
-            textures: HashMap::new(),
+            textures: HashMap::default(),
             text: TextRenderer::new().ok()?,
         })
     }

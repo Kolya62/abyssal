@@ -20,8 +20,8 @@
 //! original's submarine update sits (`game-loop.md` §5.1 step 4). The
 //! forces of §6.4.1 steps 3–8 run right after, in the physics scene.
 
+use abyssal_core::collections::HashMap;
 use std::cell::Cell;
-use std::collections::HashMap;
 
 use abyssal_core::random::{range_f32, vector};
 use abyssal_physics::{
@@ -422,7 +422,7 @@ impl<L: ContactListener + ?Sized> ContactListener for LevelContacts<'_, L> {
 /// Submarine bodies by handle (for [`LevelContacts`]).
 pub(crate) fn submarine_bodies(world: &World) -> HashMap<BodyHandle, usize> {
     let Some(physics) = world.get_resource::<Physics>() else {
-        return HashMap::new();
+        return HashMap::default();
     };
     (0..physics.0.submarine_count())
         .filter_map(|i| physics.0.submarine_body(i).map(|b| (b, i)))

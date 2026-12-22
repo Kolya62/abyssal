@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/campaign-ui/03-upgrades-shipyard.md` §8, §9;
 //! `docs/specs/save-format.md` §8.2 step 4.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 
 use abyssal_content::campaign_map::CampaignMapContent;
@@ -636,7 +636,7 @@ fn stow(entry: &SubEntry, content: &RoundContent, luggage: &Move) -> Result<Vec<
         .load_submarine(&doc.root, &content.prefabs, [0.0, 0.0])
         .map_err(|e| e.to_string())?;
     let mut sim = Simulation::new(&world, &content.prefabs, SimOptions::default());
-    let mut sources = HashMap::new();
+    let mut sources = HashMap::default();
     let ids: Vec<EntityId> = luggage
         .luggage
         .iter()

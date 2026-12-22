@@ -826,6 +826,90 @@ fn no_fuel_no_use_and_the_active_timer() {
     assert!(!sim.repair_tool_active(welder, k));
 }
 
+/// `repair-tool.md` §10.1: the flame starts at the barrel as it is drawn: at
+/// the tool's placement before this tick's, from which the drawn tool glides
+/// to the new one. Also while the user walks and turns the aim.
+#[test]
+fn the_flame_starts_at_the_drawn_barrel() {
+    let chars = characters();
+    let mut sim = build("", "wall");
+    let ch = walker(&mut sim, &chars, -300.0, 100.0);
+    let (tool, _) = equip(&mut sim, ch, "cutter", true);
+    aim(&mut sim, ch, [0.0, -80.0]);
+    sim.take_repair_tool_events();
+    let (mut seen, mut worst) = (0, 0.0_f32);
+    for t in 0..90 {
+        let y = -80.0 + 60.0 * (t as f32 * 0.1).sin();
+        let keys = MovementInput {
+            right: t % 60 < 40,
+            ..MovementInput::default()
+        };
+        sim.set_character_input(ch, Some(keys));
+        step(&mut sim, ch, [200.0, y], true);
+        let drawn = sim.drawn_characters();
+        let me = drawn.iter().find(|c| c.id == ch).expect("drawn");
+        let pose = me
+            .held
+            .iter()
+            .find(|h| h.id == tool)
+            .and_then(|h| h.pose)
+            .expect("held");
+        for e in sim.take_repair_tool_events() {
+            let RepairToolEvent::Barrel { tracer, .. } = e else {
+                continue;
+            };
+            let (s, c) = pose.prev_angle.sin_cos();
+            // The cutter's `barrelpos`.
+            let (bx, by) = (55.0 * pose.dir, 10.0);
+            let at = [
+                pose.prev_position[0] + bx * c - by * s,
+                pose.prev_position[1] + bx * s + by * c,
+            ];
+            let off = (tracer[0][0] - at[0]).hypot(tracer[0][1] - at[1]);
+            worst = worst.max(off);
+            seen += 1;
+        }
+    }
+    assert!(seen > 30, "{seen} flames");
+    assert!(worst < 1.0, "the flame is {worst} px off the drawn barrel");
+}
+
+/// `ai-human.md` §6.4: what a tool does is an attack by its user (reported
+/// from play 2026-12-22: bots did not react to a plasma cutter).
+#[test]
+fn cutter_damage_is_reported_as_an_attack() {
+    use abyssal_sim::sim::ai::enemy::EnemyEvent;
+    let chars = characters();
+    let mut sim = build("", "wall");
+    let ch = walker(&mut sim, &chars, 200.0, 100.0);
+    let dummy = walker(&mut sim, &chars, 330.0, 0.0);
+    equip(&mut sim, ch, "cutter", true);
+    let target = [330.0, -80.0];
+    aim(&mut sim, ch, target);
+    sim.take_enemy_events();
+    for _ in 0..30 {
+        step(&mut sim, ch, target, true);
+    }
+    // The outbox of the reports the bots and creatures get.
+    let hits: Vec<_> = sim
+        .take_enemy_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            EnemyEvent::Damaged {
+                character,
+                damage,
+                attacker,
+            } => Some((character, damage, attacker)),
+            _ => None,
+        })
+        .collect();
+    assert!(!hits.is_empty(), "nobody was told");
+    for (who, damage, attacker) in hits {
+        assert_eq!((who, attacker), (dummy, true));
+        assert!(damage > 0.0);
+    }
+}
+
 #[test]
 fn cutter_burns_a_character_in_its_ray() {
     // §7.3: limb hits get the OnSuccess limb burn of 4 × dt per tick.

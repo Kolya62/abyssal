@@ -4,7 +4,7 @@
 //! Tests of `docs/specs/afflictions.md` §13 (unit part) with hand-written
 //! fixtures.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::Document;
 
@@ -273,7 +273,7 @@ fn network_identifier_is_case_insensitive_and_collisions_increment() {
     assert_eq!(uint_identifier("Bleeding"), uint_identifier("bleeding"));
     assert_ne!(uint_identifier("bleeding"), uint_identifier("burn"));
     // Find two identifiers with the same key (birthday search).
-    let mut seen: HashMap<u32, String> = HashMap::new();
+    let mut seen: HashMap<u32, String> = HashMap::default();
     let mut pair = None;
     for i in 0..2_000_000u32 {
         let id = format!("x{i}");

@@ -11,7 +11,7 @@
 //! The generation parameters themselves are read by `abyssal-world`
 //! (`level::params`).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 
 use abyssal_xml::{Element, color, values};
@@ -250,7 +250,7 @@ impl LevelParamsSet {
     /// higher-priority entry and is reported.
     pub fn build(files: &[LevelParamsFile<'_>]) -> Self {
         let mut out = Self::default();
-        let mut index: HashMap<String, (usize, bool, usize)> = HashMap::new();
+        let mut index: HashMap<String, (usize, bool, usize)> = HashMap::default();
         for file in files {
             let ctx = TextureContext {
                 folder: "",

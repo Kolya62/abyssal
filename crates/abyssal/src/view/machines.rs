@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/machine-interfaces.md`, `docs/specs/fabricators.md`
 //! §8–§9.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -126,6 +126,8 @@ pub struct MachineView {
     slot_atlas: Option<Option<Arc<Path>>>,
     /// The first item the player drags.
     dragged: Option<ItemId>,
+    /// The mouse is on an inventory slot.
+    on_inventory: bool,
     fab: Option<FabCache>,
     reactor_sprites: HashMap<usize, ReactorSprites>,
     boost_sounds: HashMap<usize, [Option<RoundSound>; 2]>,
@@ -273,34 +275,35 @@ impl MachineView {
             language,
             install_root: content.install_root.clone(),
             resolver: CaseInsensitiveResolver::new(),
-            sizes: HashMap::new(),
+            sizes: HashMap::default(),
             frame_texts,
             input: InputState::default(),
             keys,
             model: None,
             slot_atlas: None,
             dragged: None,
+            on_inventory: false,
             fab: None,
-            reactor_sprites: HashMap::new(),
-            boost_sounds: HashMap::new(),
+            reactor_sprites: HashMap::default(),
+            boost_sounds: HashMap::default(),
             sounds: Vec::new(),
             dock: None,
             finder_entries: None,
             started: std::time::Instant::now(),
             scene: None,
-            blueprints: HashMap::new(),
+            blueprints: HashMap::default(),
             bake_textures: super::blueprint::TextureCache::default(),
             next_image: 1,
-            sonar_sprites: HashMap::new(),
-            steering_sprites: HashMap::new(),
+            sonar_sprites: HashMap::default(),
+            steering_sprites: HashMap::default(),
             panel_items: Vec::new(),
             sonar_tick: 0,
-            passive_ring: HashMap::new(),
-            structures_on_sonar: HashSet::new(),
+            passive_ring: HashMap::default(),
+            structures_on_sonar: HashSet::default(),
             level: None,
             ends: Default::default(),
             sub_names: Vec::new(),
-            marker_distances: HashMap::new(),
+            marker_distances: HashMap::default(),
             display_offset: [0.0; 2],
             wiring: wiring::WiringUi::new(own.tr("circuitbox-filter")),
             repair: repair::RepairClient::default(),
@@ -443,6 +446,11 @@ impl MachineView {
         self.hud.seed_slot()
     }
 
+    /// Whether the mouse is on an inventory slot, for the next update.
+    pub fn set_on_inventory(&mut self, on: bool) {
+        self.on_inventory = on;
+    }
+
     /// The first item the player drags, for the next update.
     pub fn set_dragged(&mut self, item: Option<ItemId>) {
         self.dragged = item;
@@ -527,6 +535,7 @@ impl MachineView {
             ],
             middle_held: self.input.middle,
             delete: std::mem::take(&mut self.input.delete),
+            on_inventory: self.on_inventory,
         };
         self.input.primary_down = false;
         self.input.secondary_clicked = false;

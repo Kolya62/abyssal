@@ -229,7 +229,7 @@ fn random_faction_fills_up_to_100_with_none() {
     let k = weighted_index(&mut r, &[60.0, 40.0, 0.0]).unwrap();
     assert_eq!(f.as_deref(), Some(["alpha", "beta", "gamma"][k]));
     // Secondary: gamma 50 + none 50.
-    let mut picks = std::collections::HashSet::new();
+    let mut picks = abyssal_core::collections::HashSet::default();
     let mut g = mt("s");
     for _ in 0..64 {
         picks.insert(random_faction(&c, &mut g, true));

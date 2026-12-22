@@ -4,7 +4,7 @@
 //! Font definitions from UI style files.
 //! Rules: `docs/specs/ui-style.md` §1.1, §1.2, §1.4, §2.1.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
 
 use abyssal_xml::{Element, values};
@@ -208,8 +208,8 @@ pub struct StyleFile<'a> {
 /// Collects the active font definition of every slot. An override from the
 /// highest-priority package wins; otherwise the base definition is used.
 pub fn collect_fonts(files: &[StyleFile<'_>]) -> HashMap<&'static str, FontDef> {
-    let mut bases: HashMap<&'static str, FontDef> = HashMap::new();
-    let mut overrides: HashMap<&'static str, (usize, FontDef)> = HashMap::new();
+    let mut bases: HashMap<&'static str, FontDef> = HashMap::default();
+    let mut overrides: HashMap<&'static str, (usize, FontDef)> = HashMap::default();
     for file in files {
         visit(file.root, false, &mut |element, is_override| {
             let Some(slot) = font_slot(&element.name) else {

@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/reputation.md` §4.3; `docs/specs/submarine-format.md`
 //! §4.9 step 3e.
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use abyssal_sim::EntityId;
 use abyssal_xml::format::bool_s;

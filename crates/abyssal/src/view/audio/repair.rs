@@ -6,7 +6,7 @@
 //! ends. Rules: `docs/specs/repair.md` §9, `docs/specs/world-audio.md` §2.1
 //! (form B).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_audio::VoiceId;
 use abyssal_sim::EntityId;

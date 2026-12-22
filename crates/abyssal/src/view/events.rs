@@ -11,7 +11,7 @@
 //! Rules: `docs/specs/tutorial-runtime.md` §4, `docs/specs/event-actions.md`
 //! §5.6, §10.33, §11.2–§11.6, `docs/specs/npc-interactions.md` §6–§8.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -157,8 +157,8 @@ impl EventView {
             use_key,
             content: Arc::clone(&content.events),
             install_root: content.install_root.clone(),
-            sprites: HashMap::new(),
-            reopen: HashMap::new(),
+            sprites: HashMap::default(),
+            reopen: HashMap::default(),
             icons: Vec::new(),
             highlighted: Vec::new(),
             last_reactor: None,
@@ -169,7 +169,7 @@ impl EventView {
             boss_hits: Vec::new(),
             hide_bosses: settings.gameplay.show_enemy_health_bars
                 == abyssal_config::EnemyHealthBars::HideAll,
-            icon_sizes: HashMap::new(),
+            icon_sizes: HashMap::default(),
         })
     }
 
@@ -238,7 +238,7 @@ impl EventView {
                 let icon = missions.get(id).and_then(|p| {
                     let el = &p.presentation.icon.as_ref()?.element;
                     let file = |raw: &str| Some(std::path::PathBuf::from(raw));
-                    let i = super::crew::sprite_icon(el, &file, &mut HashMap::new())?;
+                    let i = super::crew::sprite_icon(el, &file, &mut HashMap::default())?;
                     let c = p.icon_color();
                     Some((i, Color::rgba(c[0], c[1], c[2], c[3])))
                 });
@@ -917,7 +917,7 @@ mod tests {
     fn ui() -> Ui {
         let res = UiResources {
             styles: Arc::new(StyleRegistry::default()),
-            fonts: Arc::new(std::collections::HashMap::new()),
+            fonts: Arc::new(abyssal_core::collections::HashMap::default()),
             install_root: Arc::from(std::path::Path::new("/nonexistent")),
             language: "English".into(),
             hud_scale: 1.0,

@@ -31,7 +31,7 @@ pub mod upgrades;
 pub mod weapons;
 pub mod wearable;
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::Element;
 use abyssal_xml::variant::{merge_variant, parent_identifier};
@@ -173,7 +173,7 @@ fn resolve_active<'a>(
     errors: &mut Vec<(usize, String)>,
 ) -> Vec<Candidate<'a>> {
     let mut order: Vec<String> = Vec::new();
-    let mut chosen: HashMap<String, Candidate<'a>> = HashMap::new();
+    let mut chosen: HashMap<String, Candidate<'a>> = HashMap::default();
     for c in candidates {
         let priority = files[c.file].priority;
         if clear_floor.is_some_and(|floor| priority < floor) {
@@ -331,7 +331,7 @@ impl MapPrefabs {
     /// order. The automatic item placer orders prefabs by it
     /// (`initial-supplies.md` §7.2).
     fn assign_item_numeric_ids(&mut self) {
-        let mut taken = std::collections::HashSet::new();
+        let mut taken = abyssal_core::collections::HashSet::default();
         for prefab in &mut self.items {
             let mut id = crate::afflictions::uint_identifier(&prefab.identifier);
             while !taken.insert(id) {

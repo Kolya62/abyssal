@@ -898,7 +898,7 @@ pub(crate) fn classify(
     solver: &Solver,
     fixture: FixtureHandle,
 ) -> (BodyHandle, Contacted) {
-    let subs: std::collections::HashMap<BodyHandle, usize> = world
+    let subs: abyssal_core::collections::HashMap<BodyHandle, usize> = world
         .get_resource::<Physics>()
         .map(|p| {
             (0..p.0.submarine_count())
@@ -914,7 +914,7 @@ pub(crate) fn classify_in(
     world: &World,
     solver: &Solver,
     fixture: FixtureHandle,
-    subs: &std::collections::HashMap<BodyHandle, usize>,
+    subs: &abyssal_core::collections::HashMap<BodyHandle, usize>,
 ) -> (BodyHandle, Contacted) {
     let Some(f) = solver.fixture(fixture) else {
         return (BodyHandle::default(), Contacted::Other);

@@ -856,6 +856,36 @@ Phase 2 so far:
       pointing left; user, 2026-12-22 23:0x). The arrow's picture points up and the original turns it a quarter further; ours
       did not (`indicators.rs` `place`, used by every such marker: orders, broken items, events, crew). Fixed; test
       `the_arrow_points_at_its_target`.
+   Points 19–21, 24 and 25 are built and their tests pass (2026-12-23 00:2x); not seen in the game yet.
+   19. Deconstructor and fabricator windows: dragging an item out moved the window; the expected results did not refresh after
+      more was put in (user, 2026-12-22 23:4x). The press on a slot also started the window's drag, so the window followed the
+      mouse and the item fell back into its slot: `MachineInput::on_inventory`. The result list was vertical, so only the first
+      kind was seen: now a row, counts as `campaignstore.quantity`. Tests `a_press_on_a_slot_does_not_drag_the_window`,
+      `deconstruction_results_stand_in_a_row`.
+   20. Full output (user remembers that the original stops). By the reference the original's **deconstructor does throw the
+      results on the floor** and goes on; only the fabricator refuses to start. Ours is the same, except that condition and
+      quality were set after placing, so an item could miss its stack and fall: fixed (`spawn_prepared`), test
+      `good_items_stack_in_the_output`. Stays as in the original (user, 2026-12-22 23:57).
+   21. Bots did not react to a plasma cutter or a welding tool: damage of status effects was never reported to the AI
+      (`effects/apply.rs` `report_hurt`), and the attacker's memory did not count and fade as in the original
+      (`reactions.rs`, `ai-human.md` §6.4–§6.5). Test `cutter_damage_is_reported_as_an_attack`.
+   22. A suit or mask put on by the player stays on after switching to another character (user, 2026-12-22). Measured on
+      Humpback (`gear_comes_off_after_the_player_switches_away`): a free bot takes a suit back in about 30 s, a mask within
+      5 s. **With an order or a priority of 50 and more (steering) the suit stays for good**: the original drops it there,
+      ours keeps it by the user's earlier decision `return_diving_gear`. A wait order keeps the suit in both. The mask goes
+      into the pocket always, unless the inventory is full. **Question to the user**: drop the suit as the original when busy?
+   23. In a diving suit not all sounds are heard (user, 2026-12-22). By the code the rule equals the original's: a worn suit
+      sets `LowPassMultiplier` 0.2 and every world sound is muffled at 600 Hz (`world-audio.md` §4.5), same filter. **Open**:
+      find out which sounds, with `RUST_LOG=abyssal::view::audio=debug`.
+   24. Flames and muzzle flashes are apart from the barrel (tools and weapons; user, 2026-12-22 23:5x: as in the original).
+      Two causes found by reading: the place was measured before the submarine moved in the tick but turned into the
+      submarine's frame after it, so in a moving submarine every flame lagged (`viewer.rs` `before`, `weapons.rs`,
+      `repair_tools.rs`); the light of a tool stood at the end of the tick while the tool is drawn between ticks
+      (`drawn_pose`). Not seen in the game yet. On a submarine that does not
+      move the place equals the drawn barrel to 1 px (`the_flame_starts_at_the_drawn_barrel`).
+   25. A bot said of itself that it is hardly wounded and repeated the line all the time (user, 2026-12-22 23:59). The
+      original never says it of itself and once per wounded; fixed (`rescue.rs` `first_word`), test
+      `small_wounds_are_mentioned_once_and_never_ones_own`.
 0-w. **Final gate of phase 5, passed 2026-12-22 19:19**: fmt, clippy `-D warnings`, i18n-check, license-check; all ordinary tests
    (2864); every ignored install and graphics card test of the workspace in release, except
    `mods_hash_to_their_expected_hash` (needs a folder of mods, `ABYSSAL_TEST_MODS_DIR`). Parts that later edits did not touch
@@ -863,7 +893,9 @@ Phase 2 so far:
    Gotcha: build many install tests with `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and in a
    target folder of their own, else 50 minutes instead of 12; the slowest are `ai_install` (16 min) and
    `level_events_install` (14 min): run them beside the others.
-0-v. **Optimizations without loss of picture (user asked for ideas 2026-12-22)**. Facts: recording and submitting a frame
+0-v. **Optimizations without loss of picture (user asked for ideas 2026-12-22)**. **Order (user, 2026-12-22 night)**: first
+   points 19–24 of 0-x, then every optimization of this item except PGO (phase 9); measure and build only while the user does
+   not play. Facts: recording and submitting a frame
    takes 1 to 4 ms even in Ridge and Great Sea; the simulation tick (one thread, budget 16.7 ms) takes about 6 ms in a full
    level, with ticks of 17 to 24 ms in event journeys (measured while others compiled). So the simulation comes first.
    The user's own game, campaign start at an outpost, release, 2026-12-22 19:24 (frame limit 300, no vsync): thread `client`
@@ -889,7 +921,29 @@ Phase 2 so far:
    The biome is drawn at random in this mode and changes the speed: give the run `--biome coldcavernsoutpost`.
    The simulation's tests with the game's files pass on this state (161, 2026-12-22 23:15). In the user's own game: 129 to
    328 new frames per second, median 170.
-   Next by the profile: `sim.tick` (a quarter; `update_items`, signals), `world_audio.tick`, `item_lights`, HUD models.
+   **Night of 2026-12-23** (same scene; frames *shown* per second, `render:` in the log, not frames made): commit `7f2211b`'s
+   code about **243**, now **315 to 330**; the client makes a frame in 1 ms instead of 3.4, renderer thread 65 % to 53 %.
+   5. `abyssal_core::collections::{HashMap, HashSet}`: `rustc-hash` everywhere (new maps: `HashMap::default()`). A tick 9 %
+      faster. The order of iteration is fixed now, nothing may depend on it.
+   6. Tick: no strings and copies per component (`ComponentEffects::wearable`), armour only when what is worn changes
+      (`armour.rs` `WornBefore`), no scan for connection effects where there are none. Humpback with crew and monsters
+      2.65 ms to about 2.4 ms; `ai_install` `a_full_crew_and_monsters_keep_the_pace` prints a digest of the world: equal.
+   7. Frames between two ticks reuse what the tick decided: item, door and wire sprites (`items/mod.rs` `Drawn`), labels,
+      lights, doors, shots, descriptions of inventory items, who hears whom. One character is asked for alone
+      (`snapshot_one`, `character_brief`).
+   8. `scene_list.rs`: only the scene sprites the camera can see go to the graphics card, neighbours merge. Not a pixel
+      differs (`level_gpu` `leaving_out_unseen_sprites_changes_no_pixel`).
+   9. `logging.rs`: `log` records of the graphics library stop at the shown level (they took 19 % of the renderer thread).
+   10. Without a frame limit the client begins a frame when the renderer took the last one (`pacing.rs`).
+   Tools: `RUST_LOG=abyssal::gpu_times=debug` gives the time of each pass on the card (`gpu_times.rs`): 1.87 ms a frame in this
+   scene (background 0.51, scene 0.39, light map 0.32, final 0.26, back structures 0.19). `LD_PRELOAD` sampler with 1000 stacks
+   per second and thread names: scratch `bench/tick/samp2.c`, `gprof.py`, `gsym.py` (needs `force-frame-pointers`).
+   The real release build (fat LTO) shows **370 frames/s** in this scene, client 60 %, renderer 53 %, card 90 %: the card is the
+   limit now. From the start of the program to the first world frame 3.1 s (1.0 opening the card, 0.36 pipelines, 0.44 textures).
+   Checked on this state (2026-12-23 01:24): fmt, clippy, licence, 2882 ordinary tests, 163 simulation and 65 client tests with
+   the game's files. Points 19–25 of 0-x are in the same commit.
+   Next: renderer thread (half is `encoder.finish`: fewer texture changes, i.e. texture arrays or bindless), `char_hud.update`,
+   `character_views.frame`; then tick spikes, loading, memory. Never compile while measuring.
    Frame limit (user, 2026-12-22): without vsync there is none by default (`settings.md`); game view and renderer run freely,
    a frame is drawn once (`GuiRate::game_tick`, `render.rs` `IDLE_REDRAW`).
    Nothing here may change results (RNG order, item order, floats: no FMA) or pixels (render check "identical").

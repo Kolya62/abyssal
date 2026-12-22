@@ -104,8 +104,8 @@ impl Graph {
         let mut nodes: Vec<Node> = Vec::new();
         let mut links: Vec<Vec<EntityId>> = Vec::new();
         // First node of each id (level graphs have thousands of nodes).
-        let mut by_id: std::collections::HashMap<EntityId, usize> =
-            std::collections::HashMap::new();
+        let mut by_id: abyssal_core::collections::HashMap<EntityId, usize> =
+            abyssal_core::collections::HashMap::default();
         for w in raw {
             if by_id.contains_key(&w.node.id) {
                 continue;

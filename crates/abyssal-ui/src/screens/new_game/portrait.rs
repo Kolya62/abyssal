@@ -12,7 +12,7 @@
 //! "over" in premultiplied form; the result is stored with straight alpha
 //! (what [`UiImage`] holds).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -149,7 +149,7 @@ pub(super) struct Portraits {
 impl Default for Portraits {
     fn default() -> Self {
         Self {
-            images: HashMap::new(),
+            images: HashMap::default(),
             next_id: FIRST_IMAGE_ID,
         }
     }
@@ -171,7 +171,7 @@ impl HeadPainter {
             art,
             sheets: Sheets::default(),
             portraits: Portraits {
-                images: HashMap::new(),
+                images: HashMap::default(),
                 next_id: FIRST_IMAGE_ID + (u64::from(screen) << 32),
             },
         }

@@ -1736,6 +1736,118 @@ fn bot_returns_a_suit_to_its_locker() {
     assert!(to.is_some(), "the suit was not stowed");
 }
 
+/// `ai-objectives.md` §8.1: a bot speaks once of each character with small
+/// wounds and never of itself (reported from play 2026-12-22).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn small_wounds_are_mentioned_once_and_never_ones_own() {
+    let (mut sim, crew, characters) = humpback_full(true, 0);
+    let doctor = recruit(&mut sim, &crew, &characters, "medicaldoctor");
+    // Ordered, it looks at everybody, also at those it has not seen.
+    give(&mut sim, doctor, crew[0], "rescue", "", None);
+    for _ in 0..60 * 6 {
+        sim.tick();
+    }
+    let burn = sim
+        .affliction_prefabs()
+        .and_then(|r| r.index("burn"))
+        .expect("burn");
+    let mut said = |who: EntityId| {
+        sim.take_ai_lines();
+        sim.damage_character(
+            who,
+            abyssal_sim::sim::characters::health::DamageTarget::Limb(0),
+            &[abyssal_sim::sim::characters::health::AttackAffliction::new(
+                burn, 3.0,
+            )],
+            0.0,
+            1.0,
+            None,
+        );
+        let mut speakers = Vec::new();
+        for _ in 0..60 * 30 {
+            sim.tick();
+            speakers.extend(
+                sim.take_ai_lines()
+                    .into_iter()
+                    .filter(|l| l.identifier == "dialogignoreminorinjuries")
+                    .map(|l| l.speaker),
+            );
+        }
+        speakers.sort();
+        speakers
+    };
+    let own = said(doctor);
+    assert!(
+        !own.contains(&doctor),
+        "the doctor spoke of itself: {own:?}"
+    );
+    let of_captain = said(crew[0]);
+    assert!(of_captain.contains(&doctor), "{of_captain:?}");
+    let mut once = of_captain.clone();
+    once.dedup();
+    assert_eq!(once, of_captain, "somebody repeated it");
+}
+
+/// A suit or a mask the player put on comes off once the player controls
+/// somebody else (`ai-human.md` §7.4; reported from play 2026-12-22). The
+/// player's own hand leaves no note of the locker it came from.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn gear_comes_off_after_the_player_switches_away() {
+    for tag in ["deepdiving", "lightdiving"] {
+        let (mut sim, crew) = humpback(true);
+        let (first, second) = (crew[0], crew[1]);
+        let idle = Some(MovementInput::default());
+        sim.set_controlled(Some(first));
+        assert!(sim.set_character_input(first, idle));
+        for _ in 0..60 {
+            sim.tick();
+        }
+        let container_of = |sim: &Simulation, id: EntityId| {
+            sim.world()
+                .resource::<abyssal_sim::sim::inventory::Inventories>()
+                .container_of(id)
+        };
+        let (gear, ge) = items_tagged(&sim, tag)
+            .into_iter()
+            .find(|&(id, _)| container_of(&sim, id).is_some_and(|c| !crew.contains(&c)))
+            .expect("gear in a locker");
+        let me = entity(&sim, first);
+        assert!(abyssal_sim::sim::ai::items::take_and_equip(
+            sim.world_mut(),
+            me,
+            ge,
+            true
+        ));
+        sim.world_mut()
+            .resource_mut::<abyssal_sim::sim::ai::GearOrigins>()
+            .0
+            .clear();
+        for _ in 0..120 {
+            sim.tick();
+        }
+        assert!(sim.set_character_input(first, None));
+        sim.set_controlled(Some(second));
+        assert!(sim.set_character_input(second, idle));
+        let worn = |sim: &Simulation| {
+            let (suit, mask) = worn_gear(sim, first);
+            suit || mask
+        };
+        assert!(worn(&sim), "{tag}: worn");
+        for t in 0..60 * 60 {
+            sim.tick();
+            if t % 300 == 0 {
+                eprintln!("{tag} {gear:?} {}: {}", t / 60, sim.ai_debug(first));
+            }
+            if !worn(&sim) {
+                break;
+            }
+        }
+        assert!(!worn(&sim), "{tag}: still worn after a minute");
+    }
+}
+
 /// A bot following the captain through closed doors with buttons opens
 /// them (`ai-pathfinding.md` §7.3): the captain stands behind door 265
 /// (hull 568), the mechanic starts in hull 569.
@@ -2126,6 +2238,37 @@ fn ordered_pilot_sets_the_destination() {
     }
 }
 
+/// A number for the whole state: characters, item conditions, water, air and
+/// signals to the last bit. Two builds that differ only in speed print the
+/// same one.
+fn state_digest(sim: &Simulation) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    let mut put = |v: f32| v.to_bits().hash(&mut h);
+    for c in sim.drawn_characters() {
+        for b in std::iter::once(&c.collider).chain(c.limbs.iter().map(|l| &l.body)) {
+            put(b.position[0]);
+            put(b.position[1]);
+            put(b.rotation);
+        }
+    }
+    for hull in sim.hull_snapshots() {
+        put(hull.water);
+        put(hull.oxygen);
+    }
+    let world = sim.world();
+    for &e in &world.resource::<EntityOrder>().items {
+        if let Some(c) = world.get::<abyssal_sim::sim::ItemCondition>(e) {
+            put(c.value);
+        }
+    }
+    let stats = world
+        .resource::<abyssal_sim::sim::signals::SignalBus>()
+        .stats;
+    (stats.sends, stats.deliveries, stats.dropped).hash(&mut h);
+    h.finish()
+}
+
 /// The time of a tick with a full crew at work and monsters inside and
 /// around the submarine. Prints the numbers; a build with optimisation keeps
 /// far below the 16.7 ms a tick has.
@@ -2153,6 +2296,7 @@ fn a_full_crew_and_monsters_keep_the_pace() {
     let (p50, p99) = (times[times.len() / 2], times[times.len() * 99 / 100]);
     let max = times[times.len() - 1];
     eprintln!("tick: mean {mean:.2} ms, median {p50:.2}, 99 % {p99:.2}, longest {max:.2}");
+    eprintln!("state after it: {:016x}", state_digest(&sim));
     assert!(
         cfg!(debug_assertions) || mean < 8.0,
         "{mean:.2} ms per tick"

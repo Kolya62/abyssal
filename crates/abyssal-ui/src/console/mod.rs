@@ -19,7 +19,8 @@ pub mod message;
 pub mod tokens;
 pub mod window;
 
-use std::collections::{HashSet, VecDeque};
+use abyssal_core::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use crate::color::Color;
@@ -148,7 +149,7 @@ impl ConsoleCore {
             log: logfile::LogFile::new(config.data_dir.as_ref().map(|d| d.join("ConsoleLogs"))),
             data_dir: config.data_dir,
             catchers: Vec::new(),
-            errors_once: HashSet::new(),
+            errors_once: HashSet::default(),
             clock,
             tr: Box::new(key_text),
             bindings: Bindings::from_config(&config.bindings),

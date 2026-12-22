@@ -5,7 +5,7 @@
 //! simulation every frame, and the backend it calls to act.
 //! Rules: `docs/specs/inventory-hud.md` §1, §10.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 

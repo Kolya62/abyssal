@@ -12,7 +12,7 @@
 //! atlas keeps a gap around every glyph, so where a glyph lands never
 //! changes the image.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -57,7 +57,7 @@ impl FontWarmup {
     /// the [`DYNAMIC_WARM_CHARS`] most frequent printable characters of
     /// `texts` (and their upper case), ascending, without repeats.
     pub fn charset<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<char> {
-        let mut counts: HashMap<char, u64> = HashMap::new();
+        let mut counts: HashMap<char, u64> = HashMap::default();
         for t in texts {
             for c in t.chars().filter(|c| !c.is_control() && !c.is_ascii()) {
                 *counts.entry(c).or_default() += 1;
@@ -80,7 +80,7 @@ impl FontWarmup {
     /// `chars`. Returns at once.
     pub fn start(faces: Vec<FaceSpec>, chars: Vec<char>) -> Arc<Self> {
         let warmup = Arc::new(Self {
-            ready: Mutex::new(HashMap::new()),
+            ready: Mutex::new(HashMap::default()),
             order: faces,
             finished: AtomicUsize::new(0),
         });

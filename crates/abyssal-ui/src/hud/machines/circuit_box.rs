@@ -423,7 +423,7 @@ pub struct CircuitBoxUi {
     /// Camera speed from the movement keys, −1…1 per axis.
     drift: [f32; 2],
     context: Option<(NodeId, Vec<ContextChoice>)>,
-    text_lens: std::collections::HashMap<String, f32>,
+    text_lens: abyssal_core::collections::HashMap<String, f32>,
     tile_scroll: f32,
 }
 
@@ -533,7 +533,7 @@ impl CircuitBoxUi {
             prev_middle: [0.0; 2],
             drift: [0.0; 2],
             context: None,
-            text_lens: std::collections::HashMap::new(),
+            text_lens: abyssal_core::collections::HashMap::default(),
             tile_scroll: 0.0,
         }
     }

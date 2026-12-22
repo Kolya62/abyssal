@@ -9,7 +9,7 @@
 //! reaction), `docs/specs/afflictions.md` §5.1–§5.3, §6.2; the renderer
 //! side is `docs/specs/world-rendering.md` §3.2 steps 16–17, §7.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -247,7 +247,7 @@ impl HealthFx {
     /// (`strengthchange > 0`) is taken as that growth, not a burst.
     fn sync(&mut self, health: &HealthSnapshot, reg: &AfflictionPrefabs) {
         let dt = abyssal_sim::sim::STEP as f32;
-        let mut seen: HashMap<(String, Option<usize>), AfflictionFx> = HashMap::new();
+        let mut seen: HashMap<(String, Option<usize>), AfflictionFx> = HashMap::default();
         for a in &health.afflictions {
             let key = (a.identifier.clone(), a.limb_health);
             let burst = reg.get(&a.identifier).map_or(0.0, |p| p.grain_burst);
@@ -418,8 +418,8 @@ impl ScreenFxBuilder {
         let distort_texture = path("Content/Effects/distortnormals.png");
         Self {
             resolve,
-            sprites: HashMap::new(),
-            sizes: HashMap::new(),
+            sprites: HashMap::default(),
+            sizes: HashMap::default(),
             damage_overlay,
             distort_texture,
         }

@@ -13,7 +13,7 @@
 //! after it (no ragdoll step reads wave velocities, so the result is the
 //! same as applying them at once).
 
-use std::collections::{HashMap, HashSet};
+use abyssal_core::collections::{HashMap, HashSet};
 
 use bevy_ecs::entity::{EntityHashMap, EntityHashSet};
 

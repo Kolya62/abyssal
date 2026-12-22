@@ -15,7 +15,7 @@
 //! §10.24, §10.27; `docs/specs/missions.md` §6.4 (trigger events), §6.6
 //! (result actions, the completion check).
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::events::actions::{
@@ -390,7 +390,7 @@ impl Simulation {
             targets: Default::default(),
             state: abyssal_content::events::actions::EventState::Incomplete,
             finished: false,
-            gotos: HashMap::new(),
+            gotos: HashMap::default(),
             mission: None,
         };
         let mut nodes: Vec<Node> = actions

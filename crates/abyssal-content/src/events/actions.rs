@@ -9,7 +9,7 @@
 //! §2.3–§2.6 (groups, binary options, labels, the action tree), and the
 //! attribute tables of §3, §5–§11.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_xml::{Element, values};
@@ -1238,7 +1238,7 @@ pub(crate) fn descendant_indices(root: &Element) -> HashMap<usize, u32> {
             go(c, next, out);
         }
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let mut next = 0;
     go(root, &mut next, &mut out);
     out

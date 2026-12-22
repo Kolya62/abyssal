@@ -6,7 +6,7 @@
 //! them to their blocks (the junction box's Russian labels overflowed).
 //! Needs `ABYSSAL_GAME_DIR`.
 
-use std::collections::HashMap;
+use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
